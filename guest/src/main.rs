@@ -1,6 +1,6 @@
 //! Trusted engine adapter, compiled to wasm32-wasip1, never native to the host.
 //! Only this adapter is compiled; application scripts are input data.
-use rquickjs::{Context, Function, Runtime};
+use rquickjs::{CatchResultExt, Context, Function, Runtime};
 use std::io::{Read, Write};
 
 #[link(wasm_import_module = "esky")]
@@ -21,7 +21,8 @@ fn main() {
     // Wasmtime independently caps total linear memory at 64 MiB.
     runtime.set_memory_limit(32 * 1024 * 1024);
     let context = Context::full(&runtime).expect("QuickJS context");
-    let response = context.with(|cx| -> rquickjs::Result<String> {
+    let response = context.with(|cx| -> Result<String, String> {
+        let result = (|| -> rquickjs::Result<String> {
         // No filesystem/module loader, node compatibility, raw sockets, or
         // host paths. Only the explicitly linked SQL capability is installed.
         let callback = Function::new(cx.clone(), |delta: i32| {
@@ -61,7 +62,19 @@ fn main() {
             })();
         "#)?;
         cx.eval::<String, _>(source.as_bytes())
-    }).expect("guest script must return a string");
+        })();
+        result.catch(&cx).map_err(|err| err.to_string())
+    });
+    let response = match response {
+        Ok(value) => value,
+        Err(message) => {
+            // Diagnostics stay inside the host's bounded in-memory stderr.
+            // Never forward untrusted guest exception text to production logs.
+            let end = message.char_indices().nth(1024).map_or(message.len(), |(i,_)| i);
+            eprintln!("guest exception: {}", &message[..end]);
+            std::process::exit(1);
+        }
+    };
     assert!(response.len() <= 65_536, "response too large");
     std::io::stdout().write_all(response.as_bytes()).expect("write response");
 }

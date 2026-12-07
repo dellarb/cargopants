@@ -16,7 +16,9 @@ denied(() => db.transaction([
 assert(db.query("SELECT count(*) FROM tasks").rows[0][0] === 1, "rollback");
 denied(() => db.execute("ATTACH DATABASE '../beta/app.db' AS other"));
 denied(() => db.query("SELECT * FROM esky_private"));
+denied(() => db.query("SELECT count(*) FROM esky_private"));
 denied(() => db.query("SELECT * FROM sqlite_schema"));
+denied(() => db.query("SELECT count(*) FROM sqlite_schema"));
 denied(() => db.query("SELECT load_extension('bad')"));
 denied(() => db.execute("PRAGMA writable_schema=ON"));
 denied(() => db.query("SELECT 1; SELECT 2"));

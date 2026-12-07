@@ -35,11 +35,13 @@ fn invoke(
 ) -> Result<Outcome> {
     ensure!(script.len() <= MAX_SCRIPT, "script exceeds limit");
     let output = MemoryOutputPipe::new(MAX_RESPONSE);
+    let diagnostics = MemoryOutputPipe::new(8192);
     // Closed sandbox: no preopened dirs, inherited env/args, host stdio or
     // network permissions. Only in-memory source/response streams are wired.
     let mut wasi = WasiCtxBuilder::new();
     wasi.stdin(MemoryInputPipe::new(script.as_bytes().to_vec()));
     wasi.stdout(output.clone());
+    wasi.stderr(diagnostics.clone());
     let db = Connection::open(db_path)?;
     sql_cap::configure(&db)?;
     let state = State {
@@ -63,7 +65,7 @@ fn invoke(
             calls: store.data().calls,
         }),
         Err(e) if e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) => Ok(Outcome::OutOfFuel),
-        Err(e) => Ok(Outcome::Failed(format!("{e:#}"))),
+        Err(e) => Ok(Outcome::Failed(format!("{e:#}; guest diagnostic: {}", String::from_utf8_lossy(&diagnostics.contents())))),
     }
 }
 

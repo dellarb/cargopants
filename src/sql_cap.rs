@@ -3,7 +3,7 @@ use anyhow::{Result, Context, ensure, bail};
 use rusqlite::{Batch, Connection, fallible_iterator::FallibleIterator, hooks::{AuthAction, AuthContext, Authorization}, limits::Limit, params_from_iter, types::{Value as SqlValue, ValueRef}};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{collections::HashSet, time::{Duration, Instant}};
 
 pub const MAX_BYTES: usize = 65_536;
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
@@ -22,13 +22,19 @@ fn app_table(name: &str) -> bool {
         && !name.starts_with("pragma_") && !name.starts_with("dbstat")
 }
 
-fn authorize(ctx: AuthContext<'_>) -> Authorization {
+fn authorize(ctx: AuthContext<'_>, tables: &HashSet<String>) -> Authorization {
     let main = ctx.database_name == Some("main");
     let permitted = match ctx.action {
         AuthAction::Select | AuthAction::Recursive => true,
-        AuthAction::Read { table_name, .. } | AuthAction::Insert { table_name }
-        | AuthAction::Update { table_name, .. } | AuthAction::Delete { table_name }
-            => main && app_table(table_name),
+        // SQLite passes NULL database and an empty column for a table
+        // referenced without reading columns (e.g. COUNT(*)). Permit that
+        // exact case only for a verified ordinary main-schema app table.
+        AuthAction::Read { table_name, column_name } =>
+            tables.contains(&table_name.to_ascii_lowercase()) &&
+            (main || (ctx.database_name.is_none() && column_name.is_empty())),
+        AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name } =>
+            main && tables.contains(&table_name.to_ascii_lowercase()),
         AuthAction::Function { function_name } => matches!(
             function_name.to_ascii_lowercase().as_str(),
             "abs" | "avg" | "coalesce" | "count" | "ifnull" | "length" | "like" |
@@ -153,10 +159,23 @@ pub fn call(db: &mut Connection, request: &[u8]) -> Result<Vec<u8>> {
         _ => return Ok(rejected()),
     };
     ensure!(db.is_autocommit(), "unexpected open SQL transaction");
+    // Resolve real main tables before installing the guest authorizer.
+    // No temp/attached tables, views, virtual tables or shadow tables are
+    // accessible through this spike's runtime DML interface.
+    let tables = {
+        let mut stmt = db.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table'")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut tables = HashSet::new();
+        for name in names {
+            let name = name?;
+            if app_table(&name) { tables.insert(name.to_ascii_lowercase()); }
+        }
+        tables
+    };
     if db.execute_batch("BEGIN").is_err() { return Ok(rejected()); }
     let deadline = Instant::now() + Duration::from_millis(100);
     let mut steps = 0;
-    db.authorizer(Some(authorize))?;
+    db.authorizer(Some(move |ctx: AuthContext<'_>| authorize(ctx, &tables)))?;
     db.progress_handler(1_000, Some(move || {
         steps += 1;
         steps >= 250 || Instant::now() >= deadline
@@ -188,6 +207,8 @@ mod tests {
         for query in [
             "ATTACH DATABASE ':memory:' AS other", "PRAGMA writable_schema=ON",
             "SELECT * FROM esky_private", "SELECT * FROM sqlite_schema",
+            "SELECT count(*) FROM esky_private", "SELECT count(*) FROM sqlite_schema",
+            "SELECT count(*) FROM temp.tasks", "SELECT count(*) FROM pragma_database_list",
             "SELECT * FROM pragma_database_list", "SELECT load_extension('bad')",
             "SELECT 1; SELECT 2", "VACUUM INTO 'forbidden.db'", "BEGIN",
             "CREATE TABLE forbidden(x)",
@@ -201,6 +222,8 @@ mod tests {
             op("query","SELECT name FROM tasks",json!([]))
         ]))?;
         assert_eq!(good["results"][1]["rows"][0][0],literal);
+        let count = response(&mut db,json!([op("query","SELECT count(*) FROM tasks",json!([]))]))?;
+        assert_eq!(count["results"][0]["rows"][0][0],1);
         let bad = response(&mut db,json!([
             op("execute","INSERT INTO tasks VALUES (?)",json!(["rolled back"])),
             op("execute","INSERT INTO tasks VALUES (?)",json!([literal]))
