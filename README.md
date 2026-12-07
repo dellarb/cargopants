@@ -29,3 +29,15 @@ python3 scripts/benchmark-js.py target/release/esky
 ```
 
 The guest build requires Rust's wasm32-wasip1 target and a WASI SDK for QuickJS's C sources (CI uses SDK 27). The build script now AOT-compiles the trusted WASM guest for the target architecture and embeds the native artifact in the executable. The worker only deserializes that build-time artifact. AOT validation and benchmark CI passed on both architectures. The source JavaScript is provided via a bounded in-memory stream; the general SQL probe exposes parameterised query, execute and atomic batch transactions, with an authorizer and bounded results. New SQL verification is pending. Do not start M2 until the M1 evidence and remaining security tests are reviewed.
+
+## M1 container and concurrency smoke tests
+
+```sh
+python3 scripts/benchmark-concurrent.py target/release/esky
+# Linux release binary built on Ubuntu 24.04 or a compatible baseline
+mkdir -p data
+sudo chown 10001:10001 data
+docker compose -f compose.spike.yml up --build --abort-on-container-exit --exit-code-from esky
+```
+
+The container is non-root, network-disabled, read-only except for the bind mount, and runs a one-shot synthetic probe. It exits after the test; it is **not** a hosting service. Use a new data directory for another run; do not remove existing app data. CI builds the container from the native release binary (not a source-building Dockerfile yet). No image is published. Packaging and the ten-worker test are pending CI verification.

@@ -1,0 +1,15 @@
+# One-shot M1 smoke test; not an application server.
+services:
+  esky:
+    build: .
+    image: esky:m1-local
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+    volumes:
+      - ./data:/data
+    command: ["js-probe", "/data/probe"]
