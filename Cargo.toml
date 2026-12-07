@@ -4,10 +4,14 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 
+[features]
+js-probe = ["dep:wasmtime-wasi"]
+
 [dependencies]
 anyhow = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-wasmtime = "50.0.0"
+wasmtime = "=50.0.0"
+wasmtime-wasi = { version = "=50.0.0", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

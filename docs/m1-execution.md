@@ -1,6 +1,6 @@
 # M1 — Execution feasibility
 
-Status: initial harness authored; build/test and actual JavaScript integration outstanding.
+Status: fixed WAT probe passed on AMD64 and ARM64 ([CI evidence](https://github.com/dellarb/esky/actions/runs/47873364789)). QuickJS JavaScript probe implementation submitted; validation pending.
 
 ## Fixed-fixture probe
 
@@ -10,7 +10,13 @@ This is a preliminary probe of Wasmtime embedding and process mechanics only. It
 
 ## Next gate: actual JavaScript engine
 
-Evaluate a maintained QuickJS-in-WASM engine (including Javy's custom plugin mechanism) or an equivalent maintained JS engine compiled to WASM. Javy's ordinary stdin/stdout model alone is not sufficient: guest JS must synchronously or asynchronously call explicitly mediated host capabilities. Prove the host bridge before choosing the final ABI. Keep uploaded bundles JavaScript, not arbitrary user-supplied WASM, unless a design change is approved.
+The candidate implementation uses rquickjs 0.12.2 (QuickJS bindings), compiled into a small trusted wasm32-wasip1 command adapter. It deliberately does not require Javy's compiler/plugin tooling or a Node runtime. The native Rust binary embeds the built guest bytes and caches the compiled module within each worker. Every call gets a fresh Store, WASI context, QuickJS runtime and context. The guest reads source text from bounded in-memory stdin and returns a string through bounded stdout. A synchronous typed esky.increment import performs a fixed parameterised SQLite operation against the host-selected database. Guest JS never supplies a filesystem path or database identity. No preopens, inherited environment, inherited host I/O, module loader or network permissions.
+
+The new test runs two workers with real JS, checks their independent counters, JSON response, guest global reset, Wasmtime fuel interruption, absent ungranted JS globals and rejection of an 80 MiB allocation. It also records module compilation and invocation timing (debug-build diagnostic only, not benchmarks). These are intended checks; do not mark as passed until CI confirms.
+
+The temporary js-probe feature preserves the original standalone WAT probe and requires a build-time generated WASM asset; the final executable must embed the guest. General SQL, malicious module resolution attempts, process crash containment, host-call timeouts and aggregate resource enforcement remain unproven. Absence of globals is not proof against sandbox escape. Commit the resolved Cargo.lock files from successful builds before declaring the milestone reproducible.
+
+References for this approach: https://docs.rs/rquickjs/0.12.2/rquickjs/ and https://docs.rs/crate/rquickjs-sys/0.12.1 .
 
 References:
 - https://bytecodealliance.github.io/javy/using/extending/

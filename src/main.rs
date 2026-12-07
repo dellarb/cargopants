@@ -8,6 +8,9 @@ use std::{
 };
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
+#[cfg(feature = "js-probe")]
+mod js_probe;
+
 const FUEL: u64 = 100_000;
 const GUEST: &str = r#"(module
   (import "esky" "increment" (func $increment (param i64) (result i64)))
@@ -107,7 +110,7 @@ fn runtime_probe(dir: &Path, delta: i64) -> Result<()> {
     Ok(())
 }
 
-fn supervisor_probe(root: &Path) -> Result<()> {
+fn supervisor_probe(root: &Path, runtime_cmd: &str, marker: &str) -> Result<()> {
     // Require a fresh directory: never touch an existing application database.
     fs::create_dir(root).context("probe directory must not already exist")?;
     let exe = env::current_exe()?;
@@ -117,7 +120,7 @@ fn supervisor_probe(root: &Path) -> Result<()> {
         let child = (|| -> Result<_> {
             fs::create_dir(&dir)?;
             Ok(Command::new(&exe)
-                .arg("runtime-probe")
+                .arg(runtime_cmd)
                 .arg(&dir)
                 .arg(delta)
                 .stdout(Stdio::piped())
@@ -154,18 +157,25 @@ fn supervisor_probe(root: &Path) -> Result<()> {
         let n: i64 = db.query_row("SELECT n FROM counter WHERE id=1", [], |r| r.get(0))?;
         ensure!(n == expected, "incorrect persisted counter for {name}");
     }
-    println!("fixed_fixture_probe=passed");
+    println!("{marker}");
     Ok(())
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     match args.get(1).and_then(|arg| arg.to_str()) {
-        Some("probe") if args.len() == 3 => supervisor_probe(Path::new(&args[2])),
+        Some("probe") if args.len() == 3 => supervisor_probe(Path::new(&args[2]), "runtime-probe", "fixed_fixture_probe=passed"),
+        #[cfg(feature = "js-probe")]
+        Some("js-probe") if args.len() == 3 => supervisor_probe(Path::new(&args[2]), "js-runtime-probe", "javascript_probe=passed"),
+        #[cfg(feature = "js-probe")]
+        Some("js-runtime-probe") if args.len() == 4 => {
+            let delta: i32 = args[3].to_str().context("invalid delta")?.parse()?;
+            js_probe::runtime_probe(Path::new(&args[2]), delta)
+        }
         Some("runtime-probe") if args.len() == 4 => {
             let delta: i64 = args[3].to_str().context("invalid delta")?.parse()?;
             runtime_probe(Path::new(&args[2]), delta)
         }
-        _ => bail!("usage: esky probe <new-directory>"),
+        _ => bail!("usage: esky probe <new-directory> (or js-probe with feature enabled)"),
     }
 }
