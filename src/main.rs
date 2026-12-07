@@ -11,6 +11,8 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 #[cfg(feature = "js-probe")]
 mod js_probe;
 #[cfg(feature = "js-probe")]
+mod sql_cap;
+#[cfg(feature = "js-probe")]
 mod engine_config;
 
 const FUEL: u64 = 100_000;

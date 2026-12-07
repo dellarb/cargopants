@@ -6,6 +6,8 @@ use wasmtime::{Caller, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBu
 use wasmtime_wasi::{WasiCtxBuilder, p1::{self, WasiP1Ctx}, p2::pipe::{MemoryInputPipe, MemoryOutputPipe}};
 
 const COMPILED_GUEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/esky-js-guest.cwasm"));
+use crate::sql_cap;
+
 const FUEL: u64 = 100_000_000;
 const MAX_SCRIPT: usize = 65_536;
 const MAX_RESPONSE: usize = 65_536;
@@ -38,8 +40,10 @@ fn invoke(
     let mut wasi = WasiCtxBuilder::new();
     wasi.stdin(MemoryInputPipe::new(script.as_bytes().to_vec()));
     wasi.stdout(output.clone());
+    let db = Connection::open(db_path)?;
+    sql_cap::configure(&db)?;
     let state = State {
-        db: Connection::open(db_path)?,
+        db,
         limits: StoreLimitsBuilder::new()
             .memory_size(64 * 1024 * 1024)
             .memories(1)
@@ -100,6 +104,11 @@ pub fn runtime_probe(dir: &Path, delta: i32) -> Result<()> {
                 other => anyhow::bail!("oversized JS allocation was not rejected: {other:?}"),
             }
             println!("js_memory=denied");
+
+            let outcome = invoke(&engine, &module, &linker, &db_path, include_str!("../fixtures/sql-probe.js"))?;
+            ensure!(matches!(&outcome, Outcome::Returned { response, .. } if response == "sql-probe-passed"),
+                "SQL JavaScript probe failed: {outcome:?}");
+            println!("js_sql_security=passed");
         }
     }
     Ok(())
@@ -109,7 +118,9 @@ fn init_db(dir: &Path) -> Result<std::path::PathBuf> {
     let db_path = dir.join("app.db");
     let db = Connection::open(&db_path)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
-                      INSERT OR IGNORE INTO counter VALUES (1, 0);")?;
+                      INSERT OR IGNORE INTO counter VALUES (1, 0);
+                      CREATE TABLE IF NOT EXISTS tasks (name TEXT UNIQUE);
+                      CREATE TABLE IF NOT EXISTS esky_private (secret TEXT);")?;
     drop(db);
 
     Ok(db_path)
@@ -140,6 +151,31 @@ fn load_engine() -> Result<(Engine, Module, Linker<State>)> {
             ).map_err(wasmtime::Error::new)
         },
     )?;
+    linker.func_wrap("esky", "db_call",
+        |mut caller: Caller<'_, State>, ptr: i32, len: i32, out: i32, cap: i32| -> wasmtime::Result<i32> {
+            let invalid = || wasmtime::Error::msg("invalid SQL capability buffer");
+            let ptr = usize::try_from(ptr).map_err(|_| invalid())?;
+            let len = usize::try_from(len).map_err(|_| invalid())?;
+            let out = usize::try_from(out).map_err(|_| invalid())?;
+            if len > sql_cap::MAX_BYTES || cap != sql_cap::MAX_BYTES as i32 {
+                return Err(invalid());
+            }
+            let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(invalid)?;
+            let size = memory.data_size(&caller);
+            if ptr.checked_add(len).is_none_or(|n| n > size)
+                || out.checked_add(sql_cap::MAX_BYTES).is_none_or(|n| n > size) {
+                return Err(invalid());
+            }
+            let mut request = vec![0;len];
+            memory.read(&caller,ptr,&mut request).map_err(wasmtime::Error::new)?;
+            let state = caller.data_mut();
+            if state.calls >= 16 { return Err(wasmtime::Error::msg("SQL capability call limit")); }
+            state.calls += 1;
+            let result = sql_cap::call(&mut state.db,&request)
+                .map_err(|_| wasmtime::Error::msg("SQL host failure"))?;
+            memory.write(&mut caller,out,&result).map_err(wasmtime::Error::new)?;
+            Ok(result.len() as i32)
+        })?;
     println!("engine_load_us={} guest_aot_bytes={}", load_start.elapsed().as_micros(), COMPILED_GUEST.len());
 
     Ok((engine, module, linker))
