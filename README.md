@@ -10,7 +10,7 @@ The intended distribution is one Rust executable, one Docker container and one p
 
 ## Initial probe
 
-The fixed WAT probe passed on AMD64 and ARM64. The new JavaScript probe embeds a QuickJS guest built with rquickjs and executes source JavaScript in fresh Wasmtime instances. JavaScript probe CI is pending; it does not implement the full app gateway or claim production isolation.
+The fixed WAT probe passed on AMD64 and ARM64. The new JavaScript probe embeds a QuickJS guest built with rquickjs and executes source JavaScript in fresh Wasmtime instances. The JavaScript probe passed on both AMD64 and ARM64; it does not implement the full app gateway or claim production isolation.
 
 ```sh
 cargo test
@@ -23,8 +23,9 @@ Use a new probe directory each run. Only synthetic data is created. A passing pr
 
 ```sh
 bash scripts/build-js-guest.sh
-cargo test --features js-probe
-cargo run --features js-probe -- js-probe ./js-probe-data
+cargo test --release --features js-probe
+cargo run --release --features js-probe -- js-probe ./js-probe-data
+python3 scripts/benchmark-js.py target/release/esky
 ```
 
-The guest build requires Rust's wasm32-wasip1 target and a WASI SDK for QuickJS's C sources (CI uses SDK 27). The resulting WASM is embedded in the native executable, not installed as a runtime dependency. The source JavaScript is provided via a bounded in-memory stream; a fixed typed SQL import demonstrates the bridge. Do not start M2 until the M1 evidence and remaining security tests are reviewed.
+The guest build requires Rust's wasm32-wasip1 target and a WASI SDK for QuickJS's C sources (CI uses SDK 27). The build script now AOT-compiles the trusted WASM guest for the target architecture and embeds the native artifact in the executable. The worker only deserializes that build-time artifact. AOT validation and benchmark CI are pending. The source JavaScript is provided via a bounded in-memory stream; a fixed typed SQL import demonstrates the bridge. Do not start M2 until the M1 evidence and remaining security tests are reviewed.

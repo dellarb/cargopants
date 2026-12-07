@@ -1,14 +1,11 @@
 //! Fixed-capability JavaScript feasibility probe, not a public app execution API.
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
-use std::{path::Path, time::Instant};
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use std::{io::{self, BufRead, Write}, path::Path, time::Instant};
+use wasmtime::{Caller, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
 use wasmtime_wasi::{WasiCtxBuilder, p1::{self, WasiP1Ctx}, p2::pipe::{MemoryInputPipe, MemoryOutputPipe}};
 
-const GUEST: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/guest/target/wasm32-wasip1/release/esky-js-guest.wasm"
-));
+const COMPILED_GUEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/esky-js-guest.cwasm"));
 const FUEL: u64 = 100_000_000;
 const MAX_SCRIPT: usize = 65_536;
 const MAX_RESPONSE: usize = 65_536;
@@ -68,36 +65,8 @@ fn invoke(
 
 pub fn runtime_probe(dir: &Path, delta: i32) -> Result<()> {
     ensure!(delta == 1 || delta == 10, "fixed probe delta required");
-    let db_path = dir.join("app.db");
-    let db = Connection::open(&db_path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
-                      INSERT OR IGNORE INTO counter VALUES (1, 0);")?;
-    drop(db);
-
-    let compile_start = Instant::now();
-    let mut config = Config::new();
-    config.consume_fuel(true);
-    let engine = Engine::new(&config)?;
-    let module = Module::new(&engine, GUEST)?;
-    let mut linker = Linker::<State>::new(&engine);
-    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)?;
-    linker.func_wrap(
-        "esky", "increment",
-        |mut caller: Caller<'_, State>, delta: i32| -> wasmtime::Result<i32> {
-            // Only a fixed parameterised SQL operation on this process's DB.
-            // No guest-supplied table names, paths, SQL or raw DB handles.
-            let state = caller.data_mut();
-            if !(-100..=100).contains(&delta) || state.calls >= 16 {
-                return Err(wasmtime::Error::msg("increment capability limit"));
-            }
-            state.calls += 1;
-            state.db.query_row(
-                "UPDATE counter SET n = n + ?1 WHERE id = 1 RETURNING n",
-                params![delta], |row| row.get(0),
-            ).map_err(wasmtime::Error::new)
-        },
-    )?;
-    println!("engine_compile_ms={} guest_wasm_bytes={}", compile_start.elapsed().as_millis(), GUEST.len());
+    let db_path = init_db(dir)?;
+    let (engine, module, linker) = load_engine()?;
 
     let script = format!(
         r#"globalThis.calls = (globalThis.calls || 0) + 1;
@@ -131,6 +100,71 @@ pub fn runtime_probe(dir: &Path, delta: i32) -> Result<()> {
                 other => anyhow::bail!("oversized JS allocation was not rejected: {other:?}"),
             }
             println!("js_memory=denied");
+        }
+    }
+    Ok(())
+}
+
+fn init_db(dir: &Path) -> Result<std::path::PathBuf> {
+    let db_path = dir.join("app.db");
+    let db = Connection::open(&db_path)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+                      INSERT OR IGNORE INTO counter VALUES (1, 0);")?;
+    drop(db);
+
+    Ok(db_path)
+}
+
+fn load_engine() -> Result<(Engine, Module, Linker<State>)> {
+    let load_start = Instant::now();
+    let engine = Engine::new(&crate::engine_config::config(env!("ESKY_BUILD_TARGET"))?)?;
+    // SAFETY: the AOT artifact is generated from our trusted guest by build.rs
+    // with the exact Wasmtime version and matching engine configuration.
+    // It is embedded in this executable, never loaded from app data or disk.
+    let module = unsafe { Module::deserialize(&engine, COMPILED_GUEST) }?;
+    let mut linker = Linker::<State>::new(&engine);
+    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)?;
+    linker.func_wrap(
+        "esky", "increment",
+        |mut caller: Caller<'_, State>, delta: i32| -> wasmtime::Result<i32> {
+            // Only a fixed parameterised SQL operation on this process's DB.
+            // No guest-supplied table names, paths, SQL or raw DB handles.
+            let state = caller.data_mut();
+            if !(-100..=100).contains(&delta) || state.calls >= 16 {
+                return Err(wasmtime::Error::msg("increment capability limit"));
+            }
+            state.calls += 1;
+            state.db.query_row(
+                "UPDATE counter SET n = n + ?1 WHERE id = 1 RETURNING n",
+                params![delta], |row| row.get(0),
+            ).map_err(wasmtime::Error::new)
+        },
+    )?;
+    println!("engine_load_us={} guest_aot_bytes={}", load_start.elapsed().as_micros(), COMPILED_GUEST.len());
+
+    Ok((engine, module, linker))
+}
+
+/// Synthetic benchmark-only protocol. No app-supplied code or network socket.
+/// Stays alive between requests so the external driver can sample actual idle RSS.
+pub fn benchmark_worker(dir: &Path) -> Result<()> {
+    let db_path = init_db(dir)?;
+    let (engine, module, linker) = load_engine()?;
+    println!("ready");
+    io::stdout().flush()?;
+    for line in io::stdin().lock().lines() {
+        match line?.as_str() {
+            "invoke" => {
+                let outcome = invoke(&engine, &module, &linker, &db_path,
+                    r#"JSON.stringify({counter:eskyIncrement(1)});"#)?;
+                match outcome {
+                    Outcome::Returned { response, calls: 1 } => println!("response={response}"),
+                    other => anyhow::bail!("benchmark invocation failed: {other:?}"),
+                }
+                io::stdout().flush()?;
+            }
+            "exit" => return Ok(()),
+            _ => anyhow::bail!("invalid benchmark command"),
         }
     }
     Ok(())

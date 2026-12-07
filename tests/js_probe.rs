@@ -14,4 +14,6 @@ fn supervised_javascript_probe() {
     assert_eq!(stdout.matches("js_ungranted_globals=absent").count(), 2);
     assert_eq!(stdout.matches("js_memory=denied").count(), 2);
     assert_eq!(stdout.matches("js_invocation=").count(), 4);
+    assert_eq!(stdout.matches("engine_load_us=").count(), 2);
+    assert!(!stdout.contains("engine_compile_ms="));
 }

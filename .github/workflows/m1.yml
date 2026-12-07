@@ -12,7 +12,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
@@ -30,9 +30,16 @@ jobs:
           echo "WASI_SDK=$RUNNER_TEMP/wasi-sdk" >> "$GITHUB_ENV"
       - name: Build embedded QuickJS WASM guest
         run: bash scripts/build-js-guest.sh
-      - run: cargo test --features js-probe
-      - run: cargo run --features js-probe -- probe ./probe-data
-      - run: cargo run --features js-probe -- js-probe ./js-probe-data
+      - run: cargo test --release --features js-probe
+      - run: cargo run --release --features js-probe -- probe ./probe-data
+      - run: cargo run --release --features js-probe -- js-probe ./js-probe-data
+      - name: Measure AOT cold startup, warm invocation and worker memory
+        run: python3 scripts/benchmark-js.py target/release/esky --workers 20 --warm 30
+      - name: Preserve benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ matrix.runner }}
+          path: benchmark-js.json
       - name: Preserve resolved dependency locks
         uses: actions/upload-artifact@v4
         with:

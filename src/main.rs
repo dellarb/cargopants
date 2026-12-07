@@ -10,6 +10,8 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 
 #[cfg(feature = "js-probe")]
 mod js_probe;
+#[cfg(feature = "js-probe")]
+mod engine_config;
 
 const FUEL: u64 = 100_000;
 const GUEST: &str = r#"(module
@@ -167,6 +169,8 @@ fn main() -> Result<()> {
         Some("probe") if args.len() == 3 => supervisor_probe(Path::new(&args[2]), "runtime-probe", "fixed_fixture_probe=passed"),
         #[cfg(feature = "js-probe")]
         Some("js-probe") if args.len() == 3 => supervisor_probe(Path::new(&args[2]), "js-runtime-probe", "javascript_probe=passed"),
+        #[cfg(feature = "js-probe")]
+        Some("js-benchmark-worker") if args.len() == 3 => js_probe::benchmark_worker(Path::new(&args[2])),
         #[cfg(feature = "js-probe")]
         Some("js-runtime-probe") if args.len() == 4 => {
             let delta: i32 = args[3].to_str().context("invalid delta")?.parse()?;
