@@ -73,12 +73,12 @@ fn runtime_probe(dir: &Path, delta: i64) -> Result<()> {
     linker.func_wrap(
         "esky",
         "increment",
-        |caller: Caller<'_, GuestState>, delta: i64| -> Result<i64> {
+        |caller: Caller<'_, GuestState>, delta: i64| -> wasmtime::Result<i64> {
             let n = caller.data().db.query_row(
                 "UPDATE counter SET n = n + ?1 WHERE id = 1 RETURNING n",
                 params![delta],
                 |row| row.get(0),
-            )?;
+            ).map_err(wasmtime::Error::new)?;
             Ok(n)
         },
     )?;
