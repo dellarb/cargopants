@@ -1,6 +1,6 @@
 # Proposed direction — PocketBase-native Esky
 
-Status: proposed, not an approved replacement for spike-requirements.md. Original M1 code and verified CI evidence remain intact on main. No M2 backend work started.
+Status: operator selected PocketBase as the sole application backend on 8 December 2026. Original M1 code and verified CI evidence remain intact on main. The original WASM-specific requirements are historical; retain the hosting/lifecycle objectives and security goals. Next gate: [PB1 execution and isolation feasibility](pb1-isolation.md). No M2 platform work started.
 
 ## Product hypothesis
 
@@ -44,7 +44,7 @@ PocketHost already offers PocketBase hosting and wake/sleep behaviour, so multi-
 2. Route two approved subdomains, deduplicate concurrent wake requests, stop idle instances, preserve active realtime connections and validate cold/warm HTTP latency, RSS and aggregate PSS. Keep the gateway minimal.
 3. Export one fixture app and run it on vanilla PocketBase without Esky dependencies; import it into a clean host.
 4. Check trusted-code boundary and decide whether an enforceable stronger boundary is required before exposing deploy keys to agents.
-5. Compare scope, security and observed performance against the completed original M1. Select one backend, not both. Only then start the platform lifecycle implementation.
+5. Compare scope, security and observed performance against the completed original M1. PocketBase is the selected backend; do not maintain both engines. Only then start the platform lifecycle implementation.
 
 References:
 - https://pocketbase.io/docs/

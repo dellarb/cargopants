@@ -2,11 +2,13 @@
 
 A lightweight self-hosted application platform for coding agents.
 
-**Status: Original M1 execution feasibility tests green; architecture direction under review. Not production-ready.**
+**Status: PocketBase selected as backend; PB1 execution and isolation feasibility next. Not production-ready.**
 
-[Measured M1 results](docs/m1-results.md) · [Proposed PocketBase-native direction](docs/pocketbase-direction.md)
+[Measured M1 results](docs/m1-results.md) · [PocketBase-native direction](docs/pocketbase-direction.md) · [PB1 isolation plan](docs/pb1-isolation.md)
 
-The intended distribution is one Rust executable, one Docker container and one persistent data directory. A gateway supervises independent per-app processes, each with SQLite and sandboxed JavaScript running inside Wasmtime. Agents upload prebuilt bundles through a scoped API. No Docker socket or required external services.
+The intended distribution is one Docker container and one persistent data directory. A gateway will supervise independent native PocketBase application processes, waking them on demand. The PB1 spike evaluates isolation before implementation of the platform. No Docker socket or required external services.
+
+The original Rust/Wasmtime spike below is preserved as historical feasibility evidence; it is not a second product backend.
 
 [Agreed spike requirements](docs/spike-requirements.md) · [M1 execution feasibility](docs/m1-execution.md)
 
