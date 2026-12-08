@@ -1,6 +1,6 @@
 # Esky agent instructions
 
-Read docs/spike-requirements.md first; it is the governing design and scope. Read docs/m1-execution.md for the current feasibility gate.
+Read docs/spike-requirements.md first; it is the governing design and scope. Read docs/m1-execution.md and docs/m1-results.md for the verified original spike. The operator is considering the alternative in docs/pocketbase-direction.md; do not start M2 against either backend until the architecture/security trade-off is explicitly resolved. Preserve the existing M1 evidence and code.
 
 - Work directly on main. Do not create branches without explicit approval.
 - Rust multiprocess monolith: one executable, one container, one persistent bind mount. No Docker socket, Redis, Postgres, external executor, build service or sidecars.

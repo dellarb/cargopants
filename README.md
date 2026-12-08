@@ -2,7 +2,9 @@
 
 A lightweight self-hosted application platform for coding agents.
 
-**Status: M1 architecture spike. Not production-ready.**
+**Status: Original M1 execution feasibility tests green; architecture direction under review. Not production-ready.**
+
+[Measured M1 results](docs/m1-results.md) · [Proposed PocketBase-native direction](docs/pocketbase-direction.md)
 
 The intended distribution is one Rust executable, one Docker container and one persistent data directory. A gateway supervises independent per-app processes, each with SQLite and sandboxed JavaScript running inside Wasmtime. Agents upload prebuilt bundles through a scoped API. No Docker socket or required external services.
 
@@ -28,7 +30,7 @@ cargo run --release --features js-probe -- js-probe ./js-probe-data
 python3 scripts/benchmark-js.py target/release/esky
 ```
 
-The guest build requires Rust's wasm32-wasip1 target and a WASI SDK for QuickJS's C sources (CI uses SDK 27). The build script now AOT-compiles the trusted WASM guest for the target architecture and embeds the native artifact in the executable. The worker only deserializes that build-time artifact. AOT validation and benchmark CI passed on both architectures. The source JavaScript is provided via a bounded in-memory stream; the general SQL probe exposes parameterised query, execute and atomic batch transactions, with an authorizer and bounded results. New SQL verification is pending. Do not start M2 until the M1 evidence and remaining security tests are reviewed.
+The guest build requires Rust's wasm32-wasip1 target and a WASI SDK for QuickJS's C sources (CI uses SDK 27). The build script now AOT-compiles the trusted WASM guest for the target architecture and embeds the native artifact in the executable. The worker only deserializes that build-time artifact. AOT validation and benchmark CI passed on both architectures. The source JavaScript is provided via a bounded in-memory stream; the general SQL probe exposes parameterised query, execute and atomic batch transactions, with an authorizer and bounded results. SQL verification passed on both architectures. Do not start M2 until the M1 evidence and remaining security tests are reviewed.
 
 ## M1 container and concurrency smoke tests
 
@@ -40,4 +42,4 @@ sudo chown 10001:10001 data
 docker compose -f compose.spike.yml up --build --abort-on-container-exit --exit-code-from esky
 ```
 
-The container is non-root, network-disabled, read-only except for the bind mount, and runs a one-shot synthetic probe. It exits after the test; it is **not** a hosting service. Use a new data directory for another run; do not remove existing app data. CI builds the container from the native release binary (not a source-building Dockerfile yet). No image is published. Packaging and the ten-worker test are pending CI verification.
+The container is non-root, network-disabled, read-only except for the bind mount, and runs a one-shot synthetic probe. It exits after the test; it is **not** a hosting service. Use a new data directory for another run; do not remove existing app data. CI builds the container from the native release binary (not a source-building Dockerfile yet). No image is published. Packaging and ten-worker tests passed on both architectures.
