@@ -1,0 +1,41 @@
+name: PB2 gateway lifecycle
+on:
+  push:
+    branches: [main]
+    paths: ["pb2/**", "pb1/launcher.c", "pb1/fixtures/**", "pb1/download.sh", ".github/workflows/pb2.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --manifest-path pb2/Cargo.toml
+      - run: bash pb1/download.sh
+      - run: docker build -f pb2/Dockerfile --target test -t esky:pb2-test .
+      - name: Gateway lifecycle under ordinary Docker restrictions
+        run: |
+          mkdir -p "$RUNNER_TEMP/pb2"
+          sudo chown 10001:10001 "$RUNNER_TEMP/pb2"
+          docker run --rm --init --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 1g --cpus 2 --pids-limit 256 \
+            --mount type=bind,source="$RUNNER_TEMP/pb2",destination=/data esky:pb2-test
+      - name: Measure runtime image size
+        run: |
+          docker build -f pb2/Dockerfile --target runtime -t esky:pb2-runtime .
+          docker image inspect esky:pb2-runtime --format 'image_bytes_uncompressed={{.Size}}'
+          echo "docker_save_gzip_bytes=$(docker save esky:pb2-runtime | gzip -c | wc -c)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pb2-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/pb2/gateway-results.json
+            pb2/Cargo.lock

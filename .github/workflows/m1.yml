@@ -2,6 +2,7 @@ name: M1 feasibility
 on:
   push:
     branches: [main]
+    paths: ['src/**', 'guest/**', 'fixtures/**', 'scripts/**', 'tests/**', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'Dockerfile', '.dockerignore', '.github/workflows/m1.yml']
   workflow_dispatch:
 permissions:
   contents: read

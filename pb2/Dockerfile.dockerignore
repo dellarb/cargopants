@@ -1,0 +1,12 @@
+**
+!pb1/
+!pb1/launcher.c
+!pb1/bin/
+!pb1/bin/pocketbase
+!pb1/fixtures/
+!pb1/fixtures/**
+!pb2/
+!pb2/test_gateway.py
+!pb2/target/
+!pb2/target/release/
+!pb2/target/release/esky-gateway

@@ -2,11 +2,13 @@
 
 A lightweight self-hosted application platform for coding agents.
 
-**Status: PocketBase selected as backend; PB1 execution and isolation feasibility next. Not production-ready.**
+**Status: PB1 compatibility and isolation tests passed; PB2 gateway lifecycle implementation in CI. Not production-ready.**
+
+[PB2 gateway scope and evidence](docs/pb2-gateway.md)
 
 [Measured M1 results](docs/m1-results.md) · [PocketBase-native direction](docs/pocketbase-direction.md) · [PB1 isolation plan](docs/pb1-isolation.md)
 
-The intended distribution is one Docker container and one persistent data directory. A gateway will supervise independent native PocketBase application processes, waking them on demand. The PB1 spike evaluates isolation before implementation of the platform. No Docker socket or required external services.
+The intended distribution is one Docker container and one persistent data directory. A gateway will supervise independent native PocketBase application processes, waking them on demand. PB1 verified representative isolation controls; PB2 implements the initial gateway for trusted private hosting. No Docker socket or required external services.
 
 The original Rust/Wasmtime spike below is preserved as historical feasibility evidence; it is not a second product backend.
 

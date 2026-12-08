@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <seccomp.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +112,9 @@ int main(int argc, char **argv) {
         snprintf(hooksarg,sizeof(hooksarg),"--hooksDir=%s",hooks)>=(int)sizeof(hooksarg) ||
         snprintf(migarg,sizeof(migarg),"--migrationsDir=%s",migrations)>=(int)sizeof(migarg) ||
         snprintf(pubarg,sizeof(pubarg),"--publicDir=%s",publicdir)>=(int)sizeof(pubarg)) return 125;
+    // The worker must not outlive a crashed gateway/test supervisor.
+    pid_t parent=getppid();
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)<0 || getppid()!=parent) die("parent death signal");
     if (chdir(root)<0) die("chdir");
     if (clearenv() || setenv("HOME",tmp,1) || setenv("TMPDIR",tmp,1) ||
         setenv("TZ","UTC",1) || setenv("GOMAXPROCS","2",1)) die("environment");
