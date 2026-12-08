@@ -1,0 +1,135 @@
+/* PB1 diagnostic launcher: Linux Landlock ABI 6 + seccomp. Not a production sandbox.
+ * A trusted supervisor supplies paths, port and stdio. No app-controlled arguments.
+ * Compiled separately to keep historical Rust/Wasmtime M1 unchanged. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/sched.h>
+#include <netinet/in.h>
+#include <seccomp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define BIT(n) (UINT64_C(1) << (n))
+#define EXEC BIT(0)
+#define WRITE BIT(1)
+#define READ BIT(2)
+#define READDIR BIT(3)
+#define REMOVE_DIR BIT(4)
+#define REMOVE_FILE BIT(5)
+#define MAKE_DIR BIT(7)
+#define MAKE_REG BIT(8)
+#define REFER BIT(13)
+#define TRUNC BIT(14)
+#define FS_ALL ((BIT(16))-1)
+#define FS_RW (WRITE|READ|READDIR|REMOVE_DIR|REMOVE_FILE|MAKE_DIR|MAKE_REG|REFER|TRUNC)
+#define NET_BIND BIT(0)
+#define NET_CONNECT BIT(1)
+struct ruleset { uint64_t fs, net, scope; };
+struct path_rule { uint64_t access; int32_t fd; } __attribute__((packed));
+struct port_rule { uint64_t access, port; };
+
+static void die(const char *msg) { perror(msg); exit(125); }
+static void rule(int fd, const char *path, uint64_t rights) {
+    int p = open(path, O_PATH|O_CLOEXEC|O_NOFOLLOW);
+    if (p < 0) die(path);
+    struct path_rule r = {rights,p};
+    if (syscall(SYS_landlock_add_rule,fd,1,&r,0) < 0) die("landlock path rule");
+    close(p);
+}
+static void check(int rc, const char *what) {
+    if (rc < 0) { errno = -rc; die(what); }
+}
+static void deny(scmp_filter_ctx ctx, const char *name, uint32_t action) {
+    int nr = seccomp_syscall_resolve_name(name);
+    if (nr != __NR_SCMP_ERROR)
+        check(seccomp_rule_add(ctx,action,nr,0),name);
+}
+static void filter(void) {
+    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
+    if (!ctx) die("seccomp_init");
+    uint32_t no = SCMP_ACT_ERRNO(EPERM);
+    const char *names[] = {
+        "fork","vfork","unshare","setns","ptrace","process_vm_readv","process_vm_writev",
+        "pidfd_getfd","pidfd_open","pidfd_send_signal","socketpair","io_uring_setup",
+        "io_uring_enter","io_uring_register","bpf","perf_event_open","userfaultfd",
+        "mount","umount2","pivot_root","open_by_handle_at","name_to_handle_at",
+        "fsopen","fsconfig","fsmount","move_mount","open_tree","mount_setattr",
+        "chmod","fchmod","fchmodat","fchmodat2","chown","fchown","lchown","fchownat",
+        "utime","utimes","futimesat","utimensat","setxattr","lsetxattr","fsetxattr",
+        "removexattr","lremovexattr","fremovexattr","setpriority","sched_setaffinity",
+        "sched_setscheduler","sched_setparam","sched_setattr","ioprio_set","execveat",
+        "keyctl","add_key","request_key","link","linkat","symlink","symlinkat"
+    };
+    for (size_t i=0;i<sizeof(names)/sizeof(names[0]);i++) deny(ctx,names[i],no);
+    deny(ctx,"clone3",SCMP_ACT_ERRNO(ENOSYS)); /* Go may fall back to clone */
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(clone),1,
+        SCMP_A0(SCMP_CMP_MASKED_EQ,CLONE_THREAD,0)),"clone without threads");
+    unsigned long namespaces[] = {CLONE_NEWNS,CLONE_NEWUTS,CLONE_NEWIPC,CLONE_NEWUSER,CLONE_NEWPID,CLONE_NEWNET,CLONE_NEWCGROUP};
+    for(size_t i=0;i<sizeof(namespaces)/sizeof(namespaces[0]);i++)
+        check(seccomp_rule_add(ctx,no,SCMP_SYS(clone),1,
+            SCMP_A0(SCMP_CMP_MASKED_EQ,namespaces[i],namespaces[i])),"clone namespace");
+    /* Permit only IPv4/IPv6 TCP stream sockets, no UDP or AF_UNIX. */
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A0(SCMP_CMP_LT,AF_INET)),"socket family");
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A0(SCMP_CMP_GT,AF_INET6)),"socket family");
+    for (unsigned f=AF_INET+1;f<AF_INET6;f++)
+        check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A0(SCMP_CMP_EQ,f)),"socket family");
+    for (unsigned t=0;t<16;t++) if(t!=SOCK_STREAM)
+        check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A1(SCMP_CMP_MASKED_EQ,15,t)),"socket type");
+    for (unsigned p=1;p<IPPROTO_TCP;p++)
+        check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_EQ,p)),"socket protocol");
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_GT,IPPROTO_TCP)),"socket protocol");
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(prlimit64),1,SCMP_A0(SCMP_CMP_NE,0)),"other process rlimits");
+    check(seccomp_load(ctx),"seccomp_load");
+    seccomp_release(ctx);
+}
+int main(int argc, char **argv) {
+    int abi = syscall(SYS_landlock_create_ruleset,NULL,0,1);
+    if (abi < 0) die("Landlock unavailable");
+    if (argc==2 && !strcmp(argv[1],"--abi")) { printf("%d\n",abi); return 0; }
+    if (abi<6) { fprintf(stderr,"Landlock ABI %d; require >=6\n",abi); return 125; }
+    if (argc!=8) { fprintf(stderr,"usage: launcher binary app-root data temp port hooks migrations\n"); return 125; }
+    /* argv: binary, app root (cwd), data, temp, port, hooks, migrations/public fixed below.
+       Trusted fixed fixture layout under app-root; no arbitrary guest flags. */
+    char *binary=argv[1], *root=argv[2], *data=argv[3], *tmp=argv[4], *portstr=argv[5];
+    char *end; unsigned long port=strtoul(portstr,&end,10);
+    if (*end || port<1024 || port>65535) { fprintf(stderr,"invalid port\n"); return 125; }
+    char *hooks=argv[6], *migrations=argv[7];
+    char publicdir[4096], http[64], dataarg[4096], hooksarg[4096], migarg[4096], pubarg[4096];
+    if (snprintf(publicdir,sizeof(publicdir),"%s/pb_public",root)>=(int)sizeof(publicdir) ||
+        snprintf(http,sizeof(http),"--http=127.0.0.1:%lu",port)>=(int)sizeof(http) ||
+        snprintf(dataarg,sizeof(dataarg),"--dir=%s",data)>=(int)sizeof(dataarg) ||
+        snprintf(hooksarg,sizeof(hooksarg),"--hooksDir=%s",hooks)>=(int)sizeof(hooksarg) ||
+        snprintf(migarg,sizeof(migarg),"--migrationsDir=%s",migrations)>=(int)sizeof(migarg) ||
+        snprintf(pubarg,sizeof(pubarg),"--publicDir=%s",publicdir)>=(int)sizeof(pubarg)) return 125;
+    if (chdir(root)<0) die("chdir");
+    if (clearenv() || setenv("HOME",tmp,1) || setenv("TMPDIR",tmp,1) ||
+        setenv("TZ","UTC",1) || setenv("GOMAXPROCS","2",1)) die("environment");
+    if (syscall(SYS_close_range,3U,~0U,0)<0) die("close_range");
+    if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) die("no_new_privs");
+    struct ruleset attr={FS_ALL,NET_BIND|NET_CONNECT,BIT(0)|BIT(1)};
+    int fd=syscall(SYS_landlock_create_ruleset,&attr,sizeof(attr),0);
+    if(fd<0) die("landlock_create_ruleset");
+    rule(fd,binary,EXEC|READ);
+    rule(fd,hooks,READ|READDIR);
+    rule(fd,migrations,READ|READDIR);
+    rule(fd,publicdir,READ|READDIR);
+    rule(fd,data,FS_RW);
+    rule(fd,tmp,FS_RW);
+    rule(fd,"/dev/null",READ|WRITE);
+    rule(fd,"/dev/urandom",READ);
+    struct port_rule net={NET_BIND,port};
+    if(syscall(SYS_landlock_add_rule,fd,2,&net,0)<0) die("landlock port");
+    if(syscall(SYS_landlock_restrict_self,fd,0)<0) die("landlock_restrict_self");
+    close(fd);
+    filter();
+    char *args[]={binary,"serve",http,dataarg,hooksarg,migarg,pubarg,"--hooksWatch=false","--automigrate=false",NULL};
+    execv(binary,args);
+    die("exec PocketBase");
+}
