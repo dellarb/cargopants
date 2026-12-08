@@ -10,7 +10,8 @@ migrate((app) => {
         createRule: "@request.auth.id != ''",
         updateRule: "@request.auth.id != ''",
         deleteRule: "@request.auth.id != ''",
-        fields: [{ name: "title", type: "text", required: true }]
+        fields: [{ name: "title", type: "text", required: true },
+                 { name: "attachment", type: "file", maxSelect: 1, maxSize: 1048576 }]
     });
     app.save(tasks);
 }, (app) => {

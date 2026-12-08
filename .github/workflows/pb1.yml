@@ -31,6 +31,14 @@ jobs:
           docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --mount type=bind,source="$RUNNER_TEMP/pb1",destination=/data esky:pb1-local \
             --launcher /usr/local/bin/pb1-launcher --output /data/restricted.json
+      - name: Ten restricted workers, native policy, realtime, resource and portability tests
+        run: |
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 1g --cpus 2 --pids-limit 256 \
+            --mount type=bind,source="$RUNNER_TEMP/pb1",destination=/data \
+            --entrypoint python3 esky:pb1-local /opt/pb1/scale.py /usr/local/bin/pocketbase \
+            --launcher /usr/local/bin/pb1-launcher --native-helper /usr/local/bin/pb1-native-check \
+            --output /data/extended.json
       - name: Preserve evidence
         if: always()
         uses: actions/upload-artifact@v4

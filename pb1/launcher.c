@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -65,7 +66,9 @@ static void filter(void) {
         "utime","utimes","futimesat","utimensat","setxattr","lsetxattr","fsetxattr",
         "removexattr","lremovexattr","fremovexattr","setpriority","sched_setaffinity",
         "sched_setscheduler","sched_setparam","sched_setattr","ioprio_set","execveat",
-        "keyctl","add_key","request_key","link","linkat","symlink","symlinkat"
+        "keyctl","add_key","request_key","link","linkat","symlink","symlinkat",
+        "shmget","shmat","shmdt","shmctl","msgget","msgsnd","msgrcv","msgctl",
+        "semget","semop","semtimedop","semctl","mq_open","mq_unlink","mq_timedsend","mq_timedreceive"
     };
     for (size_t i=0;i<sizeof(names)/sizeof(names[0]);i++) deny(ctx,names[i],no);
     deny(ctx,"clone3",SCMP_ACT_ERRNO(ENOSYS)); /* Go may fall back to clone */
@@ -112,6 +115,10 @@ int main(int argc, char **argv) {
     if (clearenv() || setenv("HOME",tmp,1) || setenv("TMPDIR",tmp,1) ||
         setenv("TZ","UTC",1) || setenv("GOMAXPROCS","2",1)) die("environment");
     if (syscall(SYS_close_range,3U,~0U,0)<0) die("close_range");
+    // Hard per-process limits for the fixture, not a disk quota or RSS cap.
+    struct rlimit nofile={512,512}, fsize={64ULL*1024*1024,64ULL*1024*1024}, core={0,0};
+    if(setrlimit(RLIMIT_NOFILE,&nofile)<0 || setrlimit(RLIMIT_FSIZE,&fsize)<0 ||
+       setrlimit(RLIMIT_CORE,&core)<0) die("resource limits");
     if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) die("no_new_privs");
     struct ruleset attr={FS_ALL,NET_BIND|NET_CONNECT,BIT(0)|BIT(1)};
     int fd=syscall(SYS_landlock_create_ruleset,&attr,sizeof(attr),0);
