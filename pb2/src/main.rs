@@ -35,6 +35,7 @@ struct AppConfig {
     always_on: bool,
 }
 struct Worker {
+    generation: usize,
     child: Child,
     _capacity: OwnedSemaphorePermit,
 }
@@ -44,6 +45,7 @@ struct App {
     always_on: bool,
     worker: Mutex<Option<Worker>>,
     inflight: AtomicUsize,
+    generation: AtomicUsize,
     last: StdMutex<Instant>,
     requests: Arc<Semaphore>,
 }
@@ -60,6 +62,7 @@ struct Gateway {
 }
 struct Lease {
     app: Arc<App>,
+    generation: usize,
     _app_request: OwnedSemaphorePermit,
     _global_request: OwnedSemaphorePermit,
 }
@@ -109,14 +112,15 @@ fn config(root: &Path, binary: PathBuf, launcher: PathBuf) -> Result<Gateway> {
         if c.always_on { always += 1; }
         apps.insert(c.host, Arc::new(App {
             root: dir, port: 20000 + i as u16, always_on: c.always_on,
-            worker: Mutex::new(None), inflight: AtomicUsize::new(0),
+            worker: Mutex::new(None), inflight: AtomicUsize::new(0), generation: AtomicUsize::new(0),
             last: StdMutex::new(Instant::now()), requests: Arc::new(Semaphore::new(16)),
         }));
     }
     ensure!(always <= cfg.max_active, "always-on apps exceed worker cap");
     let client = reqwest::Client::builder().no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(2)).pool_max_idle_per_host(0).build()?;
+        .connect_timeout(Duration::from_secs(2)).pool_max_idle_per_host(0)
+        .retry(reqwest::retry::never()).build()?;
     Ok(Gateway {
         apps, binary, launcher, idle: Duration::from_secs(cfg.idle_seconds),
         capacity: Arc::new(Semaphore::new(cfg.max_active)), requests: Arc::new(Semaphore::new(128)),
@@ -157,7 +161,8 @@ async fn ensure_worker(g: &Gateway, app: &App, slot: &mut Option<Worker>) -> Res
         ensure!(child.try_wait()?.is_none(), "PocketBase exited before readiness");
         if let Ok(Ok(r)) = timeout(Duration::from_millis(300), g.client.get(&url).send()).await {
             if r.status().is_success() && child.try_wait()?.is_none() {
-                *slot = Some(Worker {child, _capacity:capacity});
+                let generation = app.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                *slot = Some(Worker {generation, child, _capacity:capacity});
                 return Ok(());
             }
         }
@@ -170,10 +175,30 @@ async fn ensure_worker(g: &Gateway, app: &App, slot: &mut Option<Worker>) -> Res
 async fn acquire(g: Arc<Gateway>, app: Arc<App>, global: OwnedSemaphorePermit, local: OwnedSemaphorePermit) -> Result<Lease> {
     let mut slot = app.worker.lock().await;
     ensure_worker(&g,&app,&mut slot).await?;
+    let generation = slot.as_ref().context("worker unavailable")?.generation;
     app.inflight.fetch_add(1, Ordering::AcqRel);
     drop(slot);
-    Ok(Lease {app, _app_request:local, _global_request:global})
+    Ok(Lease {app, generation, _app_request:local, _global_request:global})
 }
+// Called only after a GET/HEAD with a failed connection (no HTTP response).
+// The request lease still holds its capacity and prevents idle eviction.
+// Never kill a healthy worker or a replacement generation on a stale error.
+async fn recover_connect(g: &Gateway, lease: &Lease) -> Result<()> {
+    let app = &lease.app;
+    let mut slot = app.worker.lock().await;
+    if let Some(w) = slot.as_mut()
+        && w.generation == lease.generation
+    {
+        // A process can lose its listener and /proc cmdline before waitpid
+        // observes its exit. Hold the lifecycle lock until it is reaped.
+        let status = timeout(Duration::from_millis(750), w.child.wait()).await
+            .context("worker has not exited")??;
+        eprintln!("worker exited during connect: port={} status={status}",app.port);
+        *slot = None;
+    }
+    ensure_worker(g,app,&mut slot).await
+}
+
 async fn reconcile(g: Arc<Gateway>) {
     while !g.stopping.load(Ordering::Acquire) {
         for app in g.apps.values() {
@@ -253,10 +278,31 @@ async fn proxy(State(g): State<Arc<Gateway>>, req: Request<Body>) -> Response {
     headers.insert(header::HOST,HeaderValue::from_str(&host).expect("valid hostname"));
     // External TLS proxy is a separate future configuration; do not trust
     // client-supplied forwarding headers in this local-only spike.
-    let response=match timeout(REQUEST_TIMEOUT,g.client.request(parts.method,&url).headers(headers).body(body).send()).await {
-        Ok(Ok(r))=>r,
-        Ok(Err(_))=>return error(StatusCode::BAD_GATEWAY,"application disconnected"),
-        Err(_)=>return error(StatusCode::GATEWAY_TIMEOUT,"application response timeout"),
+    let method = parts.method;
+    let retryable = (method == axum::http::Method::GET || method == axum::http::Method::HEAD)
+        && body.is_empty();
+    let first = timeout(REQUEST_TIMEOUT,g.client.request(method.clone(),&url)
+        .headers(headers.clone()).body(body.clone()).send()).await;
+    let response = match first {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) if retryable && e.is_connect() => {
+            // Exactly one retry, only for bodyless GET/HEAD and a connection
+            // establishment failure. No POST/PATCH/DELETE or ambiguous
+            // response/reset errors are replayed.
+            if recover_connect(&g,&lease).await.is_err() {
+                return error(StatusCode::BAD_GATEWAY,"application disconnected");
+            }
+            match timeout(REQUEST_TIMEOUT,g.client.request(method,&url).headers(headers).body(body).send()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => return error(StatusCode::BAD_GATEWAY,"application disconnected"),
+                Err(_) => return error(StatusCode::GATEWAY_TIMEOUT,"application response timeout"),
+            }
+        }
+        Ok(Err(e)) => {
+            eprintln!("upstream disconnected: port={} connect={} timeout={}",app.port,e.is_connect(),e.is_timeout());
+            return error(StatusCode::BAD_GATEWAY,"application disconnected");
+        }
+        Err(_) => return error(StatusCode::GATEWAY_TIMEOUT,"application response timeout"),
     };
     let status=response.status();
     let headers=clean_headers(response.headers(),false);

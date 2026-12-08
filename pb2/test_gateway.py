@@ -153,10 +153,30 @@ def main():
                 assert req(p,"app-0.test","/api/collections/tasks/records",token=token)["items"][0]["title"]=="updated"
                 report["sleep_wake_preserved_data"]=True
                 pid0=worker(20000);assert pid0
-                os.kill(pid0,9);wait_for(lambda:worker(20000) is None)
+                os.kill(pid0,9)
+                # Empty cmdline is not proof of reap. Verify the actual PID
+                # disappears, then demand a successful first request.
+                wait_for(lambda:not Path(f"/proc/{pid0}").exists())
                 assert req(p,"app-0.test","/api/collections/tasks/records",token=token)["items"][0]["title"]=="updated"
                 assert worker(20000)!=pid0
                 report["crash_recovery"]=True
+                # Exercise immediate kill/request interleavings repeatedly.
+                # A request genuinely interrupted in flight may return 502;
+                # it must not be replayed on an ambiguous upstream error.
+                immediate_success=0
+                for _ in range(5):
+                    old=worker(20000);assert old
+                    os.kill(old,9)
+                    try:
+                        result=req(p,"app-0.test","/api/collections/tasks/records",token=token)
+                        assert result["items"][0]["title"]=="updated"
+                        immediate_success+=1
+                    except AssertionError as e:
+                        assert isinstance(e.args[0],tuple) and e.args[0][3] in (502,503),e
+                    wait_for(lambda:not Path(f"/proc/{old}").exists())
+                    assert req(p,"app-0.test","/api/collections/tasks/records",token=token)["items"][0]["title"]=="updated"
+                    assert worker(20000)!=old
+                report["immediate_crash_read_successes_of_5"]=immediate_success
                 # Keep 10 workers active using SSE, then ensure the 11th is rejected.
                 connections=[]
                 try:
