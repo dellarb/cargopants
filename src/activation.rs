@@ -18,10 +18,11 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
-use tokio::time::sleep;
+use tokio::time::{Instant as TokioInstant, sleep, timeout_at};
 
 /// D13: ordinary requests drain for at most 5 s; the drain ends early at zero in-flight.
 pub const DRAIN: Duration = Duration::from_secs(5);
+const ACTIVATION_RESPONSE_TIMEOUT: Duration = Duration::from_secs(58);
 /// D23: release validation and extraction.
 pub const EXTRACT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -41,6 +42,15 @@ fn random_hex() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn activation_timeout(attempt_id: &str, version: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::GATEWAY_TIMEOUT,
+        "activation_timeout",
+        "the activation response deadline elapsed; check GET /active for the attempt outcome",
+    )
+    .details(json!({"attempt_id": attempt_id, "attempted_version": version}))
 }
 
 pub fn release_json(r: &db::ReleaseRow, active: bool) -> Value {
@@ -104,11 +114,17 @@ struct Attempt {
     intent: Value,
 }
 impl Attempt {
-    fn new(kind: &str, target: &str, previous: Option<&str>, prior_lifecycle: &str) -> Attempt {
+    fn new(
+        id: &str,
+        kind: &str,
+        target: &str,
+        previous: Option<&str>,
+        prior_lifecycle: &str,
+    ) -> Attempt {
         Attempt {
             intent: json!({
                 "kind": kind,
-                "attempt_id": format!("a_{}", random_hex()),
+                "attempt_id": id,
                 "attempted_version": target,
                 "previous_version": previous,
                 "started_at": db::now_string(),
@@ -448,13 +464,34 @@ impl Platform {
         }))
     }
 
-    /// `PUT /apps/{id}/active` (D13–D15). The caller runs this in a detached task so a
-    /// client disconnect never cancels it. `Ok` is the 200 body; failures are errors.
+    /// `PUT /apps/{id}/active` (D13–D15). Bound the response without cancelling the operation.
     pub async fn activate(
         self: &Arc<Self>,
+        id: String,
+        version: String,
+        app_key: Option<String>,
+    ) -> Result<Value, ApiError> {
+        let deadline = TokioInstant::now() + ACTIVATION_RESPONSE_TIMEOUT;
+        let attempt_id = format!("a_{}", random_hex());
+        let timeout = activation_timeout(&attempt_id, &version);
+        let p = self.clone();
+        let task = tokio::spawn(async move {
+            p.run_activation(&id, &version, app_key, &attempt_id, deadline)
+                .await
+        });
+        timeout_at(deadline, task)
+            .await
+            .map_err(|_| timeout)?
+            .map_err(|e| ApiError::internal("activation task", e))?
+    }
+
+    async fn run_activation(
+        &self,
         id: &str,
         version: &str,
         app_key: Option<String>,
+        attempt_id: &str,
+        deadline: TokioInstant,
     ) -> Result<Value, ApiError> {
         let app = self.app_row(id).await?;
         let rt = self.runtime_for(&app.id, app.port);
@@ -501,7 +538,7 @@ impl Platform {
         let same = app.active_version.as_deref() == Some(version);
         let disabled_by_revert =
             mode == Mode::Disabled && last_outcome.as_deref() == Some("revert_failed");
-        if same && app.health != "start_failed" && !disabled_by_revert {
+        if same && app.health == "ok" && !disabled_by_revert {
             return Ok(json!({
                 "outcome": "unchanged",
                 "attempted_version": version,
@@ -551,8 +588,14 @@ impl Platform {
         };
         let previous = app.active_version.clone();
         let revert_to = previous.clone().filter(|p| p != version);
-        let attempt = Attempt::new("activation", version, previous.as_deref(), &app.lifecycle);
-        self.enter_maintenance(id, &attempt).await?;
+        let attempt = Attempt::new(
+            attempt_id,
+            "activation",
+            version,
+            previous.as_deref(),
+            &app.lifecycle,
+        );
+        self.enter_maintenance(id, &attempt, Some(deadline)).await?;
 
         // Drain, stop, start the target.
         self.drain(&rt).await;
@@ -694,8 +737,15 @@ impl Platform {
         else {
             return Ok("dormant");
         };
-        let attempt = Attempt::new("restart", &version, Some(&version), &app.lifecycle);
-        if self.enter_maintenance(id, &attempt).await.is_err() {
+        let attempt_id = format!("a_{}", random_hex());
+        let attempt = Attempt::new(
+            &attempt_id,
+            "restart",
+            &version,
+            Some(&version),
+            &app.lifecycle,
+        );
+        if self.enter_maintenance(id, &attempt, None).await.is_err() {
             return Err(vec![StartError {
                 version,
                 stage: "start",
@@ -733,23 +783,38 @@ impl Platform {
         outcome
     }
 
-    async fn enter_maintenance(&self, id: &str, attempt: &Attempt) -> Result<(), ApiError> {
+    async fn enter_maintenance(
+        &self,
+        id: &str,
+        attempt: &Attempt,
+        deadline: Option<TokioInstant>,
+    ) -> Result<(), ApiError> {
         let (idc, intent) = (id.to_string(), attempt.intent.to_string());
-        if !self
+        let started = self
             .db
-            .run(move |c| db::begin_operation(c, &idc, &intent))
-            .await?
-        {
+            .run(move |c| db::begin_operation(c, &idc, &intent, deadline))
+            .await?;
+        let Some(started) = started else {
+            return Err(activation_timeout(
+                attempt.intent["attempt_id"].as_str().expect("attempt ID"),
+                attempt.intent["attempted_version"]
+                    .as_str()
+                    .expect("attempted version"),
+            ));
+        };
+        if !started {
             return Err(self.busy(id).await);
         }
         self.reload_routes().await
     }
 
     async fn drain(&self, rt: &AppRuntime) {
-        let until = Instant::now() + DRAIN;
-        while rt.inflight.load(Ordering::Acquire) > 0 && Instant::now() < until {
-            sleep(Duration::from_millis(25)).await;
-        }
+        let _ = tokio::time::timeout(DRAIN, async {
+            while rt.ordinary_inflight.load(Ordering::Acquire) > 0 {
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
     }
 
     async fn keep_or_stop(&self, rt: &AppRuntime, w: Worker, keep: bool) -> Option<Worker> {

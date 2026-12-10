@@ -42,7 +42,7 @@ Callers:
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only |
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
-| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys |
+| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys; either caller can poll GET /active after a timeout |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone |
 | PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |

@@ -1031,15 +1031,24 @@ pub fn all_release_versions(c: &Connection) -> rusqlite::Result<Vec<(String, Str
 // ---------------------------------------------------------------- operations (D13, D14)
 
 /// Enter maintenance with a persisted intent. Refused unless the app is `undeployed` or `deployed`.
-pub fn begin_operation(c: &mut Connection, app_id: &str, intent: &str) -> rusqlite::Result<bool> {
+/// `None` means the deadline elapsed before the transaction could begin the operation.
+pub fn begin_operation(
+    c: &mut Connection,
+    app_id: &str,
+    intent: &str,
+    deadline: Option<tokio::time::Instant>,
+) -> rusqlite::Result<Option<bool>> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if deadline.is_some_and(|until| tokio::time::Instant::now() >= until) {
+        return Ok(None);
+    }
     let n = tx.execute(
         "UPDATE apps SET lifecycle = 'maintenance', activation_intent = ?2
            WHERE id = ?1 AND lifecycle IN ('undeployed','deployed') AND activation_intent IS NULL",
         params![app_id, intent],
     )?;
     tx.commit()?;
-    Ok(n == 1)
+    Ok(Some(n == 1))
 }
 
 /// The persisted outcome of an operation, written in one transaction (state machine invariant 2).
@@ -1136,6 +1145,20 @@ mod tests {
         insert_app(c, id, template, host, "on-demand", "manage.example.test")
             .ok()
             .unwrap()
+    }
+
+    #[test]
+    fn expired_activation_cannot_enter_maintenance() {
+        let mut c = mem();
+        app(&mut c, "notes", "notes.example.test", "notes.example.test");
+        let deadline = tokio::time::Instant::now();
+        assert_eq!(
+            begin_operation(&mut c, "notes", "{}", Some(deadline)).unwrap(),
+            None
+        );
+        let row = get_app(&c, "notes").unwrap().unwrap();
+        assert_eq!(row.lifecycle, "undeployed");
+        assert!(row.activation_intent.is_none());
     }
 
     #[test]

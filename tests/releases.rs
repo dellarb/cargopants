@@ -352,7 +352,7 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().unwrap(),
     });
-    rt.inflight.store(1, Ordering::Release);
+    rt.ordinary_inflight.store(1, Ordering::Release);
     let h2 = h.clone();
     let patch = tokio::spawn(async move {
         h2.api(
@@ -373,7 +373,7 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
     .unwrap();
     patch.abort();
     assert!(patch.await.unwrap_err().is_cancelled());
-    rt.inflight.store(0, Ordering::Release);
+    rt.ordinary_inflight.store(0, Ordering::Release);
     let _operation = tokio::time::timeout(std::time::Duration::from_secs(3), rt.op_lock.lock())
         .await
         .unwrap();
@@ -730,7 +730,8 @@ async fn restart_recovers_interrupted_operations_and_sweeps_release_debris() {
                         "started_at": "2026-12-01T00:00:00Z", "prior_lifecycle": "deployed"});
     assert!(
         h.p.db
-            .with(|c| db::begin_operation(c, "notes", &intent.to_string()))
+            .with(|c| db::begin_operation(c, "notes", &intent.to_string(), None))
+            .unwrap()
             .unwrap()
     );
     // ... plus staging and an unpublished release directory.
@@ -772,6 +773,73 @@ async fn restart_recovers_interrupted_operations_and_sweeps_release_debris() {
     assert!(v["last"].get("prior_lifecycle").is_none());
     assert_eq!(entries(&app.join("releases")), ["1", "2"]);
     assert!(entries(&app.join("tmp")).is_empty());
+}
+
+#[tokio::test]
+async fn activation_timeout_leaves_the_operation_locked_and_pollable() {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    use tokio::time::{advance, pause, resume};
+
+    let h = Arc::new(Harness::new().await);
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    // Stall the detached task after the durable intent, before launching anything.
+    let reload = h.p.reload_lock.lock().await;
+    pause();
+    let client = {
+        let h = h.clone();
+        tokio::spawn(async move { h.activate("notes", BOOTSTRAP, "1").await })
+    };
+    let wait_until = Instant::now() + Duration::from_secs(3);
+    // Keep the scheduler runnable until SQLite publishes the intent, without advancing time.
+    let view = loop {
+        let view = h.p.db.with(|c| db::get_app(c, "notes").unwrap().unwrap());
+        if let Some(intent) = view.activation_intent {
+            break serde_json::from_str::<Value>(&intent).unwrap();
+        }
+        assert!(
+            Instant::now() < wait_until,
+            "activation never reached maintenance"
+        );
+        tokio::task::yield_now().await;
+    };
+    advance(Duration::from_secs(57)).await;
+    assert!(!client.is_finished());
+    advance(Duration::from_secs(1)).await;
+    let (status, body) = client.await.unwrap();
+    resume();
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::GATEWAY_TIMEOUT, "activation_timeout")
+    );
+    assert_eq!(body["error"]["details"]["attempt_id"], view["attempt_id"]);
+    assert_eq!(body["error"]["details"]["attempted_version"], "1");
+    let pending = h.p.active_view("notes").await.unwrap();
+    assert_eq!(pending["in_progress"], true);
+    assert_eq!(pending["intent"]["attempt_id"], view["attempt_id"]);
+    let (status, conflict) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (status, code(&conflict)),
+        (StatusCode::CONFLICT, "operation_in_progress")
+    );
+
+    drop(reload);
+    let rt = h.p.existing_runtime("notes").unwrap();
+    let _operation = tokio::time::timeout(Duration::from_secs(3), rt.op_lock.lock())
+        .await
+        .unwrap();
+    let done = h.p.active_view("notes").await.unwrap();
+    assert_eq!(done["in_progress"], false);
+    assert_eq!(done["last"]["attempt_id"], view["attempt_id"]);
+    assert_eq!(done["last"]["outcome"], "failed");
 }
 
 #[tokio::test]

@@ -81,6 +81,7 @@ pub struct AppRuntime {
     /// Serialises release publication and release deletion with app deletion.
     pub releases: Mutex<()>,
     pub inflight: AtomicUsize,
+    pub ordinary_inflight: AtomicUsize,
     pub generation: AtomicUsize,
     pub last: StdMutex<Instant>,
     pub requests: Arc<Semaphore>,
@@ -97,6 +98,7 @@ impl AppRuntime {
             op_lock: Arc::new(Mutex::new(())),
             releases: Mutex::new(()),
             inflight: AtomicUsize::new(0),
+            ordinary_inflight: AtomicUsize::new(0),
             generation: AtomicUsize::new(0),
             last: StdMutex::new(Instant::now()),
             requests: Arc::new(Semaphore::new(16)),

@@ -1128,7 +1128,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Activation view; poll this after a lost PUT response.",
+            "description": "Activation view. Poll after a timed-out or lost PUT response.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1150,8 +1150,8 @@
           "releases"
         ],
         "operationId": "activateRelease",
-        "summary": "Activate a release (≤ 60 s, revert once on failure, D13–D15).",
-        "description": "Preflight (no state change): `404 release_not_found`, `422\nincompatible_runtime`, `422 missing_variables` (`details.missing`),\n`507 insufficient_storage`, `409 operation_in_progress`, and `503\ncapacity` when no worker slot is free to validate the release. The\nsame healthy active version answers `200` with `outcome: unchanged`\nand starts nothing. Otherwise the app enters maintenance with a\npersisted intent, drains for ≤ 5 s, stops its worker, starts the\ntarget against the existing `pb_data` and waits ≤ 20 s for\n`/api/health`. On failure the previous release is started once\n(code only, never data); if that fails too, the app is disabled.\nFailures answer `422 activation_failed` with `details.outcome`,\n`attempted_version`, `active_version`, `recovery`,\n`data_may_have_changed`, `errors` (each with redacted PocketBase\noutput) and `record`, plus the app `state`. The operation runs\ndetached: a client that disconnects polls `GET .../active`.\n",
+        "summary": "Activate a release (58 s response deadline, one code revert on failure, D13–D15).",
+        "description": "Preflight (no state change): `404 release_not_found`, `422\nincompatible_runtime`, `422 missing_variables` (`details.missing`),\n`507 insufficient_storage`, `409 operation_in_progress`, and `503\ncapacity` when no worker slot is free to validate the release. The\nsame healthy active version answers `200` with `outcome: unchanged`\nand starts nothing. Health `unknown` after interrupted activation\nrequires revalidation. Otherwise the app enters maintenance with a\npersisted intent, drains ordinary requests for ≤ 5 s, stops its\nworker and closes remaining streams, starts the\ntarget against the existing `pb_data` and waits ≤ 20 s for\n`/api/health`. On failure the previous release is started once\n(code only, never data); if that fails too, the app is disabled.\nFailures answer `422 activation_failed` with `details.outcome`,\n`attempted_version`, `active_version`, `recovery`,\n`data_may_have_changed`, `errors` (each with redacted PocketBase\noutput) and `record`, plus the app `state`. The operation runs\ndetached. After 58 s without a result the API returns\n`504 activation_timeout` with `details.attempt_id` and\n`details.attempted_version`. Any activation that entered maintenance\nkeeps the app lock until it finishes. Poll `GET .../active` and match\nthe attempt ID in `intent` or `last`. Expired preflight can leave no\nrecord for that ID.\n",
         "x-status": "implemented",
         "x-phase": 2,
         "x-scopes": [
@@ -1210,6 +1210,16 @@
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "description": "`activation_timeout`. Poll GET /active for the matching attempt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "507": {
             "$ref": "#/components/responses/InsufficientStorage"

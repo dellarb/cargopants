@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import zipfile
+from contextlib import closing
 
 from harness import *
 
@@ -248,6 +249,27 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual(gw.host(HOST, path="/api/notes/info")[2]["version"], "2.0.0")
             self.assertEqual(len(pocketbase_pids()), 1, "exactly one worker after the switch")
 
+    def test_activation_stops_sse_without_waiting_for_the_drain_deadline(self):
+        with Workdir() as root:
+            gw = self.gateway(root)
+            key = self.provision(gw)
+            self.deploy_v1(gw, key)
+            self.assertEqual(gw.upload("notes", zip_release("notes-v2"), key)[0], 201)
+            with closing(httpc.HTTPConnection("127.0.0.1", gw.port, timeout=10)) as conn:
+                conn.request("GET", "/api/realtime", headers={"Host": HOST, "Accept": "text/event-stream"})
+                stream = conn.getresponse()
+                self.assertEqual(stream.status, 200)
+                self.assertEqual(sse_event(stream)[0], "PB_CONNECT")
+                start = time.monotonic()
+                s, _, b = gw.activate("notes", "2.0.0", key)
+                elapsed = time.monotonic() - start
+                self.assertEqual((s, b["outcome"]), (200, "activated"), b)
+                self.assertLess(elapsed, 5, f"an SSE stream held the drain for {elapsed:.2f} s")
+                try:
+                    self.assertEqual(stream.read(1), b"")
+                except httpc.IncompleteRead as e:
+                    self.assertEqual(e.partial, b"")
+
     def test_interrupted_client_reads_the_outcome_from_get_active(self):
         with Workdir() as root:
             gw = self.gateway(root)
@@ -307,7 +329,11 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual((v["in_progress"], v["active_version"], v["last"]["outcome"], v["last"]["attempted_version"]),
                              (False, "1.0.0", "interrupted", "4.0.0-slow"), v)
             self.assertEqual((v["state"]["lifecycle"], v["state"]["health"]), ("deployed", "unknown"))
-            # Nothing was retried; the previous release serves the same data.
+            # Recovery never replayed the target. Explicitly revalidate the selected release.
+            s, _, retry = gw.activate("notes", "1.0.0", key)
+            self.assertEqual((s, retry["outcome"], retry["state"]["health"]), (200, "activated", "ok"), retry)
+            self.assertEqual(gw.activate("notes", "1.0.0", key)[2]["outcome"], "unchanged")
+            # The previous release still serves the same data.
             self.assertEqual(gw.host(HOST, path="/api/notes/info")[2]["version"], "1.0.0")
             items = gw.host(HOST, path="/api/collections/notes/records")[2]["items"]
             self.assertEqual([i["title"] for i in items], ["durable"])

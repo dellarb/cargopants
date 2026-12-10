@@ -114,17 +114,21 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 - `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active`.
   `DELETE /api/v1/apps/$APP/releases/<version>` removes an inactive one
   (`409 release_active` for the active one).
-- Activation takes up to 60 s. It drains traffic for up to 5 s (requests
-  get `503` with `Retry-After: 5` meanwhile), starts the new version against
-  the existing data and waits up to 20 s for it to become healthy.
+- Activation drains ordinary requests for up to 5 s (new requests get
+  `503` with `Retry-After: 5` meanwhile), stops the worker and closes its SSE
+  streams, then starts the new version against the existing data and waits up
+  to 20 s for it to become healthy.
 - Activating the version that is already active and healthy is a no-op
-  (`outcome: unchanged`).
+  (`outcome: unchanged`). A selected release with `health: unknown` after
+  an interruption is revalidated on an explicit PUT.
 - `409 operation_in_progress`: another activation or variable restart is
   running on this app. `503 capacity`: no worker slot is free on the host to
   validate the release; retry later.
-- **If your HTTP client times out or disconnects, do not re-send blindly.**
-  Poll `GET /api/v1/apps/$APP/active` until `in_progress` is `false`, then read
-  `last.outcome`.
+- After 58 s the API can return `504 activation_timeout`. Poll
+  `GET /api/v1/apps/$APP/active` and match `details.attempt_id` against
+  `intent.attempt_id` or `last.attempt_id`. Read the matching `last.outcome`
+  when it appears. After a lost response, compare the intent and last
+  outcome to the version and attempt you submitted before retrying.
 
 ## 4. Read activation results
 

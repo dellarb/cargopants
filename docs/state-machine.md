@@ -101,6 +101,12 @@ Enabling a mode never re-validates by itself; if the active release is
 Failure handling is identical in every row (D14). "Previous" means the
 `active_version` before the attempt; an undeployed app has none.
 
+Only `health: ok` qualifies for the same-version no-op. An explicit PUT
+revalidates a selected release with `health: unknown` after recovery.
+During maintenance the drain counts ordinary requests only. SSE streams
+close when the worker stops. A `504 activation_timeout` ends the caller's
+wait, and any persisted intent remains pollable until the task finishes.
+
 ## Failure cases
 
 - **Failed activation, previous exists**: previous is started once against

@@ -596,7 +596,7 @@ paths:
       x-scopes: [host, app]
       responses:
         "200":
-          description: Activation view; poll this after a lost PUT response.
+          description: Activation view. Poll after a timed-out or lost PUT response.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ActiveView"}
@@ -605,15 +605,17 @@ paths:
     put:
       tags: [releases]
       operationId: activateRelease
-      summary: Activate a release (≤ 60 s, revert once on failure, D13–D15).
+      summary: Activate a release (58 s response deadline, one code revert on failure, D13–D15).
       description: |
         Preflight (no state change): `404 release_not_found`, `422
         incompatible_runtime`, `422 missing_variables` (`details.missing`),
         `507 insufficient_storage`, `409 operation_in_progress`, and `503
         capacity` when no worker slot is free to validate the release. The
         same healthy active version answers `200` with `outcome: unchanged`
-        and starts nothing. Otherwise the app enters maintenance with a
-        persisted intent, drains for ≤ 5 s, stops its worker, starts the
+        and starts nothing. Health `unknown` after interrupted activation
+        requires revalidation. Otherwise the app enters maintenance with a
+        persisted intent, drains ordinary requests for ≤ 5 s, stops its
+        worker and closes remaining streams, starts the
         target against the existing `pb_data` and waits ≤ 20 s for
         `/api/health`. On failure the previous release is started once
         (code only, never data); if that fails too, the app is disabled.
@@ -621,7 +623,12 @@ paths:
         `attempted_version`, `active_version`, `recovery`,
         `data_may_have_changed`, `errors` (each with redacted PocketBase
         output) and `record`, plus the app `state`. The operation runs
-        detached: a client that disconnects polls `GET .../active`.
+        detached. After 58 s without a result the API returns
+        `504 activation_timeout` with `details.attempt_id` and
+        `details.attempted_version`. Any activation that entered maintenance
+        keeps the app lock until it finishes. Poll `GET .../active` and match
+        the attempt ID in `intent` or `last`. Expired preflight can leave no
+        record for that ID.
       x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
@@ -649,6 +656,9 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         "503": {$ref: "#/components/responses/Unavailable"}
+        "504":
+          description: "`activation_timeout`. Poll GET /active for the matching attempt."
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/variables:
     parameters:

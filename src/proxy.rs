@@ -174,7 +174,7 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
     };
     let upstream = route.runtime.upstream.read().await;
     // Detached startup survives client cancellation; the per-app lock deduplicates starts.
-    let lease = match tokio::spawn(p.clone().acquire(route.clone(), global, local)).await {
+    let mut lease = match tokio::spawn(p.clone().acquire(route.clone(), global, local)).await {
         Ok(Ok(l)) => l,
         Ok(Err(e)) => {
             let capacity = e.to_string().contains("cap reached");
@@ -297,7 +297,11 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
     let sse = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"));
+    if sse {
+        lease.mark_streaming();
+    }
     let mut source = response.bytes_stream();
     let stream = async_stream::stream! {
         // The lease lives until EOF, error or downstream cancellation, including SSE:

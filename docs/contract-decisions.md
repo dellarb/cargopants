@@ -355,7 +355,8 @@ variable restart, explicit restart, export and deletion. A second operation
 gets `409 operation_in_progress` immediately with the current state. There is
 no queue.
 
-**Budget** (hard 60 s; the handler enforces a 58 s internal deadline):
+**Budget**. The handler waits up to 58 s after validating the request body.
+The operation uses these target step budgets.
 
 | Step | Bound |
 | --- | --- |
@@ -367,10 +368,10 @@ no queue.
 | If failed: stop/reap the failed worker | ≤ 4 s |
 | If failed and a previous release exists: start previous | ≤ 20 s |
 | Persist outcome, leave maintenance, respond | ≤ 2 s |
-| **Worst case** | **56.5 s** |
+| **Planned total** | **56.5 s** |
 
-The drain ends early when nothing is in flight. *Rationale:* a fixed 5 s
-sleep on a dormant app spends budget for nothing; the 5 s bound is kept.
+The drain ends as soon as no ordinary requests are in flight. SSE streams
+still count for idle shutdown and close when activation stops the worker.
 
 **Disconnects**: activation runs as a detached task that holds the per-app
 lock; dropping the client connection does not cancel it. The persisted
@@ -382,11 +383,18 @@ timestamps). A client that lost the response polls `GET /active` until
 `in_progress` is false and reads `last`. Repeating the same `PUT` while it
 runs gets `409 operation_in_progress`; after success it is a no-op.
 
+**Response timeout**. A pending operation at the response deadline yields
+`504 activation_timeout` with `details.attempt_id` and
+`details.attempted_version`. The detached task retains the per-app lock
+until it finishes. Match the ID in `GET /active` against `intent` or `last`.
+If preflight expires before maintenance begins, the task makes no activation
+changes and may leave no record for that ID.
+
 **Idempotence**: `PUT` with the currently active version on a **healthy** app
 (last start succeeded or the app is dormant after a successful activation;
-`health` is not `start_failed`, app not disabled by a failed revert) returns
+`health: ok`, app not disabled by a failed revert) returns
 `200` with `outcome: "unchanged"` and starts nothing. If the active version is
-**not healthy** (`health: start_failed`, or disabled after a failed revert),
+**not healthy** (`health: unknown`, `health: start_failed`, or disabled after a failed revert),
 the same `PUT` performs a full activation of that version as an explicit
 retry (no revert target: the "previous" is itself).
 
@@ -404,7 +412,7 @@ See [state-machine.md](state-machine.md). Summary:
 | Preflight rejected | unchanged | unchanged | none recorded | 404/409/422 |
 | Gateway crashed mid-activation | unchanged (previous) | unchanged | `interrupted` (recorded at next start) | — |
 
-Every non-success body carries `attempted_version`, `active_version`,
+An `activation_failed` body carries `attempted_version`, `active_version`,
 `recovery` and the full app `state`. `details.data_may_have_changed` is true
 whenever the target started far enough to run migrations, because applied
 migrations are never undone.
@@ -485,7 +493,10 @@ issued separately.
 the operation may already have changed app state. Status mapping: 400
 malformed, 401 auth, 403 scope/CSRF, 404 missing (or other app), 409
 conflict/in-progress, 413 too large, 415 media type, 421 wrong host, 422
-validation/activation failure, 500 internal, 503 not ready, 507 storage.
+validation/activation failure, 500 internal, 503 not ready, 504 activation
+response timeout, 507 storage.
+The `activation_timeout` response points to `GET /active` for the persisted
+state and outcome so it can return even while SQLite is committing.
 Error bodies never contain secret values, key material or passwords.
 
 ### D23 — Timeouts
@@ -495,7 +506,8 @@ Error bodies never contain secret values, key material or passwords.
 | Management JSON request body read | 10 s, ≤ 1 MiB |
 | Release upload body read | 120 s, ≤ 64 MiB (default) |
 | Release validation + extraction | 30 s |
-| Activation / variable restart / explicit restart | 60 s total (D13) |
+| Activation | 58 s response wait after request validation (D13) |
+| Variable restart / explicit restart | 60 s total |
 | App creation incl. superuser provisioning | 20 s |
 | Export copy phase | 300 s; streaming afterwards is bounded by size |
 | Import upload | 600 s; staging validation 300 s |
@@ -580,9 +592,10 @@ recovery rule and never leaves a row without its tree.
   `always-on`, and for `on-demand` if a worker was running before; otherwise
   it is stopped after validation. The same applies to a successful revert. A
   `disabled` app is always stopped and never routed.
-- **Retrying the active version** after `start_failed` or a failed revert has
-  no revert target: failure is `failed` with `recovery: no_previous`, the
-  selection is kept and `health` stays `start_failed`.
+- **Retrying the active version** with `unknown` or `start_failed` health,
+  or after a failed revert, has no revert target. A failure records `failed`
+  with `recovery: no_previous`, keeps the selection and sets `health` to
+  `start_failed`.
 - **Diagnostics:** each `errors[]` entry carries the stage (`start` or
   `readiness`) and short excerpts of PocketBase's stdout and stderr (first
   KiB and last 768 bytes of each), with installer tokens and every secret

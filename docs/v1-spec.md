@@ -107,7 +107,8 @@ Known gaps:
   operation IDs to poll or reconciliation loop.
 - Errors use one stable machine-readable shape: code, message, actionable
   details, and the current state for operations that may already have changed
-  state.
+  state. An activation response timeout identifies the attempt and points to
+  `GET /active` for persisted state.
 - **Management hostname** is dedicated, in both shared-port and separate-port
   mode. Env vars set the main port, the optional management port (shared by
   default) and the management hostname.
@@ -250,7 +251,7 @@ GET    /api/v1/apps/{id}/logs
     no-op. Conflicting per-app operations are serialised.
   - A new activation runs these steps:
     1. Enter maintenance (503 + `Retry-After`).
-    2. Drain ordinary requests for a fixed 5 s.
+    2. Drain ordinary requests for up to 5 s, ending early when none remain.
     3. Stop the worker and disconnect any remaining streams.
     4. Start the selected release against the existing `pb_data`.
     5. Wait for readiness within a bounded deadline.
@@ -258,11 +259,10 @@ GET    /api/v1/apps/{id}/logs
   - Every activation validates startup, even for dormant apps.
   - A disabled app may be started privately for validation and then stopped.
     It never receives traffic while disabled.
-  - **Maximum total duration is 60 s** (drain + start + possible revert),
-    so the call fits behind default reverse-proxy timeouts. Phase 0 splits
-    that budget (D13) (e.g. ~20 s readiness per start attempt) and defines how a
-    client that disconnects re-reads the outcome (`GET /active` plus the
-    persisted intent).
+  - The API has a **58 s response deadline** after request validation.
+    If the result is pending it returns `504 activation_timeout`. An
+    activation that entered maintenance keeps its lock until it finishes
+    safely. Poll `GET /active` for the matching intent or outcome (D13).
 - **Recovery:** if activation fails, try the previous code once against the
   same data. If that also fails, disable the app and report both failures.
   - With no prior release, report the failure. The exact resulting state

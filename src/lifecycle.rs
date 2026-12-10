@@ -31,13 +31,28 @@ const RESTART_BACKOFF: Duration = Duration::from_secs(5);
 pub struct Lease {
     pub route: Arc<AppRoute>,
     pub generation: usize,
+    streaming: bool,
     pub _app_request: OwnedSemaphorePermit,
     pub _global_request: OwnedSemaphorePermit,
+}
+impl Lease {
+    pub fn mark_streaming(&mut self) {
+        if !self.streaming {
+            self.streaming = true;
+            self.route
+                .runtime
+                .ordinary_inflight
+                .fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         let rt = &self.route.runtime;
         *rt.last.lock().expect("last activity") = Instant::now();
+        if !self.streaming {
+            rt.ordinary_inflight.fetch_sub(1, Ordering::AcqRel);
+        }
         rt.inflight.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -497,10 +512,12 @@ impl Platform {
         self.ensure_worker(&route, &mut slot).await?;
         let generation = slot.as_ref().context("worker unavailable")?.generation;
         rt.inflight.fetch_add(1, Ordering::AcqRel);
+        rt.ordinary_inflight.fetch_add(1, Ordering::AcqRel);
         drop(slot);
         Ok(Lease {
             route,
             generation,
+            streaming: false,
             _app_request: local,
             _global_request: global,
         })

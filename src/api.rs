@@ -1431,9 +1431,6 @@ async fn activate(
         ));
     }
     let key = app_key_of(&caller);
-    // D13: a detached task holds the per-app lock; a client disconnect does not cancel it.
-    let v = tokio::spawn(async move { p.activate(&id, &req.version, key).await })
-        .await
-        .map_err(|e| ApiError::internal("activation task", e))??;
+    let v = p.activate(id, req.version, key).await?;
     Ok(ok(v))
 }
