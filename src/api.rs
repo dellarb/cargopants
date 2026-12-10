@@ -1188,6 +1188,18 @@ async fn patch_variables(
             op,
         });
     }
+    // Keep the operation lock and finish the restart even if the client disconnects.
+    tokio::spawn(apply_app_variables(p, id, changes, app_key_id))
+        .await
+        .map_err(|e| ApiError::internal("variable patch task", e))?
+}
+
+async fn apply_app_variables(
+    p: Arc<Platform>,
+    id: String,
+    changes: Vec<db::VarChange>,
+    app_key_id: Option<String>,
+) -> Result<Response, ApiError> {
     let (app, _) = load_vars(&p, &id).await?;
     let rt = p.runtime_for(&app.id, app.port);
     let Ok(_guard) = rt.op_lock.clone().try_lock_owned() else {
@@ -1353,10 +1365,11 @@ async fn upload_release(
     }
     // Unknown apps are refused before the body is read.
     let idc = id.clone();
-    match p.db.run(move |c| db::get_app(c, &idc)).await? {
-        Some(a) if a.lifecycle != "deleting" => {}
-        _ => return Err(ApiError::app_not_found()),
-    }
+    let app =
+        p.db.run(move |c| db::get_app(c, &idc))
+            .await?
+            .filter(|a| a.lifecycle != "deleting")
+            .ok_or_else(ApiError::app_not_found)?;
     let body = tokio::time::timeout(UPLOAD_READ, to_bytes(req.into_body(), limit))
         .await
         .map_err(|_| ApiError::bad_request("the archive was not received within 120 s"))?
@@ -1370,7 +1383,7 @@ async fn upload_release(
     }
     let key = app_key_of(&caller);
     // Detached: a dropped connection never leaves a half-published release.
-    let (created, v) = tokio::spawn(async move { p.upload_release(&id, key, body).await })
+    let (created, v) = tokio::spawn(async move { p.upload_release(app, key, body).await })
         .await
         .map_err(|e| ApiError::internal("upload task", e))??;
     let status = if created {

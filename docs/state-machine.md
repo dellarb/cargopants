@@ -125,6 +125,9 @@ Failure handling is identical in every row (D14). "Previous" means the
   record (`kind` names the operation, D27); on start the lifecycle returns to
   `deployed`, the outcome is `interrupted`, and committed settings stay
   committed.
+- **Client disconnect during a variable patch**: an accepted patch and its
+  restart continue under the operation lock. `GET /active` reads the intent,
+  outcome, selection and persisted app state from the same database view.
 - **Crash mid-deletion**: the `deleting` row is resumed (D16).
 
 ## Invariants (tested from Phase 2)

@@ -528,8 +528,10 @@ paths:
         compression-ratio limits, `507 insufficient_storage` when archive +
         declared size would cross the host free-space floor), extracted into
         a private staging directory within 30 s and published with an atomic
-        rename. App-key uploads revalidate the key in the publishing
-        transaction. A failed upload leaves no row and no directory.
+        rename. Existing-version responses and new publications both
+        revalidate the app instance and any app key. Startup removes
+        unpublished staging and release directories after interruptions or
+        storage failures.
       x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
@@ -696,7 +698,8 @@ paths:
         launcher (D11) is `422 reserved_variable`. Platform settings cannot
         be secret. The whole patch is validated first and committed in one
         transaction. App-key writes revalidate the key's app binding, expiry
-        and revocation in that transaction.
+        and revocation in that transaction. The patch and any required restart
+        continue if the client disconnects after the request is accepted.
       x-status: implemented
       x-phase: 1
       x-scopes: [host, app]

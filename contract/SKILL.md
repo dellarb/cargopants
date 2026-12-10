@@ -161,7 +161,8 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - Your hooks read them with `$os.getenv("NAME")`.
 - A running app restarts once when an ordinary variable changes
   (`restart.outcome: restarted`); a stopped app stays stopped (`dormant`) and
-  picks the values up on its next start. If the restart fails you get
+  picks the values up on its next start. After a lost response, read the
+  variables and `GET /active` before retrying. If the restart fails you get
   `422 restart_failed` with `details.committed: true` and `details.errors`:
   the settings **are** saved and the app stays stopped; fix them and patch
   again.

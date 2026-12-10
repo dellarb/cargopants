@@ -105,32 +105,36 @@ impl Output {
 /// Replace every secret, then drop a leading suffix (`cut_start`) or a trailing prefix
 /// (`cut_end`) of any secret, where the excerpt was cut out of a longer stream.
 fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> String {
-    let mut b = bytes.to_vec();
+    let mut hidden = vec![false; bytes.len()];
     for s in secrets {
-        let mut out = Vec::with_capacity(b.len());
-        let mut i = 0;
-        while i < b.len() {
-            if b[i..].starts_with(s) {
-                out.extend_from_slice(b"[secret]");
-                i += s.len();
-            } else {
-                out.push(b[i]);
-                i += 1;
+        for (i, window) in bytes.windows(s.len()).enumerate() {
+            if window == *s {
+                hidden[i..i + s.len()].fill(true);
             }
         }
-        b = out;
-    }
-    for s in secrets {
-        let max = s.len().min(b.len());
-        if cut_end && let Some(k) = (1..=max).rev().find(|&k| b.ends_with(&s[..k])) {
-            b.truncate(b.len() - k);
+        let max = s.len().min(bytes.len());
+        if cut_end && let Some(k) = (1..=max).rev().find(|&k| bytes.ends_with(&s[..k])) {
+            hidden[bytes.len() - k..].fill(true);
         }
-        let max = s.len().min(b.len());
-        if cut_start && let Some(k) = (1..=max).rev().find(|&k| b.starts_with(&s[s.len() - k..])) {
-            b.drain(..k);
+        if cut_start
+            && let Some(k) = (1..=max)
+                .rev()
+                .find(|&k| bytes.starts_with(&s[s.len() - k..]))
+        {
+            hidden[..k].fill(true);
         }
     }
-    String::from_utf8_lossy(&b).into_owned()
+    let mut redacted = Vec::with_capacity(bytes.len());
+    let mut in_secret = false;
+    for (byte, hidden) in bytes.iter().zip(hidden) {
+        if !hidden {
+            redacted.push(*byte);
+        } else if !in_secret {
+            redacted.extend_from_slice(b"[secret]");
+        }
+        in_secret = hidden;
+    }
+    String::from_utf8_lossy(&redacted).into_owned()
 }
 
 fn output_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
@@ -320,7 +324,22 @@ impl Platform {
             message,
             spawned,
         };
-        let mut child = Command::new(&self.paths.launcher)
+        let mut command = Command::new(&self.paths.launcher);
+        let parent = std::process::id() as libc::pid_t;
+        // Install this before exec, including the launcher's blocking read of stdin.
+        // The parent PID check closes the race where the gateway dies before prctl.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
             .arg("serve")
             .arg(&self.paths.pocketbase)
             .arg(release)
@@ -357,16 +376,22 @@ impl Platform {
             });
         }
         let output = Arc::new(std::sync::Mutex::new(Output::default()));
+        let errors = Arc::new(std::sync::Mutex::new(Output::default()));
         if let Some(out) = child.stdout.take() {
             output_reader(out, output.clone());
         }
         if let Some(err) = child.stderr.take() {
-            output_reader(err, output.clone());
+            output_reader(err, errors.clone());
         }
         let start = Instant::now();
         let url = format!("http://127.0.0.1:{}/api/health", rt.port);
         let report = |what: String, output: &std::sync::Mutex<Output>| {
-            let text = output.lock().expect("output").summary(secrets);
+            let text = [output, &errors]
+                .into_iter()
+                .map(|stream| stream.lock().expect("output").summary(secrets))
+                .filter(|summary| !summary.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
             if text.is_empty() {
                 what
             } else {
@@ -575,12 +600,16 @@ impl Platform {
     pub async fn finish_deletion(&self, id: &str) -> Result<Deleted, ApiError> {
         let mut remaining: Vec<&str> = Vec::new();
         let mut worker_stopped = false;
-        if let Some(rt) = self.existing_runtime(id) {
-            // An upload that is publishing finishes (or fails) before the directory moves.
-            let _releases = rt.releases.lock().await;
+        let rt = self.existing_runtime(id);
+        // Keep publication excluded until the directory and its row are both gone.
+        let _releases = match &rt {
+            Some(rt) => Some(rt.releases.lock().await),
+            None => None,
+        };
+        if let Some(rt) = &rt {
             let worker = rt.worker.lock().await.take();
             if let Some(w) = worker {
-                self.stop_worker(&rt, w).await;
+                self.stop_worker(rt, w).await;
                 worker_stopped = true;
             }
             // Stopping the worker ends outstanding connections before the port can be reused.
@@ -867,6 +896,14 @@ mod tests {
         o.push(format!("boot {secret} ok /_/#/pbinstall/eyJabc.def done").as_bytes());
         let s = o.summary(&secrets);
         assert_eq!(s, "boot [secret] ok /_/#/pbinstall/[redacted] done");
+        assert_eq!(
+            scrub(b"before abcdef after", &[b"abcd", b"cdef"], false, false),
+            "before [secret] after"
+        );
+        assert_eq!(
+            scrub(b"xxxx", &[b"x", b"e", b"e", b"e"], false, false),
+            "[secret]"
+        );
         // Long output: secrets straddling the head cut and the tail cut leave no fragment.
         for shift in 0..secret.len() {
             let mut o = Output::default();

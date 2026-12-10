@@ -39,7 +39,7 @@ Callers:
 | DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | |
-| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | |
+| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only |
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
 | PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys |

@@ -583,7 +583,8 @@ pub fn insert_app(
         .clone()
         .find(|p| !used.contains(p))
         .ok_or(CreateError::NoPort)?;
-    let at = now_string();
+    // Release operations use this timestamp to detect app ID reuse.
+    let at = fmt(OffsetDateTime::now_utc());
     tx.execute(
         "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at) VALUES(?1,?2,?3,'undeployed','unknown',?4)",
         params![id, hostname, port, at],
@@ -895,7 +896,7 @@ pub enum InsertRelease {
 
 /// Check that the app is still the instance the request started with (`created_at`) and,
 /// for app keys, that the key is still active for it, inside the caller's transaction.
-fn still_authorised(
+pub fn authorise_release_upload(
     tx: &Connection,
     app_id: &str,
     created_at: &str,
@@ -917,7 +918,24 @@ fn still_authorised(
 }
 
 /// D20 decision for an existing version, without writing.
-pub fn release_outcome(
+pub fn check_release_upload(
+    c: &Connection,
+    app_id: &str,
+    created_at: &str,
+    app_key_id: Option<&str>,
+    row: &ReleaseRow,
+) -> rusqlite::Result<(Option<InsertRelease>, Option<String>)> {
+    let app = match authorise_release_upload(c, app_id, created_at, app_key_id)? {
+        Ok(app) => app,
+        Err(outcome) => return Ok((Some(outcome), None)),
+    };
+    Ok((
+        release_outcome(c, app_id, &row.version, &row.content_hash)?,
+        app.active_version,
+    ))
+}
+
+fn release_outcome(
     c: &Connection,
     app_id: &str,
     version: &str,
@@ -940,7 +958,7 @@ pub fn insert_release(
     row: &ReleaseRow,
 ) -> rusqlite::Result<InsertRelease> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Err(e) = still_authorised(&tx, app_id, created_at, app_key_id)? {
+    if let Err(e) = authorise_release_upload(&tx, app_id, created_at, app_key_id)? {
         return Ok(e);
     }
     if let Some(outcome) = release_outcome(&tx, app_id, &row.version, &row.content_hash)? {

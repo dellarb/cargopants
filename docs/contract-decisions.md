@@ -228,8 +228,10 @@ superuser route never exists.
   `node_modules` segment, and files starting with ELF/Mach-O/PE magic or named
   `*.so`, `*.node`, `*.dll`, `*.dylib`, `*.exe`.
 - Duplicates: two entries whose paths are equal after Unicode NFC
-  normalisation and case folding are ambiguous and rejected. Central
-  directory and local headers must agree.
+  normalisation and full Unicode case folding are ambiguous and rejected,
+  including explicit directory entries. Implicit parent directories also
+  need consistent spelling. Central directory and local headers must
+  agree, and local entry spans must not overlap.
 - Limits (defaults; host settings in Phase 3): archive ≤ 64 MiB, ≤ 10,000
   entries, uncompressed total ≤ 512 MiB, single file ≤ 128 MiB, per-entry
   compression ratio ≤ 200:1. Declared sizes are checked before writing and
@@ -545,8 +547,9 @@ bug cannot override the sandbox environment.
   release deletion are serialised per app with app deletion.
 - Startup removes `tmp/staging-*` and any `releases/<version>` directory that
   has no row, logging each. A crash before the row commit therefore leaves
-  nothing visible; deletion removes the row first and the tree second, so a
-  crash there is cleaned the same way.
+  nothing visible. A database error with an uncertain commit leaves the tree
+  for the same sweep to resolve. Deletion removes the row first and the tree
+  second, so a crash there is cleaned the same way.
 - Archive size violations (archive bytes, entry count, per-file, total and
   compression ratio) answer `413 payload_too_large` with the limits in
   `details`; structural problems answer `422 archive_invalid`. The ratio rule
@@ -556,9 +559,10 @@ bug cannot override the sandbox environment.
 - Until Phase 3 makes it a host setting, the free-space floor is 256 MiB.
   Upload needs archive + declared size above the floor; activation needs the
   floor itself.
-- An upload or deletion with an app key revalidates the key, and that the app
-  is still the instance the request started with, in the publishing
-  transaction (as D5 does for variables).
+- An upload checks the app instance it saw before reading the body, and
+  revalidates any app key before an existing-version response or publication.
+  The insert transaction repeats both checks. Release deletion revalidates
+  any app key in its transaction (as D5 does for variables).
 
 *Rationale:* rename-then-row with a startup sweep gives one unambiguous
 recovery rule and never leaves a row without its tree.
@@ -580,13 +584,15 @@ recovery rule and never leaves a row without its tree.
   no revert target: failure is `failed` with `recovery: no_previous`, the
   selection is kept and `health` stays `start_failed`.
 - **Diagnostics:** each `errors[]` entry carries the stage (`start` or
-  `readiness`) and a short excerpt of PocketBase's output (first KiB and last
-  768 bytes), with installer tokens and every secret value of the app
-  replaced. `data_may_have_changed` is true whenever the target process ran.
+  `readiness`) and short excerpts of PocketBase's stdout and stderr (first
+  KiB and last 768 bytes of each), with installer tokens and every secret
+  value of the app replaced. `data_may_have_changed` is true whenever the
+  target process ran.
 - **Variable restart (D11):** uses the same intent record with
   `kind: "restart"`. A finished restart does not replace `last`; only an
   interrupted one appears there as `interrupted`. `422 restart_failed`
   carries the persisted, redacted variables in `details.variables` (the
-  `state` field is the `AppState` schema).
+  `state` field is the `AppState` schema). A client disconnect does not
+  cancel the patch or restart.
 - **Shutdown:** if the gateway is stopping during an activation, nothing is
   persisted; the intent stays, and the next start records `interrupted`.

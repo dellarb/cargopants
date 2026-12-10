@@ -3,10 +3,11 @@
 //! so the rules are unit-tested without a gateway.
 
 use crate::{naming::MANIFEST_FILE, validate};
+use icu_casemap::CaseMapper;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Cursor, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
@@ -247,29 +248,26 @@ fn is_binary(head: &[u8]) -> bool {
     MAGICS.iter().any(|m| head.starts_with(m))
 }
 
-/// The local header of an entry must name the same path and method as the central directory.
-fn local_header_agrees(bytes: &[u8], header: u64, name: &[u8], method: u16) -> bool {
+fn local_header_agrees(bytes: &[u8], header: u64, central: &[u8], name: &[u8]) -> bool {
     let Ok(h) = usize::try_from(header) else {
         return false;
     };
     let Some(fixed) = bytes.get(h..h + 30) else {
         return false;
     };
-    let u16le = |o: usize| u16::from_le_bytes([fixed[o], fixed[o + 1]]);
-    let name_len = u16le(26) as usize;
+    let flags = u16::from_le_bytes([fixed[6], fixed[7]]);
+    let name_len = u16::from_le_bytes([fixed[26], fixed[27]]) as usize;
     fixed[..4] == [0x50, 0x4b, 0x03, 0x04]
-        && u16le(6) & 1 == 0
-        && u16le(8) == method
+        && flags & 1 == 0
+        && fixed[6..10] == central[8..12]
+        && (flags & 8 != 0
+            || (fixed[14..18] == central[16..20]
+                && (fixed[18..22] == central[20..24] || fixed[18..22] == [0xff; 4])
+                && (fixed[22..26] == central[24..28] || fixed[22..26] == [0xff; 4])))
         && bytes.get(h + 30..h + 30 + name_len) == Some(name)
 }
 
-fn method_code(m: CompressionMethod) -> Option<u16> {
-    match m {
-        CompressionMethod::Stored => Some(0),
-        CompressionMethod::Deflated => Some(8),
-        _ => None,
-    }
-}
+const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
 
 /// D7 checks on the central directory, before anything is written.
 pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, ArchiveError> {
@@ -287,32 +285,65 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
         )));
     }
     let mut files = Vec::new();
-    let mut file_keys: HashSet<String> = HashSet::new();
-    let mut dir_keys: HashSet<String> = HashSet::new();
+    let mut entry_keys = HashSet::new();
+    let mut paths = HashMap::new();
+    let central_start = zip.central_directory_start();
+    let mut central = central_start as usize;
+    let mut spans = Vec::new();
+    let fold = CaseMapper::new();
     let mut total: u64 = 0;
     let mut manifest_index = None;
     for index in 0..zip.len() {
         let f = zip
             .by_index_raw(index)
             .map_err(|e| invalid(format!("unreadable entry: {e}"), None))?;
-        let raw = f.name_raw().to_vec();
-        let (path, is_dir) = check_path(&raw)?;
+        // The ZIP reader indexes by name and silently collapses exact duplicates.
+        let fixed = bytes
+            .get(central..central + 46)
+            .filter(|h| h.starts_with(CENTRAL_SIGNATURE))
+            .ok_or_else(|| invalid("unreadable central directory header", None))?;
+        let field_len = |i: usize| u16::from_le_bytes([fixed[i], fixed[i + 1]]) as usize;
+        let raw = bytes
+            .get(central + 46..central + 46 + field_len(28))
+            .ok_or_else(|| invalid("unreadable central directory name", None))?;
+        let (path, is_dir) = check_path(raw)?;
         let shown = Some(path.as_str());
+        if f.central_header_start() != central as u64 || f.name_raw() != raw {
+            return Err(invalid(
+                "duplicate or ambiguous central directory entry",
+                shown,
+            ));
+        }
+        central += 46 + field_len(28) + field_len(30) + field_len(32);
+        if fixed[34..36] != [0, 0] {
+            return Err(invalid("multi-disk entries are not allowed", shown));
+        }
         if f.encrypted() {
             return Err(invalid("encrypted entries are not allowed", shown));
         }
-        let Some(method) = method_code(f.compression()) else {
+        if !matches!(
+            f.compression(),
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        ) {
             return Err(invalid(
                 "only stored and deflate entries are allowed",
                 shown,
             ));
-        };
-        if !local_header_agrees(bytes, f.header_start(), &raw, method) {
+        }
+        if !local_header_agrees(bytes, f.header_start(), fixed, raw) {
             return Err(invalid(
                 "local header does not match the central directory",
                 shown,
             ));
         }
+        let end = f.data_start().saturating_add(f.compressed_size());
+        if end > central_start {
+            return Err(invalid(
+                "entry content overlaps the central directory",
+                shown,
+            ));
+        }
+        spans.push((f.header_start(), end));
         // Unix type bits: only regular files and directories (no symlinks, hardlinks, devices, FIFOs).
         if let Some(mode) = f.unix_mode() {
             let kind = mode & 0o170000;
@@ -324,29 +355,28 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
                 ));
             }
         }
-        let key = path.to_lowercase();
-        // Every parent of an entry is a directory.
-        let mut parent = String::new();
-        let segs: Vec<&str> = key.split('/').collect();
-        for s in &segs[..segs.len() - 1] {
-            if !parent.is_empty() {
-                parent.push('/');
+        let key: String = fold.fold_string(&path).nfc().collect();
+        if !entry_keys.insert(key) {
+            return Err(invalid("duplicate or ambiguous path", shown));
+        }
+        for (name, dir) in path
+            .match_indices('/')
+            .map(|(i, _)| (&path[..i], true))
+            .chain(std::iter::once((path.as_str(), is_dir)))
+        {
+            let folded: String = fold.fold_string(name).nfc().collect();
+            let prior = paths
+                .entry(folded)
+                .or_insert_with(|| (name.to_string(), dir));
+            if prior.0 != name || prior.1 != dir {
+                return Err(invalid("duplicate or ambiguous path", shown));
             }
-            parent.push_str(s);
-            dir_keys.insert(parent.clone());
         }
         if is_dir {
             if f.size() != 0 {
                 return Err(invalid("directory entries carry no content", shown));
             }
-            dir_keys.insert(key);
             continue;
-        }
-        if !file_keys.insert(key) {
-            return Err(invalid(
-                "duplicate or ambiguous path (equal after NFC normalisation and case folding)",
-                shown,
-            ));
         }
         let size = f.size();
         if size > limits.file_bytes {
@@ -354,7 +384,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
                 "{path}: file exceeds the per-file limit"
             )));
         }
-        if size > RATIO_EXEMPT_BYTES && size / f.compressed_size().max(1) > limits.ratio {
+        if size > RATIO_EXEMPT_BYTES && size > f.compressed_size().saturating_mul(limits.ratio) {
             return Err(ArchiveError::TooLarge(format!(
                 "{path}: compression ratio exceeds {}:1",
                 limits.ratio
@@ -371,11 +401,18 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
         }
         files.push(Entry { index, path, size });
     }
-    if let Some(clash) = file_keys.iter().find(|k| dir_keys.contains(*k)) {
+    if bytes
+        .get(central..)
+        .is_some_and(|b| b.starts_with(CENTRAL_SIGNATURE))
+    {
         return Err(invalid(
-            "a path is used both as a file and as a directory",
-            Some(clash),
+            "duplicate or unindexed central directory entry",
+            None,
         ));
+    }
+    spans.sort_unstable();
+    if spans.windows(2).any(|w| w[0].1 > w[1].0) {
+        return Err(invalid("local entries overlap", None));
     }
     let Some(mi) = manifest_index else {
         return Err(ArchiveError::Manifest(
@@ -513,9 +550,9 @@ pub fn extract(
                 shown,
             ));
         }
-        out.sync_all().map_err(io)?;
         out.set_permissions(fs::Permissions::from_mode(0o444))
             .map_err(io)?;
+        out.sync_all().map_err(io)?;
         lines.insert(
             entry.path.as_bytes().to_vec(),
             format!("{:x}  {}\n", hasher.finalize(), entry.path),
@@ -525,8 +562,8 @@ pub fn extract(
     // until `seal_root`: moving a directory to a new parent needs write access to it.
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in &dirs {
-        fs::File::open(d).and_then(|f| f.sync_all()).map_err(io)?;
         fs::set_permissions(d, fs::Permissions::from_mode(0o555)).map_err(io)?;
+        fs::File::open(d).and_then(|f| f.sync_all()).map_err(io)?;
     }
     fs::File::open(staging)
         .and_then(|f| f.sync_all())
@@ -902,6 +939,36 @@ pub mod tests {
         z[pos + 10] = b'x';
         let e = err_of(&z);
         assert!(matches!(e, ArchiveError::Invalid { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn duplicate_entries_and_folded_path_aliases_are_rejected() {
+        for (a, b) in [
+            ("pb_public/a", "pb_public/b"),
+            ("pb_public/a/", "pb_public/b/"),
+        ] {
+            let data: &[u8] = if a.ends_with('/') { b"" } else { b"a" };
+            let mut z = ok_zip(&[(a, data, None), (b, data, None)]);
+            // ZipWriter disallows duplicate names. Give both ordinary entries the same name.
+            let positions: Vec<_> = z
+                .windows(b.len())
+                .enumerate()
+                .filter_map(|(i, name)| (name == b.as_bytes()).then_some(i))
+                .collect();
+            assert_eq!(positions.len(), 2);
+            for i in positions {
+                z[i..i + a.len()].copy_from_slice(a.as_bytes());
+            }
+            assert!(matches!(err_of(&z), ArchiveError::Invalid { .. }));
+        }
+        for (a, b) in [
+            ("pb_public/Straße", "pb_public/STRASSE"),
+            ("pb_public/Assets/a", "pb_public/assets/b"),
+            ("pb_public/Assets/", "pb_public/assets/"),
+        ] {
+            let z = ok_zip(&[(a, b"", None), (b, b"", None)]);
+            assert!(matches!(err_of(&z), ArchiveError::Invalid { .. }));
+        }
     }
 
     #[test]

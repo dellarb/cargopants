@@ -218,11 +218,11 @@ impl Platform {
     /// Returns `(created, ReleaseUploaded)`.
     pub async fn upload_release(
         self: &Arc<Self>,
-        id: &str,
+        app: db::AppRow,
         app_key: Option<String>,
         body: axum::body::Bytes,
     ) -> Result<(bool, Value), ApiError> {
-        let app = self.app_row(id).await?;
+        let id = app.id.as_str();
         let deadline = Instant::now() + EXTRACT_TIMEOUT;
         let bytes = body.clone();
         let plan = tokio::task::spawn_blocking(move || {
@@ -231,6 +231,21 @@ impl Platform {
         .await
         .map_err(|e| ApiError::internal("archive inspection", e))?
         .map_err(archive_error)?;
+        let rt = self
+            .existing_runtime(id)
+            .ok_or_else(ApiError::app_not_found)?;
+        let _publishing = rt.releases.lock().await;
+        let (idc, created_at, key) = (id.to_string(), app.created_at.clone(), app_key.clone());
+        let authorised = self
+            .db
+            .run(move |c| db::authorise_release_upload(c, &idc, &created_at, key.as_deref()))
+            .await?;
+        if let Err(outcome) = authorised {
+            return Err(match outcome {
+                db::InsertRelease::Key(k) => crate::api::key_error(k),
+                _ => ApiError::app_not_found(),
+            });
+        }
         self.check_space(body.len() as u64 + plan.declared_bytes)?;
         let app_dir =
             checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;
@@ -252,8 +267,6 @@ impl Platform {
         let discard = |p: std::path::PathBuf| async move {
             let _ = tokio::task::spawn_blocking(move || release::remove_tree(&p)).await;
         };
-        let rt = self.runtime_for(&app.id, app.port);
-        let _publishing = rt.releases.lock().await;
         let row = db::ReleaseRow {
             version: manifest.version.clone(),
             content_hash: extracted.content_hash.clone(),
@@ -261,18 +274,28 @@ impl Platform {
             manifest: serde_json::to_string(&manifest).expect("manifest JSON"),
             uploaded_at: db::now_string(),
         };
-        let (idc, v, h) = (
+        let (idc, created_at, key, candidate) = (
             id.to_string(),
-            row.version.clone(),
-            row.content_hash.clone(),
+            app.created_at.clone(),
+            app_key.clone(),
+            row.clone(),
         );
         let existing = self
             .db
-            .run(move |c| db::release_outcome(c, &idc, &v, &h))
-            .await?;
-        if let Some(outcome) = existing {
-            discard(staging).await;
-            return self.release_outcome(id, &app, outcome, &row).await;
+            .run(move |c| {
+                db::check_release_upload(c, &idc, &created_at, key.as_deref(), &candidate)
+            })
+            .await;
+        match existing {
+            Ok((Some(outcome), active)) => {
+                discard(staging).await;
+                return Self::release_outcome(active.as_deref(), outcome, &row);
+            }
+            Ok((None, _)) => {}
+            Err(e) => {
+                discard(staging).await;
+                return Err(e.into());
+            }
         }
         let target = app_dir.join("releases").join(&row.version);
         let (t, s) = (target.clone(), staging.clone());
@@ -282,12 +305,14 @@ impl Platform {
             release::remove_tree(&t)?;
             std::fs::rename(&s, &t)?;
             release::seal_root(&t)?;
-            std::fs::File::open(&releases_dir)?.sync_all()
+            std::fs::File::open(&releases_dir)?.sync_all()?;
+            std::fs::File::open(&tmp)?.sync_all()
         })
         .await
         .map_err(|e| ApiError::internal("publish task", e))?;
         if let Err(e) = moved {
             discard(staging).await;
+            discard(target).await;
             return Err(ApiError::internal("publishing the release", e));
         }
         let (idc, created_at, r) = (id.to_string(), app.created_at.clone(), row.clone());
@@ -307,19 +332,15 @@ impl Platform {
                 ) {
                     discard(target).await;
                 }
-                self.release_outcome(id, &app, other, &row).await
+                Self::release_outcome(app.active_version.as_deref(), other, &row)
             }
-            Err(e) => {
-                discard(target).await;
-                Err(e.into())
-            }
+            // If commit failed ambiguously, keep the tree for the startup sweep to reconcile.
+            Err(e) => Err(e.into()),
         }
     }
 
-    async fn release_outcome(
-        &self,
-        _id: &str,
-        app: &db::AppRow,
+    fn release_outcome(
+        active_version: Option<&str>,
         outcome: db::InsertRelease,
         uploaded: &db::ReleaseRow,
     ) -> Result<(bool, Value), ApiError> {
@@ -329,7 +350,7 @@ impl Platform {
                 json!({"release": release_json(&r, false), "created": true}),
             )),
             db::InsertRelease::Existing(r) => {
-                let active = app.active_version.as_deref() == Some(r.version.as_str());
+                let active = active_version == Some(r.version.as_str());
                 Ok((
                     false,
                     json!({"release": release_json(&r, active), "created": false}),
@@ -399,7 +420,19 @@ impl Platform {
     // ------------------------------------------------------------ activation
 
     pub async fn active_view(&self, id: &str) -> Result<Value, ApiError> {
-        let app = self.app_row(id).await?;
+        let idc = id.to_string();
+        let (app, mode) = self
+            .db
+            .run(move |c| {
+                Ok::<_, rusqlite::Error>((
+                    db::get_app(c, &idc)?,
+                    db::get_variable(c, &idc, "PLATFORM_MODE")?,
+                ))
+            })
+            .await?;
+        let app = app
+            .filter(|a| a.lifecycle != "deleting")
+            .ok_or_else(ApiError::app_not_found)?;
         let parse = |s: &Option<String>| {
             s.as_deref()
                 .and_then(|t| serde_json::from_str::<Value>(t).ok())
@@ -411,7 +444,7 @@ impl Platform {
             "in_progress": intent.is_some() || app.lifecycle == "maintenance",
             "intent": intent,
             "last": parse(&app.last_activation),
-            "state": self.state_of(id).await,
+            "state": self.state_json(&app, mode.as_deref().unwrap_or("on-demand")),
         }))
     }
 
@@ -534,8 +567,15 @@ impl Platform {
             Ok(w) => {
                 let w = self.keep_or_stop(&rt, w, keep(mode)).await;
                 let record = attempt.record("activated", Some("not_needed"), true, &[]);
-                self.finish(id, Some(version), Some("ok"), Some(&record), None)
-                    .await?;
+                if let Err(e) = self
+                    .finish(id, Some(version), Some("ok"), Some(&record), None)
+                    .await
+                {
+                    if let Some(w) = w {
+                        self.stop_worker(&rt, w).await;
+                    }
+                    return Err(e);
+                }
                 *slot = w;
                 drop(slot);
                 self.reload_routes().await?;
@@ -599,8 +639,15 @@ impl Platform {
             ),
         };
         let record = attempt.record(outcome, Some(recovery), data_changed, &errors);
-        self.finish(id, active, Some(health), Some(&record), new_mode)
-            .await?;
+        if let Err(e) = self
+            .finish(id, active, Some(health), Some(&record), new_mode)
+            .await
+        {
+            if let Some(w) = worker {
+                self.stop_worker(&rt, w).await;
+            }
+            return Err(e);
+        }
         *slot = worker;
         drop(slot);
         self.reload_routes().await?;
@@ -670,6 +717,15 @@ impl Platform {
             .await
         {
             eprintln!("app {id}: persisting the restart outcome: {}", e.message);
+            if let Some(w) = worker {
+                self.stop_worker(rt, w).await;
+            }
+            return Err(vec![StartError {
+                version,
+                stage: "start",
+                message: "the restart outcome could not be saved".into(),
+                spawned: true,
+            }]);
         }
         *slot = worker;
         drop(slot);
@@ -713,6 +769,13 @@ impl Platform {
         record: Option<&Value>,
         mode: Option<&str>,
     ) -> Result<(), ApiError> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "the platform is stopping; the attempt is recorded as interrupted on the next start",
+            ));
+        }
         let idc = id.to_string();
         let active = active.map(str::to_string);
         let health = health.map(str::to_string);

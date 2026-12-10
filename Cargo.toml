@@ -39,6 +39,7 @@ base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # NFC normalisation of archive paths for duplicate detection and the content hash (D7, D8).
 unicode-normalization = "0.1"
+icu_casemap = "2.4"
 # Request dispatch between the management router and the proxy.
 tower = { version = "0.5", features = ["util"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }

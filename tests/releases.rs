@@ -287,6 +287,107 @@ async fn app_keys_are_scoped_and_revalidated_for_release_operations() {
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
     let (s, b) = h.activate("alpha", &key, "1").await;
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+
+    // The HTTP middleware may have accepted the key before the request was revoked.
+    // Both an identical upload and a conflicting one must recheck it at publication.
+    let app = h.p.db.with(|c| db::get_app(c, "alpha").unwrap().unwrap());
+    for zip in [
+        release_zip("1", "", &[]),
+        release_zip("1", r#", "name":"Changed""#, &[]),
+    ] {
+        let e =
+            h.p.upload_release(app.clone(), Some(id.clone()), zip.into())
+                .await
+                .unwrap_err();
+        assert_eq!(e.code, "key_revoked");
+    }
+    assert!(entries(&h.p.app_dir("alpha").join("tmp")).is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_for_a_deleted_app_cannot_use_its_replacement() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let old = h.p.db.with(|c| db::get_app(c, "notes").unwrap().unwrap());
+    let (status, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/notes?confirm=notes",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    h.create_app("notes").await;
+    let e =
+        h.p.upload_release(old, None, release_zip("1", "", &[]).into())
+            .await
+            .unwrap_err();
+    assert_eq!(e.code, "app_not_found");
+    assert!(entries(&releases_dir(&h, "notes")).is_empty());
+    assert!(entries(&h.p.app_dir("notes").join("tmp")).is_empty());
+}
+
+#[tokio::test]
+async fn a_disconnected_variable_patch_finishes_its_restart() {
+    let h = std::sync::Arc::new(Harness::new().await);
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    seed_active(&h, "notes", "1", "ok");
+    h.p.reload_routes().await.unwrap();
+    let rt = h.p.existing_runtime("notes").unwrap();
+    *rt.worker.lock().await = Some(platform_gateway::platform::Worker {
+        generation: 1,
+        child: tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+        tail: Default::default(),
+        capacity: h.p.capacity.try_acquire().unwrap(),
+    });
+    rt.inflight.store(1, Ordering::Release);
+    let h2 = h.clone();
+    let patch = tokio::spawn(async move {
+        h2.api(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            Some(BOOTSTRAP),
+            Some(json!({"variables": {"COLOR": {"value": "blue"}}})),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h.p.active_view("notes").await.unwrap()["in_progress"] != true {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    patch.abort();
+    assert!(patch.await.unwrap_err().is_cancelled());
+    rt.inflight.store(0, Ordering::Release);
+    let _operation = tokio::time::timeout(std::time::Duration::from_secs(3), rt.op_lock.lock())
+        .await
+        .unwrap();
+    let view = h.p.active_view("notes").await.unwrap();
+    assert_eq!(view["in_progress"], false);
+    assert_eq!(view["state"]["health"], "start_failed");
+    assert_eq!(view["active_version"], "1");
+    assert_eq!(
+        h.p.db
+            .with(|c| db::get_variable(c, "notes", "COLOR"))
+            .unwrap()
+            .as_deref(),
+        Some("blue")
+    );
 }
 
 #[tokio::test]
