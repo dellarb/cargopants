@@ -1,0 +1,97 @@
+# Threat model and invariants
+
+Scope (spec §1): trusted, single-operator private hosting, **not hostile
+multi-tenancy**. App code is operator-trusted but may be buggy or
+agent-written; the platform still keeps apps apart as far as the tested
+sandbox allows and never claims more.
+
+## Assets
+
+| Asset | Where |
+| --- | --- |
+| Host keys, app keys, session tokens | hashes in `platform.db` |
+| Secret variables | sealed in `platform.db` (D12) |
+| Encryption key | `<data>/platform.key` or `<ENV>_ENCRYPTION_KEY` |
+| Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
+| App data | `apps/<id>/pb_data` |
+| Release code | `apps/<id>/releases/<version>` (immutable) |
+| Export passphrases | in transit only |
+
+## Actors
+
+| Actor | Can | Must not |
+| --- | --- | --- |
+| Anonymous internet client | reach app hostnames; discovery on the management host | reach management operations, app inventory or config |
+| App end user | use the app via native PocketBase auth | reach `/_/` unless the policy allows (Phase 3) |
+| App key holder (agent) | manage releases, activation, ordinary variables, logs of one app | touch another app, `PLATFORM_*`, keys, delete, restart, export |
+| Host key holder (operator, admin agent) | everything through the API | read secret values or other keys' tokens |
+| App code (hooks, migrations) in a worker | its own `pb_data`, tmp, read its release | other apps' files, `platform.db`, the key file, management API, other workers' signals |
+| Someone with the whole `./data` mount | everything | — (out of scope, documented) |
+
+## Invariants
+
+Each must be backed by a test in the phase named.
+
+| # | Invariant | Phase |
+| --- | --- | --- |
+| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase; unknown hosts wake nothing. | 1 |
+| I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. | 1 |
+| I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. | 1 |
+| I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
+| I5 | Secret values never appear in API responses, errors, logs, argv or the worker environment of another app. | 1 |
+| I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
+| I7 | Workers get only: their release (read), their `pb_data` and tmp (read/write), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port. Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
+| I8 | Only ordinary app variables reach a worker; the environment is otherwise cleared. | 2 |
+| I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
+| I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
+| I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |
+| I12 | Forwarding headers are trusted only from `<ENV>_TRUSTED_PROXIES` peers; otherwise stripped. | 3 |
+| I13 | Native `/_/` and superuser API routes are blocked on app hosts unless the per-app policy allows the client IP. | 3 |
+| I14 | Logs are bounded, redacted (`pbinstall/` tokens, secrets the platform knows), and a slow reader never blocks a worker. | 3 |
+| I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
+| I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
+| I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
+
+## Reserved management routes
+
+The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and (Phase
+7) the dashboard at `/`. Nothing on it falls through to an app. On app hosts
+the platform reserves **no** paths; the only interception is the Phase 3
+native-dashboard policy on `/_/` and PocketBase superuser API routes (exact
+list verified against the pinned version in Phase 3).
+
+## Archive path safety
+
+See D7. Additionally: the platform resolves every path it writes relative to
+an `openat`-style directory handle under `apps/<id>/`, refuses to follow
+symlinks anywhere under `./data/apps`, and creates directories itself rather
+than trusting archive directory entries.
+
+## Worker identity and generation
+
+Ports are assigned by the platform from a fixed range, checked free before
+start (the spike's pre-bind check; hostile port races remain out of scope
+because app code cannot bind other ports under Landlock). Each start
+increments a per-app generation; leases record it. The launcher sets
+`PR_SET_PDEATHSIG` so a gateway crash kills workers; the singleton lock
+prevents two gateways on one data directory.
+
+## Known gaps carried from the spike (disclosed, not fixed by Phase 0)
+
+- Sibling metadata (names, sizes via `stat` on paths not granted) remains
+  visible to same-UID workers; contents are not.
+- No hard per-app RAM/CPU/disk limit yet (Phase 4 decides; until then:
+  reactive only, never called a quota).
+- Landlock ABI 6 untested (ABI 8 tested).
+- Egress: the PB1 policy denies all worker-originated TCP connects;
+  outbound HTTP/SMTP/OAuth from apps does not work until Phase 4.
+- A request timeout does not stop app code still running inside the worker.
+
+## Capability fallbacks
+
+| Capability | If unavailable |
+| --- | --- |
+| Landlock ABI ≥ 6, seccomp | worker start refused (exit 125, `app_unavailable`); never unrestricted |
+| Protected egress | Phase 4 fallback toggle (public internet only, private ranges blocked), else stays off |
+| Cron wake | always-on fallback with clear status |
+| Hard resource limits | reactive sampling/termination, labelled as such |

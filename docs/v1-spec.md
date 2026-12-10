@@ -1,0 +1,389 @@
+# V1 functional specification
+
+**Companion:** [`v1-phases.md`](v1-phases.md) — gated implementation plan.
+**Product name:** "Esky" is a working title. This spec uses neutral terms
+(*platform*, *platform DB*, *release manifest*, *reserved variable prefix*);
+see [`naming.md`](naming.md). Fixed neutral defaults: platform DB
+`platform.db`, release manifest `manifest.json`, reserved variable prefix
+`PLATFORM_`. Each is a single constant in code.
+
+**Frozen in Phase 0.** Open edges are resolved in
+[`contract-decisions.md`](contract-decisions.md) (`D…` IDs below); the API is
+[`../contract/openapi.yaml`](../contract/openapi.yaml).
+
+**Goal:** deliver the complete self-hosted, agent-first PocketBase hosting
+platform, built one gated phase at a time. Not an abbreviated public MVP, and
+not one sprawling coding task.
+
+## 0. Baseline and evidence
+
+The spike repo lives locally at `spike/` in the project root, commit `20cf180` (read-only
+archive). It contains:
+
+- **PB1:** stock PocketBase v0.40.6 compatibility and a Linux Landlock/seccomp
+  launcher. Native AMD64/ARM64 verification passed.
+- **PB2:** the Rust gateway, with hostname routing, on-demand workers, idle
+  shutdown, SSE-aware leases, restart, worker cap and gateway-death cleanup.
+  Passed in [CI 47969332062](https://github.com/dellarb/esky/actions/runs/47969332062).
+  PB2 is a spike, not a production control plane. Requests made at the exact
+  instant of a worker crash can fail; recovery after reap was verified.
+- **M1 (Wasmtime):** frozen. Historical only, never a second backend.
+
+Read `spike/docs/pocketbase-direction.md`, `pb1-isolation.md`,
+`pb2-gateway.md` and the relevant spike code before porting anything. The
+production repo is a **clean start**: port proven designs deliberately and
+re-verify them. Do not copy the spike wholesale.
+
+Measured spike numbers are synthetic guidance, not SLAs:
+
+- Ten workers use ~189–190 MB PSS in total.
+- 100 dormant apps add ~70–78 KB of gateway RSS.
+- 12 simultaneous requests wake one app in 76–89 ms.
+- Gateway health p95 under concurrency is 4.25–5.83 ms.
+- The compressed image is estimated at ~42–44 MB.
+
+Known gaps:
+
+- Landlock ABI 8 has been tested; ABI 6 has not.
+- Sibling metadata remains visible to workers.
+- There is no hard per-app RAM or disk quota.
+
+## 1. Architecture and persistence
+
+- One Docker container and one persistent bind mount, `./data`. No Docker
+  socket, required sidecar, external database, nested runtime or build
+  service.
+- One shared, pinned, unmodified PocketBase executable, and one worker process
+  per active app. Keep the Rust gateway and tested launcher design unless a
+  measured issue justifies an explicitly approved change.
+- An external reverse proxy terminates TLS. The platform does no certificate
+  or DNS automation.
+- Security controls fail closed. Never silently fall back to an unrestricted
+  worker.
+- Scope: trusted, single-operator private hosting, not hostile multi-tenancy.
+  Do not claim an isolation boundary stronger than the tests demonstrate.
+  Native app authentication is PocketBase's job. The platform adds no
+  authentication in front of hosted apps.
+- **Platform DB** (one central SQLite file) holds apps, releases, host
+  variables, app variables, API keys and minimal extras such as sessions.
+  Native PocketBase data stays entirely separate. Use durable transactions and
+  explicit schema migrations. No generic ORM or reconciliation engine.
+- Approved data layout:
+
+```text
+./data/
+  platform.db
+  <host encryption key, if generated locally>
+  apps/
+    <app-id>/
+      pb_data/              # native data.db, auxiliary.db, storage, …
+      releases/
+        <version>/
+          manifest.json
+          pb_hooks/
+          pb_migrations/
+          pb_public/
+      logs/
+      tmp/
+```
+
+- The active release is selected in the platform DB, not by copying data or
+  swapping a symlink. The launcher takes the release directory separately from
+  the app data directory. Switching versions never overwrites `pb_data`.
+- Out of scope: app code editor, source builds, custom PocketBase SDK, custom
+  schema engine, multiple PocketBase versions, mutable dev release, metrics
+  history DB, cloning, and a required CLI/MCP.
+
+## 2. Management API and authentication
+
+- REST under `/api/v1/`, driven by a declarative release manifest. The same API
+  serves agents and the dashboard.
+- Once V1 is frozen, the contract stays backward compatible; breaking changes
+  need a new major version.
+- Operations are synchronous and bounded. No background deployment queue,
+  operation IDs to poll or reconciliation loop.
+- Errors use one stable machine-readable shape: code, message, actionable
+  details, and the current state for operations that may already have changed
+  state.
+- **Management hostname** is dedicated, in both shared-port and separate-port
+  mode. Env vars set the main port, the optional management port (shared by
+  default) and the management hostname.
+  - App hostnames never expose management endpoints.
+  - A separate port is not authentication.
+  - Trusted-proxy and host validation are explicit.
+  - The platform serves no HTTPS in V1.
+- **Bootstrap:** on a fresh install, a host key is supplied through an env
+  var. There is no setup wizard and no username/password.
+  - The key's hash is registered once.
+  - On later starts the variable is ignored, and there is no silent
+    re-bootstrap after revocation.
+  - A simple documented rule prevents unrecoverable admin lockout, without
+    a second authentication system.
+- **Keys:** multiple named, randomly generated keys, each with optional
+  expiry (including never) and revocation. Only hashes are stored, and a key is
+  shown only when it is created.
+  - **Host keys** provision and manage everything.
+  - **App keys** are scoped to one app. They can manage releases,
+    activation, app variables/secrets, status and logs. They can never delete
+    the app, change platform-admin settings or manually restart.
+  - Only host keys issue and revoke keys (confirmed in Phase 0, D4).
+  - Lockout rule and bootstrap details: D3.
+- **Dashboard sessions:** a host key is exchanged for a temporary, secure
+  browser session.
+  - Sessions expire and can be revoked.
+  - Cookie-authenticated state changes are protected against CSRF.
+  - No credentials go in persistent browser storage, and no secrets go in
+    URLs or logs.
+  - Document how TLS termination interacts with secure cookies.
+- **Discovery** on the management hostname: `GET /api/v1/info`,
+  `GET /openapi.json`, `GET /SKILL.md`. Anonymous visibility is a Phase 0
+  contract detail (D19, `GET /api/v1/info`); never expose operator config, secrets or app inventory
+  anonymously.
+- Core paths (the full set is finalised in the contract and
+  [`permissions.md`](permissions.md)):
+
+```http
+POST   /api/v1/apps
+GET    /api/v1/apps
+GET    /api/v1/apps/{id}
+DELETE /api/v1/apps/{id}                    # host key, exact ID confirmation
+POST   /api/v1/apps/{id}/releases            # upload immutable ZIP
+GET    /api/v1/apps/{id}/releases
+GET    /api/v1/apps/{id}/active
+PUT    /api/v1/apps/{id}/active              # {"version":"1.2.0"}
+DELETE /api/v1/apps/{id}/releases/{version}  # inactive only
+PATCH  /api/v1/apps/{id}/variables           # atomic bulk update
+POST   /api/v1/apps/{id}/restart             # host key only
+GET    /api/v1/apps/{id}/logs
+```
+
+- Add only the minimum endpoints for:
+  - host and app variables
+  - keys
+  - log clearing
+  - resource status
+  - notifications (settings and test)
+  - import/export
+  - sessions
+
+  No action aliases and no equivalent alternative deployment flows.
+
+## 3. Provisioning and variables
+
+- **Empty app:** a host-level caller can create an app independently of any
+  release.
+  - An undeployed hostname returns 503.
+  - No worker runs just because an app exists.
+  - Host callers may issue app keys.
+- **Initial superuser:** the native PocketBase superuser email and password
+  are supplied through the API.
+  - The password is never retained, and never appears in argv, logs,
+    responses or process metadata.
+  - Ongoing account management stays native in PocketBase.
+  - Never falsely claim that the superuser was created.
+  - Never expose a setup token or an uninitialised superuser route.
+  - The mechanism must work with the stock runtime under the sandbox, with no
+    blanket bypass. Phase 0 names it in D6 (stock `superuser upsert` takes argv, so
+    it must not be used as-is).
+- **Variables** live in separate host and app tables.
+  - The app table holds both ordinary config and reserved `PLATFORM_*`
+    settings, which only host admins can write. Only ordinary variables reach
+    the worker environment.
+  - There is no inheritance engine and no external secrets provider.
+  - Platform settings cover hostname, mode, idle/execution timeouts, egress,
+    native dashboard access, the notification toggle and resource limits.
+    Host-wide limits always win.
+- **Hostname:** a full FQDN, or `slug.#` expanded against the host base
+  domain.
+  - Hostnames are normalised and unique, and the management hostname is
+    reserved.
+  - The proposed default is `{id}.#`.
+  - Only host-level callers can change hostnames. A base-domain change is
+    validated against every app route before it commits. No DNS/ACME.
+- **Secrets:** a secret flag makes a variable write-only through the API
+  while keeping it readable inside the runtime.
+  - Secrets get authenticated encryption at rest. The key is generated
+    automatically and stored separately in `./data`, or supplied by the
+    operator through an env var. No rotation framework.
+  - Never overwrite or regenerate the key while encrypted values exist.
+  - Document that a local key protects against a DB-only leak, not theft of
+    the whole mount.
+  - Secrets are redacted in logs and errors. App code may disclose its own
+    secrets; the platform cannot prevent that.
+- **Updates** are atomic and bulk.
+  - Invalid changes are rejected before commit.
+  - A running app restarts at most once, and only if runtime settings changed.
+    Dormant apps stay dormant unless the setting requires a running worker.
+  - Platform-only changes do not force a restart.
+  - If the restart fails, report the persisted config together with the
+    startup failure. Never claim settings were rolled back.
+
+## 4. Releases and activation
+
+- **Archive:** a ZIP containing `manifest.json`, plus native
+  `pb_hooks/`, `pb_migrations/` and `pb_public/`.
+  - Rejected: `pb_data`, dependencies, server-side builds, executable
+    plugins, path escapes, symlinks/hardlinks, duplicate or ambiguous paths
+    and unsafe names.
+  - Empty or missing native directories are allowed only if the platform
+    normalises them safely; the exact contract is documented.
+  - Sizes and extraction bounds are checked before writing. Files are staged,
+    then published atomically.
+- **Identity:** release bytes are immutable, and a documented deterministic
+  content hash is covered by tests.
+  - Same version + same content succeeds idempotently. Same version +
+    different content conflicts.
+  - Version tags must be human-readable and safe. No semver ordering.
+  - Deletion is manual only, and the active release cannot be deleted.
+- **Manifest (minimal):** `version`, PocketBase compatibility,
+  `required_variables`, and optional display name, description and icon.
+  - No platform defaults or operational settings.
+  - One bundled PocketBase version. Incompatible uploads are rejected (exact
+    version match unless a standard range library is justified).
+  - Missing required variables block activation, not upload.
+  - No runtime downloads.
+- **Activation** (`PUT /apps/{id}/active`):
+  - Re-activating the already-selected healthy release is an idempotent
+    no-op. Conflicting per-app operations are serialised.
+  - A new activation runs these steps:
+    1. Enter maintenance (503 + `Retry-After`).
+    2. Drain ordinary requests for a fixed 5 s.
+    3. Stop the worker and disconnect any remaining streams.
+    4. Start the selected release against the existing `pb_data`.
+    5. Wait for readiness within a bounded deadline.
+    6. Persist the result and return the actual outcome.
+  - Every activation validates startup, even for dormant apps.
+  - A disabled app may be started privately for validation and then stopped.
+    It never receives traffic while disabled.
+  - **Maximum total duration is 60 s** (drain + start + possible revert),
+    so the call fits behind default reverse-proxy timeouts. Phase 0 splits
+    that budget (D13) (e.g. ~20 s readiness per start attempt) and defines how a
+    client that disconnects re-reads the outcome (`GET /active` plus the
+    persisted intent).
+- **Recovery:** if activation fails, try the previous code once against the
+  same data. If that also fails, disable the app and report both failures.
+  - With no prior release, report the failure. The exact resulting state
+    (undeployed / failed / disabled) is part of the Phase 0 state machine
+    ([`state-machine.md`](state-machine.md), D14).
+  - No DB snapshots, migration rollback, automatic backups or recovery engine.
+    Applied migrations are never undone, and code rollback is never reported
+    as data rollback.
+  - Recoverable failures still return non-success, with the attempted
+    version, active version, recovery outcome and actual status.
+  - Persist enough state (a minimal intent record, not a jobs framework) to
+    recover unambiguously after a gateway crash mid-activation. Test retries
+    and client disconnects.
+
+## 5. Lifecycle, security and resources
+
+- **Modes (admin-only):** `on-demand`, `always-on`, `disabled`.
+  - Explicit restart is admin-only. App keys can trigger implicit restarts
+    through deploys and variable changes.
+  - Idle shutdown respects in-flight requests and SSE.
+  - Under capacity pressure, LRU-evict genuinely idle workers only. Never
+    evict busy, SSE, scheduled-job, always-on or transitioning apps.
+  - When no worker is eligible, return 503 (there is no request queue).
+  - Keep the tested child lifecycle, parent-death cleanup and
+    generation-aware recovery. Never replay ambiguous writes.
+  - Improve diagnostics; do not hide failures.
+- **Native admin `/_/`** is off by default. The admin can enable it per app,
+  either globally or restricted to IP/CIDR ranges.
+  - The policy covers the superuser auth and management API, not just the UI.
+    Verify the actual routes on the bundled version.
+  - Trust only the direct peer or explicitly trusted proxies, never arbitrary
+    forwarded headers.
+  - Ordinary users' native auth must keep working.
+  - No platform management routes on app domains.
+- **Egress (decided):** a per-app, admin-only toggle that is off by default.
+  1. Attempt *protected* egress first: block the management API, sibling apps,
+     the host and private/internal networks, while keeping native
+     HTTP/SMTP/OAuth/DNS working with stock PocketBase. No PocketBase fork,
+     elevated Docker capabilities or sidecar.
+  2. **If full protection proves too hard, ship a simpler on/off toggle
+     instead.** "On" allows public internet only. Loopback (including the
+     management API), private/LAN (RFC1918, ULA), link-local and metadata
+     addresses stay blocked, for both IPv4 and IPv6. Sibling-app and
+     destination-level filtering is out of scope. Document the exact
+     exposure. The toggle stays default-off and admin-only. Do not spend a
+     long spike chasing finer filtering.
+  - Host-level notification connectivity is separate from app egress.
+- **Cron wake:** auto-detect native PocketBase cron schedules only where this
+  is reliable.
+  - Wake shortly before the due time and stay awake through execution.
+  - No separate job engine and no source parsing.
+  - Investigate dynamic registration, timezones, completion, restarts and
+    missed/duplicate runs.
+  - Known issue: schedules registered via `cron.add` are only discoverable
+    from a running worker. Phase 4 must solve or explicitly bound this.
+  - Unsupported cases fall back to always-on, with clear status. Never promise
+    auto-wake that cannot be delivered.
+- **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP/SSE
+  counts, active release, runtime status, next wake (where supported), and
+  storage for data/releases/logs. No history charts.
+- **Resource limits:**
+  - Host worker cap.
+  - Per-app allowance (unlimited allowed).
+  - A free-space floor for upload, deploy and import, with storage accounting
+    that includes staging and decompression.
+  - Hard per-app RAM/disk limits only if they are proven under normal
+    unprivileged Docker. Otherwise they are labelled **reactive
+    sampling/termination**, never "quotas". Never weaken limits silently.
+  - On a breach: log, notify, terminate, then allow a wake after a bounded
+    cooldown, with no permanent disable. Always-on cannot defeat the
+    cooldown. Avoid log floods and restart storms.
+  - The PB1 64 MiB per-file limit was diagnostic only. Revisit realistic
+    sizes.
+- **Logs:** structured app and lifecycle logs with severity (where known),
+  timestamp and source.
+  - Bounded per app by size **and** age (default 20 MB / 14 days),
+    configurable and clearable.
+  - No external log system or live streaming.
+  - The native PocketBase log DB is separate. State exactly what is counted
+    and retained, and do not touch native internals unnecessarily.
+
+## 6. Portability, notifications and UI
+
+- **Export/import** of a whole app: the active release, a consistent
+  `pb_data` including files, app variables and settings, the manifest, and
+  runtime compatibility.
+  - Export stops the worker for the copy, respects maintenance and state, and
+    restores the prior mode afterwards.
+  - Excluded: API keys and host credentials.
+  - Secrets are encrypted with a portable password/key mechanism, never solely
+    with the host key.
+  - Import verifies integrity, compatibility, paths and limits, and stages
+    before publishing. A collision is rejected unless an explicit new ID or
+    hostname is supplied.
+  - Imported PocketBase credentials live in native data. Never overwrite them
+    via bootstrap.
+  - Validate a restore on a separate clean install and on vanilla PocketBase.
+    No cloning, full host backup or scheduled backups.
+- **Notifications** are host-level, through three channels:
+  - a webhook (custom URL, headers and payload, plus a built-in ntfy
+    template)
+  - Telegram (bot token and chat ID)
+  - SMTP
+
+  Events are resource breach, failed activation, crash, recovery failure and
+  low host storage. Event selection is global, with a per-app toggle that
+  defaults to on.
+  - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
+    logging.
+  - No persistent queue or provider framework.
+  - Credentials are protected and templating is safe (no shell). There are no
+    recursive failure notifications, and delivery concurrency is bounded.
+- **Dashboard** runs on the same management API: host login; app list,
+  status and resources; create; scoped keys; variables with secrets masked;
+  platform settings; release upload/list/activate/delete;
+  logs/filter/clear; export/import; notification settings/test; host
+  settings.
+  - No code or DB editing, and no duplicated app auth. The native PocketBase
+    dashboard is reachable only per policy.
+  - **Permanent deletion** (host only):
+    - The UI has a separate danger zone, requires the exact app ID to be
+      copied in, puts the final button in a distinct position and shows an
+      explicit irreversible warning. The API requires exact confirmation.
+    - The worker is stopped and reaped first. Then data, releases, logs,
+      variables and keys are removed. Crashes or partial filesystem errors
+      are reported visibly.
+    - A soft disable is never treated as a delete.

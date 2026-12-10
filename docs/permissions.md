@@ -1,0 +1,61 @@
+# Permission matrix
+
+Authoritative caller × operation table. `scripts/check_contract.py` checks
+it row-for-row against `x-scopes` and `x-phase` in
+[`../contract/openapi.yaml`](../contract/openapi.yaml): every operation
+appears exactly once and the columns match.
+
+Callers:
+
+- **anon**: no credentials (management host only).
+- **host**: a host key (bearer) or a dashboard session made from one. A
+  session is host scope; cookie-authenticated writes also need the CSRF
+  token (D10).
+- **app**: an app key, for **its own app**. The same key addressing any other
+  app gets `404 app_not_found`; any `host`-only route gets
+  `403 forbidden_scope` (D5).
+
+`✓` allowed, `–` refused. Phase = implementing phase.
+
+| Method | Path | anon | host | app | Phase | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET | /api/v1/info | ✓ | ✓ | ✓ | 1 | anon gets no config/inventory; authenticated adds `caller` |
+| GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored |
+| GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored |
+| POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused |
+| DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie only |
+| GET | /api/v1/host/settings | – | ✓ | – | 1 | |
+| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | base-domain move per D2 |
+| GET | /api/v1/host/status | – | ✓ | – | 3 | |
+| GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked |
+| PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | |
+| POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | |
+| GET | /api/v1/keys | – | ✓ | – | 1 | |
+| POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4) |
+| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3) |
+| GET | /api/v1/apps | – | ✓ | ✓ | 1 | app key sees only its app |
+| POST | /api/v1/apps | – | ✓ | – | 1 | |
+| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | |
+| DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) |
+| POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only |
+| GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | |
+| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | |
+| DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only |
+| GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
+| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys |
+| GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys: no `PLATFORM_*` (403) |
+| GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |
+| DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) |
+| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | contains all app data |
+| POST | /api/v1/imports | – | ✓ | – | 5 | |
+
+## Field-level rules
+
+| Rule | Who |
+| --- | --- |
+| Write `PLATFORM_*` (hostname, mode, timeouts, egress, native dashboard, notify, limits) | host |
+| Write ordinary variables and secrets | host, app |
+| Read secret values | nobody (write-only) |
+| Change hostname / base domain | host |
+| See key tokens | only the creator, once, in the create response |

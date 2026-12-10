@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Phase 0 consistency checks for the contract and governing docs.
+
+Each check returns a list of problem strings; empty means pass. Used by
+tests/test_contract.py and runnable directly:
+
+    python3 scripts/contract_checks.py check    # run all checks
+    python3 scripts/contract_checks.py render   # regenerate contract/openapi.json
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTRACT = ROOT / "contract" / "openapi.yaml"
+CONTRACT_JSON = ROOT / "contract" / "openapi.json"
+DOCS = ROOT / "docs"
+METHODS = ("get", "put", "post", "patch", "delete")
+SCOPES = {"anonymous", "host", "app"}
+
+# Spec §2 core paths: the contract must contain every one of them.
+SPEC_CORE = [
+    ("POST", "/api/v1/apps"), ("GET", "/api/v1/apps"), ("GET", "/api/v1/apps/{id}"),
+    ("DELETE", "/api/v1/apps/{id}"), ("POST", "/api/v1/apps/{id}/releases"),
+    ("GET", "/api/v1/apps/{id}/releases"), ("GET", "/api/v1/apps/{id}/active"),
+    ("PUT", "/api/v1/apps/{id}/active"), ("DELETE", "/api/v1/apps/{id}/releases/{version}"),
+    ("PATCH", "/api/v1/apps/{id}/variables"), ("POST", "/api/v1/apps/{id}/restart"),
+    ("GET", "/api/v1/apps/{id}/logs"), ("GET", "/api/v1/info"), ("GET", "/openapi.json"),
+    ("GET", "/SKILL.md"),
+]
+
+# Literal working-title occurrences are allowed only here (docs/naming.md).
+NAMING_ALLOWED_FILES = {"docs/naming.md"}
+LITERAL = re.compile("e" "sky", re.I)  # split so this file passes its own check
+NAMING_ALLOWED_LINE = re.compile(r"working title|projects/esky|dellarb/esky", re.I)
+
+
+def load_contract(path=CONTRACT):
+    return yaml.safe_load(path.read_text())
+
+
+def operations(spec):
+    for path, item in spec.get("paths", {}).items():
+        for method in METHODS:
+            if method in item:
+                yield method.upper(), path, item[method], item.get("parameters", [])
+
+
+def check_openapi_valid(spec):
+    try:
+        from openapi_spec_validator import validate
+    except ImportError:
+        return ["openapi-spec-validator not installed (run scripts/check.sh)"]
+    try:
+        validate(spec)
+    except Exception as e:  # validator raises several exception types
+        return [f"OpenAPI invalid: {str(e).splitlines()[0]}"]
+    return []
+
+
+def _resolve(spec, ref):
+    node = spec
+    for part in ref.removeprefix("#/").split("/"):
+        node = node[part]
+    return node
+
+
+def check_operations(spec):
+    problems, ids = [], set()
+    for method, path, op, path_params in operations(spec):
+        where = f"{method} {path}"
+        oid = op.get("operationId")
+        if not oid or oid in ids:
+            problems.append(f"{where}: missing or duplicate operationId")
+        ids.add(oid)
+        if op.get("x-status") not in ("planned", "implemented"):
+            problems.append(f"{where}: x-status must be planned|implemented")
+        if not isinstance(op.get("x-phase"), int) or not 1 <= op["x-phase"] <= 8:
+            problems.append(f"{where}: x-phase must be an integer 1..8")
+        scopes = op.get("x-scopes")
+        if not scopes or not set(scopes) <= SCOPES:
+            problems.append(f"{where}: x-scopes must be a non-empty subset of {sorted(SCOPES)}")
+            scopes = []
+        anon = "anonymous" in scopes
+        if anon != ({} in op.get("security", [None])):
+            problems.append(f"{where}: anonymous scope and empty security requirement must agree")
+        for status, resp in op.get("responses", {}).items():
+            if status.startswith(("4", "5")):
+                if "$ref" in resp:
+                    resp = _resolve(spec, resp["$ref"])
+                schema = resp.get("content", {}).get("application/json", {}).get("schema", {})
+                if schema.get("$ref") != "#/components/schemas/Error":
+                    problems.append(f"{where} {status}: error response must use the Error schema")
+        if not any(s.startswith("2") for s in op.get("responses", {})):
+            problems.append(f"{where}: no success response")
+        params = [p.get("$ref", p.get("name")) for p in op.get("parameters", []) + path_params]
+        csrf = "#/components/parameters/CsrfToken" in params
+        if method != "GET" and "host" in scopes and not csrf:
+            problems.append(f"{where}: host-callable write must declare the CsrfToken parameter")
+        for name in re.findall(r"{(\w+)}", path):
+            if not any(_param_name(spec, p) == name
+                       for p in op.get("parameters", []) + path_params):
+                problems.append(f"{where}: path parameter {name} not declared")
+    return problems
+
+
+def _param_name(spec, p):
+    if "$ref" in p:
+        return _resolve(spec, p["$ref"]).get("name")
+    return p.get("name")
+
+
+def check_spec_core_paths(spec):
+    have = {(m, p) for m, p, _, _ in operations(spec)}
+    return [f"spec core path missing from contract: {m} {p}" for m, p in SPEC_CORE if (m, p) not in have]
+
+
+def parse_matrix(text):
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 6 and cells[0] in ("GET", "PUT", "POST", "PATCH", "DELETE"):
+            key = (cells[0], cells[1])
+            scopes = {s for s, c in zip(("anonymous", "host", "app"), cells[2:5]) if c == "✓"}
+            if key in rows:
+                rows[key] = None  # duplicate marker
+            else:
+                rows[key] = (scopes, int(cells[5]))
+    return rows
+
+
+def check_permission_matrix(spec, matrix_text):
+    rows, problems = parse_matrix(matrix_text), []
+    ops = {(m, p): op for m, p, op, _ in operations(spec)}
+    for key, op in ops.items():
+        row = rows.get(key)
+        if key not in rows:
+            problems.append(f"permission matrix missing {key[0]} {key[1]}")
+        elif row is None:
+            problems.append(f"permission matrix duplicates {key[0]} {key[1]}")
+        else:
+            scopes, phase = row
+            if scopes != set(op.get("x-scopes", [])):
+                problems.append(f"{key[0]} {key[1]}: matrix {sorted(scopes)} != contract {sorted(op['x-scopes'])}")
+            if phase != op.get("x-phase"):
+                problems.append(f"{key[0]} {key[1]}: matrix phase {phase} != contract {op.get('x-phase')}")
+    for key in rows.keys() - ops.keys():
+        problems.append(f"permission matrix lists {key[0]} {key[1]} which is not in the contract")
+    return problems
+
+
+def check_state_machine(spec, state_text):
+    problems = []
+    schemas = spec["components"]["schemas"]
+    for name in ("Lifecycle", "Mode", "Health", "Runtime", "ActivationOutcome"):
+        for value in schemas[name]["enum"]:
+            if f"`{value}`" not in state_text and value not in state_text:
+                problems.append(f"state machine doc never mentions {name} value {value!r}")
+    documented = set(re.findall(r"`(undeployed|deployed|maintenance|deleting)`", state_text))
+    extra = documented - set(schemas["Lifecycle"]["enum"])
+    problems += [f"state doc uses lifecycle {v!r} not in contract" for v in sorted(extra)]
+    return problems
+
+
+def check_error_codes(spec_text, docs_text):
+    """Every `NNN code` written in the docs must be catalogued in the contract."""
+    codes = set(re.findall(r"`[45]\d\d ([a-z][a-z0-9_]+)`", docs_text))
+    contract_only = {"unknown_host", "app_undeployed", "app_disabled", "app_unavailable",
+                     "capacity", "misdirected_request", "not_bootstrapped"}
+    # Codes for app-host traffic and startup are documented in the state
+    # machine / D19, not in management responses.
+    missing = sorted(c for c in codes - contract_only if c not in spec_text)
+    return [f"error code {c!r} used in docs but absent from the contract" for c in missing]
+
+
+def check_decision_refs(texts, decisions_text):
+    defined = set(re.findall(r"^### (D\d+)\b", decisions_text, re.M))
+    used = set()
+    for t in texts:
+        used |= set(re.findall(r"\bD(\d+)\b", t))
+    return [f"decision D{n} referenced but not defined" for n in sorted(used, key=int)
+            if f"D{n}" not in defined]
+
+
+def tracked_files():
+    try:
+        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+                             cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        names = out.splitlines()
+    except (FileNotFoundError, subprocess.CalledProcessError):  # e.g. slim CI image
+        names = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*")
+                 if ".git" not in p.relative_to(ROOT).parts and "__pycache__" not in p.parts]
+    return [ROOT / f for f in names if (ROOT / f).is_file()]
+
+
+def _rel(f):
+    return f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.name
+
+
+def check_naming(files):
+    problems = []
+    for f in files:
+        rel = _rel(f)
+        if rel in NAMING_ALLOWED_FILES or rel.endswith(".txt"):
+            continue
+        try:
+            lines = f.read_text().splitlines()
+        except UnicodeDecodeError:
+            continue
+        for i, line in enumerate(lines, 1):
+            if LITERAL.search(line) and not NAMING_ALLOWED_LINE.search(line):
+                problems.append(f"{rel}:{i}: literal product name outside the naming table")
+    return problems
+
+
+def check_links(files):
+    problems = []
+    for f in files:
+        if f.suffix != ".md":
+            continue
+        for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", f.read_text()):
+            if re.match(r"[a-z]+:", target):
+                continue
+            if not (f.parent / target).exists():
+                problems.append(f"{_rel(f)}: broken link {target}")
+    return problems
+
+
+def render(spec):
+    return json.dumps(spec, indent=2, ensure_ascii=False) + "\n"
+
+
+def check_rendered(spec):
+    if not CONTRACT_JSON.exists() or CONTRACT_JSON.read_text() != render(spec):
+        return ["contract/openapi.json is stale: run scripts/contract_checks.py render"]
+    return []
+
+
+def all_checks():
+    spec = load_contract()
+    spec_text = CONTRACT.read_text()
+    files = tracked_files()
+    docs = {p.name: p.read_text() for p in DOCS.glob("*.md")}
+    docs_text = "\n".join(docs.values())
+    return (check_openapi_valid(spec) + check_operations(spec) + check_spec_core_paths(spec)
+            + check_permission_matrix(spec, docs["permissions.md"])
+            + check_state_machine(spec, docs["state-machine.md"])
+            + check_error_codes(spec_text, docs_text)
+            + check_decision_refs(list(docs.values()) + [spec_text], docs["contract-decisions.md"])
+            + check_naming(files) + check_links(files) + check_rendered(spec))
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if cmd == "render":
+        CONTRACT_JSON.write_text(render(load_contract()))
+    elif cmd == "check":
+        found = all_checks()
+        print("\n".join(found) or "contract checks: OK")
+        sys.exit(1 if found else 0)
+    else:
+        sys.exit(f"unknown command {cmd}")

@@ -1,0 +1,2939 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PocketBase hosting platform management API",
+    "version": "1.0.0-draft",
+    "summary": "Management API for a self-hosted, agent-first stock PocketBase host.",
+    "description": "Authoritative V1 contract (frozen in Phase 0). The product name is a\nworking title; this document uses neutral names. Operator variables are\nwritten `<ENV>_NAME` (see docs/naming.md).\n\n**Status markers.** Every operation carries `x-status` (`implemented` or\n`planned`) and `x-phase` (the phase that implements it). In Phase 0 every\noperation is `planned`. `x-scopes` lists who may call it (`host`, `app`,\n`anonymous`); the router enforces it centrally (D5). Decision IDs `D…`\nrefer to docs/contract-decisions.md.\n\n**Host.** Served only on the dedicated management hostname (D19). App\nhostnames never expose these paths.\n\n**Errors.** Every non-2xx response uses the `Error` schema (D22).\nOperations are synchronous and bounded (D23); there are no operation IDs\nto poll.\n",
+    "license": {
+      "name": "Proprietary (unreleased)",
+      "identifier": "LicenseRef-Proprietary"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://{management_host}",
+      "description": "The dedicated management hostname behind the TLS proxy.",
+      "variables": {
+        "management_host": {
+          "default": "manage.example.com"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "discovery"
+    },
+    {
+      "name": "sessions"
+    },
+    {
+      "name": "host"
+    },
+    {
+      "name": "keys"
+    },
+    {
+      "name": "apps"
+    },
+    {
+      "name": "releases"
+    },
+    {
+      "name": "variables"
+    },
+    {
+      "name": "logs"
+    },
+    {
+      "name": "portability"
+    },
+    {
+      "name": "notifications"
+    }
+  ],
+  "security": [
+    {
+      "bearerKey": []
+    },
+    {
+      "sessionCookie": []
+    }
+  ],
+  "paths": {
+    "/api/v1/info": {
+      "get": {
+        "tags": [
+          "discovery"
+        ],
+        "operationId": "getInfo",
+        "summary": "Discovery and caller identity.",
+        "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry).\n",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "anonymous",
+          "host",
+          "app"
+        ],
+        "security": [
+          {},
+          {
+            "bearerKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discovery document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": [
+          "discovery"
+        ],
+        "operationId": "getOpenApi",
+        "summary": "This contract as JSON.",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "anonymous"
+        ],
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI document (generated from contract/openapi.yaml).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/SKILL.md": {
+      "get": {
+        "tags": [
+          "discovery"
+        ],
+        "operationId": "getSkill",
+        "summary": "Agent skill document.",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "anonymous"
+        ],
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "Markdown agent guide (contract/SKILL.md, rendered).",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "createSession",
+        "summary": "Exchange a host key for a dashboard session (D10).",
+        "x-status": "planned",
+        "x-phase": 7,
+        "x-scopes": [
+          "anonymous"
+        ],
+        "security": [
+          {}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Session created; cookie set.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "`<SESSION_COOKIE>`; HttpOnly; SameSite=Strict; Path=/; Secure unless insecure mode.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/current": {
+      "delete": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "deleteSession",
+        "summary": "Log out (revoke the current session).",
+        "x-status": "planned",
+        "x-phase": 7,
+        "x-scopes": [
+          "host"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session revoked; cookie cleared."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/host/settings": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "getHostSettings",
+        "summary": "Read host settings (D21).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "Current host settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "updateHostSettings",
+        "summary": "Atomically update host settings (base-domain moves per D2).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostSettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/host/status": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "getHostStatus",
+        "summary": "Host resources (free space, workers). No history.",
+        "x-status": "planned",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "Live host status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/host/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "getNotificationSettings",
+        "summary": "Read notification channels and event selection (credentials masked).",
+        "x-status": "planned",
+        "x-phase": 6,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "Notification settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "updateNotificationSettings",
+        "summary": "Atomically update notification settings.",
+        "x-status": "planned",
+        "x-phase": 6,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted settings (credentials masked).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/host/notifications/test": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "testNotification",
+        "summary": "Send one test message on one channel (bounded timeout).",
+        "x-status": "planned",
+        "x-phase": 6,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "channel"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "webhook",
+                      "telegram",
+                      "smtp"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Delivery result (success or provider error, credentials masked).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "channel",
+                    "delivered"
+                  ],
+                  "properties": {
+                    "channel": {
+                      "type": "string"
+                    },
+                    "delivered": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/keys": {
+      "get": {
+        "tags": [
+          "keys"
+        ],
+        "operationId": "listKeys",
+        "summary": "List keys (metadata only, never tokens or hashes).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "description": "Only keys scoped to this app.",
+            "schema": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Keys, including revoked and expired stubs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "keys"
+                  ],
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Key"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "keys"
+        ],
+        "operationId": "createKey",
+        "summary": "Create a host or app key (host keys only, D4). Token shown once.",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Key created. `token` is never retrievable again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/keys/{key_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/KeyId"
+        }
+      ],
+      "delete": {
+        "tags": [
+          "keys"
+        ],
+        "operationId": "revokeKey",
+        "summary": "Revoke a key immediately (idempotent; lockout rule D3).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked key metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/apps": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "listApps",
+        "summary": "List apps. App keys see only their own app.",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "responses": {
+          "200": {
+            "description": "Apps visible to the caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apps"
+                  ],
+                  "properties": {
+                    "apps": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/App"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "createApp",
+        "summary": "Provision an empty app and its initial superuser (D1, D6).",
+        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. No worker runs afterwards. On failure nothing is left\nbehind. The password is never stored, logged or echoed.\n",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "App created, undeployed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "getApp",
+        "summary": "App detail, state and (Phase 3) live resources.",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "responses": {
+          "200": {
+            "description": "App.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "deleteApp",
+        "summary": "Permanently delete an app (exact ID confirmation, D16).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "name": "confirm",
+            "in": "query",
+            "required": true,
+            "description": "Must equal the path ID byte-for-byte.",
+            "schema": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted; report of what was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/restart": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "restartApp",
+        "summary": "Explicit restart of the active release (host only, ≤ 60 s).",
+        "x-status": "planned",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restarted (or validated and stopped if on-demand/disabled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/releases": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "releases"
+        ],
+        "operationId": "listReleases",
+        "summary": "List releases of an app.",
+        "x-status": "planned",
+        "x-phase": 2,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "responses": {
+          "200": {
+            "description": "Releases, newest upload first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "releases"
+                  ],
+                  "properties": {
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Release"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "releases"
+        ],
+        "operationId": "uploadRelease",
+        "summary": "Upload an immutable release ZIP (D7, D8, D9, D20).",
+        "description": "Body is the raw ZIP. Version comes from `manifest.json`. Same\nversion + same content hash is an idempotent `200`; same version +\ndifferent content is `409 version_conflict`. Upload never activates.\n",
+        "x-status": "planned",
+        "x-phase": 2,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/zip": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/zip"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Identical release already exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseUploaded"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Release stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseUploaded"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/releases/{version}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "$ref": "#/components/parameters/VersionPath"
+        }
+      ],
+      "delete": {
+        "tags": [
+          "releases"
+        ],
+        "operationId": "deleteRelease",
+        "summary": "Delete an inactive release.",
+        "x-status": "planned",
+        "x-phase": 2,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/active": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "releases"
+        ],
+        "operationId": "getActive",
+        "summary": "Active release, in-progress intent and last activation outcome (D13).",
+        "x-status": "planned",
+        "x-phase": 2,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "responses": {
+          "200": {
+            "description": "Activation view; poll this after a lost PUT response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "releases"
+        ],
+        "operationId": "activateRelease",
+        "summary": "Activate a release (≤ 60 s, revert once on failure, D13–D15).",
+        "x-status": "planned",
+        "x-phase": 2,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version"
+                ],
+                "properties": {
+                  "version": {
+                    "$ref": "#/components/schemas/Version"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Activated, or `unchanged` for the same healthy version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/variables": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "variables"
+        ],
+        "operationId": "listVariables",
+        "summary": "App variables and platform settings (secrets redacted).",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "responses": {
+          "200": {
+            "description": "Variables.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Variables"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "variables"
+        ],
+        "operationId": "updateVariables",
+        "summary": "Atomic bulk update; restarts a running app at most once (D11).",
+        "description": "Phase 1 implements validation, persistence and redaction. Phase 2\nadds the restart of a running worker. App keys may not write\n`PLATFORM_*` names (`403 reserved_variable`).\n",
+        "x-status": "planned",
+        "x-phase": 1,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariablesPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted variables and restart outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariablesUpdated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/logs": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "operationId": "getLogs",
+        "summary": "Query app and lifecycle logs (bounded, newest first).",
+        "x-status": "planned",
+        "x-phase": 3,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogLevel"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogSource"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of log entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "logs"
+        ],
+        "operationId": "clearLogs",
+        "summary": "Clear the app's logs (records one `logs_cleared` entry, D24).",
+        "x-status": "planned",
+        "x-phase": 3,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cleared."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/export": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "portability"
+        ],
+        "operationId": "exportApp",
+        "summary": "Export the whole app as a ZIP (D17). Host only.",
+        "x-status": "planned",
+        "x-phase": 5,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Export archive stream.",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/zip"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/imports": {
+      "post": {
+        "tags": [
+          "portability"
+        ],
+        "operationId": "importApp",
+        "summary": "Import an export archive as a new app (D18). Never overwrites.",
+        "x-status": "planned",
+        "x-phase": 5,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "archive",
+                  "options"
+                ],
+                "properties": {
+                  "archive": {
+                    "type": "string",
+                    "contentMediaType": "application/zip"
+                  },
+                  "options": {
+                    "$ref": "#/components/schemas/ImportOptions"
+                  }
+                }
+              },
+              "encoding": {
+                "archive": {
+                  "contentType": "application/zip"
+                },
+                "options": {
+                  "contentType": "application/json"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "App imported, `undeployed` with its release stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "`Authorization: Bearer <key>`. Host or app key (D4). Never in URLs."
+      },
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "SESSION_COOKIE",
+        "description": "Dashboard session (D10); the real cookie name is the `SESSION_COOKIE`\nnaming constant. Host scope only. Non-GET requests also need\n`X-CSRF-Token`.\n"
+      }
+    },
+    "parameters": {
+      "AppIdPath": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/AppId"
+        }
+      },
+      "VersionPath": {
+        "name": "version",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/Version"
+        }
+      },
+      "KeyId": {
+        "name": "key_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^k_[a-z0-9]{16}$"
+        }
+      },
+      "CsrfToken": {
+        "name": "X-CSRF-Token",
+        "in": "header",
+        "required": false,
+        "description": "Required for cookie-authenticated non-GET requests; ignored with bearer auth.",
+        "schema": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed request (`bad_request`, `bad_host`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `session_expired`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "`forbidden_scope`, `reserved_variable`, `csrf_failed`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "`payload_too_large`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "`unsupported_media_type`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "Validation or operation failure: `validation_failed`, `base_domain_unset`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime`, `superuser_invalid`,\n`superuser_required`, `confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "`internal`, `provisioning_failed`, `deletion_incomplete`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InsufficientStorage": {
+        "description": "`insufficient_storage` (host free-space floor or app allowance).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "description": "Stable machine-readable code (catalogue in responses and D22)."
+              },
+              "message": {
+                "type": "string",
+                "description": "Human-readable; may change."
+              },
+              "details": {
+                "type": "object",
+                "description": "Code-specific, actionable details. Never contains secrets."
+              },
+              "state": {
+                "$ref": "#/components/schemas/AppState",
+                "description": "Present when the operation may already have changed app state."
+              }
+            }
+          }
+        }
+      },
+      "AppId": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 32,
+        "pattern": "^[a-z][a-z0-9-]{1,30}[a-z0-9]$"
+      },
+      "Version": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+      },
+      "HostnameInput": {
+        "type": "string",
+        "maxLength": 253,
+        "description": "FQDN, or a template whose last label is `#` (base domain), e.g. `notes.#` (D1).",
+        "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?|#)\\.?$"
+      },
+      "VariableName": {
+        "type": "string",
+        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$"
+      },
+      "Mode": {
+        "type": "string",
+        "enum": [
+          "on-demand",
+          "always-on",
+          "disabled"
+        ]
+      },
+      "Lifecycle": {
+        "type": "string",
+        "enum": [
+          "undeployed",
+          "deployed",
+          "maintenance",
+          "deleting"
+        ]
+      },
+      "Health": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "start_failed",
+          "unknown"
+        ]
+      },
+      "Runtime": {
+        "type": "string",
+        "enum": [
+          "stopped",
+          "starting",
+          "running",
+          "stopping"
+        ]
+      },
+      "ActivationOutcome": {
+        "type": "string",
+        "enum": [
+          "activated",
+          "unchanged",
+          "reverted",
+          "revert_failed",
+          "failed",
+          "interrupted"
+        ]
+      },
+      "Superuser": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 71,
+            "writeOnly": true,
+            "description": "Passed to PocketBase via the D6 mechanism; never stored, logged or returned."
+          }
+        }
+      },
+      "AppCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "superuser"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "hostname": {
+            "$ref": "#/components/schemas/HostnameInput",
+            "description": "Default `{id}.#`."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "on-demand"
+          },
+          "superuser": {
+            "$ref": "#/components/schemas/Superuser"
+          }
+        }
+      },
+      "AppState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lifecycle",
+          "mode",
+          "health",
+          "runtime",
+          "active_version"
+        ],
+        "properties": {
+          "lifecycle": {
+            "$ref": "#/components/schemas/Lifecycle"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "active_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "App": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "hostname",
+          "hostname_template",
+          "created_at",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Resolved FQDN."
+          },
+          "hostname_template": {
+            "type": "string",
+            "description": "As configured",
+            "e.g. `notes.#`.": null
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppState"
+          },
+          "superuser": {
+            "type": "object",
+            "description": "Present only in the create/import response.",
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "created": {
+                "type": "boolean"
+              }
+            }
+          },
+          "resources": {
+            "description": "Phase 3. Live values only, no history.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppResources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AppResources": {
+        "type": "object",
+        "properties": {
+          "rss_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cpu_percent": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "uptime_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_activity_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "http_inflight": {
+            "type": "integer"
+          },
+          "sse_streams": {
+            "type": "integer"
+          },
+          "next_wake_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "storage_bytes": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "integer"
+              },
+              "releases": {
+                "type": "integer"
+              },
+              "logs": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "DeletionReport": {
+        "type": "object",
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "deleted": {
+            "type": "boolean",
+            "const": true
+          },
+          "worker_stopped": {
+            "type": "boolean"
+          },
+          "keys_removed": {
+            "type": "integer"
+          }
+        }
+      },
+      "Manifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "pocketbase"
+        ],
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "pocketbase": {
+            "type": "string",
+            "description": "Exact bundled version",
+            "optional leading `v` (D9).": null
+          },
+          "required_variables": {
+            "type": "array",
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/VariableName"
+            }
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "icon": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Path under `pb_public/` to a PNG/JPEG/WebP ≤ 256 KiB."
+          }
+        }
+      },
+      "Release": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "content_hash",
+          "size_bytes",
+          "uploaded_at",
+          "active",
+          "manifest"
+        ],
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "content_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "D8."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "Uncompressed bytes on disk."
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/Manifest"
+          }
+        }
+      },
+      "ReleaseUploaded": {
+        "type": "object",
+        "required": [
+          "release",
+          "created"
+        ],
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/Release"
+          },
+          "created": {
+            "type": "boolean",
+            "description": "false when an identical release already existed."
+          }
+        }
+      },
+      "ActivationRecord": {
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "attempted_version",
+          "started_at"
+        ],
+        "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
+          "attempted_version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "previous_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovery": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "not_needed",
+              "reverted",
+              "revert_failed",
+              "no_previous",
+              null
+            ]
+          },
+          "data_may_have_changed": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string"
+                },
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "start",
+                    "readiness",
+                    "stop"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ActiveView": {
+        "type": "object",
+        "required": [
+          "active_version",
+          "in_progress",
+          "state"
+        ],
+        "properties": {
+          "active_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "in_progress": {
+            "type": "boolean"
+          },
+          "intent": {
+            "description": "The running attempt, when `in_progress`.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "description": "The last finished attempt.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivationRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppState"
+          }
+        }
+      },
+      "ActivationResult": {
+        "type": "object",
+        "required": [
+          "outcome",
+          "attempted_version",
+          "active_version",
+          "state"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/ActivationOutcome"
+          },
+          "attempted_version": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "active_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record": {
+            "$ref": "#/components/schemas/ActivationRecord"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppState"
+          }
+        }
+      },
+      "Variable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "secret",
+          "value",
+          "reserved",
+          "updated_at"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/VariableName"
+          },
+          "secret": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` when `secret` is true."
+          },
+          "reserved": {
+            "type": "boolean",
+            "description": "True for `PLATFORM_*` settings."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Variables": {
+        "type": "object",
+        "required": [
+          "variables"
+        ],
+        "properties": {
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Variable"
+            }
+          }
+        }
+      },
+      "VariableWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "secret": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "VariablesPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variables"
+        ],
+        "properties": {
+          "variables": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 500,
+            "propertyNames": {
+              "$ref": "#/components/schemas/VariableName"
+            },
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/VariableWrite"
+                },
+                {
+                  "type": "null",
+                  "description": "Delete the variable."
+                }
+              ]
+            }
+          }
+        }
+      },
+      "VariablesUpdated": {
+        "type": "object",
+        "required": [
+          "variables",
+          "restart"
+        ],
+        "properties": {
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Variable"
+            }
+          },
+          "restart": {
+            "type": "object",
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "not_needed",
+                  "dormant",
+                  "restarted"
+                ]
+              }
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppState"
+          }
+        }
+      },
+      "KeyScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "host",
+              "app"
+            ]
+          },
+          "app": {
+            "$ref": "#/components/schemas/AppId"
+          }
+        }
+      },
+      "KeyCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "scope"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "scope": {
+            "$ref": "#/components/schemas/KeyScope"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Future, ≤ 10 years, or null for never (D4)."
+          }
+        }
+      },
+      "Key": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "scope",
+          "created_at",
+          "expires_at",
+          "revoked_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^k_[a-z0-9]{16}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/KeyScope"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "KeyCreated": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Key"
+          },
+          {
+            "type": "object",
+            "required": [
+              "token"
+            ],
+            "properties": {
+              "token": {
+                "type": "string",
+                "description": "Shown once. `<KEY_TOKEN_PREFIX>_` + 43 base64url chars."
+              }
+            }
+          }
+        ]
+      },
+      "SessionCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "writeOnly": true,
+            "maxLength": 256
+          }
+        }
+      },
+      "Session": {
+        "type": "object",
+        "required": [
+          "csrf_token",
+          "expires_at"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "idle_timeout_seconds": {
+            "type": "integer",
+            "const": 1800
+          }
+        }
+      },
+      "Info": {
+        "type": "object",
+        "required": [
+          "product",
+          "api_version",
+          "platform_version",
+          "pocketbase_version",
+          "links"
+        ],
+        "properties": {
+          "product": {
+            "type": "string",
+            "description": "The PRODUCT_NAME constant."
+          },
+          "api_version": {
+            "type": "string",
+            "const": "1"
+          },
+          "platform_version": {
+            "type": "string"
+          },
+          "pocketbase_version": {
+            "type": "string"
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "openapi": {
+                "type": "string",
+                "const": "/openapi.json"
+              },
+              "skill": {
+                "type": "string",
+                "const": "/SKILL.md"
+              }
+            }
+          },
+          "caller": {
+            "description": "Present only for authenticated requests.",
+            "type": "object",
+            "properties": {
+              "key_id": {
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/KeyScope"
+              },
+              "expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "via": {
+                "type": "string",
+                "enum": [
+                  "bearer",
+                  "session"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "HostSettings": {
+        "type": "object",
+        "required": [
+          "base_domain",
+          "max_active_workers"
+        ],
+        "properties": {
+          "base_domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_active_workers": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          },
+          "storage_floor_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Phase 3."
+          },
+          "log_max_bytes": {
+            "type": "integer",
+            "minimum": 1048576,
+            "description": "Phase 3; default 20 MiB."
+          },
+          "log_max_age_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Phase 3; default 14."
+          }
+        }
+      },
+      "HostSettingsPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "base_domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_active_workers": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          },
+          "storage_floor_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "log_max_bytes": {
+            "type": "integer",
+            "minimum": 1048576
+          },
+          "log_max_age_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650
+          }
+        }
+      },
+      "HostStatus": {
+        "type": "object",
+        "properties": {
+          "free_bytes": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "active_workers": {
+            "type": "integer"
+          },
+          "max_active_workers": {
+            "type": "integer"
+          },
+          "apps": {
+            "type": "integer"
+          },
+          "capabilities": {
+            "type": "object",
+            "description": "Phase 4 capability matrix (egress, cron_wake, resource_limits), each with mode and reason."
+          }
+        }
+      },
+      "LogLevel": {
+        "type": "string",
+        "enum": [
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ]
+      },
+      "LogSource": {
+        "type": "string",
+        "enum": [
+          "app",
+          "lifecycle"
+        ]
+      },
+      "LogEntry": {
+        "type": "object",
+        "required": [
+          "time",
+          "source",
+          "message"
+        ],
+        "properties": {
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "level": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/LogSource"
+          },
+          "message": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          }
+        }
+      },
+      "LogPage": {
+        "type": "object",
+        "required": [
+          "entries",
+          "next_cursor"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "passphrase"
+        ],
+        "properties": {
+          "passphrase": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 1024,
+            "writeOnly": true
+          }
+        }
+      },
+      "ImportOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "hostname": {
+            "$ref": "#/components/schemas/HostnameInput"
+          },
+          "passphrase": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 1024,
+            "writeOnly": true
+          },
+          "superuser": {
+            "$ref": "#/components/schemas/Superuser"
+          }
+        }
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "description": "Phase 6 refines fields; credentials are write-only and masked on read.",
+        "properties": {
+          "events": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "resource_breach",
+                "activation_failed",
+                "crash",
+                "recovery_failed",
+                "low_storage"
+              ]
+            }
+          },
+          "webhook": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "writeOnly": true
+              },
+              "body_template": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string",
+                "enum": [
+                  "custom",
+                  "ntfy"
+                ]
+              }
+            }
+          },
+          "telegram": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "bot_token": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "chat_id": {
+                "type": "string"
+              }
+            }
+          },
+          "smtp": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "username": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tls": {
+                "type": "string",
+                "enum": [
+                  "starttls",
+                  "tls"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

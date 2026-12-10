@@ -1,0 +1,35 @@
+# Docs index
+
+The product name is a working title; see [naming.md](naming.md).
+
+## Governing (authoritative, single copy)
+
+| Doc | Purpose |
+| --- | --- |
+| [v1-spec.md](v1-spec.md) | V1 functional scope, baseline and decisions. |
+| [v1-phases.md](v1-phases.md) | Gated phase plan, common agent instruction, handoff template. |
+
+## Phase 0 contract set
+
+| Doc | Purpose |
+| --- | --- |
+| [../contract/openapi.yaml](../contract/openapi.yaml) | Authoritative OpenAPI 3.1 contract (`openapi.json` is generated). |
+| [../contract/SKILL.md](../contract/SKILL.md) | Initial agent workflow guide, served as `/SKILL.md`. |
+| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D24` with rationale. |
+| [permissions.md](permissions.md) | Caller × operation permission matrix (checked against the contract). |
+| [state-machine.md](state-machine.md) | App lifecycle × mode state machine and failure cases. |
+| [naming.md](naming.md) | Naming constants and operator env vars. |
+| [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
+| [porting-plan.md](porting-plan.md) | What is ported from the spike, with which tests. |
+| [engineering-policy.md](engineering-policy.md) | Fixtures, CI gates, dependency and lockfile policy. |
+| [handoffs/](handoffs/) | Phase gate handoffs. |
+
+Precedence: the spec wins over everything; contract decisions refine the
+spec without changing approved behaviour; the OpenAPI file and permission
+matrix must agree (enforced by `scripts/contract_checks.py`).
+
+## Spike evidence (project root `spike/`, read-only)
+
+`docs/pocketbase-direction.md`, `docs/pb1-isolation.md`,
+`docs/pb2-gateway.md` are current evidence; M1 docs are historical. Where
+they conflict with the spec, the spec wins.

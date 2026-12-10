@@ -1,0 +1,139 @@
+# App state machine
+
+Decisions referenced as `D…` are in [contract-decisions.md](contract-decisions.md).
+The contract schema `AppState` exposes exactly these fields.
+
+## Fields
+
+An app's state is three persisted fields plus one observed field:
+
+| Field | Values | Persisted | Who changes it |
+| --- | --- | --- | --- |
+| `lifecycle` | `undeployed`, `deployed`, `maintenance`, `deleting` | yes | platform operations |
+| `mode` | `on-demand`, `always-on`, `disabled` | yes (`PLATFORM_MODE`) | host callers; the platform sets `disabled` after a failed revert |
+| `health` | `ok`, `start_failed`, `unknown` | yes | result of the last start attempt of the active release |
+| `runtime` | `stopped`, `starting`, `running`, `stopping` | no (in memory) | gateway |
+
+Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
+`last_activation` (nullable outcome record). Activation outcomes are
+`activated`, `unchanged`, `reverted`, `revert_failed`, `failed` and
+`interrupted` (D14).
+
+- `undeployed`: no active release. Never runs a routed worker.
+- `deployed`: an active release is selected. Serving follows `mode`.
+- `maintenance`: a per-app operation (activation, variable restart, explicit
+  restart, export copy) holds the lock. Persisted with an intent so a crash
+  cannot leave it ambiguous.
+- `deleting`: deletion started (D16). Terminal; the row disappears.
+
+`health` starts `unknown` and becomes `ok`/`start_failed` after each start of
+the active release (activation, wake, restart).
+
+## Traffic outcome by state
+
+What a request to the app's hostname gets:
+
+| `lifecycle` | `mode` | Result |
+| --- | --- | --- |
+| `undeployed` | any | `503 app_undeployed` |
+| `maintenance` | any | `503` + `Retry-After: 5` |
+| `deleting` | any | `404 unknown_host` |
+| `deployed` | `disabled` | `503 app_disabled` |
+| `deployed` | `on-demand` | proxied; wakes a worker if none (cap permitting, else `503 capacity`) |
+| `deployed` | `always-on` | proxied; the reconciler keeps a worker running |
+
+A worker start failure on wake returns `503 app_unavailable`, sets `health:
+start_failed`, and does not change `mode` (Phase 3 adds a bounded cooldown so
+always-on cannot loop).
+
+## Transitions
+
+```text
+                    POST /apps (superuser provisioned)
+                              │
+                              ▼
+   ┌──────────────── undeployed ◄────────────────────────────┐
+   │  PUT /active             │ ▲                             │
+   │  (preflight ok)          │ │ target failed, no previous  │
+   ▼                          │ │ (outcome failed)            │
+maintenance ──────────────────┘ │                             │
+   │  target ready  ────────────┼──► deployed (active=target, health ok)
+   │  target failed, previous ready ─► deployed (active=previous, outcome reverted)
+   │  target failed, previous failed ► deployed (active=previous, mode=disabled,
+   │                                            health start_failed, outcome revert_failed)
+   │  gateway crash ──(next start)──► prior lifecycle, outcome interrupted
+   ▼
+deployed ── PUT /active (other version, or unhealthy same version) ──► maintenance
+deployed ── PATCH variables (running worker, runtime change) ──► maintenance ─► deployed
+           (restart failed: health start_failed, settings stay committed, D11)
+deployed ── POST /restart (host) ──► maintenance ─► deployed (health per result)
+deployed/undeployed ── POST /export ──► maintenance (copy) ─► prior lifecycle
+any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
+```
+
+`mode` transitions are independent writes of `PLATFORM_MODE` (host only),
+allowed in `undeployed` and `deployed`, refused in `maintenance`/`deleting`
+with `409 operation_in_progress`:
+
+| From → to | Effect |
+| --- | --- |
+| any → `disabled` | worker drained (5 s) and stopped; hostname 503 |
+| `disabled` → `on-demand` | no start; next request wakes |
+| `disabled` → `always-on` | reconciler starts the worker |
+| `on-demand` ↔ `always-on` | reconciler keeps / idle-stops as usual |
+
+Enabling a mode never re-validates by itself; if the active release is
+`start_failed`, the first start reports it again.
+
+## Activation matrix (lifecycle × mode)
+
+| Starting state | Mode | Activation behaviour |
+| --- | --- | --- |
+| `undeployed` | `on-demand` | start target privately, readiness, then stop it (wakes on demand) |
+| `undeployed` | `always-on` | start target, keep it running and routed on success |
+| `undeployed` | `disabled` | validate privately, then stop; mode stays `disabled` (D15) |
+| `deployed`, worker running | `on-demand`/`always-on` | drain → stop → start target; on-demand keeps the fresh worker until idle |
+| `deployed`, dormant | `on-demand` | no drain needed; validate target, then stop |
+| `deployed` | `disabled` | validate privately, then stop; never routed |
+| `maintenance` | any | `409 operation_in_progress` |
+| `deleting` | any | `404 app_not_found` |
+
+Failure handling is identical in every row (D14). "Previous" means the
+`active_version` before the attempt; an undeployed app has none.
+
+## Failure cases
+
+- **Failed activation, previous exists**: previous is started once against
+  the same `pb_data`. Success → `reverted`. Migrations the target applied
+  stay applied (`data_may_have_changed: true`).
+- **Failed revert**: both failures reported; `mode` becomes `disabled`;
+  `active_version` stays the previous release so re-enabling means a
+  deliberate `PUT /active` (retry or new version) and then a mode change.
+- **No previous release**: app stays `undeployed`, outcome `failed`, mode
+  untouched (nothing runs, so nothing needs disabling).
+- **Disabled-app validation**: as above; a disabled app never receives
+  traffic, including during and after validation.
+- **Gateway crash mid-activation**: the launcher's parent-death signal kills
+  the worker. On the next start, any app with a persisted
+  `activation_intent` gets `last_activation.outcome = interrupted`, the
+  intent is cleared, `lifecycle` returns to `deployed` if `active_version` is
+  set (the previous release, since the selection is only written after
+  readiness) or `undeployed` otherwise, and `health` becomes `unknown`.
+  Nothing is retried automatically. Always-on apps start their (previous)
+  active release through the normal reconciler.
+- **Crash mid-variable-restart / explicit restart / export**: same intent
+  record; on start the lifecycle returns to `deployed`, the outcome is
+  `interrupted`, and committed settings stay committed.
+- **Crash mid-deletion**: the `deleting` row is resumed (D16).
+
+## Invariants (tested from Phase 2)
+
+1. `maintenance` exists only while the per-app lock is held or an intent row
+   is present; startup recovery clears every intent before serving.
+2. `active_version` changes only after a readiness success, in the same
+   transaction as `last_activation`.
+3. A `disabled` app never has a routed worker.
+4. No worker runs for an `undeployed` app except a private validation start
+   inside the per-app lock.
+5. Each worker has a generation number; a stale generation can never be
+   killed, routed to, or reported as current.

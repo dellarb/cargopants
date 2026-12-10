@@ -1,0 +1,156 @@
+"""Phase 0 regression tests: the contract and governing docs stay consistent.
+
+Positive tests assert the real files pass every check; negative tests prove
+each check actually catches the defect it exists for.
+"""
+import copy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import contract_checks as cc  # noqa: E402
+
+SPEC = cc.load_contract()
+DOCS = {p.name: p.read_text() for p in cc.DOCS.glob("*.md")}
+
+
+class RealFilesPass(unittest.TestCase):
+    def test_openapi_is_valid_3_1(self):
+        self.assertEqual(SPEC["openapi"], "3.1.0")
+        self.assertEqual(cc.check_openapi_valid(SPEC), [])
+
+    def test_operations_well_formed(self):
+        self.assertEqual(cc.check_operations(SPEC), [])
+
+    def test_every_operation_is_planned_in_phase_0(self):
+        statuses = {op["x-status"] for _, _, op, _ in cc.operations(SPEC)}
+        self.assertEqual(statuses, {"planned"})
+
+    def test_spec_core_paths_present(self):
+        self.assertEqual(cc.check_spec_core_paths(SPEC), [])
+
+    def test_permission_matrix_matches_contract(self):
+        self.assertEqual(cc.check_permission_matrix(SPEC, DOCS["permissions.md"]), [])
+
+    def test_state_machine_matches_contract(self):
+        self.assertEqual(cc.check_state_machine(SPEC, DOCS["state-machine.md"]), [])
+
+    def test_error_codes_catalogued(self):
+        self.assertEqual(cc.check_error_codes(cc.CONTRACT.read_text(), "\n".join(DOCS.values())), [])
+
+    def test_decision_references_resolve(self):
+        texts = list(DOCS.values()) + [cc.CONTRACT.read_text()]
+        self.assertEqual(cc.check_decision_refs(texts, DOCS["contract-decisions.md"]), [])
+
+    def test_naming_rule(self):
+        self.assertEqual(cc.check_naming(cc.tracked_files()), [])
+
+    def test_markdown_links(self):
+        self.assertEqual(cc.check_links(cc.tracked_files()), [])
+
+    def test_rendered_json_in_sync(self):
+        self.assertEqual(cc.check_rendered(SPEC), [])
+
+    def test_single_copy_of_governing_docs(self):
+        root = cc.ROOT
+        self.assertTrue((root / "docs" / "v1-spec.md").exists())
+        self.assertTrue((root / "docs" / "v1-phases.md").exists())
+        outer = root.parent / "docs"
+        if outer.is_dir():  # only present in the local project layout
+            self.assertFalse((outer / "v1-spec.md").exists(), "stale copy of the spec outside repo/")
+            self.assertFalse((outer / "v1-phases.md").exists(), "stale copy of the plan outside repo/")
+
+    def test_secrets_are_write_only_in_contract(self):
+        s = SPEC["components"]["schemas"]
+        self.assertTrue(s["Superuser"]["properties"]["password"]["writeOnly"])
+        self.assertTrue(s["ExportRequest"]["properties"]["passphrase"]["writeOnly"])
+        self.assertTrue(s["SessionCreate"]["properties"]["key"]["writeOnly"])
+        # No key or secret ever travels as a query parameter.
+        for m, p, op, pp in cc.operations(SPEC):
+            for param in op.get("parameters", []) + pp:
+                if "$ref" in param:
+                    param = cc._resolve(SPEC, param["$ref"])
+                if param.get("in") in ("query", "path"):
+                    self.assertNotRegex(param["name"].lower(), "^key$|token|password|passphrase|secret",
+                                        f"{m} {p} puts {param['name']} in the URL")
+
+    def test_deletion_requires_confirmation(self):
+        op = SPEC["paths"]["/api/v1/apps/{id}"]["delete"]
+        confirm = [p for p in op["parameters"] if p.get("name") == "confirm"]
+        self.assertEqual(len(confirm), 1)
+        self.assertTrue(confirm[0]["required"])
+        self.assertEqual(op["x-scopes"], ["host"])
+
+    def test_app_keys_never_manage_keys_delete_restart_or_export(self):
+        host_only = [("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/{key_id}"),
+                     ("GET", "/api/v1/keys"), ("DELETE", "/api/v1/apps/{id}"),
+                     ("POST", "/api/v1/apps/{id}/restart"), ("POST", "/api/v1/apps/{id}/export"),
+                     ("POST", "/api/v1/apps"), ("PATCH", "/api/v1/host/settings")]
+        ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
+        for key in host_only:
+            self.assertNotIn("app", ops[key]["x-scopes"], key)
+
+
+class ChecksCatchDefects(unittest.TestCase):
+    def mutated(self):
+        return copy.deepcopy(SPEC)
+
+    def test_detects_missing_scope(self):
+        spec = self.mutated()
+        del spec["paths"]["/api/v1/apps"]["get"]["x-scopes"]
+        self.assertTrue(cc.check_operations(spec))
+
+    def test_detects_non_standard_error_body(self):
+        spec = self.mutated()
+        spec["paths"]["/api/v1/apps"]["get"]["responses"]["401"] = {
+            "description": "x", "content": {"application/json": {"schema": {"type": "object"}}}}
+        self.assertTrue(cc.check_operations(spec))
+
+    def test_detects_missing_csrf_on_write(self):
+        spec = self.mutated()
+        del spec["paths"]["/api/v1/apps/{id}/active"]["put"]["parameters"]
+        self.assertTrue(cc.check_operations(spec))
+
+    def test_detects_matrix_scope_drift(self):
+        spec = self.mutated()
+        spec["paths"]["/api/v1/apps/{id}"]["delete"]["x-scopes"] = ["host", "app"]
+        self.assertTrue(cc.check_permission_matrix(spec, DOCS["permissions.md"]))
+
+    def test_detects_undocumented_endpoint(self):
+        spec = self.mutated()
+        spec["paths"]["/api/v1/extra"] = {"get": copy.deepcopy(spec["paths"]["/api/v1/apps"]["get"])}
+        spec["paths"]["/api/v1/extra"]["get"]["operationId"] = "extra"
+        self.assertTrue(cc.check_permission_matrix(spec, DOCS["permissions.md"]))
+
+    def test_detects_missing_core_path(self):
+        spec = self.mutated()
+        del spec["paths"]["/api/v1/apps/{id}/restart"]
+        self.assertTrue(cc.check_spec_core_paths(spec))
+
+    def test_detects_state_enum_drift(self):
+        spec = self.mutated()
+        spec["components"]["schemas"]["Lifecycle"]["enum"].append("zombie")
+        self.assertTrue(cc.check_state_machine(spec, DOCS["state-machine.md"]))
+
+    def test_detects_uncatalogued_error_code(self):
+        self.assertTrue(cc.check_error_codes("", "returns `409 brand_new_code`"))
+
+    def test_detects_dangling_decision(self):
+        self.assertTrue(cc.check_decision_refs(["see D999"], "### D1 — x"))
+
+    def test_detects_hard_coded_product_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            probe = Path(d) / "probe.md"
+            probe.write_text("Welcome to " + "Es" + "ky\n")
+            self.assertTrue(cc.check_naming([probe]))
+
+    def test_detects_invalid_openapi(self):
+        spec = self.mutated()
+        spec["paths"]["/api/v1/apps"]["get"]["responses"] = "nope"
+        self.assertTrue(cc.check_openapi_valid(spec))
+
+
+if __name__ == "__main__":
+    unittest.main()
