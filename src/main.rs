@@ -1,0 +1,97 @@
+//! Gateway entry point: `gateway` serves; `gateway names` prints the naming constants
+//! (`KEY=value`) for packaging scripts and the test harness.
+
+use anyhow::{Context, Result};
+use platform_gateway::{config::Config, naming, server, startup};
+use std::sync::Arc;
+use tokio::{net::TcpListener, sync::watch};
+
+fn set_process_title() {
+    let name = std::ffi::CString::new(naming::BINARY_NAME).expect("no NUL");
+    unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr() as libc::c_ulong, 0, 0, 0) };
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("names") => {
+            print!("{}", naming::render_names());
+            return Ok(());
+        }
+        Some("--version") => {
+            println!("{} {}", naming::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(other) => anyhow::bail!("unknown argument {other:?}; run without arguments to serve"),
+        None => {}
+    }
+    set_process_title();
+    let cfg = Config::from_env()?;
+    let paths = startup::default_paths(&cfg.data_dir)?;
+    let p = startup::build(cfg, paths, startup::production_provisioner()).await?;
+    if !p.cfg.cookie_secure {
+        eprintln!(
+            "warning: {} is false: session cookies are not marked Secure (plain-HTTP testing only)",
+            naming::env_name("COOKIE_SECURE")
+        );
+    }
+    let (mgmt, _) = startup::management_router(&p);
+    let separate = p.cfg.management_listen;
+    let main_app = server::service(server::Dispatch {
+        p: p.clone(),
+        mgmt: mgmt.clone(),
+        serves_management: separate.is_none(),
+        management_only: false,
+    });
+    let main_listener = TcpListener::bind(p.cfg.listen)
+        .await
+        .context("binding the main listener")?;
+    let management = match separate {
+        Some(addr) => {
+            let l = TcpListener::bind(addr)
+                .await
+                .context("binding the management listener")?;
+            let app = server::service(server::Dispatch {
+                p: p.clone(),
+                mgmt,
+                serves_management: true,
+                management_only: true,
+            });
+            Some((l, app))
+        }
+        None => None,
+    };
+    println!("gateway_ready={}", main_listener.local_addr()?);
+    if let Some((l, _)) = &management {
+        println!("management_ready={}", l.local_addr()?);
+    }
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let reconcile = tokio::spawn(p.clone().reconcile_loop());
+    let signal_p = p.clone();
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+        // Stopping workers ends their SSE streams, which lets graceful shutdown finish.
+        signal_p.shutdown_workers().await;
+        let _ = stop_tx.send(true);
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        std::process::exit(0);
+    });
+    let wait = |mut rx: watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|v| *v).await;
+    };
+    let main_server =
+        axum::serve(main_listener, main_app).with_graceful_shutdown(wait(stop_rx.clone()));
+    match management {
+        Some((l, app)) => {
+            let mgmt_server = axum::serve(l, app).with_graceful_shutdown(wait(stop_rx));
+            tokio::try_join!(main_server, mgmt_server)?;
+        }
+        None => main_server.await?,
+    }
+    reconcile.abort();
+    let _: Arc<_> = p;
+    Ok(())
+}

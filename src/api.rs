@@ -1,0 +1,1218 @@
+//! The management API (`/api/v1/*` plus discovery). Every route is registered through
+//! `Routes::add` with its scopes, and the scope check runs centrally in one middleware
+//! before any handler (D5, I2): a route without declared scopes cannot exist.
+
+use crate::{
+    crypto, db,
+    error::ApiError,
+    keys,
+    naming::{INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
+    platform::*,
+    validate::{self, HostnameError},
+};
+use axum::{
+    Extension, Json, Router,
+    body::to_bytes,
+    extract::{FromRequest, Path, Query, RawPathParams, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{MethodRouter, delete, get, patch, post},
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    Anonymous,
+    Host,
+    App,
+}
+use Scope::{Anonymous, App, Host};
+
+#[derive(Clone, Debug)]
+pub enum Caller {
+    Anonymous,
+    Host {
+        key_id: String,
+        expires_at: Option<String>,
+    },
+    App {
+        key_id: String,
+        app: String,
+        expires_at: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteInfo {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Clone)]
+struct AuthState {
+    p: Arc<Platform>,
+    scopes: &'static [Scope],
+}
+
+struct Routes {
+    p: Arc<Platform>,
+    router: Router,
+    table: Vec<RouteInfo>,
+}
+impl Routes {
+    fn add(
+        &mut self,
+        method: &'static str,
+        path: &'static str,
+        scopes: &'static [Scope],
+        handler: MethodRouter,
+    ) {
+        let st = AuthState {
+            p: self.p.clone(),
+            scopes,
+        };
+        let guarded = handler.layer(middleware::from_fn_with_state(st, auth));
+        self.router = std::mem::take(&mut self.router).route(path, guarded);
+        self.table.push(RouteInfo {
+            method,
+            path,
+            scopes: scopes.to_vec(),
+        });
+    }
+}
+
+/// The management router and the table of what it serves (compared with the contract in tests).
+pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
+    let mut r = Routes {
+        p: p.clone(),
+        router: Router::new(),
+        table: Vec::new(),
+    };
+    r.add(
+        "GET",
+        INFO_PATH,
+        &[Anonymous, Host, App],
+        get(info).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        OPENAPI_PATH,
+        &[Anonymous],
+        get(openapi).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        SKILL_PATH,
+        &[Anonymous],
+        get(skill).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/host/settings",
+        &[Host],
+        get(get_host_settings).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/host/settings",
+        &[Host],
+        patch(patch_host_settings).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/keys",
+        &[Host],
+        get(list_keys).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/keys",
+        &[Host],
+        post(create_key).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/keys/{key_id}",
+        &[Host],
+        delete(revoke_key).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps",
+        &[Host, App],
+        get(list_apps).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps",
+        &[Host],
+        post(create_app).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}",
+        &[Host, App],
+        get(get_app).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}",
+        &[Host],
+        delete(delete_app).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/variables",
+        &[Host, App],
+        get(list_variables).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/apps/{id}/variables",
+        &[Host, App],
+        patch(patch_variables).with_state(p.clone()),
+    );
+    let router = r
+        .router
+        .fallback(|| async {
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
+        })
+        .layer(middleware::map_response(json_405));
+    (router, r.table)
+}
+
+/// axum answers an unsupported method with an empty 405; keep the single error shape.
+async fn json_405(resp: Response) -> Response {
+    if resp.status() == StatusCode::METHOD_NOT_ALLOWED
+        && !resp.headers().contains_key(header::CONTENT_TYPE)
+    {
+        let allow = resp.headers().get(header::ALLOW).cloned();
+        let mut out = ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "method not allowed for this endpoint",
+        )
+        .into_response();
+        if let Some(a) = allow {
+            out.headers_mut().insert(header::ALLOW, a);
+        }
+        return out;
+    }
+    resp
+}
+
+// ---------------------------------------------------------------- authentication
+
+async fn auth(
+    State(st): State<AuthState>,
+    params: RawPathParams,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    match authorize(&st, &params, &req.headers().clone()).await {
+        Ok(caller) => {
+            req.extensions_mut().insert(caller);
+            next.run(req).await
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn authorize(
+    st: &AuthState,
+    params: &RawPathParams,
+    headers: &axum::http::HeaderMap,
+) -> Result<Caller, ApiError> {
+    let p = &st.p;
+    let allows = |s: Scope| st.scopes.contains(&s);
+    // Static documents ignore credentials entirely.
+    if st.scopes == [Anonymous] {
+        return Ok(Caller::Anonymous);
+    }
+    let caller = match headers.get(header::AUTHORIZATION) {
+        None => Caller::Anonymous,
+        Some(h) => resolve_key(p, h.to_str().unwrap_or("")).await?,
+    };
+    if matches!(caller, Caller::Anonymous) && !allows(Anonymous) {
+        if !p.bootstrapped {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_bootstrapped",
+                "no key has been registered yet; start the platform with the bootstrap key variable set",
+            ));
+        }
+        return Err(ApiError::unauthorized(
+            "unauthorized",
+            "an Authorization: Bearer <key> header is required",
+        ));
+    }
+    match &caller {
+        Caller::Host { .. } if !allows(Host) => return Err(ApiError::forbidden_scope()),
+        Caller::App { .. } if !allows(App) => return Err(ApiError::forbidden_scope()),
+        Caller::App { app, .. } => {
+            // Another app's ID is indistinguishable from a missing one (no inventory disclosure).
+            if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id")
+                && id != app
+            {
+                return Err(ApiError::app_not_found());
+            }
+        }
+        _ => {}
+    }
+    Ok(caller)
+}
+
+async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, ApiError> {
+    let invalid = || ApiError::unauthorized("invalid_key", "the key is not valid");
+    let token = header_value
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, t)| t.trim())
+        .ok_or_else(invalid)?;
+    // Generated keys look like `<prefix>_<43 chars>`; the operator-chosen bootstrap key is any
+    // 32-256 character string, so only the character set and length are checked here.
+    if !keys::plausible_token(token) {
+        return Err(invalid());
+    }
+    let hash = keys::hash(token);
+    let row =
+        p.db.run(move |c| db::key_by_hash(c, &hash))
+            .await?
+            .ok_or_else(invalid)?;
+    if row.revoked_at.is_some() {
+        return Err(ApiError::unauthorized(
+            "key_revoked",
+            "the key has been revoked",
+        ));
+    }
+    if let Some(exp) = &row.expires_at
+        && db::parse_time(exp).is_none_or(|t| t <= db::now())
+    {
+        return Err(ApiError::unauthorized("key_expired", "the key has expired"));
+    }
+    // Coarse last-used tracking: at most one write per minute per key.
+    let stale = row
+        .last_used_at
+        .as_deref()
+        .and_then(db::parse_time)
+        .is_none_or(|t| db::now() - t >= time::Duration::seconds(60));
+    if stale {
+        let id = row.id.clone();
+        let _ =
+            p.db.run(move |c| db::touch_key(c, &id, &db::now_string()))
+                .await;
+    }
+    Ok(match row.app_id {
+        Some(app) => Caller::App {
+            key_id: row.id,
+            app,
+            expires_at: row.expires_at,
+        },
+        None => Caller::Host {
+            key_id: row.id,
+            expires_at: row.expires_at,
+        },
+    })
+}
+
+// ---------------------------------------------------------------- request helpers
+
+pub const MAX_JSON_BODY: usize = 1024 * 1024;
+
+pub struct JsonBody<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for JsonBody<T> {
+    type Rejection = ApiError;
+    async fn from_request(req: Request, _: &S) -> Result<Self, ApiError> {
+        let ct = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let media = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if media != "application/json" {
+            return Err(ApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "send Content-Type: application/json",
+            ));
+        }
+        let body = tokio::time::timeout(
+            Duration::from_secs(10),
+            to_bytes(req.into_body(), MAX_JSON_BODY),
+        )
+        .await
+        .map_err(|_| ApiError::bad_request("the request body was not received within 10 s"))?
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "JSON bodies are limited to 1 MiB",
+            )
+        })?;
+        serde_json::from_slice(&body)
+            .map(JsonBody)
+            .map_err(|e| ApiError::bad_request(format!("invalid JSON body: {}", e.classify_msg())))
+    }
+}
+
+trait ClassifyMsg {
+    fn classify_msg(&self) -> String;
+}
+impl ClassifyMsg for serde_json::Error {
+    /// serde's messages can quote input; keep only the category and position.
+    fn classify_msg(&self) -> String {
+        use serde_json::error::Category::*;
+        let what = match self.classify() {
+            Io => "read error",
+            Syntax => "syntax error",
+            Data => "unexpected or missing field or wrong type",
+            Eof => "unexpected end of input",
+        };
+        format!("{what} at line {} column {}", self.line(), self.column())
+    }
+}
+
+fn state_for(p: &Platform, v: &Value) -> Option<Value> {
+    let _ = p;
+    v.get("state").cloned()
+}
+
+fn ok(v: Value) -> Response {
+    Json(v).into_response()
+}
+
+// ---------------------------------------------------------------- discovery
+
+async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Caller>) -> Response {
+    let mut v = json!({
+        "product": PRODUCT_NAME,
+        "api_version": "1",
+        "platform_version": env!("CARGO_PKG_VERSION"),
+        "pocketbase_version": POCKETBASE_VERSION,
+        "links": {"openapi": OPENAPI_PATH, "skill": SKILL_PATH},
+    });
+    let _ = &p;
+    match caller {
+        Caller::Anonymous => {}
+        Caller::Host { key_id, expires_at } => {
+            v["caller"] = json!({"key_id": key_id, "scope": {"type": "host"}, "expires_at": expires_at, "via": "bearer"});
+        }
+        Caller::App {
+            key_id,
+            app,
+            expires_at,
+        } => {
+            v["caller"] = json!({"key_id": key_id, "scope": {"type": "app", "app": app}, "expires_at": expires_at, "via": "bearer"});
+        }
+    }
+    ok(v)
+}
+
+async fn openapi(State(p): State<Arc<Platform>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        p.openapi.clone(),
+    )
+        .into_response()
+}
+
+async fn skill(State(p): State<Arc<Platform>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        p.skill.clone(),
+    )
+        .into_response()
+}
+
+// ---------------------------------------------------------------- host settings
+
+fn settings_json(s: &db::HostSettings) -> Value {
+    json!({"base_domain": s.base_domain, "max_active_workers": s.max_active_workers})
+}
+
+async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    Ok(ok(settings_json(
+        &p.db.run(|c| db::host_settings(c)).await?,
+    )))
+}
+
+const LATER_HOST_SETTINGS: &[&str] = &["storage_floor_bytes", "log_max_bytes", "log_max_age_days"];
+
+async fn patch_host_settings(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("at least one setting is required"));
+    }
+    let mut patch = db::SettingsPatch {
+        base_domain: None,
+        max_active_workers: None,
+    };
+    for (k, v) in &body {
+        match k.as_str() {
+            "base_domain" => {
+                patch.base_domain = Some(match v {
+                    Value::Null => None,
+                    Value::String(s) => Some(validate::base_domain(s).map_err(|m| {
+                        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname", m)
+                    })?),
+                    _ => {
+                        return Err(ApiError::bad_request(
+                            "base_domain must be a string or null",
+                        ));
+                    }
+                })
+            }
+            "max_active_workers" => {
+                let n = v.as_i64().ok_or_else(|| {
+                    ApiError::bad_request("max_active_workers must be an integer")
+                })?;
+                if !(1..=256).contains(&n) {
+                    return Err(ApiError::validation(
+                        "max_active_workers must be between 1 and 256",
+                    )
+                    .details(json!({"field": k})));
+                }
+                patch.max_active_workers = Some(n);
+            }
+            other if LATER_HOST_SETTINGS.contains(&other) => {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "unsupported_setting",
+                    "this setting is implemented in a later phase",
+                )
+                .details(json!({"setting": other})));
+            }
+            other => return Err(ApiError::bad_request(format!("unknown setting {other:?}"))),
+        }
+    }
+    tokio::spawn(async move {
+        let mgmt = p.cfg.management_host.clone();
+        match p.db.run(move |c| db::update_host_settings(c, &patch, &mgmt)).await {
+            Ok(s) => {
+                p.reload_routes().await?;
+                Ok(ok(settings_json(&s)))
+            }
+            Err(db::SettingsError::HostnameConflict { apps, reason }) => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "hostname_conflict",
+                "the new base domain would make an app hostname invalid, duplicated or equal to the management hostname; nothing was changed",
+            )
+            .details(json!({"apps": apps, "reason": reason}))),
+            Err(db::SettingsError::Db(e)) => Err(e.into()),
+        }
+    })
+    .await
+    .map_err(|e| ApiError::internal("host settings task", e))?
+}
+
+// ---------------------------------------------------------------- keys
+
+fn key_json(k: &db::KeyRow) -> Value {
+    let scope = match &k.app_id {
+        Some(a) => json!({"type": "app", "app": a}),
+        None => json!({"type": "host"}),
+    };
+    json!({
+        "id": k.id, "name": k.name, "scope": scope, "created_at": k.created_at,
+        "expires_at": k.expires_at, "revoked_at": k.revoked_at, "last_used_at": k.last_used_at,
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct KeysQuery {
+    app: Option<String>,
+}
+
+async fn list_keys(
+    State(p): State<Arc<Platform>>,
+    Query(q): Query<KeysQuery>,
+) -> Result<Response, ApiError> {
+    if let Some(app) = &q.app {
+        validate::app_id(app).map_err(ApiError::bad_request)?;
+    }
+    let rows =
+        p.db.run(move |c| db::list_keys(c, q.app.as_deref()))
+            .await?;
+    Ok(ok(
+        json!({"keys": rows.iter().map(key_json).collect::<Vec<_>>()}),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyScopeReq {
+    #[serde(rename = "type")]
+    kind: String,
+    app: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyCreateReq {
+    name: String,
+    scope: KeyScopeReq,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+async fn create_key(
+    State(p): State<Arc<Platform>>,
+    JsonBody(req): JsonBody<KeyCreateReq>,
+) -> Result<Response, ApiError> {
+    validate::key_name(&req.name)
+        .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
+    let app_id = match (req.scope.kind.as_str(), req.scope.app) {
+        ("host", None) => None,
+        ("host", Some(_)) => {
+            return Err(ApiError::validation("a host key has no app")
+                .details(json!({"field": "scope.app"})));
+        }
+        ("app", Some(a)) => {
+            validate::app_id(&a)
+                .map_err(|m| ApiError::validation(m).details(json!({"field": "scope.app"})))?;
+            Some(a)
+        }
+        ("app", None) => {
+            return Err(ApiError::validation("an app key needs scope.app")
+                .details(json!({"field": "scope.app"})));
+        }
+        _ => {
+            return Err(ApiError::validation("scope.type must be `host` or `app`")
+                .details(json!({"field": "scope.type"})));
+        }
+    };
+    let expires_at = match req.expires_at {
+        None => None,
+        Some(text) => {
+            let t = db::parse_time(&text).ok_or_else(|| {
+                ApiError::validation("expires_at must be an RFC 3339 timestamp")
+                    .details(json!({"field": "expires_at"}))
+            })?;
+            let now = db::now();
+            if t <= now || t > now + db::ten_years() {
+                return Err(ApiError::validation("expires_at must be in the future and at most 10 years away; omit it or use null for no expiry")
+                    .details(json!({"field": "expires_at"})));
+            }
+            Some(db::fmt(t.to_offset(time::UtcOffset::UTC)))
+        }
+    };
+    let token = keys::new_token();
+    let row = db::KeyRow {
+        id: keys::new_key_id(),
+        name: req.name,
+        token_hash: keys::hash(&token),
+        scope_type: if app_id.is_some() { "app" } else { "host" }.into(),
+        app_id,
+        created_at: db::now_string(),
+        expires_at,
+        revoked_at: None,
+        last_used_at: None,
+    };
+    let r = row.clone();
+    let inserted =
+        p.db.run(move |c| {
+            if let Some(app) = &r.app_id {
+                match db::get_app(c, app)? {
+                    Some(a) if a.lifecycle != "deleting" => {}
+                    _ => return Ok(false),
+                }
+            }
+            db::insert_key(c, &r)?;
+            Ok::<_, rusqlite::Error>(true)
+        })
+        .await?;
+    if !inserted {
+        return Err(ApiError::app_not_found());
+    }
+    let mut v = key_json(&row);
+    v["token"] = Value::String(token);
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn revoke_key(
+    State(p): State<Arc<Platform>>,
+    Path(key_id): Path<String>,
+) -> Result<Response, ApiError> {
+    if !keys::valid_key_id(&key_id) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "key_not_found",
+            "no such key",
+        ));
+    }
+    match p.db.run(move |c| db::revoke_key(c, &key_id)).await? {
+        db::RevokeOutcome::Revoked(k) => Ok(ok(key_json(&k))),
+        db::RevokeOutcome::NotFound => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "key_not_found",
+            "no such key",
+        )),
+        db::RevokeOutcome::LastHostKey => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "last_host_key",
+            "this is the last active host key without an expiry; create another non-expiring host key first",
+        )),
+    }
+}
+
+// ---------------------------------------------------------------- apps
+
+async fn list_apps(
+    State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    let (rows, mut settings) =
+        p.db.run(|c| Ok::<_, rusqlite::Error>((db::list_apps(c)?, db::all_platform_settings(c)?)))
+            .await?;
+    let apps: Vec<Value> = rows
+        .iter()
+        .filter(|r| match &caller {
+            Caller::App { app, .. } => &r.id == app,
+            _ => true,
+        })
+        .map(|r| p.app_json(r, settings.remove(&r.id).as_ref()))
+        .collect();
+    Ok(ok(json!({"apps": apps})))
+}
+
+async fn get_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    p.load_app_json(&id)
+        .await?
+        .map(ok)
+        .ok_or_else(ApiError::app_not_found)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuperuserReq {
+    email: String,
+    password: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppCreateReq {
+    id: String,
+    hostname: Option<String>,
+    mode: Option<String>,
+    superuser: SuperuserReq,
+}
+
+fn hostname_error(e: HostnameError) -> ApiError {
+    match e {
+        HostnameError::Invalid(m) => {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname", m)
+        }
+        HostnameError::BaseDomainUnset => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "base_domain_unset",
+            "the hostname uses the `#` base-domain template but no base domain is configured; set base_domain in the host settings or give a full hostname",
+        ),
+    }
+}
+
+async fn create_app(
+    State(p): State<Arc<Platform>>,
+    JsonBody(req): JsonBody<AppCreateReq>,
+) -> Result<Response, ApiError> {
+    validate::app_id(&req.id)
+        .map_err(|m| ApiError::validation(m).details(json!({"field": "id"})))?;
+    let mode = req.mode.unwrap_or_else(|| "on-demand".into());
+    if Mode::parse(&mode).is_none() {
+        return Err(
+            ApiError::validation("mode must be on-demand, always-on or disabled")
+                .details(json!({"field": "mode"})),
+        );
+    }
+    validate::email(&req.superuser.email)
+        .and_then(|_| validate::superuser_password(&req.superuser.password))
+        .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
+    // Creation is detached: a dropped client connection must not leave a half-built app.
+    let created = tokio::spawn(async move {
+        create_app_inner(p, req.id, req.hostname, mode, req.superuser).await
+    });
+    created
+        .await
+        .map_err(|e| ApiError::internal("create app task", e))?
+}
+
+async fn create_app_inner(
+    p: Arc<Platform>,
+    id: String,
+    hostname: Option<String>,
+    mode: String,
+    su: SuperuserReq,
+) -> Result<Response, ApiError> {
+    let _serial = p.create_lock.lock().await;
+    let base = p.db.run(|c| db::host_settings(c)).await?.base_domain;
+    let input = hostname.unwrap_or_else(|| validate::default_hostname_template(&id));
+    let (template, resolved) =
+        validate::resolve_hostname(&input, base.as_deref()).map_err(hostname_error)?;
+    let (idc, hc, mgmt) = (id.clone(), resolved.clone(), p.cfg.management_host.clone());
+    p.db.run(move |c| db::check_available(c, &idc, &hc, &mgmt))
+        .await
+        .map_err(create_error)?;
+    // Nothing owns this directory: no DB row exists (checked above, under the creation lock),
+    // so a leftover is debris of a crashed creation and is moved aside.
+    if let Err(e) = p.create_app_dirs(&id) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            p.discard_app_dir(&id);
+            return Err(ApiError::internal("create app directories", e));
+        }
+        p.discard_app_dir(&id);
+        if let Err(e) = p.create_app_dirs(&id) {
+            p.discard_app_dir(&id);
+            return Err(ApiError::internal("create app directories", e));
+        }
+    }
+    let provisioned = p
+        .provisioner
+        .provision(
+            &p,
+            ProvisionRequest {
+                app_id: &id,
+                email: &su.email,
+                password: &su.password,
+            },
+        )
+        .await;
+    drop(su.password);
+    if let Err(e) = provisioned {
+        p.discard_app_dir(&id);
+        return Err(match e {
+            ProvisionError::Rejected(m) => {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+            }
+            ProvisionError::Failed(m) => {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed", m)
+            }
+        });
+    }
+    let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
+    let inserted =
+        p.db.run(move |c| {
+            // The base domain may have changed while PocketBase provisioned the app.
+            let base = db::host_settings(c)?.base_domain;
+            let (_, resolved) =
+                validate::resolve_hostname(&template, base.as_deref()).map_err(hostname_error)?;
+            db::insert_app(c, &idc, &template, &resolved, &mode, &mgmt).map_err(create_error)
+        })
+        .await;
+    if let Err(e) = inserted {
+        p.discard_app_dir(&id);
+        return Err(e);
+    }
+    p.reload_routes().await?;
+    let mut v = p
+        .load_app_json(&id)
+        .await?
+        .ok_or_else(|| ApiError::internal("created app vanished", id.as_str()))?;
+    v["superuser"] = json!({"email": su.email, "created": true});
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+fn create_error(e: db::CreateError) -> ApiError {
+    match e {
+        db::CreateError::AppExists => ApiError::new(
+            StatusCode::CONFLICT,
+            "app_exists",
+            "an app with this id already exists",
+        ),
+        db::CreateError::HostnameTaken => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_taken",
+            "this hostname is already used by another app",
+        ),
+        db::CreateError::ManagementHost => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_taken",
+            "this hostname is reserved for management",
+        ),
+        db::CreateError::NoPort => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "no worker port is available",
+        ),
+        db::CreateError::Db(e) => ApiError::internal("database", e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DeleteQuery {
+    confirm: Option<String>,
+}
+
+async fn delete_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteQuery>,
+) -> Result<Response, ApiError> {
+    let idc = id.clone();
+    if p.db.run(move |c| db::get_app(c, &idc)).await?.is_none() {
+        return Err(ApiError::app_not_found());
+    }
+    if q.confirm.as_deref() != Some(id.as_str()) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "confirmation_mismatch",
+            "pass ?confirm=<id> with the exact app id to confirm permanent deletion",
+        ));
+    }
+    let task = tokio::spawn(async move {
+        let _serial = p.create_lock.lock().await;
+        let row =
+            p.db.run({
+                let id = id.clone();
+                move |c| db::get_app(c, &id)
+            })
+            .await?
+            .ok_or_else(ApiError::app_not_found)?;
+        let rt = p.runtime_for(&row.id, row.port);
+        let Ok(_guard) = rt.op_lock.clone().try_lock_owned() else {
+            return Err(ApiError::busy(
+                p.load_app_json(&id).await?.and_then(|v| state_for(&p, &v)),
+            ));
+        };
+        let idc = id.clone();
+        p.db.run(move |c| db::mark_deleting(c, &idc)).await?;
+        p.reload_routes().await?;
+        let done = p.finish_deletion(&id).await?;
+        Ok(ok(
+            json!({"id": id, "deleted": true, "worker_stopped": done.worker_stopped, "keys_removed": done.keys_removed}),
+        ))
+    });
+    task.await
+        .map_err(|e| ApiError::internal("delete app task", e))?
+}
+
+// ---------------------------------------------------------------- variables
+
+const SETTINGS_NOW: &[&str] = &[
+    "PLATFORM_HOSTNAME",
+    "PLATFORM_MODE",
+    "PLATFORM_IDLE_TIMEOUT",
+];
+const SETTINGS_LATER: &[&str] = &[
+    "PLATFORM_EXEC_TIMEOUT",
+    "PLATFORM_EGRESS",
+    "PLATFORM_ADMIN_UI",
+    "PLATFORM_NOTIFY",
+    "PLATFORM_STORAGE_ALLOWANCE",
+    "PLATFORM_MEMORY_LIMIT",
+];
+
+fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Value> {
+    let _ = p;
+    let by_name: HashMap<&str, &db::VarRow> = rows.iter().map(|r| (r.name.as_str(), r)).collect();
+    let mut out = Vec::new();
+    for name in SETTINGS_NOW {
+        let (value, at) = match by_name.get(name) {
+            Some(r) => (r.value.clone().unwrap_or_default(), r.updated_at.clone()),
+            None => (
+                match *name {
+                    "PLATFORM_HOSTNAME" => validate::default_hostname_template(&app.id),
+                    "PLATFORM_MODE" => "on-demand".into(),
+                    _ => DEFAULT_IDLE_SECONDS.to_string(),
+                },
+                app.created_at.clone(),
+            ),
+        };
+        out.push(json!({"name": name, "secret": false, "value": value, "reserved": true, "updated_at": at}));
+    }
+    for r in rows
+        .iter()
+        .filter(|r| !validate::is_reserved_prefix(&r.name))
+    {
+        out.push(json!({
+            "name": r.name, "secret": r.secret, "value": if r.secret { Value::Null } else { json!(r.value) },
+            "reserved": false, "updated_at": r.updated_at,
+        }));
+    }
+    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    out
+}
+
+async fn load_vars(p: &Platform, id: &str) -> Result<(db::AppRow, Vec<db::VarRow>), ApiError> {
+    let idc = id.to_string();
+    let (app, rows) =
+        p.db.run(move |c| {
+            Ok::<_, rusqlite::Error>((db::get_app(c, &idc)?, db::list_variables(c, &idc)?))
+        })
+        .await?;
+    match app {
+        Some(a) if a.lifecycle != "deleting" => Ok((a, rows)),
+        _ => Err(ApiError::app_not_found()),
+    }
+}
+
+async fn list_variables(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (app, rows) = load_vars(&p, &id).await?;
+    Ok(ok(json!({"variables": variables_json(&p, &app, &rows)})))
+}
+
+fn reserved_err(name: &str, status: StatusCode, code: &'static str, msg: &str) -> ApiError {
+    ApiError::new(status, code, msg.to_string()).details(json!({"name": name}))
+}
+
+/// Validate one `PLATFORM_*` entry and turn it into the stored operation.
+fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarChange, ApiError> {
+    let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+    if SETTINGS_LATER.contains(&name) {
+        return Err(reserved_err(
+            name,
+            unprocessable,
+            "unsupported_setting",
+            "this platform setting is implemented in a later phase",
+        ));
+    }
+    if !SETTINGS_NOW.contains(&name) {
+        return Err(reserved_err(
+            name,
+            unprocessable,
+            "reserved_variable",
+            "the PLATFORM_ prefix is reserved for platform settings and this name is not one",
+        ));
+    }
+    let set = |v: String| db::VarChange {
+        name: name.into(),
+        op: db::VarOp::Set {
+            plain_len: v.len(),
+            value: Some(v),
+            sealed: None,
+            secret: false,
+        },
+    };
+    if entry.is_null() {
+        // Deleting a platform setting resets it to its default.
+        return Ok(match name {
+            "PLATFORM_HOSTNAME" => set(validate::default_hostname_template(app_id)),
+            "PLATFORM_MODE" => set("on-demand".into()),
+            _ => db::VarChange {
+                name: name.into(),
+                op: db::VarOp::Delete,
+            },
+        });
+    }
+    let w = parse_write(entry)?;
+    if w.secret {
+        return Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "platform settings cannot be secret",
+        ));
+    }
+    match name {
+        "PLATFORM_MODE" if Mode::parse(&w.value).is_none() => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_MODE must be on-demand, always-on or disabled",
+        )),
+        "PLATFORM_IDLE_TIMEOUT"
+            if !w
+                .value
+                .parse::<u64>()
+                .is_ok_and(|n| (1..=86400).contains(&n))
+                || w.value.starts_with('+') =>
+        {
+            Err(reserved_err(
+                name,
+                unprocessable,
+                "validation_failed",
+                "PLATFORM_IDLE_TIMEOUT is a whole number of seconds from 1 to 86400",
+            ))
+        }
+        "PLATFORM_HOSTNAME" if w.value.is_empty() => Err(reserved_err(
+            name,
+            unprocessable,
+            "invalid_hostname",
+            "PLATFORM_HOSTNAME must not be empty",
+        )),
+        _ => Ok(set(w.value)),
+    }
+}
+
+struct Write {
+    value: String,
+    secret: bool,
+}
+fn parse_write(entry: &Value) -> Result<Write, ApiError> {
+    let obj = entry.as_object().ok_or_else(|| {
+        ApiError::bad_request(
+            "each variable is null (delete) or {\"value\": string, \"secret\": bool}",
+        )
+    })?;
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !matches!(k.as_str(), "value" | "secret"))
+    {
+        return Err(ApiError::bad_request(format!(
+            "unknown field {k:?} in a variable"
+        )));
+    }
+    let value = obj
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("a variable needs a string `value`"))?
+        .to_string();
+    let secret = match obj.get("secret") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ApiError::bad_request("`secret` must be a boolean")),
+    };
+    Ok(Write { value, secret })
+}
+
+async fn patch_variables(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    let Some(Value::Object(vars)) = body.get("variables") else {
+        return Err(ApiError::bad_request(
+            "expected {\"variables\": {NAME: {value, secret} | null}}",
+        ));
+    };
+    if body.len() != 1 || vars.is_empty() || vars.len() > 500 {
+        return Err(ApiError::bad_request(
+            "`variables` must hold between 1 and 500 entries and nothing else may be sent",
+        ));
+    }
+    let is_app_key = matches!(caller, Caller::App { .. });
+    // Pass 1: the central rule for app keys, before any other validation (D5).
+    if is_app_key && let Some(name) = vars.keys().find(|n| validate::is_reserved_prefix(n)) {
+        return Err(reserved_err(
+            name,
+            StatusCode::FORBIDDEN,
+            "reserved_variable",
+            "app keys cannot write PLATFORM_ settings",
+        ));
+    }
+    let mut changes = Vec::new();
+    for (name, entry) in vars {
+        validate::variable_name(name)
+            .map_err(|m| ApiError::validation(m).details(json!({"name": name})))?;
+        if name.starts_with(RESERVED_VAR_PREFIX) {
+            changes.push(reserved_change(&id, name, entry)?);
+            continue;
+        }
+        if validate::is_launcher_controlled(name) {
+            return Err(reserved_err(
+                name,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "reserved_variable",
+                "this name is controlled by the launcher and cannot be set",
+            ));
+        }
+        if entry.is_null() {
+            changes.push(db::VarChange {
+                name: name.clone(),
+                op: db::VarOp::Delete,
+            });
+            continue;
+        }
+        let w = parse_write(entry)?;
+        validate::variable_value(&w.value)
+            .map_err(|m| ApiError::validation(m).details(json!({"name": name})))?;
+        let plain_len = w.value.len();
+        let op = if w.secret {
+            let sealed = p.crypto.seal(w.value.as_bytes(), &crypto::aad(&id, name));
+            db::VarOp::Set {
+                value: None,
+                sealed: Some(sealed),
+                secret: true,
+                plain_len,
+            }
+        } else {
+            db::VarOp::Set {
+                value: Some(w.value),
+                sealed: None,
+                secret: false,
+                plain_len,
+            }
+        };
+        changes.push(db::VarChange {
+            name: name.clone(),
+            op,
+        });
+    }
+    let (app, _) = load_vars(&p, &id).await?;
+    let rt = p.runtime_for(&app.id, app.port);
+    let Ok(_guard) = rt.op_lock.clone().try_lock_owned() else {
+        return Err(ApiError::busy(
+            p.load_app_json(&id).await?.and_then(|v| state_for(&p, &v)),
+        ));
+    };
+    let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
+    let applied =
+        p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt))
+            .await;
+    let result = match applied {
+        Ok(r) => r,
+        Err(e) => return Err(patch_error(&p, &id, e).await),
+    };
+    p.reload_routes().await?;
+    let (app, rows) = load_vars(&p, &id).await?;
+    let mode = rows
+        .iter()
+        .find(|r| r.name == "PLATFORM_MODE")
+        .and_then(|r| r.value.clone())
+        .unwrap_or_else(|| "on-demand".into());
+    let _ = result;
+    // Phase 1: ordinary variables are not injected into workers yet (Phase 2), so no
+    // running worker needs a restart; a dormant app stays dormant either way.
+    let dormant = rt.runtime_name() == "stopped";
+    Ok(ok(json!({
+        "variables": variables_json(&p, &app, &rows),
+        "restart": {"outcome": if dormant { "dormant" } else { "not_needed" }},
+        "state": p.state_json(&app, &mode),
+    })))
+}
+
+async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
+    use db::PatchError::*;
+    let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+    match e {
+        AppNotFound => ApiError::app_not_found(),
+        Busy(_) => ApiError::busy(
+            p.load_app_json(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| state_for(p, &v)),
+        ),
+        HostnameTaken => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_taken",
+            "this hostname is already used by another app",
+        ),
+        ManagementHost => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_taken",
+            "this hostname is reserved for management",
+        ),
+        HostnameInvalid(m) => ApiError::new(unprocessable, "invalid_hostname", m),
+        BaseDomainUnset => hostname_error(HostnameError::BaseDomainUnset),
+        TooLarge(n) => ApiError::validation("the app's variables would exceed 256 KiB in total")
+            .details(json!({"total_bytes": n, "limit_bytes": validate::MAX_APP_VARIABLE_BYTES})),
+        Db(e) => ApiError::internal("database", e),
+    }
+}

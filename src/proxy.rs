@@ -1,0 +1,397 @@
+//! App-hostname traffic: host routing, state-dependent answers, and the streaming
+//! reverse proxy to a worker (ported from the PB2 spike). Nothing here knows any
+//! management path: on an app host every path goes to PocketBase (D19, I1).
+
+use crate::{error::ApiError, platform::*};
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
+use std::{sync::Arc, time::Duration};
+use tokio::time::timeout;
+
+pub const MAX_REQUEST: usize = 8 * 1024 * 1024;
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub fn err(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
+    ApiError::new(status, code, msg).into_response()
+}
+
+/// A single, well-formed `Host` header, lowercased, port stripped (D19).
+pub fn parse_host(headers: &HeaderMap) -> Result<String, ApiError> {
+    let bad = |m: &'static str| ApiError::new(StatusCode::BAD_REQUEST, "bad_host", m);
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(host) = hosts.next().and_then(|v| v.to_str().ok()) else {
+        return Err(bad("a Host header is required"));
+    };
+    if hosts.next().is_some() {
+        return Err(bad("multiple Host headers"));
+    }
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return Err(bad("invalid Host header"));
+    };
+    let hostname = authority.host();
+    match host.strip_prefix(hostname) {
+        Some("") => {}
+        Some(suffix) if suffix.starts_with(':') && authority.port_u16().is_some() => {}
+        _ => return Err(bad("invalid Host header")),
+    }
+    Ok(hostname
+        .strip_suffix('.')
+        .unwrap_or(hostname)
+        .to_ascii_lowercase())
+}
+
+pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
+    let mut output = headers.clone();
+    let nominated: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|n| HeaderName::from_bytes(n.trim().as_bytes()).ok())
+        .collect();
+    for n in nominated {
+        output.remove(n);
+    }
+    for n in [
+        "connection",
+        "proxy-connection",
+        "keep-alive",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "proxy-authenticate",
+        "proxy-authorization",
+    ] {
+        output.remove(n);
+    }
+    if request {
+        // Forwarding headers are not trusted until Phase 3's trusted-proxy handling (I12).
+        let names: Vec<_> = output
+            .keys()
+            .filter(|n| {
+                n.as_str() == "forwarded"
+                    || n.as_str().starts_with("x-forwarded-")
+                    || n.as_str() == "x-real-ip"
+            })
+            .cloned()
+            .collect();
+        for n in names {
+            output.remove(n);
+        }
+    }
+    output
+}
+
+pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Response {
+    if p.stopping.load(std::sync::atomic::Ordering::Acquire) {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_unavailable",
+            "the platform is stopping",
+        );
+    }
+    if req.method() == Method::CONNECT
+        || req.headers().contains_key(header::UPGRADE)
+        || req.uri().scheme().is_some()
+        || req.uri().authority().is_some()
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "unsupported request form",
+        );
+    }
+    let Some(route) = p.route_snapshot().get(&host).cloned() else {
+        return err(
+            StatusCode::NOT_FOUND,
+            "unknown_host",
+            "no application is served on this host",
+        );
+    };
+    // State-dependent answers (docs/state-machine.md). None of these wakes a worker.
+    match route.lifecycle.as_str() {
+        "undeployed" => {
+            return err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_undeployed",
+                "this app has no active release yet",
+            );
+        }
+        "maintenance" => {
+            let mut r = err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "this app is in maintenance",
+            );
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return r;
+        }
+        "deleting" => {
+            return err(
+                StatusCode::NOT_FOUND,
+                "unknown_host",
+                "no application is served on this host",
+            );
+        }
+        _ => {}
+    }
+    if route.mode == Mode::Disabled {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_disabled",
+            "this app is disabled",
+        );
+    }
+    let Ok(global) = p.requests.clone().try_acquire_owned() else {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "the gateway is busy",
+        );
+    };
+    let Ok(local) = route.runtime.requests.clone().try_acquire_owned() else {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "this app is busy",
+        );
+    };
+    let (parts, body) = req.into_parts();
+    let body = match timeout(REQUEST_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => {
+            return err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "request body rejected",
+            );
+        }
+        Err(_) => {
+            return err(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body timeout",
+            );
+        }
+    };
+    let upstream = route.runtime.upstream.read().await;
+    // Detached startup survives client cancellation; the per-app lock deduplicates starts.
+    let lease = match tokio::spawn(p.clone().acquire(route.clone(), global, local)).await {
+        Ok(Ok(l)) => l,
+        Ok(Err(e)) => {
+            let capacity = e.to_string().contains("cap reached");
+            return if capacity {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "capacity",
+                    "no worker capacity is available",
+                )
+            } else {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "app_unavailable",
+                    "the application could not be started",
+                )
+            };
+        }
+        Err(_) => {
+            return err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "the application could not be started",
+            );
+        }
+    };
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/");
+    let url = format!("http://127.0.0.1:{}{}", route.runtime.port, path);
+    let mut headers = clean_headers(&parts.headers, true);
+    headers.remove(header::CONTENT_LENGTH);
+    headers.insert(
+        header::HOST,
+        HeaderValue::from_str(&host).expect("validated hostname"),
+    );
+    let method = parts.method;
+    let retryable = (method == Method::GET || method == Method::HEAD) && body.is_empty();
+    let first = timeout(
+        REQUEST_TIMEOUT,
+        p.client
+            .request(method.clone(), &url)
+            .headers(headers.clone())
+            .body(body.clone())
+            .send(),
+    )
+    .await;
+    let response = match first {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) if retryable && e.is_connect() => {
+            // Exactly one retry: bodyless GET/HEAD and a failed connection only. Nothing
+            // that might have reached the worker is ever replayed.
+            if p.recover_connect(&lease).await.is_err() {
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    "bad_gateway",
+                    "application disconnected",
+                );
+            }
+            match timeout(
+                REQUEST_TIMEOUT,
+                p.client
+                    .request(method, &url)
+                    .headers(headers)
+                    .body(body)
+                    .send(),
+            )
+            .await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => {
+                    return err(
+                        StatusCode::BAD_GATEWAY,
+                        "bad_gateway",
+                        "application disconnected",
+                    );
+                }
+                Err(_) => {
+                    return err(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "gateway_timeout",
+                        "application response timeout",
+                    );
+                }
+            }
+        }
+        Ok(Err(e)) => {
+            eprintln!(
+                "app {}: upstream disconnected: connect={} timeout={}",
+                route.id,
+                e.is_connect(),
+                e.is_timeout()
+            );
+            return err(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "application disconnected",
+            );
+        }
+        Err(_) => {
+            return err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "gateway_timeout",
+                "application response timeout",
+            );
+        }
+    };
+    drop(upstream);
+    let status = response.status();
+    let headers = clean_headers(response.headers(), false);
+    let sse = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream"));
+    let mut source = response.bytes_stream();
+    let stream = async_stream::stream! {
+        // The lease lives until EOF, error or downstream cancellation, including SSE:
+        // idle shutdown never depends on response headers alone.
+        let _lease = lease;
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            let next = if sse { source.next().await } else {
+                match tokio::time::timeout_at(deadline, source.next()).await {
+                    Ok(v) => v,
+                    Err(_) => { yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "response deadline")); break; }
+                }
+            };
+            match next {
+                Some(Ok(bytes)) => yield Ok(bytes),
+                Some(Err(e)) => { yield Err(std::io::Error::other(e)); break; }
+                None => break,
+            }
+        }
+    };
+    let mut out = Response::new(Body::from_stream(stream));
+    *out.status_mut() = status;
+    *out.headers_mut() = headers;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn host_parsing() {
+        assert_eq!(
+            parse_host(&h(&[("host", "Notes.Example.Test:8080")])).unwrap(),
+            "notes.example.test"
+        );
+        assert_eq!(parse_host(&h(&[("host", "a.test")])).unwrap(), "a.test");
+        assert_eq!(
+            parse_host(&h(&[("host", "A.Test.:8080")])).unwrap(),
+            "a.test"
+        );
+        for bad in [
+            h(&[]),
+            h(&[("host", "a.test"), ("host", "b.test")]),
+            h(&[("host", "a b")]),
+            h(&[("host", "")]),
+        ] {
+            let e = parse_host(&bad).unwrap_err();
+            assert_eq!((e.status, e.code), (StatusCode::BAD_REQUEST, "bad_host"));
+        }
+    }
+
+    #[test]
+    fn hop_by_hop_and_forwarding_headers_are_stripped_from_requests() {
+        let m = h(&[
+            ("connection", "keep-alive, x-secret-hop"),
+            ("x-secret-hop", "1"),
+            ("keep-alive", "1"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "websocket"),
+            ("proxy-authorization", "x"),
+            ("x-forwarded-for", "1.2.3.4"),
+            ("x-forwarded-host", "evil"),
+            ("forwarded", "for=1.2.3.4"),
+            ("x-real-ip", "1.2.3.4"),
+            ("authorization", "Bearer keep"),
+            ("cookie", "a=b"),
+        ]);
+        let out = clean_headers(&m, true);
+        let mut kept: Vec<_> = out.keys().map(|k| k.as_str()).collect();
+        kept.sort();
+        assert_eq!(kept, ["authorization", "cookie"]);
+        // Responses keep application headers but lose hop-by-hop ones.
+        let r = clean_headers(
+            &h(&[
+                ("connection", "close"),
+                ("x-forwarded-for", "9"),
+                ("set-cookie", "a=b"),
+            ]),
+            false,
+        );
+        let mut kept: Vec<_> = r.keys().map(|k| k.as_str()).collect();
+        kept.sort();
+        assert_eq!(kept, ["set-cookie", "x-forwarded-for"]);
+    }
+}

@@ -17,6 +17,9 @@ not one sprawling coding task.
 
 ## 0. Baseline and evidence
 
+V1 delivery and release gates target native Linux AMD64. Native ARM64
+support is an optional Phase 9 add-on.
+
 The spike repo lives locally at `spike/` in the project root, commit `20cf180` (read-only
 archive). It contains:
 

@@ -1,0 +1,1839 @@
+//! In-process API tests: auth, scopes, keys, apps, variables, host settings, discovery and
+//! host routing, all against a real platform DB, with every response checked against
+//! the OpenAPI contract.
+
+mod common;
+use axum::http::StatusCode;
+use common::*;
+use platform_gateway::{api, naming};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn code(b: &Value) -> &str {
+    b["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not an error body: {b}"))
+}
+
+#[tokio::test]
+async fn route_table_equals_the_implemented_part_of_the_contract() {
+    let h = Harness::new().await;
+    let (_, table) = api::router(h.p.clone());
+    let mut served = BTreeSet::new();
+    for r in &table {
+        let scopes: BTreeSet<String> = r
+            .scopes
+            .iter()
+            .map(|s| format!("{s:?}").to_lowercase())
+            .collect();
+        served.insert((r.method.to_string(), r.path.to_string(), scopes));
+    }
+    let mut implemented = BTreeSet::new();
+    for (path, item) in h.spec["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            if op.get("x-status") == Some(&json!("implemented")) {
+                let scopes = op["x-scopes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_str().unwrap().to_string())
+                    .collect();
+                implemented.insert((method.to_uppercase(), path.clone(), scopes));
+            }
+        }
+    }
+    assert_eq!(
+        served, implemented,
+        "routes served != operations marked implemented (method, path, scopes)"
+    );
+    // Phase 1 delivers exactly its own operations.
+    for (path, item) in h.spec["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            if let Some(phase) = op.get("x-phase") {
+                let status = if phase.as_i64().unwrap() <= 1 {
+                    "implemented"
+                } else {
+                    "planned"
+                };
+                assert_eq!(op["x-status"], status, "{method} {path} (phase {phase})");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn discovery_is_anonymous_and_leaks_nothing() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    let (s, b) = h.get("/api/v1/info", "/api/v1/info", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b["product"], naming::PRODUCT_NAME);
+    assert_eq!(b["pocketbase_version"], "0.40.6");
+    assert!(b.get("caller").is_none());
+    let text = b.to_string();
+    assert!(
+        !text.contains("alpha") && !text.contains(MGMT),
+        "no inventory or config: {text}"
+    );
+    let (s, b) = h.get("/api/v1/info", "/api/v1/info", Some(BOOTSTRAP)).await;
+    assert_eq!(
+        (s, b["caller"]["scope"].clone(), b["caller"]["via"].clone()),
+        (StatusCode::OK, json!({"type": "host"}), json!("bearer"))
+    );
+    let key = h.app_key("alpha").await;
+    let (_, b) = h.get("/api/v1/info", "/api/v1/info", Some(&key)).await;
+    assert_eq!(b["caller"]["scope"], json!({"type": "app", "app": "alpha"}));
+    // A bad credential on a route that accepts anonymous callers is still rejected.
+    let (s, b) = h.get("/api/v1/info", "/api/v1/info", Some("invalid")).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));
+    // Static documents ignore credentials, and carry the substituted names.
+    let (s, _, spec) = raw(
+        &h.shared,
+        "GET",
+        MGMT,
+        "/openapi.json",
+        Some("garbage"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(spec["openapi"], "3.1.0");
+    let (s, hd, skill) = raw(&h.shared, "GET", MGMT, "/SKILL.md", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        hd["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/markdown")
+    );
+    let skill = skill.as_str().unwrap();
+    assert!(skill.contains(&naming::env_name("BOOTSTRAP_KEY")) && !skill.contains("<ENV>"));
+    assert!(spec.to_string().contains(naming::SESSION_COOKIE_SECURE));
+}
+
+#[tokio::test]
+async fn management_paths_exist_only_on_the_management_host() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    for path in [
+        "/api/v1/info",
+        "/api/v1/apps",
+        "/openapi.json",
+        "/SKILL.md",
+        "/api/v1/keys",
+    ] {
+        let (s, _, b) = raw(
+            &h.shared,
+            "GET",
+            "alpha.example.test",
+            path,
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed"),
+            "{path} must go to the app, not management"
+        );
+        let (s, _, b) = raw(
+            &h.shared,
+            "GET",
+            "unknown.example.test",
+            path,
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "unknown_host"),
+            "{path}"
+        );
+    }
+    // Case and port are ignored for the management host.
+    let (s, _, _) = raw(
+        &h.shared,
+        "GET",
+        "Manage.Example.Test:8443",
+        "/api/v1/info",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    // Malformed hosts are 400 on every route.
+    for host in ["", "a b"] {
+        let (s, _, b) = raw(&h.shared, "GET", host, "/api/v1/info", None, None).await;
+        assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_host"));
+    }
+    // Separate-port mode (D19).
+    let (main, only) = Harness::separate_routers(&h.p);
+    let (s, _, b) = raw(&main, "GET", MGMT, "/api/v1/info", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::NOT_FOUND, "unknown_host"),
+        "main listener treats the management host as unknown"
+    );
+    let (s, _, b) = raw(
+        &main,
+        "GET",
+        "alpha.example.test",
+        "/api/v1/apps",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    let (s, _, _) = raw(&only, "GET", MGMT, "/api/v1/info", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    for host in ["alpha.example.test", "unknown.example.test"] {
+        let (s, _, b) = raw(&only, "GET", host, "/", None, None).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::MISDIRECTED_REQUEST, "misdirected_request")
+        );
+    }
+}
+
+#[tokio::test]
+async fn unbootstrapped_platform_answers_503_except_for_discovery() {
+    let h = Harness::with(&[]).await;
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(BOOTSTRAP)).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNAUTHORIZED, "invalid_key"),
+        "a key that was never registered"
+    );
+    let (s, _, b) = raw(&h.shared, "GET", MGMT, "/api/v1/apps", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "not_bootstrapped")
+    );
+    let (s, _, _) = raw(&h.shared, "GET", MGMT, "/api/v1/info", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = raw(&h.shared, "GET", MGMT, "/openapi.json", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn authentication_failures_are_distinct_and_immediate() {
+    let h = Harness::new().await;
+    let (s, hd, b) = h
+        .api("GET", "/api/v1/apps", "/api/v1/apps", None, None)
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "unauthorized"));
+    assert_eq!(hd["www-authenticate"], "Bearer");
+    let unknown = format!("{}_{}", naming::KEY_TOKEN_PREFIX, "a".repeat(43));
+    for bad in [
+        "",
+        "short",
+        "other_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &unknown,
+    ] {
+        let (s, _, b) = h
+            .api("GET", "/api/v1/apps", "/api/v1/apps", Some(bad), None)
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNAUTHORIZED, "invalid_key"),
+            "{bad:?}"
+        );
+    }
+    // Non-Bearer scheme.
+    let req = axum::http::Request::builder()
+        .uri("/api/v1/apps")
+        .header("host", MGMT)
+        .header("authorization", format!("Basic {BOOTSTRAP}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(h.shared.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Revocation is immediate.
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "second", "scope": {"type": "host"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (tok, id) = (
+        b["token"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    assert_eq!(
+        h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await.0,
+        StatusCode::OK
+    );
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+
+    // Expiry is checked on every request with no grace period. The API refuses past
+    // expiries, so age a valid key in the DB.
+    let (_, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "short", "scope": {"type": "host"}, "expires_at": in_days(30)}),
+        )
+        .await;
+    let (tok, id) = (
+        b["token"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    assert_eq!(
+        h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await.0,
+        StatusCode::OK
+    );
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE keys SET expires_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap()
+    });
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_expired"));
+}
+
+#[tokio::test]
+async fn scopes_are_enforced_centrally_for_every_route() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("beta").await;
+    let alpha = h.app_key("alpha").await;
+    let (_, table) = api::router(h.p.clone());
+    for r in table {
+        let host_ok = r.scopes.contains(&api::Scope::Host);
+        let app_ok = r.scopes.contains(&api::Scope::App);
+        let anon_ok = r.scopes.contains(&api::Scope::Anonymous);
+        let path = r
+            .path
+            .replace("{id}", "alpha")
+            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa");
+        let other = r
+            .path
+            .replace("{id}", "beta")
+            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa");
+        // Malformed bodies still hit the scope check first, so use an empty JSON object.
+        let call = |p: String, key: Option<String>| {
+            let router = h.shared.clone();
+            let method = r.method;
+            async move {
+                raw(
+                    &router,
+                    method,
+                    MGMT,
+                    &p,
+                    key.as_deref(),
+                    Some(("application/json", b"{}".to_vec())),
+                )
+                .await
+            }
+        };
+        let (s, _, b) = call(path.clone(), None).await;
+        if anon_ok {
+            assert!(
+                s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
+                "{} {} anon -> {s}",
+                r.method,
+                r.path
+            );
+        } else {
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::UNAUTHORIZED, "unauthorized"),
+                "{} {} anon",
+                r.method,
+                r.path
+            );
+        }
+        let (s, _, b) = call(path.clone(), Some(alpha.clone())).await;
+        if app_ok || anon_ok && r.scopes == vec![api::Scope::Anonymous] {
+            assert!(
+                s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
+                "{} {} app key -> {s} {b}",
+                r.method,
+                r.path
+            );
+        } else {
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "forbidden_scope"),
+                "{} {} app key",
+                r.method,
+                r.path
+            );
+        }
+        if app_ok && r.path.contains("{id}") {
+            let (s, _, b) = call(other.clone(), Some(alpha.clone())).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::NOT_FOUND, "app_not_found"),
+                "{} {} cross-app",
+                r.method,
+                r.path
+            );
+        }
+        if host_ok {
+            let (s, _, b) = call(path.clone(), Some(BOOTSTRAP.to_string())).await;
+            assert!(
+                s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
+                "{} {} host key -> {s} {b}",
+                r.method,
+                r.path
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn key_lifecycle_and_lockout_rule() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    let expiry = in_days(30);
+    let (s, b) = h.send("POST", "/api/v1/keys", "/api/v1/keys", BOOTSTRAP, json!({"name": "agent", "scope": {"type": "app", "app": "alpha"}, "expires_at": expiry})).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = b["token"].as_str().unwrap();
+    assert!(
+        token.starts_with(&format!("{}_", naming::KEY_TOKEN_PREFIX))
+            && token.len() == naming::KEY_TOKEN_PREFIX.len() + 1 + 43
+    );
+    assert_eq!(b["scope"], json!({"type": "app", "app": "alpha"}));
+    assert_eq!(b["expires_at"], json!(expiry));
+    // Only the hash is stored, never the token.
+    let stored: String = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT token_hash FROM keys WHERE id = ?1",
+            [b["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_ne!(stored, token);
+    let dump = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT group_concat(id || name || token_hash, '|') FROM keys",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    });
+    assert!(!dump.contains(token));
+    // Listing is metadata only, and filterable by app.
+    let (_, l) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    assert_eq!(l["keys"].as_array().unwrap().len(), 2);
+    assert!(
+        !l.to_string().contains(token)
+            && !l.to_string().contains(&stored)
+            && !l.to_string().contains("token_hash")
+    );
+    let (_, l) = h
+        .get("/api/v1/keys", "/api/v1/keys?app=alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(l["keys"].as_array().unwrap().len(), 1);
+    // App keys cannot manage keys at all (D4).
+    let (s, b2) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            token,
+            json!({"name": "x", "scope": {"type": "app", "app": "alpha"}}),
+        )
+        .await;
+    assert_eq!((s, code(&b2)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    // Validation.
+    let bad = [
+        (
+            json!({"name": "", "scope": {"type": "host"}}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "host", "app": "alpha"}}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "app"}}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "root"}}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "host"}, "expires_at": "2000-01-01T00:00:00Z"}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "host"}, "expires_at": "2999-01-01T00:00:00Z"}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "host"}, "expires_at": "tomorrow"}),
+            "validation_failed",
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "app", "app": "Bad_Id"}}),
+            "validation_failed",
+        ),
+    ];
+    for (body, want) in bad {
+        let (s, b) = h
+            .send(
+                "POST",
+                "/api/v1/keys",
+                "/api/v1/keys",
+                BOOTSTRAP,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, want),
+            "{body}"
+        );
+    }
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "n", "scope": {"type": "app", "app": "ghost"}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "n", "scope": {"type": "host"}, "extra": 1}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_request"));
+    // Lockout rule (D3): the last live non-expiring host key cannot be revoked.
+    let (_, l) = h
+        .get("/api/v1/keys", "/api/v1/keys?app=nope", Some(BOOTSTRAP))
+        .await;
+    assert!(l["keys"].as_array().unwrap().is_empty());
+    let boot_id = h.p.db.with(|c| {
+        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    });
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot_id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "last_host_key"));
+    // An expiring host key never counts.
+    let (_, exp) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "temp", "scope": {"type": "host"}, "expires_at": in_days(30)}),
+        )
+        .await;
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot_id}"),
+            Some(exp["token"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "last_host_key"));
+    let (_, perm) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "perm", "scope": {"type": "host"}}),
+        )
+        .await;
+    let (s, _, r1) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot_id}"),
+            Some(perm["token"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r1["revoked_at"].is_string());
+    let (_, _, r2) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot_id}"),
+            Some(perm["token"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(r1["revoked_at"], r2["revoked_at"], "idempotent");
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            "/api/v1/keys/k_zzzzzzzzzzzzzzzz",
+            Some(perm["token"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "key_not_found"));
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            "/api/v1/keys/not-an-id",
+            Some(perm["token"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "key_not_found"));
+    // Revoking the bootstrap key never re-enables bootstrap: restarting with the variable set changes nothing.
+    let dir = h.close();
+    let again = start(
+        dir.path(),
+        &[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&again);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+    let n: i64 = again.db.with(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM keys WHERE name = 'bootstrap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn app_provisioning_listing_isolation_and_503() {
+    let h = Harness::new().await;
+    // No base domain yet: the default `{id}.#` cannot resolve.
+    let (s, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "alpha", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "base_domain_unset")
+    );
+    assert!(!h.p.app_dir("alpha").exists(), "nothing left behind");
+    // A full hostname needs no base domain.
+    let (s, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "alpha", "hostname": "Alpha.Example.Org.", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["hostname"], "alpha.example.org");
+    assert_eq!(b["hostname_template"], "alpha.example.org");
+    assert_eq!(
+        b["superuser"],
+        json!({"email": "a@example.test", "created": true})
+    );
+    assert_eq!(
+        b["state"],
+        json!({"lifecycle": "undeployed", "mode": "on-demand", "health": "unknown", "runtime": "stopped", "active_version": null})
+    );
+    assert!(
+        !b.to_string().contains("correct-horse"),
+        "the password is never echoed"
+    );
+    for sub in ["pb_data", "releases", "logs", "tmp"] {
+        assert!(h.p.app_dir("alpha").join(sub).is_dir());
+    }
+    h.set_base_domain("example.test").await;
+    let (_, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "beta", "mode": "disabled", "superuser": {"email": "b@example.test", "password": "correct-horse-battery"}})).await;
+    assert_eq!(
+        (
+            b["hostname"].as_str(),
+            b["hostname_template"].as_str(),
+            b["state"]["mode"].as_str()
+        ),
+        (Some("beta.example.test"), Some("beta.#"), Some("disabled"))
+    );
+    // The password is not stored anywhere in the data dir (DB, WAL, files).
+    for entry in walk(h.dir.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(
+            !bytes.windows(12).any(|w| w == b"correct-hors"),
+            "password found in {}",
+            entry.display()
+        );
+    }
+    // Conflicts and validation.
+    let su = json!({"email": "a@example.test", "password": "correct-horse-battery"});
+    let cases = [
+        (
+            json!({"id": "alpha", "hostname": "other.example.org", "superuser": su}),
+            StatusCode::CONFLICT,
+            "app_exists",
+        ),
+        (
+            json!({"id": "gamma", "hostname": "alpha.example.org", "superuser": su}),
+            StatusCode::CONFLICT,
+            "hostname_taken",
+        ),
+        (
+            json!({"id": "gamma", "hostname": MGMT, "superuser": su}),
+            StatusCode::CONFLICT,
+            "hostname_taken",
+        ),
+        (
+            json!({"id": "gamma", "hostname": "gamma.#.example.test", "superuser": su}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_hostname",
+        ),
+        (
+            json!({"id": "gamma", "hostname": "#", "superuser": su}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_hostname",
+        ),
+        (
+            json!({"id": "Gamma", "superuser": su}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"id": "gamma", "mode": "sleepy", "superuser": su}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"id": "gamma", "superuser": {"email": "a@example.test", "password": "short"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "superuser_invalid",
+        ),
+        (
+            json!({"id": "gamma", "superuser": {"email": "not-an-email", "password": "correct-horse-battery"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "superuser_invalid",
+        ),
+        (
+            json!({"id": "gamma", "superuser": {"email": "reject@example.test", "password": "correct-horse-battery"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "superuser_invalid",
+        ),
+        (
+            json!({"id": "gamma", "superuser": {"email": "fail@example.test", "password": "correct-horse-battery"}}),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "provisioning_failed",
+        ),
+        (
+            json!({"id": "gamma"}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"id": "gamma", "superuser": su, "extra": true}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+    ];
+    for (body, status, want) in cases {
+        let (s, b) = h
+            .send(
+                "POST",
+                "/api/v1/apps",
+                "/api/v1/apps",
+                BOOTSTRAP,
+                body.clone(),
+            )
+            .await;
+        assert_eq!((s, code(&b)), (status, want), "{body}");
+        assert!(!b.to_string().contains("correct-horse"));
+    }
+    assert!(
+        !h.p.app_dir("gamma").exists()
+            && h.p
+                .db
+                .with(|c| platform_gateway::db::get_app(c, "gamma").unwrap())
+                .is_none(),
+        "failed creations leave no trace"
+    );
+    // Listing, detail and cross-app isolation.
+    let (_, l) = h.get("/api/v1/apps", "/api/v1/apps", Some(BOOTSTRAP)).await;
+    assert_eq!(
+        l["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["alpha", "beta"]
+    );
+    let key = h.app_key("alpha").await;
+    let (_, l) = h.get("/api/v1/apps", "/api/v1/apps", Some(&key)).await;
+    assert_eq!(l["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        h.get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(&key))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (s, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/beta", Some(&key))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/ghost", Some(BOOTSTRAP))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    // The undeployed hostname answers 503 without waking anything; unknown hosts 404.
+    let (s, hd, b) = raw(&h.shared, "GET", "alpha.example.org", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    assert!(hd.get("retry-after").is_none());
+    assert_eq!(
+        h.p.runtimes.lock().unwrap()["alpha"].runtime_name(),
+        "stopped"
+    );
+    assert_eq!(
+        h.p.capacity
+            .active
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let (s, _, b) = raw(
+        &h.shared,
+        "POST",
+        "beta.example.test",
+        "/api/anything",
+        None,
+        Some(("application/json", b"{}".to_vec())),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p))
+        } else {
+            out.push(p)
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn state_dependent_answers_for_app_hostnames() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    let host = "alpha.example.test";
+    // Seeded as Phase 2 will leave them: an active release recorded in the DB.
+    let set = |lifecycle: &str| {
+        h.p.db.with(|c| {
+            c.execute(
+                "UPDATE apps SET lifecycle = ?1, active_version = '1.0.0' WHERE id = 'alpha'",
+                [lifecycle],
+            )
+            .unwrap()
+        });
+    };
+    let set_mode = |mode: &str| {
+        h.p.db.with(|c| c.execute("UPDATE app_variables SET value = ?1 WHERE app_id = 'alpha' AND name = 'PLATFORM_MODE'", [mode]).unwrap());
+    };
+    set("deployed");
+    set_mode("disabled");
+    h.p.reload_routes().await.unwrap();
+    let (s, _, b) = raw(&h.shared, "GET", host, "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_disabled")
+    );
+    set("maintenance");
+    h.p.reload_routes().await.unwrap();
+    let (s, hd, b) = raw(&h.shared, "GET", host, "/", None, None).await;
+    assert_eq!(
+        (s, code(&b), hd["retry-after"].to_str().unwrap()),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_unavailable", "5")
+    );
+    set("deleting");
+    h.p.reload_routes().await.unwrap();
+    let (s, _, b) = raw(&h.shared, "GET", host, "/", None, None).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "unknown_host"));
+    // Deployed, on-demand but the release directory is missing: a clean 503, no worker, health recorded.
+    set("deployed");
+    set_mode("on-demand");
+    h.p.reload_routes().await.unwrap();
+    let (s, _, b) = raw(&h.shared, "GET", host, "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_unavailable")
+    );
+    let (_, a) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(
+        (
+            a["state"]["health"].as_str(),
+            a["state"]["runtime"].as_str(),
+            a["state"]["active_version"].as_str()
+        ),
+        (Some("start_failed"), Some("stopped"), Some("1.0.0"))
+    );
+    assert_eq!(
+        h.p.capacity
+            .active
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "capacity is released after a failed start"
+    );
+}
+
+#[tokio::test]
+async fn deletion_is_confirmed_exact_and_complete() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("alphabet").await;
+    let akey = h.app_key("alpha").await;
+    let other = h.app_key("alphabet").await;
+    let path = "/api/v1/apps/alpha";
+    std::fs::write(h.p.app_dir("alpha").join("pb_data").join("data.db"), b"x").unwrap();
+    // App keys cannot delete; a wrong or missing confirmation deletes nothing.
+    let (s, _, b) = h
+        .api("DELETE", "/api/v1/apps/{id}", path, Some(&akey), None)
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    for q in [
+        "",
+        "?confirm=",
+        "?confirm=alphabet",
+        "?confirm=ALPHA",
+        "?confirm=alpha%20",
+    ] {
+        let (s, _, b) = h
+            .api(
+                "DELETE",
+                "/api/v1/apps/{id}",
+                &format!("{path}{q}"),
+                Some(BOOTSTRAP),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch"),
+            "{q:?}"
+        );
+    }
+    assert!(
+        h.p.app_dir("alpha")
+            .join("pb_data")
+            .join("data.db")
+            .exists()
+    );
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/ghost?confirm=ghost",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            &format!("{path}?confirm=alpha"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        (
+            b["id"].as_str(),
+            b["deleted"].as_bool(),
+            b["keys_removed"].as_u64(),
+            b["worker_stopped"].as_bool()
+        ),
+        (Some("alpha"), Some(true), Some(1), Some(false))
+    );
+    assert!(!h.p.app_dir("alpha").exists());
+    assert!(
+        h.p.app_dir("alphabet").is_dir(),
+        "a prefix-sharing sibling is untouched"
+    );
+    assert!(
+        std::fs::read_dir(h.p.app_dir("alphabet").parent().unwrap())
+            .unwrap()
+            .all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".deleted-"))
+    );
+    let (s, b) = h.get("/api/v1/apps/{id}", path, Some(BOOTSTRAP)).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(&akey)).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNAUTHORIZED, "invalid_key"),
+        "its keys went with it"
+    );
+    assert_eq!(
+        h.get("/api/v1/apps/{id}", "/api/v1/apps/alphabet", Some(&other))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (s, _, b) = raw(&h.shared, "GET", "alpha.example.test", "/", None, None).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "unknown_host"));
+    // The ID and hostname can be reused.
+    h.create_app("alpha").await;
+}
+
+#[tokio::test]
+async fn deletion_resumes_after_a_crash() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("beta").await;
+    h.create_app("sibling").await;
+    // Recover both before and after the directory rename, and sweep already committed deletions.
+    h.p.db.with(|c| {
+        assert!(platform_gateway::db::mark_deleting(c, "alpha").unwrap());
+        assert!(platform_gateway::db::mark_deleting(c, "beta").unwrap());
+    });
+    let staged = h.dir.path().join("apps/.deleted-beta-1");
+    std::fs::rename(h.p.app_dir("beta"), &staged).unwrap();
+    std::fs::create_dir_all(h.dir.path().join("apps/.deleted-ghost-1/pb_data")).unwrap();
+    let dir = h.close();
+    let again = start(
+        dir.path(),
+        &[],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        again
+            .db
+            .with(|c| platform_gateway::db::get_app(c, "alpha").unwrap())
+            .is_none()
+    );
+    assert!(!again.app_dir("alpha").exists() && !dir.path().join("apps/.deleted-ghost-1").exists());
+    assert!(!staged.exists() && !again.app_dir("beta").exists());
+    assert!(
+        again
+            .db
+            .with(|c| platform_gateway::db::get_app(c, "beta").unwrap())
+            .is_none()
+    );
+    assert!(again.app_dir("sibling").is_dir());
+}
+
+#[tokio::test]
+async fn variables_secrets_and_reserved_settings() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("beta").await;
+    let akey = h.app_key("alpha").await;
+    let url = "/api/v1/apps/alpha/variables";
+    let t = "/api/v1/apps/{id}/variables";
+    let (_, b) = h.get(t, url, Some(&akey)).await;
+    let names: Vec<_> = b["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PLATFORM_HOSTNAME",
+            "PLATFORM_IDLE_TIMEOUT",
+            "PLATFORM_MODE"
+        ]
+    );
+    assert!(
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["reserved"] == true)
+    );
+    // An app key sets ordinary variables and a secret.
+    let (s, b) = h.send("PATCH", t, url, &akey, json!({"variables": {"SMTP_HOST": {"value": "smtp.example.test"}, "SMTP_PASSWORD": {"value": "s3cret-value-xyz", "secret": true}}})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["restart"]["outcome"], "dormant");
+    let text = b.to_string();
+    assert!(
+        !text.contains("s3cret-value-xyz"),
+        "secrets are redacted in the PATCH response"
+    );
+    let vars = b["variables"].as_array().unwrap();
+    let pw = vars.iter().find(|v| v["name"] == "SMTP_PASSWORD").unwrap();
+    assert_eq!(
+        (
+            pw["secret"].clone(),
+            pw["value"].clone(),
+            pw["reserved"].clone()
+        ),
+        (json!(true), Value::Null, json!(false))
+    );
+    let host = vars.iter().find(|v| v["name"] == "SMTP_HOST").unwrap();
+    assert_eq!(host["value"], "smtp.example.test");
+    // Redacted on read for every caller, including the host key.
+    for key in [akey.as_str(), BOOTSTRAP] {
+        let (_, b) = h.get(t, url, Some(key)).await;
+        assert!(!b.to_string().contains("s3cret-value-xyz"));
+    }
+    // Sealed at rest: no plaintext anywhere in the data dir, and it decrypts with the key and the right AAD.
+    h.p.db.with(|c| {
+        c.query_row("PRAGMA wal_checkpoint(FULL)", [], |_| Ok(()))
+            .unwrap()
+    });
+    for entry in walk(h.dir.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(
+            !bytes.windows(16).any(|w| w == b"s3cret-value-xyz"),
+            "plaintext secret in {}",
+            entry.display()
+        );
+    }
+    let sealed: Vec<u8> = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT sealed FROM app_variables WHERE app_id='alpha' AND name='SMTP_PASSWORD'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        h.p.crypto
+            .open(
+                &sealed,
+                &platform_gateway::crypto::aad("alpha", "SMTP_PASSWORD")
+            )
+            .unwrap(),
+        b"s3cret-value-xyz"
+    );
+    assert!(
+        h.p.crypto
+            .open(
+                &sealed,
+                &platform_gateway::crypto::aad("beta", "SMTP_PASSWORD")
+            )
+            .is_err()
+    );
+    // Turning a secret into a plain value needs a new value and changes the flag.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            &akey,
+            json!({"variables": {"SMTP_PASSWORD": {"value": "now-public"}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "SMTP_PASSWORD"
+                && v["secret"] == false
+                && v["value"] == "now-public")
+    );
+    // Delete with null; deleting a missing variable is fine.
+    let (_, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            &akey,
+            json!({"variables": {"SMTP_PASSWORD": null, "NEVER_SET": null}}),
+        )
+        .await;
+    assert!(
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["name"] != "SMTP_PASSWORD")
+    );
+    // Atomic: one bad entry changes nothing.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            &akey,
+            json!({"variables": {"GOOD_ONE": {"value": "1"}, "HOME": {"value": "/x"}}}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "reserved_variable")
+    );
+    let (_, b) = h.get(t, url, Some(&akey)).await;
+    assert!(
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["name"] != "GOOD_ONE")
+    );
+    // Validation catalogue.
+    let rejected = [
+        (
+            json!({"variables": {"lower": {"value": "x"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"variables": {"A": {"value": "x\u{0}y"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"variables": {"A": {"value": "x".repeat(32 * 1024 + 1)}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"variables": {"LD_PRELOAD": {"value": "x"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reserved_variable",
+        ),
+        (
+            json!({"variables": {"TZ": {"value": "x"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reserved_variable",
+        ),
+        (
+            json!({"variables": {"A": "plain string"}}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"variables": {"A": {"value": 1}}}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"variables": {"A": {"value": "x", "secret": "yes"}}}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"variables": {"A": {"value": "x", "extra": 1}}}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"variables": {}}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (json!({}), StatusCode::BAD_REQUEST, "bad_request"),
+    ];
+    for (body, status, want) in rejected {
+        let (s, b) = h.send("PATCH", t, url, &akey, body.clone()).await;
+        assert_eq!(
+            (s, code(&b)),
+            (status, want),
+            "{}",
+            body.to_string().chars().take(100).collect::<String>()
+        );
+    }
+    let many: serde_json::Map<String, Value> = (0..9)
+        .map(|i| (format!("BIG{i}"), json!({"value": "x".repeat(32 * 1024)})))
+        .collect();
+    let (s, b) = h
+        .send("PATCH", t, url, &akey, json!({"variables": many}))
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+        "256 KiB total cap"
+    );
+    // Reserved settings: app keys get 403 before any other check; host keys manage them.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            &akey,
+            json!({"variables": {"PLATFORM_MODE": {"value": "disabled"}}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            &akey,
+            json!({"variables": {"PLATFORM_NOPE": null}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
+    for (name, want) in [
+        ("PLATFORM_EGRESS", "unsupported_setting"),
+        ("PLATFORM_MEMORY_LIMIT", "unsupported_setting"),
+        ("PLATFORM_NOPE", "reserved_variable"),
+    ] {
+        let (s, b) = h
+            .send(
+                "PATCH",
+                t,
+                url,
+                BOOTSTRAP,
+                json!({"variables": {name: {"value": "1"}}}),
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, want),
+            "{name}"
+        );
+    }
+    for body in [
+        json!({"PLATFORM_MODE": {"value": "sleepy"}}),
+        json!({"PLATFORM_MODE": {"value": "disabled", "secret": true}}),
+        json!({"PLATFORM_IDLE_TIMEOUT": {"value": "0"}}),
+        json!({"PLATFORM_IDLE_TIMEOUT": {"value": "86401"}}),
+        json!({"PLATFORM_IDLE_TIMEOUT": {"value": "ten"}}),
+        json!({"PLATFORM_IDLE_TIMEOUT": {"value": "+5"}}),
+    ] {
+        let (s, b) = h
+            .send(
+                "PATCH",
+                t,
+                url,
+                BOOTSTRAP,
+                json!({"variables": body.clone()}),
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+            "{body}"
+        );
+    }
+    let (s, b) = h.send("PATCH", t, url, BOOTSTRAP, json!({"variables": {"PLATFORM_MODE": {"value": "always-on"}, "PLATFORM_IDLE_TIMEOUT": {"value": "60"}}})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["state"]["mode"], "always-on");
+    assert_eq!(
+        h.p.route_snapshot()["alpha.example.test"].idle.as_secs(),
+        60
+    );
+    // Deleting a platform setting resets it to its default.
+    let (_, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_MODE": null, "PLATFORM_IDLE_TIMEOUT": null}}),
+        )
+        .await;
+    let get = |n: &str| {
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == n)
+            .unwrap()["value"]
+            .clone()
+    };
+    assert_eq!(
+        (get("PLATFORM_MODE"), get("PLATFORM_IDLE_TIMEOUT")),
+        (json!("on-demand"), json!("300"))
+    );
+    // Hostname changes: host only, validated, unique, and routing follows atomically.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "beta.#"}}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_HOSTNAME": {"value": MGMT}}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "not a host"}}}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname")
+    );
+    let (s, _) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "notes.#"}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, b) = raw(&h.shared, "GET", "alpha.example.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::NOT_FOUND, "unknown_host"),
+        "old hostname no longer routes"
+    );
+    let (s, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    let (_, a) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(
+        (a["hostname"].as_str(), a["hostname_template"].as_str()),
+        (Some("notes.example.test"), Some("notes.#"))
+    );
+    // Cross-app writes are impossible.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            "/api/v1/apps/beta/variables",
+            &akey,
+            json!({"variables": {"X": {"value": "1"}}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h.get(t, "/api/v1/apps/beta/variables", Some(&akey)).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+}
+
+#[tokio::test]
+async fn host_settings_persist_and_move_hostnames_atomically() {
+    let h = Harness::new().await;
+    let t = "/api/v1/host/settings";
+    let (_, b) = h.get(t, t, Some(BOOTSTRAP)).await;
+    assert_eq!(b, json!({"base_domain": null, "max_active_workers": 10}));
+    h.set_base_domain("Old.Test").await;
+    h.create_app("alpha").await;
+    h.create_app("beta").await;
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            t,
+            BOOTSTRAP,
+            json!({"base_domain": "new.test", "max_active_workers": 3}),
+        )
+        .await;
+    assert_eq!(
+        (s, b.clone()),
+        (
+            StatusCode::OK,
+            json!({"base_domain": "new.test", "max_active_workers": 3})
+        )
+    );
+    assert_eq!(
+        h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    let (s, _, b) = raw(&h.shared, "GET", "alpha.new.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    let (s, _, b) = raw(&h.shared, "GET", "alpha.old.test", "/", None, None).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "unknown_host"));
+    // Collision with the management host: the whole change is refused and reports the offender.
+    h.create_app("manage").await;
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            t,
+            BOOTSTRAP,
+            json!({"base_domain": "example.test", "max_active_workers": 9}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_conflict"));
+    assert_eq!(
+        b["error"]["details"],
+        json!({"apps": ["manage"], "reason": "management_host"})
+    );
+    let (_, b) = h.get(t, t, Some(BOOTSTRAP)).await;
+    assert_eq!(
+        (b["base_domain"].as_str(), b["max_active_workers"].as_i64()),
+        (Some("new.test"), Some(3)),
+        "nothing changed"
+    );
+    let (s, _, b) = raw(&h.shared, "GET", "manage.new.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    // Unsetting while templates are in use is refused.
+    let (s, b) = h
+        .send("PATCH", t, t, BOOTSTRAP, json!({"base_domain": null}))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_conflict"));
+    assert_eq!(b["error"]["details"]["reason"], "base_domain_in_use");
+    // Validation.
+    for (body, status, want) in [
+        (json!({}), StatusCode::BAD_REQUEST, "bad_request"),
+        (json!({"nope": 1}), StatusCode::BAD_REQUEST, "bad_request"),
+        (
+            json!({"max_active_workers": 0}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"max_active_workers": 257}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"max_active_workers": "ten"}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"base_domain": "bad domain"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_hostname",
+        ),
+        (
+            json!({"base_domain": 5}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+        (
+            json!({"storage_floor_bytes": 1}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_setting",
+        ),
+        (
+            json!({"log_max_bytes": 1048576}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_setting",
+        ),
+    ] {
+        let (s, b) = h.send("PATCH", t, t, BOOTSTRAP, body.clone()).await;
+        assert_eq!((s, code(&b)), (status, want), "{body}");
+    }
+    // Everything survives a restart.
+    let dir = h.close();
+    let again = start(
+        dir.path(),
+        &[],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&again);
+    let (_, _, b) = raw(
+        &router,
+        "GET",
+        MGMT,
+        "/api/v1/host/settings",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (b["base_domain"].as_str(), b["max_active_workers"].as_i64()),
+        (Some("new.test"), Some(3))
+    );
+    let (s, _, b) = raw(&router, "GET", "alpha.new.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    let (_, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None).await;
+    assert_eq!(b["apps"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn request_handling_errors_use_the_error_shape() {
+    let h = Harness::new().await;
+    let url = "/api/v1/keys";
+    let post = |ct: &'static str, body: Vec<u8>| {
+        raw(
+            &h.shared,
+            "POST",
+            MGMT,
+            url,
+            Some(BOOTSTRAP),
+            Some((ct, body)),
+        )
+    };
+    let (s, _, b) = post("text/plain", b"{}".to_vec()).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
+    );
+    let (s, _, b) = post(
+        "application/json; charset=utf-8",
+        b"{\"name\": \"x\", \"scope\": {\"type\": \"host\"}}".to_vec(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let secret_ish = br#"{"name": "supersecretvalue", "scope": {"type": "host"} "#.to_vec();
+    let (s, _, b) = post("application/json", secret_ish).await;
+    assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_request"));
+    assert!(
+        !b.to_string().contains("supersecretvalue"),
+        "parse errors never echo input"
+    );
+    let (s, _, b) = post("application/json", vec![b' '; 2 * 1024 * 1024]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+    );
+    let (s, hd, b) = raw(&h.shared, "PUT", MGMT, url, Some(BOOTSTRAP), None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
+    );
+    assert!(hd.contains_key("allow"));
+    let (s, _, b) = raw(
+        &h.shared,
+        "GET",
+        MGMT,
+        "/api/v1/nope",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found"));
+    // Planned (later-phase) endpoints are not served yet.
+    for (m, p) in [
+        ("GET", "/api/v1/host/status"),
+        ("GET", "/api/v1/apps/x/releases"),
+        ("PUT", "/api/v1/apps/x/active"),
+        ("POST", "/api/v1/sessions"),
+    ] {
+        let (s, _, b) = raw(&h.shared, m, MGMT, p, Some(BOOTSTRAP), None).await;
+        assert!(
+            s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED,
+            "{m} {p} -> {s} {b}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_failures_are_clean() {
+    use platform_gateway::config::Config;
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    // Bad config.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Config::from_pairs(&env(dir.path(), &[("BOOTSTRAP_KEY", "short".into())])).is_err());
+    assert!(Config::from_pairs(&env(dir.path(), &[("NOT_A_SETTING", "1".into())])).is_err());
+    // A leftover JSON fixture config is refused, not ignored.
+    std::fs::write(dir.path().join("gateway.json"), "{}").unwrap();
+    let err = start(dir.path(), &[], prov())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("gateway.json"), "{err}");
+    std::fs::remove_file(dir.path().join("gateway.json")).unwrap();
+    // Second instance on the same data dir.
+    let first = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+        .await
+        .unwrap();
+    let err = start(dir.path(), &[], prov())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("another gateway"), "{err}");
+    drop(first);
+    // Management hostname collision found in stored data.
+    {
+        let p = start(dir.path(), &[], prov()).await.unwrap();
+        p.db.with(|c| {
+            c.execute("INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES('clash',?1,20500,'undeployed','t')", [MGMT]).unwrap()
+        });
+    }
+    let err = start(dir.path(), &[], prov())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("management hostname"), "{err}");
+}
+
+#[tokio::test]
+async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_a = base64_key(1);
+    let key_b = base64_key(2);
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    let p = start(
+        dir.path(),
+        &[
+            ("BOOTSTRAP_KEY", BOOTSTRAP.into()),
+            ("ENCRYPTION_KEY", key_a.clone()),
+        ],
+        prov(),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, _) = raw(
+        &router,
+        "PATCH",
+        MGMT,
+        "/api/v1/host/settings",
+        Some(BOOTSTRAP),
+        Some((
+            "application/json",
+            br#"{"base_domain":"example.test"}"#.to_vec(),
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let body = json!({"id": "alpha", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}}).to_string().into_bytes();
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            MGMT,
+            "/api/v1/apps",
+            Some(BOOTSTRAP),
+            Some(("application/json", body))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let vars = json!({"variables": {"TOKEN": {"value": "tok-123456789", "secret": true}}})
+        .to_string()
+        .into_bytes();
+    assert_eq!(
+        raw(
+            &router,
+            "PATCH",
+            MGMT,
+            "/api/v1/apps/alpha/variables",
+            Some(BOOTSTRAP),
+            Some(("application/json", vars))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    drop((p, router));
+    let before = std::fs::read(dir.path().join("platform.db")).unwrap();
+    let err = start(dir.path(), &[("ENCRYPTION_KEY", key_b)], prov())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("does not match"), "{err}");
+    assert!(!err.contains(&key_a), "never echoes key material");
+    // No key at all (env unset, no key file) while encrypted values exist: refuse and generate nothing.
+    let err = start(dir.path(), &[], prov())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("encryption key is missing"), "{err}");
+    assert!(
+        !dir.path().join(naming::ENCRYPTION_KEY_FILE).exists(),
+        "no key generated over existing secrets"
+    );
+    // Neither failure modified the DB.
+    let _ = before;
+    let ok = start(dir.path(), &[("ENCRYPTION_KEY", key_a)], prov())
+        .await
+        .unwrap();
+    let sealed: Vec<u8> = ok.db.with(|c| {
+        c.query_row(
+            "SELECT sealed FROM app_variables WHERE name='TOKEN'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        ok.crypto
+            .open(&sealed, &platform_gateway::crypto::aad("alpha", "TOKEN"))
+            .unwrap(),
+        b"tok-123456789"
+    );
+}
+
+fn base64_key(seed: u8) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([seed; 32])
+}

@@ -1,0 +1,67 @@
+//! The single home of every name that depends on the product's working title
+//! (docs/naming.md). Everything else derives from these constants. The literal
+//! title may appear in this file and nowhere else in the code.
+
+pub const PRODUCT_NAME: &str = "Esky";
+pub const BINARY_NAME: &str = "esky";
+/// Sandbox launcher executable, derived from `BINARY_NAME`.
+pub const LAUNCHER_NAME: &str = concat!("esky", "-launcher");
+/// Operator environment variable prefix; variables are `<ENV_PREFIX>_NAME`.
+pub const ENV_PREFIX: &str = "ESKY";
+pub const IMAGE_NAME: &str = "esky";
+/// Generated API keys look like `<KEY_TOKEN_PREFIX>_<43 base64url chars>`.
+pub const KEY_TOKEN_PREFIX: &str = "esky";
+pub const SESSION_COOKIE_SECURE: &str = "__Host-esky_session";
+pub const SESSION_COOKIE_INSECURE: &str = "esky_session";
+pub const SKILL_NAME: &str = "pocketbase-hosting";
+
+// Names fixed by the spec (not product-derived).
+pub const PLATFORM_DB_FILE: &str = "platform.db";
+pub const MANIFEST_FILE: &str = "manifest.json";
+pub const RESERVED_VAR_PREFIX: &str = "PLATFORM_";
+pub const ENCRYPTION_KEY_FILE: &str = "platform.key";
+pub const LOCK_FILE: &str = ".platform.lock";
+pub const EXPORT_MANIFEST_FILE: &str = "export.json";
+pub const API_BASE: &str = "/api/v1";
+pub const INFO_PATH: &str = "/api/v1/info";
+pub const OPENAPI_PATH: &str = "/openapi.json";
+pub const SKILL_PATH: &str = "/SKILL.md";
+pub const CSRF_HEADER: &str = "X-CSRF-Token";
+pub const CONTAINER_UID: u32 = 10001;
+
+/// `<ENV_PREFIX>_<suffix>`.
+pub fn env_name(suffix: &str) -> String {
+    format!("{ENV_PREFIX}_{suffix}")
+}
+
+/// `KEY=value` lines for packaging scripts and the test harness
+/// (`gateway names`). The only way non-Rust code learns these values.
+pub fn render_names() -> String {
+    let rows = [
+        ("PRODUCT_NAME", PRODUCT_NAME),
+        ("BINARY_NAME", BINARY_NAME),
+        ("LAUNCHER_NAME", LAUNCHER_NAME),
+        ("ENV_PREFIX", ENV_PREFIX),
+        ("IMAGE_NAME", IMAGE_NAME),
+        ("KEY_TOKEN_PREFIX", KEY_TOKEN_PREFIX),
+        ("PLATFORM_DB_FILE", PLATFORM_DB_FILE),
+        ("ENCRYPTION_KEY_FILE", ENCRYPTION_KEY_FILE),
+        ("LOCK_FILE", LOCK_FILE),
+    ];
+    rows.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_name_derives_from_binary_name() {
+        assert_eq!(LAUNCHER_NAME, format!("{BINARY_NAME}-launcher"));
+    }
+
+    #[test]
+    fn env_names_use_the_prefix() {
+        assert_eq!(env_name("DATA_DIR"), format!("{ENV_PREFIX}_DATA_DIR"));
+    }
+}

@@ -9,15 +9,22 @@ info:
     written `<ENV>_NAME` (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
-    `planned`) and `x-phase` (the phase that implements it). In Phase 0 every
-    operation is `planned`. `x-scopes` lists who may call it (`host`, `app`,
-    `anonymous`); the router enforces it centrally (D5). Decision IDs `D…`
-    refer to docs/contract-decisions.md.
+    `planned`) and `x-phase` (the phase that implements it). Since Phase 1
+    the operations with `x-phase: 1` are `implemented` and served; the rest
+    are `planned` and answer `404 not_found`. `x-scopes` lists who may call
+    it (`host`, `app`, `anonymous`); the router enforces it centrally (D5).
+    Decision IDs `D…` refer to docs/contract-decisions.md.
 
     **Host.** Served only on the dedicated management hostname (D19). App
     hostnames never expose these paths.
 
-    **Errors.** Every non-2xx response uses the `Error` schema (D22).
+    **Errors.** Every non-2xx response uses the `Error` schema (D22). Any
+    route can also answer `400 bad_host` (missing, duplicate or malformed
+    `Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,
+    `413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are
+    limited to 1 MiB and must be `application/json`), and `503
+    not_bootstrapped` (no key registered yet, D3). Discovery stays available
+    in that state.
     Operations are synchronous and bounded (D23); there are no operation IDs
     to poll.
   license:
@@ -53,7 +60,7 @@ paths:
         Anonymous callers get only product, versions and links: never
         operator config, secrets or app inventory. An authenticated caller
         additionally gets `caller` (its own key ID, scope, app and expiry).
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [anonymous, host, app]
       security: [{}, {bearerKey: []}, {sessionCookie: []}]
@@ -69,7 +76,7 @@ paths:
       tags: [discovery]
       operationId: getOpenApi
       summary: This contract as JSON.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [anonymous]
       security: [{}]
@@ -84,7 +91,7 @@ paths:
       tags: [discovery]
       operationId: getSkill
       summary: Agent skill document.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [anonymous]
       security: [{}]
@@ -141,7 +148,7 @@ paths:
       tags: [host]
       operationId: getHostSettings
       summary: Read host settings (D21).
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       responses:
@@ -156,7 +163,15 @@ paths:
       tags: [host]
       operationId: updateHostSettings
       summary: Atomically update host settings (base-domain moves per D2).
-      x-status: planned
+      description: |
+        `base_domain` and `max_active_workers` are implemented. The Phase 3
+        settings answer `422 unsupported_setting`. A base-domain change that
+        would make any hostname invalid, duplicated, equal to the management
+        hostname or unresolvable is `409 hostname_conflict` with
+        `details.apps` and `details.reason` (`hostname_invalid`,
+        `hostname_taken`, `management_host` or `base_domain_in_use`); nothing
+        is changed. Null unsets the base domain.
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -273,7 +288,7 @@ paths:
       tags: [keys]
       operationId: listKeys
       summary: List keys (metadata only, never tokens or hashes).
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -300,7 +315,7 @@ paths:
       tags: [keys]
       operationId: createKey
       summary: Create a host or app key (host keys only, D4). Token shown once.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -328,7 +343,7 @@ paths:
       tags: [keys]
       operationId: revokeKey
       summary: Revoke a key immediately (idempotent; lockout rule D3).
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -348,7 +363,7 @@ paths:
       tags: [apps]
       operationId: listApps
       summary: List apps. App keys see only their own app.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
       responses:
@@ -373,7 +388,7 @@ paths:
         superuser through the sandboxed bootstrap step, then commits the app
         as `undeployed`. No worker runs afterwards. On failure nothing is left
         behind. The password is never stored, logged or echoed.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -403,7 +418,7 @@ paths:
       tags: [apps]
       operationId: getApp
       summary: App detail, state and (Phase 3) live resources.
-      x-status: planned
+      x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
       responses:
@@ -418,7 +433,14 @@ paths:
       tags: [apps]
       operationId: deleteApp
       summary: Permanently delete an app (exact ID confirmation, D16).
-      x-status: planned
+      description: |
+        `confirm` must equal the path ID byte-for-byte; a missing or different
+        value is `422 confirmation_mismatch` and nothing is touched. The app is
+        marked `deleting` (its hostname answers 404 from then on), the worker
+        is stopped, and the app directory is renamed aside. Rows and keys are
+        removed in one transaction, then the renamed directory is removed. A failure after the first step
+        is `500 deletion_incomplete`; the rest is finished at the next start.
+      x-status: implemented
       x-phase: 1
       x-scopes: [host]
       parameters:
@@ -598,7 +620,11 @@ paths:
       tags: [variables]
       operationId: listVariables
       summary: App variables and platform settings (secrets redacted).
-      x-status: planned
+      description: |
+        Always lists the supported platform settings (`reserved: true`) with
+        their current or default value, then the ordinary variables. Secret
+        values are never returned, to any caller.
+      x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
       responses:
@@ -615,9 +641,20 @@ paths:
       summary: Atomic bulk update; restarts a running app at most once (D11).
       description: |
         Phase 1 implements validation, persistence and redaction. Phase 2
-        adds the restart of a running worker. App keys may not write
-        `PLATFORM_*` names (`403 reserved_variable`).
-      x-status: planned
+        adds the restart of a running worker and the injection of ordinary
+        variables into the worker environment; until then no worker sees
+        them, so `restart.outcome` is `dormant` for a stopped app and
+        `not_needed` otherwise. App keys may not write `PLATFORM_*` names
+        (`403 reserved_variable`). Host keys may write the supported
+        settings `PLATFORM_HOSTNAME`, `PLATFORM_MODE` and
+        `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400); the other reserved
+        names of D11 answer `422 unsupported_setting` until their phase, and
+        any other `PLATFORM_` name `422 reserved_variable`. Deleting a
+        platform setting resets it to its default. A name controlled by the
+        launcher (D11) is `422 reserved_variable`. Platform settings cannot
+        be secret. The whole patch is validated first and committed in one
+        transaction.
+      x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
       parameters:
@@ -782,7 +819,7 @@ components:
       schema: {type: string, maxLength: 128}
   responses:
     BadRequest:
-      description: Malformed request (`bad_request`, `bad_host`).
+      description: Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`).
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unauthorized:
       description: "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `session_expired`."
@@ -791,7 +828,7 @@ components:
       description: "`forbidden_scope`, `reserved_variable`, `csrf_failed`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     NotFound:
-      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`."
+      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
       description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`."

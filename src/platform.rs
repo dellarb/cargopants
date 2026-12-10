@@ -1,0 +1,330 @@
+//! Shared state of the running gateway: configuration, the platform DB, the routing
+//! table and the per-app runtime handles.
+
+use crate::{
+    config::Config,
+    crypto::Crypto,
+    db::{self, Db},
+    error::ApiError,
+};
+use anyhow::{Context, Result, ensure};
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex as StdMutex, RwLock,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    process::Child,
+    sync::{Mutex, Semaphore},
+};
+
+pub const POCKETBASE_VERSION: &str = "0.40.6";
+pub const DEFAULT_IDLE_SECONDS: u64 = 300;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    OnDemand,
+    AlwaysOn,
+    Disabled,
+}
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "on-demand" => Some(Mode::OnDemand),
+            "always-on" => Some(Mode::AlwaysOn),
+            "disabled" => Some(Mode::Disabled),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::OnDemand => "on-demand",
+            Mode::AlwaysOn => "always-on",
+            Mode::Disabled => "disabled",
+        }
+    }
+}
+
+pub const RT_STOPPED: u8 = 0;
+pub const RT_STARTING: u8 = 1;
+pub const RT_RUNNING: u8 = 2;
+pub const RT_STOPPING: u8 = 3;
+
+pub struct Worker {
+    pub generation: usize,
+    pub child: Child,
+    pub tail: Arc<StdMutex<Vec<u8>>>,
+    pub _capacity: CapacityGuard,
+}
+
+/// Per-app mutable runtime, shared by every routing-table snapshot of the app.
+pub struct AppRuntime {
+    pub id: String,
+    pub port: u16,
+    pub worker: Mutex<Option<Worker>>,
+    /// Keeps a worker port tied to this app until upstream requests have headers.
+    pub upstream: tokio::sync::RwLock<()>,
+    /// Per-app operation lock (D13): held by create-provisioning, deletion, and the
+    /// Phase 2 operations. A second operation gets 409 immediately.
+    pub op_lock: Arc<Mutex<()>>,
+    pub inflight: AtomicUsize,
+    pub generation: AtomicUsize,
+    pub last: StdMutex<Instant>,
+    pub requests: Arc<Semaphore>,
+    pub state: AtomicU8,
+    pub retry_after: StdMutex<Option<Instant>>,
+}
+impl AppRuntime {
+    pub fn new(id: &str, port: u16) -> AppRuntime {
+        AppRuntime {
+            id: id.into(),
+            port,
+            worker: Mutex::new(None),
+            upstream: tokio::sync::RwLock::new(()),
+            op_lock: Arc::new(Mutex::new(())),
+            inflight: AtomicUsize::new(0),
+            generation: AtomicUsize::new(0),
+            last: StdMutex::new(Instant::now()),
+            requests: Arc::new(Semaphore::new(16)),
+            state: AtomicU8::new(RT_STOPPED),
+            retry_after: StdMutex::new(None),
+        }
+    }
+    pub fn runtime_name(&self) -> &'static str {
+        match self.state.load(Ordering::Acquire) {
+            RT_STARTING => "starting",
+            RT_RUNNING => "running",
+            RT_STOPPING => "stopping",
+            _ => "stopped",
+        }
+    }
+}
+
+/// Immutable snapshot of one app for routing decisions.
+pub struct AppRoute {
+    pub id: String,
+    pub hostname: String,
+    pub lifecycle: String,
+    pub mode: Mode,
+    pub idle: Duration,
+    pub active_version: Option<String>,
+    pub runtime: Arc<AppRuntime>,
+}
+pub type Routes = HashMap<String, Arc<AppRoute>>;
+
+pub struct Capacity {
+    pub active: AtomicUsize,
+    pub max: AtomicUsize,
+}
+pub struct CapacityGuard(Arc<Capacity>);
+impl Capacity {
+    pub fn try_acquire(self: &Arc<Self>) -> Option<CapacityGuard> {
+        self.active
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |a| {
+                (a < self.max.load(Ordering::Acquire)).then_some(a + 1)
+            })
+            .ok()
+            .map(|_| CapacityGuard(self.clone()))
+    }
+}
+impl Drop for CapacityGuard {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub struct Paths {
+    pub data: PathBuf,
+    pub apps: PathBuf,
+    pub pocketbase: PathBuf,
+    pub launcher: PathBuf,
+    pub provision_hooks: PathBuf,
+    pub provision_migrations: PathBuf,
+}
+
+pub struct ProvisionRequest<'a> {
+    pub app_id: &'a str,
+    pub email: &'a str,
+    pub password: &'a str,
+}
+pub enum ProvisionError {
+    /// PocketBase refused the credentials; the message never contains the password.
+    Rejected(String),
+    Failed(String),
+}
+/// The D6 mechanism sits behind this seam so API tests can run without PocketBase.
+pub trait Provision: Send + Sync {
+    fn provision<'a>(
+        &'a self,
+        p: &'a Platform,
+        req: ProvisionRequest<'a>,
+    ) -> BoxFuture<'a, Result<(), ProvisionError>>;
+}
+
+pub struct Platform {
+    pub cfg: Config,
+    pub db: Db,
+    pub crypto: Crypto,
+    pub paths: Paths,
+    pub routes: RwLock<Arc<Routes>>,
+    pub runtimes: StdMutex<HashMap<String, Arc<AppRuntime>>>,
+    pub reload_lock: Mutex<()>,
+    pub create_lock: Mutex<()>,
+    pub provisioner: Arc<dyn Provision>,
+    pub client: reqwest::Client,
+    pub stopping: AtomicBool,
+    /// True once the bootstrap key has been registered (D3); otherwise the API answers 503.
+    pub bootstrapped: bool,
+    pub capacity: Arc<Capacity>,
+    pub requests: Arc<Semaphore>,
+    pub openapi: String,
+    pub skill: String,
+    pub _lock: File,
+}
+
+impl Platform {
+    pub fn runtime_for(&self, id: &str, port: u16) -> Arc<AppRuntime> {
+        let mut map = self.runtimes.lock().expect("runtimes");
+        map.entry(id.to_string())
+            .or_insert_with(|| Arc::new(AppRuntime::new(id, port)))
+            .clone()
+    }
+    pub fn existing_runtime(&self, id: &str) -> Option<Arc<AppRuntime>> {
+        self.runtimes.lock().expect("runtimes").get(id).cloned()
+    }
+
+    pub fn app_dir(&self, id: &str) -> PathBuf {
+        self.paths.apps.join(id)
+    }
+
+    /// Rebuild the routing table from the DB and swap it in atomically. Serialised so
+    /// an older snapshot can never overwrite a newer one. Call after every committed change.
+    pub async fn reload_routes(&self) -> Result<(), ApiError> {
+        let _guard = self.reload_lock.lock().await;
+        let (apps, settings, host) = self
+            .db
+            .run(|c| {
+                Ok::<_, rusqlite::Error>((
+                    db::list_apps(c)?,
+                    db::all_platform_settings(c)?,
+                    db::host_settings(c)?,
+                ))
+            })
+            .await?;
+        let mut table: Routes = HashMap::new();
+        for app in apps {
+            let rt = self.runtime_for(&app.id, app.port);
+            let s = settings.get(&app.id);
+            let mode = s
+                .and_then(|m| m.get("PLATFORM_MODE"))
+                .and_then(|v| Mode::parse(v))
+                .unwrap_or(Mode::OnDemand);
+            let idle = s
+                .and_then(|m| m.get("PLATFORM_IDLE_TIMEOUT"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_IDLE_SECONDS);
+            table.insert(
+                app.hostname.clone(),
+                Arc::new(AppRoute {
+                    id: app.id,
+                    hostname: app.hostname,
+                    lifecycle: app.lifecycle,
+                    mode,
+                    idle: Duration::from_secs(idle),
+                    active_version: app.active_version,
+                    runtime: rt,
+                }),
+            );
+        }
+        self.capacity
+            .max
+            .store(host.max_active_workers as usize, Ordering::Release);
+        *self.routes.write().expect("routes") = Arc::new(table);
+        Ok(())
+    }
+
+    pub fn route_snapshot(&self) -> Arc<Routes> {
+        self.routes.read().expect("routes").clone()
+    }
+
+    /// The contract's `AppState` for one app.
+    pub fn state_json(&self, row: &db::AppRow, mode: &str) -> Value {
+        let runtime = self
+            .existing_runtime(&row.id)
+            .map(|r| r.runtime_name())
+            .unwrap_or("stopped");
+        json!({
+            "lifecycle": row.lifecycle,
+            "mode": mode,
+            "health": row.health,
+            "runtime": runtime,
+            "active_version": row.active_version,
+        })
+    }
+
+    pub fn app_json(&self, row: &db::AppRow, settings: Option<&HashMap<String, String>>) -> Value {
+        let template = settings
+            .and_then(|m| m.get("PLATFORM_HOSTNAME").cloned())
+            .unwrap_or_else(|| crate::validate::default_hostname_template(&row.id));
+        let mode = settings
+            .and_then(|m| m.get("PLATFORM_MODE").cloned())
+            .unwrap_or_else(|| "on-demand".into());
+        json!({
+            "id": row.id,
+            "hostname": row.hostname,
+            "hostname_template": template,
+            "created_at": row.created_at,
+            "state": self.state_json(row, &mode),
+        })
+    }
+
+    /// App JSON from the DB, or `None` if the app does not exist.
+    pub async fn load_app_json(&self, id: &str) -> Result<Option<Value>, ApiError> {
+        let id = id.to_string();
+        let (row, mut all) = self
+            .db
+            .run(move |c| {
+                Ok::<_, rusqlite::Error>((db::get_app(c, &id)?, db::all_platform_settings(c)?))
+            })
+            .await?;
+        Ok(row.map(|r| {
+            let s = all.remove(&r.id);
+            self.app_json(&r, s.as_ref())
+        }))
+    }
+}
+
+pub fn checked_dir(path: &Path) -> Result<PathBuf> {
+    let meta = fs::symlink_metadata(path).with_context(|| format!("{}", path.display()))?;
+    ensure!(meta.is_dir(), "not a real directory: {}", path.display());
+    let actual = path.canonicalize()?;
+    ensure!(
+        actual == path,
+        "symlink in directory path: {}",
+        path.display()
+    );
+    Ok(actual)
+}
+
+/// Singleton advisory lock on the data dir (porting plan: `.platform.lock`).
+pub fn take_lock(data: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join(crate::naming::LOCK_FILE))?;
+    ensure!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        "another gateway already owns this data directory"
+    );
+    Ok(lock)
+}

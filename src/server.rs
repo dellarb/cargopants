@@ -1,0 +1,46 @@
+//! Listeners and host dispatch (D19, I1): the management router answers only on the
+//! management hostname; every other host goes to the proxy and never sees a management path.
+
+use crate::{error::ApiError, platform::Platform, proxy};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+#[derive(Clone)]
+pub struct Dispatch {
+    pub p: Arc<Platform>,
+    pub mgmt: Router,
+    /// This listener serves the management host.
+    pub serves_management: bool,
+    /// This listener serves nothing else (separate-port mode).
+    pub management_only: bool,
+}
+
+pub fn service(d: Dispatch) -> Router {
+    Router::new().fallback(dispatch).with_state(d)
+}
+
+async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
+    let host = match proxy::parse_host(req.headers()) {
+        Ok(h) => h,
+        Err(e) => return e.into_response(),
+    };
+    let is_management = host == d.p.cfg.management_host;
+    if is_management && d.serves_management {
+        return d.mgmt.clone().oneshot(req).await.into_response();
+    }
+    if d.management_only {
+        return ApiError::new(
+            StatusCode::MISDIRECTED_REQUEST,
+            "misdirected_request",
+            "this listener only serves the management hostname",
+        )
+        .into_response();
+    }
+    proxy::proxy(d.p.clone(), host, req).await
+}

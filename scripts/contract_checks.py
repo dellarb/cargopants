@@ -8,6 +8,7 @@ tests/test_contract.py and runnable directly:
     python3 scripts/contract_checks.py render   # regenerate contract/openapi.json
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -34,7 +35,7 @@ SPEC_CORE = [
 ]
 
 # Literal working-title occurrences are allowed only here (docs/naming.md).
-NAMING_ALLOWED_FILES = {"docs/naming.md"}
+NAMING_ALLOWED_FILES = {"docs/naming.md", "src/naming.rs"}
 LITERAL = re.compile("e" "sky", re.I)  # split so this file passes its own check
 NAMING_ALLOWED_LINE = re.compile(r"working title|projects/esky|dellarb/esky", re.I)
 
@@ -192,8 +193,13 @@ def tracked_files():
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout
         names = out.splitlines()
     except (FileNotFoundError, subprocess.CalledProcessError):  # e.g. slim CI image
-        names = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*")
-                 if ".git" not in p.relative_to(ROOT).parts and "__pycache__" not in p.parts]
+        names = []
+        for directory, subdirs, files in os.walk(ROOT):
+            subdirs[:] = [d for d in subdirs if d not in {".git", "__pycache__"}
+                          and not (Path(directory) == ROOT and
+                                   (d in {"build", "data", "target"} or d.startswith("target-")))]
+            names.extend((Path(directory) / f).relative_to(ROOT).as_posix()
+                         for f in files if f != ".env" and not f.endswith(".pyc"))
     return [ROOT / f for f in names if (ROOT / f).is_file()]
 
 

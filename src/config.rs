@@ -1,0 +1,266 @@
+//! Operator configuration: the environment variables of docs/naming.md, read once
+//! at start. Unknown `<ENV_PREFIX>_*` variables are a startup error (typo protection)
+//! and nothing else in the process environment is read.
+
+use crate::naming::{ENV_PREFIX, env_name};
+use crate::validate;
+use anyhow::{Result, bail, ensure};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cidr {
+    pub addr: IpAddr,
+    pub prefix: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub listen: SocketAddr,
+    /// `None` = shared mode: the management host is served on the main listener.
+    pub management_listen: Option<SocketAddr>,
+    pub management_host: String,
+    pub bootstrap_key: Option<String>,
+    pub encryption_key: Option<[u8; 32]>,
+    /// Parsed and validated now; consumed by the Phase 3 trusted-proxy logic.
+    pub trusted_proxies: Vec<Cidr>,
+    /// Consumed by the Phase 7 session cookie.
+    pub cookie_secure: bool,
+}
+
+const KNOWN: &[&str] = &[
+    "DATA_DIR",
+    "LISTEN",
+    "MANAGEMENT_LISTEN",
+    "MANAGEMENT_HOST",
+    "BOOTSTRAP_KEY",
+    "ENCRYPTION_KEY",
+    "TRUSTED_PROXIES",
+    "COOKIE_SECURE",
+];
+
+impl Config {
+    pub fn from_env() -> Result<Config> {
+        let vars = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect::<Vec<_>>();
+        Config::from_pairs(&vars)
+    }
+
+    /// Testable core: `vars` is the whole environment as (name, value) pairs.
+    pub fn from_pairs(vars: &[(String, String)]) -> Result<Config> {
+        let prefix = format!("{ENV_PREFIX}_");
+        for (k, _) in vars {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                ensure!(KNOWN.contains(&rest), "unknown environment variable {k}");
+            }
+        }
+        let get = |suffix: &str| {
+            let name = env_name(suffix);
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+        };
+        let data_dir = PathBuf::from(get("DATA_DIR").unwrap_or_else(|| "/data".into()));
+        ensure!(
+            data_dir.is_absolute(),
+            "{} must be an absolute path",
+            env_name("DATA_DIR")
+        );
+        let listen = get("LISTEN").unwrap_or_else(|| "0.0.0.0:8080".into());
+        let listen: SocketAddr = listen
+            .parse()
+            .map_err(|_| anyhow::anyhow!("{} is not a socket address", env_name("LISTEN")))?;
+        let management_listen = match get("MANAGEMENT_LISTEN").filter(|v| !v.is_empty()) {
+            None => None,
+            Some(v) => {
+                let a: SocketAddr = v.parse().map_err(|_| {
+                    anyhow::anyhow!("{} is not a socket address", env_name("MANAGEMENT_LISTEN"))
+                })?;
+                ensure!(
+                    a != listen
+                        && !(a.port() == listen.port()
+                            && (a.ip().is_unspecified() || listen.ip().is_unspecified())),
+                    "{} must differ from {}",
+                    env_name("MANAGEMENT_LISTEN"),
+                    env_name("LISTEN")
+                );
+                Some(a)
+            }
+        };
+        let Some(management_host) = get("MANAGEMENT_HOST") else {
+            bail!("{} is required", env_name("MANAGEMENT_HOST"));
+        };
+        let management_host = validate::normalise_fqdn(&management_host)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("MANAGEMENT_HOST")))?;
+        let bootstrap_key = match get("BOOTSTRAP_KEY").filter(|v| !v.is_empty()) {
+            None => None,
+            Some(k) => {
+                validate::bootstrap_key(&k)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("BOOTSTRAP_KEY")))?;
+                Some(k)
+            }
+        };
+        let encryption_key = match get("ENCRYPTION_KEY").filter(|v| !v.is_empty()) {
+            None => None,
+            Some(k) => Some(
+                crate::crypto::parse_key(&k)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("ENCRYPTION_KEY")))?,
+            ),
+        };
+        let trusted_proxies = match get("TRUSTED_PROXIES") {
+            None => Vec::new(),
+            Some(v) => parse_cidrs(&v)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("TRUSTED_PROXIES")))?,
+        };
+        let cookie_secure = match get("COOKIE_SECURE").as_deref() {
+            None | Some("true") => true,
+            Some("false") => false,
+            Some(_) => bail!("{} must be `true` or `false`", env_name("COOKIE_SECURE")),
+        };
+        Ok(Config {
+            data_dir,
+            listen,
+            management_listen,
+            management_host,
+            bootstrap_key,
+            encryption_key,
+            trusted_proxies,
+            cookie_secure,
+        })
+    }
+}
+
+pub fn parse_cidrs(list: &str) -> Result<Vec<Cidr>> {
+    let mut out = Vec::new();
+    for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (addr, prefix) = match item.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (item, None),
+        };
+        let addr: IpAddr = addr
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid address in {item:?}"))?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            None => max,
+            Some(p) => p
+                .parse::<u8>()
+                .ok()
+                .filter(|p| *p <= max)
+                .ok_or_else(|| anyhow::anyhow!("invalid prefix in {item:?}"))?,
+        };
+        out.push(Cidr { addr, prefix });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+    fn base() -> Vec<(String, String)> {
+        env(&[(&env_name("MANAGEMENT_HOST"), "manage.example.test")])
+    }
+
+    #[test]
+    fn defaults() {
+        let c = Config::from_pairs(&base()).unwrap();
+        assert_eq!(c.data_dir, PathBuf::from("/data"));
+        assert_eq!(c.listen.port(), 8080);
+        assert!(c.management_listen.is_none());
+        assert!(c.cookie_secure);
+        assert!(c.bootstrap_key.is_none());
+    }
+
+    #[test]
+    fn management_host_is_required_and_normalised() {
+        assert!(Config::from_pairs(&[]).is_err());
+        let mut v = env(&[(&env_name("MANAGEMENT_HOST"), "Manage.Example.Test.")]);
+        assert_eq!(
+            Config::from_pairs(&v).unwrap().management_host,
+            "manage.example.test"
+        );
+        v = env(&[(&env_name("MANAGEMENT_HOST"), "localhost")]);
+        assert!(
+            Config::from_pairs(&v).is_err(),
+            "single label is not an FQDN"
+        );
+    }
+
+    #[test]
+    fn unknown_prefixed_variable_is_an_error_but_others_are_ignored() {
+        let mut v = base();
+        v.push((env_name("DATA_DIRR"), "/x".into()));
+        assert!(
+            Config::from_pairs(&v)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown environment variable")
+        );
+        let mut v = base();
+        v.push(("PATH".into(), "/bin".into()));
+        v.push((format!("OTHER{ENV_PREFIX}_X"), "1".into()));
+        assert!(Config::from_pairs(&v).is_ok());
+    }
+
+    #[test]
+    fn separate_management_listener_must_differ() {
+        let mut v = base();
+        v.push((env_name("LISTEN"), "0.0.0.0:8080".into()));
+        v.push((env_name("MANAGEMENT_LISTEN"), "127.0.0.1:8080".into()));
+        assert!(Config::from_pairs(&v).is_err());
+        let mut v = base();
+        v.push((env_name("MANAGEMENT_LISTEN"), "0.0.0.0:8081".into()));
+        assert_eq!(
+            Config::from_pairs(&v)
+                .unwrap()
+                .management_listen
+                .unwrap()
+                .port(),
+            8081
+        );
+    }
+
+    #[test]
+    fn bootstrap_key_shape_is_checked_and_not_echoed() {
+        let mut v = base();
+        v.push((env_name("BOOTSTRAP_KEY"), "short".into()));
+        let err = Config::from_pairs(&v).unwrap_err().to_string();
+        assert!(!err.contains("short\""), "{err}");
+        let mut v = base();
+        v.push((env_name("BOOTSTRAP_KEY"), "k".repeat(40)));
+        assert!(Config::from_pairs(&v).unwrap().bootstrap_key.is_some());
+        let mut v = base();
+        v.push((
+            env_name("BOOTSTRAP_KEY"),
+            format!("{} {}", "a".repeat(20), "b".repeat(20)),
+        ));
+        assert!(Config::from_pairs(&v).is_err(), "whitespace refused");
+    }
+
+    #[test]
+    fn bad_values_fail_cleanly() {
+        for (k, val) in [
+            ("LISTEN", "nope"),
+            ("COOKIE_SECURE", "maybe"),
+            ("TRUSTED_PROXIES", "10.0.0.0/33"),
+            ("ENCRYPTION_KEY", "AAAA"),
+            ("DATA_DIR", "relative"),
+        ] {
+            let mut v = base();
+            v.push((env_name(k), val.into()));
+            assert!(Config::from_pairs(&v).is_err(), "{k}={val}");
+        }
+        let mut v = base();
+        v.push((env_name("TRUSTED_PROXIES"), "10.0.0.0/8, ::1".into()));
+        assert_eq!(Config::from_pairs(&v).unwrap().trusted_proxies.len(), 2);
+    }
+}

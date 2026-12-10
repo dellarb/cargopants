@@ -1,0 +1,347 @@
+//! Shared harness for the in-process API tests: a real `Platform` over a temp data dir,
+//! a fake provisioner (PocketBase is exercised by the container e2e tests), and a
+//! contract checker that validates every response against `contract/openapi.json`.
+#![allow(dead_code)]
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode},
+};
+use futures_util::future::BoxFuture;
+use platform_gateway::{api, config::Config, naming, platform::*, server, startup};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tower::ServiceExt;
+
+pub const MGMT: &str = "manage.example.test";
+pub const BOOTSTRAP: &str = "bootstrap-key-0123456789-0123456789-abcdef";
+pub const OPENAPI: &str = include_str!("../../contract/openapi.json");
+
+/// Records provisioning calls and fails on demand; never stores the password.
+#[derive(Default)]
+pub struct FakeProvisioner {
+    pub calls: Mutex<Vec<(String, String)>>,
+}
+impl Provision for FakeProvisioner {
+    fn provision<'a>(
+        &'a self,
+        p: &'a Platform,
+        req: ProvisionRequest<'a>,
+    ) -> BoxFuture<'a, Result<(), ProvisionError>> {
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((req.app_id.to_string(), req.email.to_string()));
+            // The directories must exist before provisioning, as in production.
+            assert!(p.app_dir(req.app_id).join("pb_data").is_dir());
+            if req.email.starts_with("reject") {
+                return Err(ProvisionError::Rejected(
+                    "email: Must be a valid email address.".into(),
+                ));
+            }
+            if req.email.starts_with("fail") {
+                return Err(ProvisionError::Failed(
+                    "the provisioning step did not complete".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+}
+
+pub fn paths(dir: &Path) -> Paths {
+    Paths {
+        data: dir.to_path_buf(),
+        apps: dir.join("apps"),
+        pocketbase: PathBuf::from("/nonexistent/pocketbase"),
+        launcher: PathBuf::from("/nonexistent/launcher"),
+        provision_hooks: PathBuf::from("/nonexistent/hooks"),
+        provision_migrations: PathBuf::from("/nonexistent/migrations"),
+    }
+}
+
+pub fn env(dir: &Path, extra: &[(&str, String)]) -> Vec<(String, String)> {
+    let mut v = vec![
+        (naming::env_name("DATA_DIR"), dir.display().to_string()),
+        (naming::env_name("MANAGEMENT_HOST"), MGMT.to_string()),
+        (naming::env_name("LISTEN"), "127.0.0.1:0".to_string()),
+    ];
+    v.extend(
+        extra
+            .iter()
+            .map(|(k, val)| (naming::env_name(k), val.clone())),
+    );
+    v
+}
+
+pub async fn start(
+    dir: &Path,
+    extra: &[(&str, String)],
+    prov: Arc<dyn Provision>,
+) -> anyhow::Result<Arc<Platform>> {
+    let cfg = Config::from_pairs(&env(dir, extra))?;
+    startup::build(cfg, paths(dir), prov).await
+}
+
+pub struct Harness {
+    pub p: Arc<Platform>,
+    pub shared: Router,
+    pub prov: Arc<FakeProvisioner>,
+    pub dir: tempfile::TempDir,
+    pub spec: Value,
+}
+
+impl Harness {
+    pub async fn new() -> Harness {
+        Harness::with(&[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())]).await
+    }
+    pub async fn with(extra: &[(&str, String)]) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let prov = Arc::new(FakeProvisioner::default());
+        let p = start(dir.path(), extra, prov.clone())
+            .await
+            .expect("platform starts");
+        Harness {
+            shared: Self::shared_router(&p),
+            p,
+            prov,
+            dir,
+            spec: serde_json::from_str(OPENAPI).unwrap(),
+        }
+    }
+    pub fn shared_router(p: &Arc<Platform>) -> Router {
+        let (mgmt, _) = api::router(p.clone());
+        server::service(server::Dispatch {
+            p: p.clone(),
+            mgmt,
+            serves_management: true,
+            management_only: false,
+        })
+    }
+    pub fn separate_routers(p: &Arc<Platform>) -> (Router, Router) {
+        let (mgmt, _) = api::router(p.clone());
+        let main = server::service(server::Dispatch {
+            p: p.clone(),
+            mgmt: mgmt.clone(),
+            serves_management: false,
+            management_only: false,
+        });
+        let only = server::service(server::Dispatch {
+            p: p.clone(),
+            mgmt,
+            serves_management: true,
+            management_only: true,
+        });
+        (main, only)
+    }
+
+    /// Management request. `template` is the contract path (`/api/v1/apps/{id}`) used to look up the
+    /// operation; `path` is the concrete URL. The response is validated against the contract.
+    pub async fn api(
+        &self,
+        method: &str,
+        template: &str,
+        path: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let (status, headers, json) = raw(
+            &self.shared,
+            method,
+            MGMT,
+            path,
+            key,
+            body.map(|b| ("application/json", b.to_string().into_bytes())),
+        )
+        .await;
+        self.check_contract(method, template, status, &json);
+        (status, headers, json)
+    }
+
+    pub async fn get(&self, template: &str, path: &str, key: Option<&str>) -> (StatusCode, Value) {
+        let (s, _, b) = self.api("GET", template, path, key, None).await;
+        (s, b)
+    }
+    pub async fn send(
+        &self,
+        method: &str,
+        template: &str,
+        path: &str,
+        key: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let (s, _, b) = self
+            .api(method, template, path, Some(key), Some(body))
+            .await;
+        (s, b)
+    }
+
+    fn check_contract(&self, method: &str, template: &str, status: StatusCode, body: &Value) {
+        let op = &self.spec["paths"][template][method.to_lowercase()];
+        assert!(op.is_object(), "{method} {template} is not in the contract");
+        assert_eq!(
+            op["x-status"], "implemented",
+            "{method} {template} answered but is not marked implemented"
+        );
+        let code = status.as_u16().to_string();
+        let documented = op["responses"].get(&code);
+        if status.is_success() {
+            let r = documented
+                .unwrap_or_else(|| panic!("{method} {template}: status {code} is not documented"));
+            let r = self.resolve(r);
+            if let Some(schema) = r["content"]["application/json"].get("schema") {
+                self.validate(schema, body, &format!("{method} {template} {code}"));
+            }
+            return;
+        }
+        // Every error uses the one shape; the specific statuses an operation can return are documented,
+        // except the generic ones any route may produce (bad host, JSON handling, unknown route).
+        self.validate(
+            &json!({"$ref": "#/components/schemas/Error"}),
+            body,
+            &format!("{method} {template} {code} error"),
+        );
+        let generic = [400, 404, 405, 413, 415, 421, 503];
+        assert!(
+            documented.is_some() || generic.contains(&status.as_u16()),
+            "{method} {template}: error status {code} ({}) is not documented",
+            body["error"]["code"]
+        );
+        let c = body["error"]["code"].as_str().unwrap();
+        assert!(
+            OPENAPI.contains(&format!("`{c}`"))
+                || [
+                    "unknown_host",
+                    "app_undeployed",
+                    "app_disabled",
+                    "app_unavailable",
+                    "capacity",
+                    "misdirected_request",
+                    "not_bootstrapped",
+                    "not_found",
+                    "method_not_allowed"
+                ]
+                .contains(&c),
+            "error code {c:?} is not catalogued in the contract"
+        );
+    }
+
+    fn resolve(&self, v: &Value) -> Value {
+        match v.get("$ref").and_then(Value::as_str) {
+            Some(r) => self
+                .spec
+                .pointer(r.trim_start_matches('#'))
+                .unwrap()
+                .clone(),
+            None => v.clone(),
+        }
+    }
+
+    pub fn validate(&self, schema: &Value, instance: &Value, what: &str) {
+        let mut root = json!({"components": self.spec["components"]});
+        if let (Some(o), Some(s)) = (root.as_object_mut(), schema.as_object()) {
+            for (k, v) in s {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+        let validator =
+            jsonschema::validator_for(&root).unwrap_or_else(|e| panic!("{what}: bad schema: {e}"));
+        let errors: Vec<String> = validator
+            .iter_errors(instance)
+            .map(|e| format!("{e} at {}", e.instance_path))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{what}: response does not match the contract: {errors:?}\nbody: {instance}"
+        );
+    }
+
+    /// Stop the platform (releasing the data-dir lock) and keep the data dir for a restart.
+    pub fn close(self) -> tempfile::TempDir {
+        let Harness { p, shared, dir, .. } = self;
+        drop((p, shared));
+        dir
+    }
+
+    // ---- conveniences
+
+    pub async fn host_key(&self) -> String {
+        BOOTSTRAP.to_string()
+    }
+
+    pub async fn create_app(&self, id: &str) -> Value {
+        let (s, b) = self
+            .send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": id, "hostname": format!("{id}.#"), "superuser": {"email": "admin@example.test", "password": "correct-horse-battery"}}))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        b
+    }
+
+    pub async fn set_base_domain(&self, d: &str) {
+        let (s, b) = self
+            .send(
+                "PATCH",
+                "/api/v1/host/settings",
+                "/api/v1/host/settings",
+                BOOTSTRAP,
+                json!({"base_domain": d}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+
+    pub async fn app_key(&self, app: &str) -> String {
+        let (s, b) = self
+            .send(
+                "POST",
+                "/api/v1/keys",
+                "/api/v1/keys",
+                BOOTSTRAP,
+                json!({"name": format!("{app} agent"), "scope": {"type": "app", "app": app}}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        b["token"].as_str().unwrap().to_string()
+    }
+}
+
+/// Raw request with an explicit `Host`; returns status, headers and the JSON body (or `Null`/string).
+pub async fn raw(
+    router: &Router,
+    method: &str,
+    host: &str,
+    path: &str,
+    key: Option<&str>,
+    body: Option<(&str, Vec<u8>)>,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut b = Request::builder().method(method).uri(path);
+    if !host.is_empty() {
+        b = b.header("host", host);
+    }
+    if let Some(k) = key {
+        b = b.header("authorization", format!("Bearer {k}"));
+    }
+    let req = match body {
+        Some((ct, bytes)) => b
+            .header("content-type", ct)
+            .body(Body::from(bytes))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let (parts, body) = resp.into_parts();
+    let bytes = to_bytes(body, 8 * 1024 * 1024).await.unwrap();
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (parts.status, parts.headers, value)
+}
+
+/// An RFC 3339 timestamp `days` from now (key expiries must be in the future and within 10 years).
+pub fn in_days(days: i64) -> String {
+    platform_gateway::db::fmt(platform_gateway::db::now() + time::Duration::days(days))
+}

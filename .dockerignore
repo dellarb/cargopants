@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!contract/
+!launcher/
+!build/
+!tests/e2e/
+!tests/fixtures/
+build/*/.sha256

@@ -1,4 +1,4 @@
-"""Phase 0 regression tests: the contract and governing docs stay consistent.
+"""Regression tests: the contract and governing docs stay consistent.
 
 Positive tests assert the real files pass every check; negative tests prove
 each check actually catches the defect it exists for.
@@ -24,9 +24,10 @@ class RealFilesPass(unittest.TestCase):
     def test_operations_well_formed(self):
         self.assertEqual(cc.check_operations(SPEC), [])
 
-    def test_every_operation_is_planned_in_phase_0(self):
-        statuses = {op["x-status"] for _, _, op, _ in cc.operations(SPEC)}
-        self.assertEqual(statuses, {"planned"})
+    def test_operation_status_matches_phase_1(self):
+        for method, path, op, _ in cc.operations(SPEC):
+            status = "implemented" if op["x-phase"] == 1 else "planned"
+            self.assertEqual(op["x-status"], status, (method, path))
 
     def test_spec_core_paths_present(self):
         self.assertEqual(cc.check_spec_core_paths(SPEC), [])

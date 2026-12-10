@@ -1,0 +1,188 @@
+//! Boot sequence: lock, DB, encryption key, bootstrap, recovery, routing table.
+
+use crate::{
+    api,
+    config::Config,
+    crypto::{self, Crypto, KeySource},
+    db::{self, Db},
+    docs, keys,
+    lifecycle::Sandboxed,
+    naming,
+    platform::*,
+};
+use anyhow::{Context, Result, bail, ensure};
+use axum::Router;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicUsize},
+    },
+    time::Duration,
+};
+use tokio::sync::{Mutex, Semaphore};
+
+/// Locate the sibling executables and the image-owned provisioning files.
+pub fn default_paths(data: &Path) -> Result<Paths> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let bin = exe
+        .parent()
+        .context("executable has no parent")?
+        .to_path_buf();
+    let libexec = bin
+        .join("../libexec")
+        .canonicalize()
+        .unwrap_or_else(|_| bin.join("../libexec"));
+    let paths = Paths {
+        data: data.to_path_buf(),
+        apps: data.join("apps"),
+        pocketbase: bin.join("pocketbase"),
+        launcher: bin.join(naming::LAUNCHER_NAME),
+        provision_hooks: libexec.join("provision/pb_hooks"),
+        provision_migrations: libexec.join("provision/empty_migrations"),
+    };
+    for (what, p) in [
+        ("PocketBase", &paths.pocketbase),
+        ("launcher", &paths.launcher),
+    ] {
+        ensure!(p.is_file(), "{what} not found at {}", p.display());
+    }
+    for (what, p) in [
+        ("provisioning hooks", &paths.provision_hooks),
+        ("provisioning migrations dir", &paths.provision_migrations),
+    ] {
+        ensure!(p.is_dir(), "{what} not found at {}", p.display());
+    }
+    Ok(paths)
+}
+
+pub async fn build(
+    cfg: Config,
+    mut paths: Paths,
+    provisioner: Arc<dyn Provision>,
+) -> Result<Arc<Platform>> {
+    std::fs::create_dir_all(&cfg.data_dir)
+        .with_context(|| format!("data dir {}", cfg.data_dir.display()))?;
+    let data = cfg.data_dir.canonicalize()?;
+    paths.data = data.clone();
+    paths.apps = data.join("apps");
+    let lock = take_lock(&data)?;
+    ensure!(
+        !data.join("gateway.json").exists(),
+        "gateway.json found in the data dir: the JSON fixture configuration is gone; the platform DB is the only configuration"
+    );
+    std::fs::create_dir_all(&paths.apps)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&paths.apps, std::fs::Permissions::from_mode(0o700))?;
+    }
+    checked_dir(&paths.apps)?;
+    let conn = db::open(&data.join(naming::PLATFORM_DB_FILE)).context("opening the platform DB")?;
+    let db = Db::new(conn);
+
+    // Encryption key (D12): a wrong or missing key must fail before anything is written.
+    let exist = db.with(|c| db::secrets_exist(c))?;
+    let (key, source) = crypto::load_or_create_key(
+        cfg.encryption_key,
+        &data.join(naming::ENCRYPTION_KEY_FILE),
+        exist,
+    )?;
+    let crypto = Crypto::new(&key);
+    let stored = db.with(|c| db::meta_get(c, "key_check"))?;
+    match stored {
+        Some(check) => ensure!(
+            crypto.verify_check_value(&check),
+            "the encryption key does not match this platform DB (wrong {}); refusing to start. Nothing was changed.",
+            match source {
+                KeySource::Env => format!("{} value", naming::env_name("ENCRYPTION_KEY")),
+                KeySource::File => format!("{} file", naming::ENCRYPTION_KEY_FILE),
+            }
+        ),
+        None => {
+            ensure!(
+                !exist,
+                "the platform DB holds encrypted values but no key check value"
+            );
+            let check = crypto.check_value();
+            db.with(|c| db::meta_set(c, "key_check", &check))?;
+        }
+    }
+
+    // Bootstrap (D3): once, ever.
+    let mut bootstrapped = db.with(|c| db::bootstrap_done(c))?;
+    match (&cfg.bootstrap_key, bootstrapped) {
+        (Some(k), false) => {
+            let (hash, id) = (keys::hash(k), keys::new_key_id());
+            db.with(|c| db::bootstrap(c, &hash, &id))?;
+            bootstrapped = true;
+            eprintln!("bootstrap host key registered as {id}");
+        }
+        (Some(_), true) => eprintln!(
+            "warning: {} is still set but is ignored: bootstrap already happened. Remove it from the environment.",
+            naming::env_name("BOOTSTRAP_KEY")
+        ),
+        (None, false) => eprintln!(
+            "warning: no key exists and {} is not set: the management API answers 503 not_bootstrapped",
+            naming::env_name("BOOTSTRAP_KEY")
+        ),
+        (None, true) => {}
+    }
+
+    // A management-hostname collision in stored data is a configuration error, not something to route around.
+    let apps = db.with(|c| db::list_apps(c))?;
+    if let Some(a) = apps.iter().find(|a| a.hostname == cfg.management_host) {
+        bail!(
+            "app {:?} uses the management hostname {:?}; change the app's hostname or the management hostname",
+            a.id,
+            cfg.management_host
+        );
+    }
+    let host = db.with(|c| db::host_settings(c))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .pool_max_idle_per_host(0)
+        .retry(reqwest::retry::never())
+        .build()?;
+    let p = Arc::new(Platform {
+        openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
+        skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
+        cfg,
+        db,
+        crypto,
+        paths,
+        routes: RwLock::new(Arc::new(HashMap::new())),
+        runtimes: std::sync::Mutex::new(HashMap::new()),
+        reload_lock: Mutex::new(()),
+        create_lock: Mutex::new(()),
+        provisioner,
+        client,
+        stopping: AtomicBool::new(false),
+        bootstrapped,
+        capacity: Arc::new(Capacity {
+            active: AtomicUsize::new(0),
+            max: AtomicUsize::new(host.max_active_workers as usize),
+        }),
+        requests: Arc::new(Semaphore::new(128)),
+        _lock: lock,
+    });
+    p.startup_recovery().await?;
+    p.reload_routes()
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    Ok(p)
+}
+
+pub fn production_provisioner() -> Arc<dyn Provision> {
+    Arc::new(Sandboxed)
+}
+
+pub fn management_router(p: &Arc<Platform>) -> (Router, Vec<api::RouteInfo>) {
+    api::router(p.clone())
+}
+
+pub fn expand_path(p: &str) -> PathBuf {
+    PathBuf::from(p)
+}

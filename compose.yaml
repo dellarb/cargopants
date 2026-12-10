@@ -1,0 +1,20 @@
+services:
+  platform:
+    build:
+      context: .
+      target: runtime
+    env_file:
+      - path: ${PLATFORM_ENV_FILE:-.env}
+        required: false
+    ports:
+      - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${PLATFORM_DATA_PATH:-./data}
+        target: /data
+        bind:
+          create_host_path: false
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]

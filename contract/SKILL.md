@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: draft (Phase 0). Endpoints marked planned in /openapi.json are not live yet.
+status: Phase 1. Operations marked `implemented` in /openapi.json are live (discovery, host settings, keys, apps, variables); releases, activation, logs, restart, export/import, sessions and notifications are `planned` and answer 404 until their phase.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -10,6 +10,42 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 **key**. Send it as `Authorization: Bearer <key>` on every request. Never put
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
+
+## 0. What works today (Phase 1)
+
+The platform can provision **empty** apps, manage keys, host settings and
+variables, and delete apps. You cannot deploy code yet: releases and
+activation arrive in Phase 2. An app you create answers `503 app_undeployed`
+on its hostname until then, and no PocketBase worker runs for it.
+
+First start (operator, once): run the container with
+`<ENV>_MANAGEMENT_HOST` (the management hostname) and `<ENV>_BOOTSTRAP_KEY`
+(32-256 printable characters; this becomes your first host key). The variable
+is ignored on every later start, and revoking all keys never re-enables it.
+The platform refuses to revoke the last non-expiring host key
+(`409 last_host_key`), so create a second one before rotating.
+
+```sh
+API=https://manage.example.com KEY=<bootstrap key>
+# Set the base domain once, so `{id}.#` hostnames resolve.
+curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
+# Provision an empty app with its PocketBase superuser. The password is passed to
+# PocketBase once and never stored, logged or returned.
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"id":"notes","superuser":{"email":"admin@example.com","password":"a-long-password"}}' \
+  "$API/api/v1/apps"
+# Issue a key scoped to that app (the token is shown once).
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"name":"notes agent","scope":{"type":"app","app":"notes"},"expires_at":null}' \
+  "$API/api/v1/keys"
+```
+
+Hostnames: the default is `{id}.#`, `#` meaning the base domain. A full
+hostname (`"hostname":"notes.example.org"`) needs no base domain. Changing
+the base domain re-resolves every `#` template at once or refuses with
+`409 hostname_conflict` (details list the apps). Deleting an app is permanent
+and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 
 ## 1. Find out who you are
 

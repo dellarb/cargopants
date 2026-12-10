@@ -51,7 +51,7 @@ an atomic swap avoids a half-moved host.
 ### D19 — Management host, ports and unknown hosts
 
 - The management router answers **only** when `Host` equals the management
-  hostname (port ignored, case-insensitive), on:
+  hostname (port ignored, case-insensitive, one trailing dot ignored), on:
   - the main listener in shared mode, or
   - the management listener only, in separate mode (the main listener then
     treats the management hostname like any unknown host).
@@ -422,9 +422,10 @@ byte-for-byte, else `422 confirmation_mismatch`. Host keys only. Sequence:
 1. Take the per-app lock; mark the row `deleting` (routes answer 404 from now
    on; the state survives a crash).
 2. Stop and reap the worker.
-3. Delete keys, variables, releases rows and the app row in one transaction.
-4. `rename` `apps/<id>` to `apps/.deleted-<id>-<unix-ts>` (atomic), then
-   remove it recursively.
+3. Atomically rename `apps/<id>` to `apps/.deleted-<id>-<unix-ts>` and
+   sync the parent directory so the cleanup survives a crash.
+4. Delete keys, variables, release rows and the app row in one transaction.
+5. Remove the renamed directory recursively.
 
 A failure after step 1 returns `500 deletion_incomplete` listing what remains.
 On start, the platform resumes any `deleting` row and removes leftover

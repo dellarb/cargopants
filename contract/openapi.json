@@ -4,7 +4,7 @@
     "title": "PocketBase hosting platform management API",
     "version": "1.0.0-draft",
     "summary": "Management API for a self-hosted, agent-first stock PocketBase host.",
-    "description": "Authoritative V1 contract (frozen in Phase 0). The product name is a\nworking title; this document uses neutral names. Operator variables are\nwritten `<ENV>_NAME` (see docs/naming.md).\n\n**Status markers.** Every operation carries `x-status` (`implemented` or\n`planned`) and `x-phase` (the phase that implements it). In Phase 0 every\noperation is `planned`. `x-scopes` lists who may call it (`host`, `app`,\n`anonymous`); the router enforces it centrally (D5). Decision IDs `D…`\nrefer to docs/contract-decisions.md.\n\n**Host.** Served only on the dedicated management hostname (D19). App\nhostnames never expose these paths.\n\n**Errors.** Every non-2xx response uses the `Error` schema (D22).\nOperations are synchronous and bounded (D23); there are no operation IDs\nto poll.\n",
+    "description": "Authoritative V1 contract (frozen in Phase 0). The product name is a\nworking title; this document uses neutral names. Operator variables are\nwritten `<ENV>_NAME` (see docs/naming.md).\n\n**Status markers.** Every operation carries `x-status` (`implemented` or\n`planned`) and `x-phase` (the phase that implements it). Since Phase 1\nthe operations with `x-phase: 1` are `implemented` and served; the rest\nare `planned` and answer `404 not_found`. `x-scopes` lists who may call\nit (`host`, `app`, `anonymous`); the router enforces it centrally (D5).\nDecision IDs `D…` refer to docs/contract-decisions.md.\n\n**Host.** Served only on the dedicated management hostname (D19). App\nhostnames never expose these paths.\n\n**Errors.** Every non-2xx response uses the `Error` schema (D22). Any\nroute can also answer `400 bad_host` (missing, duplicate or malformed\n`Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,\n`413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are\nlimited to 1 MiB and must be `application/json`), and `503\nnot_bootstrapped` (no key registered yet, D3). Discovery stays available\nin that state.\nOperations are synchronous and bounded (D23); there are no operation IDs\nto poll.\n",
     "license": {
       "name": "Proprietary (unreleased)",
       "identifier": "LicenseRef-Proprietary"
@@ -70,7 +70,7 @@
         "operationId": "getInfo",
         "summary": "Discovery and caller identity.",
         "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry).\n",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "anonymous",
@@ -110,7 +110,7 @@
         ],
         "operationId": "getOpenApi",
         "summary": "This contract as JSON.",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "anonymous"
@@ -139,7 +139,7 @@
         ],
         "operationId": "getSkill",
         "summary": "Agent skill document.",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "anonymous"
@@ -259,7 +259,7 @@
         ],
         "operationId": "getHostSettings",
         "summary": "Read host settings (D21).",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -289,7 +289,8 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (base-domain moves per D2).",
-        "x-status": "planned",
+        "description": "`base_domain` and `max_active_workers` are implemented. The Phase 3\nsettings answer `422 unsupported_setting`. A base-domain change that\nwould make any hostname invalid, duplicated, equal to the management\nhostname or unresolvable is `409 hostname_conflict` with\n`details.apps` and `details.reason` (`hostname_invalid`,\n`hostname_taken`, `management_host` or `base_domain_in_use`); nothing\nis changed. Null unsets the base domain.\n",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -542,7 +543,7 @@
         ],
         "operationId": "listKeys",
         "summary": "List keys (metadata only, never tokens or hashes).",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -594,7 +595,7 @@
         ],
         "operationId": "createKey",
         "summary": "Create a host or app key (host keys only, D4). Token shown once.",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -655,7 +656,7 @@
         ],
         "operationId": "revokeKey",
         "summary": "Revoke a key immediately (idempotent; lockout rule D3).",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -698,7 +699,7 @@
         ],
         "operationId": "listApps",
         "summary": "List apps. App keys see only their own app.",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host",
@@ -738,7 +739,7 @@
         "operationId": "createApp",
         "summary": "Provision an empty app and its initial superuser (D1, D6).",
         "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. No worker runs afterwards. On failure nothing is left\nbehind. The password is never stored, logged or echoed.\n",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -805,7 +806,7 @@
         ],
         "operationId": "getApp",
         "summary": "App detail, state and (Phase 3) live resources.",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host",
@@ -836,7 +837,8 @@
         ],
         "operationId": "deleteApp",
         "summary": "Permanently delete an app (exact ID confirmation, D16).",
-        "x-status": "planned",
+        "description": "`confirm` must equal the path ID byte-for-byte; a missing or different\nvalue is `422 confirmation_mismatch` and nothing is touched. The app is\nmarked `deleting` (its hostname answers 404 from then on), the worker\nis stopped, and the app directory is renamed aside. Rows and keys are\nremoved in one transaction, then the renamed directory is removed. A failure after the first step\nis `500 deletion_incomplete`; the rest is finished at the next start.\n",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host"
@@ -1222,7 +1224,8 @@
         ],
         "operationId": "listVariables",
         "summary": "App variables and platform settings (secrets redacted).",
-        "x-status": "planned",
+        "description": "Always lists the supported platform settings (`reserved: true`) with\ntheir current or default value, then the ordinary variables. Secret\nvalues are never returned, to any caller.\n",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host",
@@ -1253,8 +1256,8 @@
         ],
         "operationId": "updateVariables",
         "summary": "Atomic bulk update; restarts a running app at most once (D11).",
-        "description": "Phase 1 implements validation, persistence and redaction. Phase 2\nadds the restart of a running worker. App keys may not write\n`PLATFORM_*` names (`403 reserved_variable`).\n",
-        "x-status": "planned",
+        "description": "Phase 1 implements validation, persistence and redaction. Phase 2\nadds the restart of a running worker and the injection of ordinary\nvariables into the worker environment; until then no worker sees\nthem, so `restart.outcome` is `dormant` for a stopped app and\n`not_needed` otherwise. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_HOSTNAME`, `PLATFORM_MODE` and\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400); the other reserved\nnames of D11 answer `422 unsupported_setting` until their phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction.\n",
+        "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
           "host",
@@ -1638,7 +1641,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "Malformed request (`bad_request`, `bad_host`).",
+        "description": "Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`).",
         "content": {
           "application/json": {
             "schema": {
@@ -1668,7 +1671,7 @@
         }
       },
       "NotFound": {
-        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`.",
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint).",
         "content": {
           "application/json": {
             "schema": {

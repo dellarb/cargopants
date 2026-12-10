@@ -1,0 +1,27 @@
+name: Phase 1 gates
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  phase-1:
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [rust, launcher, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.gate == 'rust'
+        run: |
+          scripts/cargo.sh fmt --check
+          scripts/cargo.sh clippy --locked --all-targets -- -D warnings
+          scripts/cargo.sh test --locked
+      - if: matrix.gate == 'launcher'
+        run: scripts/e2e.sh launcher
+      - if: matrix.gate == 'e2e'
+        run: scripts/e2e.sh gateway platform

@@ -1,6 +1,6 @@
 # Permission matrix
 
-Authoritative caller × operation table. `scripts/check_contract.py` checks
+Authoritative caller × operation table. `scripts/contract_checks.py` checks
 it row-for-row against `x-scopes` and `x-phase` in
 [`../contract/openapi.yaml`](../contract/openapi.yaml): every operation
 appears exactly once and the columns match.
@@ -44,7 +44,7 @@ Callers:
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
 | PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone |
-| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys: no `PLATFORM_*` (403) |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys: no `PLATFORM_*` (403); supported host settings are named in OpenAPI |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) |
 | POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | contains all app data |
