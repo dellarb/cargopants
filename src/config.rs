@@ -5,6 +5,7 @@
 use crate::naming::{ENV_PREFIX, env_name};
 use crate::validate;
 use anyhow::{Result, bail, ensure};
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -42,10 +43,25 @@ const KNOWN: &[&str] = &[
 
 impl Config {
     pub fn from_env() -> Result<Config> {
-        let vars = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect::<Vec<_>>();
-        Config::from_pairs(&vars)
+        Self::from_os_pairs(std::env::vars_os())
+    }
+
+    fn from_os_pairs(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Result<Config> {
+        let prefix = format!("{ENV_PREFIX}_");
+        let mut settings = Vec::new();
+        for (name, value) in vars {
+            if !name.as_encoded_bytes().starts_with(prefix.as_bytes()) {
+                continue;
+            }
+            let name = name.into_string().map_err(|_| {
+                anyhow::anyhow!("invalid UTF-8 in a platform environment variable name")
+            })?;
+            let value = value
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{name} must be valid UTF-8"))?;
+            settings.push((name, value));
+        }
+        Self::from_pairs(&settings)
     }
 
     /// Testable core: `vars` is the whole environment as (name, value) pairs.
@@ -102,7 +118,7 @@ impl Config {
                 Some(k)
             }
         };
-        let encryption_key = match get("ENCRYPTION_KEY").filter(|v| !v.is_empty()) {
+        let encryption_key = match get("ENCRYPTION_KEY") {
             None => None,
             Some(k) => Some(
                 crate::crypto::parse_key(&k)
@@ -168,6 +184,30 @@ mod tests {
     }
     fn base() -> Vec<(String, String)> {
         env(&[(&env_name("MANAGEMENT_HOST"), "manage.example.test")])
+    }
+
+    #[test]
+    fn supplied_encryption_key_must_be_valid() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = env_name("ENCRYPTION_KEY");
+        let vars = [
+            (
+                env_name("MANAGEMENT_HOST").into(),
+                "manage.example.test".into(),
+            ),
+            (name.clone().into(), OsString::from_vec(vec![0xff])),
+        ];
+        let err = Config::from_os_pairs(vars).unwrap_err();
+        assert_eq!(err.to_string(), format!("{name} must be valid UTF-8"));
+
+        let mut vars = base();
+        vars.push((name.clone(), String::new()));
+        let err = Config::from_pairs(&vars).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("{name}: must decode to exactly 32 bytes")
+        );
     }
 
     #[test]

@@ -95,17 +95,6 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
             "the platform is stopping",
         );
     }
-    if req.method() == Method::CONNECT
-        || req.headers().contains_key(header::UPGRADE)
-        || req.uri().scheme().is_some()
-        || req.uri().authority().is_some()
-    {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "unsupported request form",
-        );
-    }
     let Some(route) = p.route_snapshot().get(&host).cloned() else {
         return err(
             StatusCode::NOT_FOUND,

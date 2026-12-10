@@ -167,6 +167,27 @@ pub struct KeyRow {
     pub last_used_at: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyError {
+    Invalid,
+    Revoked,
+    Expired,
+}
+
+impl KeyRow {
+    pub fn check_active(&self) -> Result<(), KeyError> {
+        if self.revoked_at.is_some() {
+            return Err(KeyError::Revoked);
+        }
+        if let Some(exp) = &self.expires_at
+            && parse_time(exp).is_none_or(|t| t <= now())
+        {
+            return Err(KeyError::Expired);
+        }
+        Ok(())
+    }
+}
+
 const KEY_COLS: &str =
     "id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at";
 
@@ -652,6 +673,7 @@ pub struct VarChange {
 }
 
 pub enum PatchError {
+    Key(KeyError),
     AppNotFound,
     Busy(String),
     HostnameTaken,
@@ -674,15 +696,23 @@ pub struct PatchResult {
 
 /// Apply one validated bulk patch atomically (D11). `PLATFORM_*` entries arrive here
 /// already type-checked; a `Delete` of a reserved name is turned into its default by
-/// the caller. The caller holds the per-app operation lock.
+/// the caller. The caller holds the per-app operation lock. App-key writes
+/// require the key to still be active when the transaction begins.
 pub fn apply_variables(
     c: &mut Connection,
     app_id: &str,
     changes: &[VarChange],
     management_host: &str,
+    app_key_id: Option<&str>,
 ) -> Result<PatchResult, PatchError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(app) = get_app(&tx, app_id)? else {
+    if let Some(key_id) = app_key_id {
+        let key = key_by_id(&tx, key_id)?
+            .filter(|key| key.app_id.as_deref() == Some(app_id))
+            .ok_or(PatchError::Key(KeyError::Invalid))?;
+        key.check_active().map_err(PatchError::Key)?;
+    }
+    let Some(app) = get_app(&tx, app_id)?.filter(|app| app.lifecycle != "deleting") else {
         return Err(PatchError::AppNotFound);
     };
     let at = now_string();
@@ -1109,6 +1139,58 @@ mod tests {
     }
 
     #[test]
+    fn variables_patch_requires_an_active_key_for_the_target_app() {
+        let mut c = mem();
+        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        app(&mut c, "beta", "beta.#", "beta.example.test");
+        let key = KeyRow {
+            id: "app-key".into(),
+            name: "test key".into(),
+            token_hash: "test hash".into(),
+            scope_type: "app".into(),
+            app_id: Some("alpha".into()),
+            created_at: now_string(),
+            expires_at: Some("2000-01-01T00:00:00Z".into()),
+            revoked_at: None,
+            last_used_at: None,
+        };
+        insert_key(&mut c, &key).unwrap();
+        let patch = [VarChange {
+            name: "TEST".into(),
+            op: VarOp::Set {
+                value: Some("new".into()),
+                sealed: None,
+                secret: false,
+                plain_len: 3,
+            },
+        }];
+        let apply = |c: &mut Connection, app_id| {
+            apply_variables(c, app_id, &patch, "m.test", Some("app-key"))
+        };
+        assert!(matches!(
+            apply(&mut c, "beta"),
+            Err(PatchError::Key(KeyError::Invalid))
+        ));
+        assert!(matches!(
+            apply(&mut c, "alpha"),
+            Err(PatchError::Key(KeyError::Expired))
+        ));
+        revoke_key(&mut c, &key.id).unwrap();
+        assert!(matches!(
+            apply(&mut c, "alpha"),
+            Err(PatchError::Key(KeyError::Revoked))
+        ));
+        delete_app_rows(&mut c, "alpha").unwrap();
+        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        assert!(matches!(
+            apply(&mut c, "alpha"),
+            Err(PatchError::Key(KeyError::Invalid))
+        ));
+        assert_eq!(get_variable(&c, "alpha", "TEST").unwrap(), None);
+        assert_eq!(get_variable(&c, "beta", "TEST").unwrap(), None);
+    }
+
+    #[test]
     fn variables_patch_is_atomic_and_enforces_size_and_hostname_rules() {
         let mut c = mem();
         app(&mut c, "alpha", "alpha.#", "alpha.example.test");
@@ -1123,7 +1205,14 @@ mod tests {
             },
         };
         assert!(
-            apply_variables(&mut c, "alpha", &[set("A", "1"), set("B", "2")], "m.test").is_ok()
+            apply_variables(
+                &mut c,
+                "alpha",
+                &[set("A", "1"), set("B", "2")],
+                "m.test",
+                None
+            )
+            .is_ok()
         );
         // One bad entry rolls the whole patch back.
         let bad = apply_variables(
@@ -1131,6 +1220,7 @@ mod tests {
             "alpha",
             &[set("C", "3"), set("PLATFORM_HOSTNAME", "beta.example.test")],
             "m.test",
+            None,
         );
         assert!(matches!(bad, Err(PatchError::HostnameTaken)));
         assert!(
@@ -1144,19 +1234,20 @@ mod tests {
                 &mut c,
                 "alpha",
                 &[set("PLATFORM_HOSTNAME", "m.test")],
-                "m.test"
+                "m.test",
+                None,
             ),
             Err(PatchError::ManagementHost)
         ));
         assert!(matches!(
-            apply_variables(&mut c, "nope", &[set("A", "1")], "m.test"),
+            apply_variables(&mut c, "nope", &[set("A", "1")], "m.test", None),
             Err(PatchError::AppNotFound)
         ));
         // Size cap across the app.
         let big = "x".repeat(32 * 1024);
         let many: Vec<_> = (0..9).map(|i| set(&format!("BIG{i}"), &big)).collect();
         assert!(matches!(
-            apply_variables(&mut c, "alpha", &many, "m.test"),
+            apply_variables(&mut c, "alpha", &many, "m.test", None),
             Err(PatchError::TooLarge(_))
         ));
         // Hostname move updates the routing column and reports it.
@@ -1165,6 +1256,7 @@ mod tests {
             "alpha",
             &[set("PLATFORM_HOSTNAME", "notes.#")],
             "m.test",
+            None,
         );
         assert!(matches!(r, Err(PatchError::BaseDomainUnset)));
         let r = apply_variables(
@@ -1172,6 +1264,7 @@ mod tests {
             "alpha",
             &[set("PLATFORM_HOSTNAME", "Notes.Example.Test")],
             "m.test",
+            None,
         )
         .ok()
         .unwrap();
@@ -1197,7 +1290,8 @@ mod tests {
                 &mut c,
                 "alpha",
                 &[set("PLATFORM_MODE", "disabled")],
-                "m.test"
+                "m.test",
+                None,
             ),
             Err(PatchError::Busy(_))
         ));

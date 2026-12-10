@@ -266,8 +266,17 @@ async fn authorize(
     Ok(caller)
 }
 
+fn key_error(error: db::KeyError) -> ApiError {
+    let (code, message) = match error {
+        db::KeyError::Invalid => ("invalid_key", "the key is not valid"),
+        db::KeyError::Revoked => ("key_revoked", "the key has been revoked"),
+        db::KeyError::Expired => ("key_expired", "the key has expired"),
+    };
+    ApiError::unauthorized(code, message)
+}
+
 async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, ApiError> {
-    let invalid = || ApiError::unauthorized("invalid_key", "the key is not valid");
+    let invalid = || key_error(db::KeyError::Invalid);
     let token = header_value
         .split_once(' ')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
@@ -283,17 +292,7 @@ async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, Ap
         p.db.run(move |c| db::key_by_hash(c, &hash))
             .await?
             .ok_or_else(invalid)?;
-    if row.revoked_at.is_some() {
-        return Err(ApiError::unauthorized(
-            "key_revoked",
-            "the key has been revoked",
-        ));
-    }
-    if let Some(exp) = &row.expires_at
-        && db::parse_time(exp).is_none_or(|t| t <= db::now())
-    {
-        return Err(ApiError::unauthorized("key_expired", "the key has expired"));
-    }
+    row.check_active().map_err(key_error)?;
     // Coarse last-used tracking: at most one write per minute per key.
     let stale = row
         .last_used_at
@@ -1096,9 +1095,14 @@ async fn patch_variables(
             "`variables` must hold between 1 and 500 entries and nothing else may be sent",
         ));
     }
-    let is_app_key = matches!(caller, Caller::App { .. });
+    let app_key_id = match caller {
+        Caller::App { key_id, .. } => Some(key_id),
+        _ => None,
+    };
     // Pass 1: the central rule for app keys, before any other validation (D5).
-    if is_app_key && let Some(name) = vars.keys().find(|n| validate::is_reserved_prefix(n)) {
+    if app_key_id.is_some()
+        && let Some(name) = vars.keys().find(|n| validate::is_reserved_prefix(n))
+    {
         return Err(reserved_err(
             name,
             StatusCode::FORBIDDEN,
@@ -1163,7 +1167,7 @@ async fn patch_variables(
     };
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let applied =
-        p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt))
+        p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt, app_key_id.as_deref()))
             .await;
     let result = match applied {
         Ok(r) => r,
@@ -1191,6 +1195,7 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
     use db::PatchError::*;
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     match e {
+        Key(error) => key_error(error),
         AppNotFound => ApiError::app_not_found(),
         Busy(_) => ApiError::busy(
             p.load_app_json(id)

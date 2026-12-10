@@ -18,7 +18,9 @@ info:
     **Host.** Served only on the dedicated management hostname (D19). App
     hostnames never expose these paths.
 
-    **Errors.** Every non-2xx response uses the `Error` schema (D22). Any
+    **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
+    reject absolute-form targets, CONNECT and protocol upgrades with `400
+    bad_request` before host dispatch. Any
     route can also answer `400 bad_host` (missing, duplicate or malformed
     `Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,
     `413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are
@@ -653,7 +655,8 @@ paths:
         platform setting resets it to its default. A name controlled by the
         launcher (D11) is `422 reserved_variable`. Platform settings cannot
         be secret. The whole patch is validated first and committed in one
-        transaction.
+        transaction. App-key writes revalidate the key's app binding, expiry
+        and revocation in that transaction.
       x-status: implemented
       x-phase: 1
       x-scopes: [host, app]

@@ -44,7 +44,7 @@ Callers:
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
 | PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone |
-| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys: no `PLATFORM_*` (403); supported host settings are named in OpenAPI |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) |
 | POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | contains all app data |

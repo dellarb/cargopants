@@ -61,6 +61,8 @@ an atomic swap avoids a half-moved host.
   `/openapi.json` and `/SKILL.md`, is proxied to that app's PocketBase.
 - Unknown hosts get `404 unknown_host` with no app inventory hints and never
   wake anything. Missing/duplicate/malformed `Host` → `400`.
+- Both listeners reject absolute-form targets, CONNECT and protocol upgrades
+  before host dispatch (`400 bad_request`).
 - No verbs in place of IDs: collection-level actions use separate nouns
   (`/api/v1/imports`), so no app ID needs reserving.
 
@@ -118,7 +120,9 @@ Two scopes: `host` and `app:<id>`. Every route declares its allowed scopes
 handler runs. An app key addressing another app's ID gets
 `404 app_not_found` (no inventory disclosure); addressing a host-only route
 gets `403 forbidden_scope`. App keys writing reserved `PLATFORM_*` variables
-get `403 reserved_variable`. See [permissions.md](permissions.md).
+get `403 reserved_variable`. A variable write authenticated with an app key
+revalidates the key's app binding, expiry and revocation in the same
+transaction as the write. See [permissions.md](permissions.md).
 
 ### D10 — Dashboard sessions, CSRF and TLS
 
@@ -321,7 +325,9 @@ and no directory.
 ### D12 — Encryption key
 
 32-byte key: from `<ENV>_ENCRYPTION_KEY` (base64url) or else generated once
-into `<data>/platform.key` (`0600`, written with `O_EXCL`). Values are sealed
+into `<data>/platform.key` (`0600`, written with `O_EXCL`). Generation requires
+the setting to be absent. A supplied empty, non-UTF-8 or malformed value fails
+startup. Values are sealed
 with XChaCha20-Poly1305, random nonce, AAD = `app_id || 0x00 || name`. The
 platform DB stores a key check value (an encrypted constant); a start with a
 different key while encrypted values exist fails with a clear error and

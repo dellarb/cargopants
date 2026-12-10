@@ -5,7 +5,7 @@ use crate::{error::ApiError, platform::Platform, proxy};
 use axum::{
     Router,
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
@@ -30,6 +30,13 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         Ok(h) => h,
         Err(e) => return e.into_response(),
     };
+    if req.method() == Method::CONNECT
+        || req.headers().contains_key(header::UPGRADE)
+        || req.uri().scheme().is_some()
+        || req.uri().authority().is_some()
+    {
+        return ApiError::bad_request("unsupported request form").into_response();
+    }
     let is_management = host == d.p.cfg.management_host;
     if is_management && d.serves_management {
         return d.mgmt.clone().oneshot(req).await.into_response();

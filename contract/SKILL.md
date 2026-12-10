@@ -24,6 +24,8 @@ First start (operator, once): run the container with
 is ignored on every later start, and revoking all keys never re-enables it.
 The platform refuses to revoke the last non-expiring host key
 (`409 last_host_key`), so create a second one before rotating.
+Leave `<ENV>_ENCRYPTION_KEY` unset to generate a local key. If you supply it,
+it must encode a 32-byte key in base64url. An invalid value prevents startup.
 
 ```sh
 API=https://manage.example.com KEY=<bootstrap key>
@@ -126,6 +128,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 ```
 
 - The whole patch applies or nothing does. `null` deletes.
+- An app key must still be valid for the app when the write is applied.
 - Secrets are write-only: reads return `value: null`.
 - Your hooks read them with `$os.getenv("NAME")`.
 - A running app restarts once if needed. If that restart fails you get

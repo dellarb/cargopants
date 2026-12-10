@@ -192,6 +192,11 @@ async fn management_paths_exist_only_on_the_management_host() {
     );
     let (s, _, _) = raw(&only, "GET", MGMT, "/api/v1/info", None, None).await;
     assert_eq!(s, StatusCode::OK);
+    let absolute = format!("http://{MGMT}/api/v1/info");
+    for router in [&h.shared, &main, &only] {
+        let (s, _, b) = raw(router, "GET", MGMT, &absolute, None, None).await;
+        assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_request"));
+    }
     for host in ["alpha.example.test", "unknown.example.test"] {
         let (s, _, b) = raw(&only, "GET", host, "/", None, None).await;
         assert_eq!(
