@@ -508,3 +508,85 @@ activation, and longer for import/export of large apps.
 App keys can read and clear their own app's logs, as the spec allows ("status
 and logs"). Clearing records one lifecycle entry (`logs_cleared`, key ID,
 time) that cannot itself be cleared by the same call.
+
+## Phase 2 implementation decisions
+
+These make D7, D11 and D13 concrete where Phase 2 had to choose. None changes
+approved behaviour.
+
+### D25 — Worker environment and private temp directory
+
+- App variables reach the launcher on **stdin** as NUL-terminated
+  `NAME=VALUE` entries, never in argv. The launcher reads them before the
+  sandbox is applied, re-checks every name (`^[A-Z_][A-Z0-9_]{0,127}$`, no
+  launcher-controlled name, no `LD_*`, no `PLATFORM_*`), exits 125 on any
+  violation, sets them after clearing the environment, then sets its own
+  `HOME`, `TMPDIR`, `TZ` and `GOMAXPROCS`, and points stdin at `/dev/null`.
+  Only ordinary app variables are sent; secrets are decrypted in the gateway
+  just before the start (I5, I8).
+- A worker's writable temp directory is `apps/<id>/tmp/worker/`, not
+  `apps/<id>/tmp/`. Release staging (`tmp/staging-*`) is therefore outside
+  anything the app's own code can write to, so a running worker cannot race
+  an extraction. The D6 provisioning FIFO stays in `tmp/`; no worker runs
+  while an app is being provisioned.
+
+*Rationale:* stdin keeps values out of argv and out of the dynamic loader's
+view of the launcher's environment; the second name check means a gateway
+bug cannot override the sandbox environment.
+
+### D26 — Release storage, publication and recovery
+
+- Extraction writes files `0600` under a fresh `tmp/staging-<random>/`
+  (directories created by the platform, `O_NOFOLLOW`, `O_EXCL`), counts and
+  hashes the decompressed bytes, fsyncs, then seals files `0444` and
+  directories `0555`. The root is renamed to `releases/<version>/` (a
+  directory can only change parent while writable), then sealed `0555` and
+  the parent fsynced, and only then is the row inserted. Publication and
+  release deletion are serialised per app with app deletion.
+- Startup removes `tmp/staging-*` and any `releases/<version>` directory that
+  has no row, logging each. A crash before the row commit therefore leaves
+  nothing visible; deletion removes the row first and the tree second, so a
+  crash there is cleaned the same way.
+- Archive size violations (archive bytes, entry count, per-file, total and
+  compression ratio) answer `413 payload_too_large` with the limits in
+  `details`; structural problems answer `422 archive_invalid`. The ratio rule
+  applies to entries larger than 1 MiB; smaller entries are bounded by the
+  total and per-file caps instead, because a few KiB of repeated bytes
+  legitimately compress beyond 200:1.
+- Until Phase 3 makes it a host setting, the free-space floor is 256 MiB.
+  Upload needs archive + declared size above the floor; activation needs the
+  floor itself.
+- An upload or deletion with an app key revalidates the key, and that the app
+  is still the instance the request started with, in the publishing
+  transaction (as D5 does for variables).
+
+*Rationale:* rename-then-row with a startup sweep gives one unambiguous
+recovery rule and never leaves a row without its tree.
+
+### D27 — Activation details
+
+- **Capacity:** validation always starts a worker. If the app has no running
+  worker and every slot under `max_active_workers` is taken, the `PUT` is
+  refused in preflight with `503 capacity` and nothing changes. A running
+  worker's slot is handed from the stopped worker to the new one, so a busy
+  host cannot take it mid-activation.
+- **Unchanged:** an `unchanged` answer starts nothing and does not replace
+  `last`.
+- **Which worker stays:** on success the new worker keeps running for
+  `always-on`, and for `on-demand` if a worker was running before; otherwise
+  it is stopped after validation. The same applies to a successful revert. A
+  `disabled` app is always stopped and never routed.
+- **Retrying the active version** after `start_failed` or a failed revert has
+  no revert target: failure is `failed` with `recovery: no_previous`, the
+  selection is kept and `health` stays `start_failed`.
+- **Diagnostics:** each `errors[]` entry carries the stage (`start` or
+  `readiness`) and a short excerpt of PocketBase's output (first KiB and last
+  768 bytes), with installer tokens and every secret value of the app
+  replaced. `data_may_have_changed` is true whenever the target process ran.
+- **Variable restart (D11):** uses the same intent record with
+  `kind: "restart"`. A finished restart does not replace `last`; only an
+  interrupted one appears there as `interrupted`. `422 restart_failed`
+  carries the persisted, redacted variables in `details.variables` (the
+  `state` field is the `AppState` schema).
+- **Shutdown:** if the gateway is stopping during an activation, nothing is
+  persisted; the intent stays, and the next start records `interrupted`.

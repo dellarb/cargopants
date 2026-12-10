@@ -122,8 +122,9 @@ Failure handling is identical in every row (D14). "Previous" means the
   Nothing is retried automatically. Always-on apps start their (previous)
   active release through the normal reconciler.
 - **Crash mid-variable-restart / explicit restart / export**: same intent
-  record; on start the lifecycle returns to `deployed`, the outcome is
-  `interrupted`, and committed settings stay committed.
+  record (`kind` names the operation, D27); on start the lifecycle returns to
+  `deployed`, the outcome is `interrupted`, and committed settings stay
+  committed.
 - **Crash mid-deletion**: the `deleting` row is resumed (D16).
 
 ## Invariants (tested from Phase 2)

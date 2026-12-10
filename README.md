@@ -4,16 +4,17 @@ Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
 container, one `./data` bind mount, a Rust gateway that routes by hostname
 and supervises one sandboxed native PocketBase worker per active app.
 
-**Status: Phase 1.** The management API provisions empty apps and
-manages keys, app variables and host settings. Release deployment begins in
-Phase 2.
+**Status: Phase 2.** The management API provisions apps, manages keys,
+app variables and host settings, accepts immutable release ZIPs and
+activates them with a single code-only revert on failure. Logs, lifecycle
+controls and the dashboard arrive in later phases.
 
 | What | Where |
 | --- | --- |
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
 | Phase plan | [`docs/v1-phases.md`](docs/v1-phases.md) |
-| Phase 1 gate handoff | [`docs/handoffs/phase-1.md`](docs/handoffs/phase-1.md) |
+| Latest gate handoff | [`docs/handoffs/phase-2.md`](docs/handoffs/phase-2.md) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
 | Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
 | Agent rules | [`AGENTS.md`](AGENTS.md) |

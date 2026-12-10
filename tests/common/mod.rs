@@ -181,7 +181,7 @@ impl Harness {
         (s, b)
     }
 
-    fn check_contract(&self, method: &str, template: &str, status: StatusCode, body: &Value) {
+    pub fn check_contract(&self, method: &str, template: &str, status: StatusCode, body: &Value) {
         let op = &self.spec["paths"][template][method.to_lowercase()];
         assert!(op.is_object(), "{method} {template} is not in the contract");
         assert_eq!(
@@ -295,6 +295,32 @@ impl Harness {
         assert_eq!(s, StatusCode::OK, "{b}");
     }
 
+    /// `POST /apps/{id}/releases` with a raw ZIP body, contract-checked.
+    pub async fn upload(&self, app: &str, key: &str, zip: Vec<u8>) -> (StatusCode, Value) {
+        let (s, _, b) = raw(
+            &self.shared,
+            "POST",
+            MGMT,
+            &format!("/api/v1/apps/{app}/releases"),
+            Some(key),
+            Some(("application/zip", zip)),
+        )
+        .await;
+        self.check_contract("POST", "/api/v1/apps/{id}/releases", s, &b);
+        (s, b)
+    }
+
+    pub async fn activate(&self, app: &str, key: &str, version: &str) -> (StatusCode, Value) {
+        self.send(
+            "PUT",
+            "/api/v1/apps/{id}/active",
+            &format!("/api/v1/apps/{app}/active"),
+            key,
+            json!({ "version": version }),
+        )
+        .await
+    }
+
     pub async fn app_key(&self, app: &str) -> String {
         let (s, b) = self
             .send(
@@ -344,4 +370,19 @@ pub async fn raw(
 /// An RFC 3339 timestamp `days` from now (key expiries must be in the future and within 10 years).
 pub fn in_days(days: i64) -> String {
     platform_gateway::db::fmt(platform_gateway::db::now() + time::Duration::days(days))
+}
+
+/// A release ZIP built in memory: `manifest.json` for `version` plus `files`.
+pub fn release_zip(version: &str, extra_manifest: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.40.6"{extra_manifest}}}"#);
+    w.start_file("manifest.json", o).unwrap();
+    w.write_all(manifest.as_bytes()).unwrap();
+    for (name, data) in files {
+        w.start_file(*name, o).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
 }

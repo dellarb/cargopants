@@ -13,6 +13,10 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import zipfile
+import hashlib
+import io
+import unicodedata
 from pathlib import Path
 
 BIN = Path("/usr/local/bin")
@@ -229,6 +233,18 @@ class Gateway:
         assert s == 201, (s, b)
         return b
 
+    def upload(self, app_id, data, key=BOOTSTRAP):
+        return http(self.mgmt_port or self.port, "POST", f"/api/v1/apps/{app_id}/releases", self.mgmt_host, data, key,
+                    {"Content-Type": "application/zip"}, timeout=60)
+
+    def activate(self, app_id, version, key=BOOTSTRAP):
+        return http(self.mgmt_port or self.port, "PUT", f"/api/v1/apps/{app_id}/active", self.mgmt_host,
+                    {"version": version}, key, timeout=70)
+
+    def set_vars(self, app_id, variables, key=BOOTSTRAP):
+        return http(self.mgmt_port or self.port, "PATCH", f"/api/v1/apps/{app_id}/variables", self.mgmt_host,
+                    {"variables": variables}, key, timeout=70)
+
     def db(self):
         c = sqlite3.connect(self.data / NAMES["PLATFORM_DB_FILE"], timeout=10)
         c.row_factory = sqlite3.Row
@@ -239,10 +255,46 @@ class Gateway:
             return c.execute("SELECT port FROM apps WHERE id = ?", (app_id,)).fetchone()[0]
 
 
-def seed_release(data, app_id, version, fixture="basic"):
-    """Test-only: place a native release tree where Phase 2's upload will, and mark it active.
+def tree_hash(root):
+    """D8, independently of the gateway: sha256sum lines of every regular file, sorted by path bytes."""
+    lines = []
+    for p in Path(root).rglob("*"):
+        if p.is_file():
+            rel = unicodedata.normalize("NFC", p.relative_to(root).as_posix())
+            lines.append((rel.encode(), f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {rel}\n"))
+    return "sha256:" + hashlib.sha256("".join(l for _, l in sorted(lines)).encode()).hexdigest()
 
-    Phase 1 has no release upload; the gateway must be stopped while this runs.
+
+def zip_release(fixture, overrides=None, compression=zipfile.ZIP_DEFLATED):
+    """ZIP a fixture tree in memory (tests zip at run time, D8); `overrides` maps path -> bytes/str or None."""
+    root = FIXTURES / fixture
+    files = {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    for k, v in (overrides or {}).items():
+        if v is None:
+            files.pop(k, None)
+        else:
+            files[k] = v.encode() if isinstance(v, str) else v
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def _seed_row(c, app_id, version, root):
+    manifest = json.dumps({"version": version, "pocketbase": "0.40.6"})
+    size = sum(p.stat().st_size for p in Path(root).rglob("*") if p.is_file())
+    c.execute(
+        "INSERT OR REPLACE INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?,?,?,?,?,'2026-01-01T00:00:00Z')",
+        (app_id, version, tree_hash(root), size, manifest),
+    )
+
+
+def seed_release(data, app_id, version, fixture="basic"):
+    """Test-only: place a native release tree and its row directly, and mark it active.
+
+    Used where the gateway suites need many deployed apps quickly; the release suite uses
+    the real upload and activation API. The gateway must be stopped while this runs.
     """
     dest = Path(data) / "apps" / app_id / "releases" / version
     if dest.exists():
@@ -250,6 +302,7 @@ def seed_release(data, app_id, version, fixture="basic"):
     shutil.copytree(FIXTURES / fixture, dest)
     c = sqlite3.connect(Path(data) / NAMES["PLATFORM_DB_FILE"], timeout=10)
     with c:
+        _seed_row(c, app_id, version, dest)
         c.execute("UPDATE apps SET lifecycle='deployed', active_version=? WHERE id=?", (version, app_id))
     c.close()
 
@@ -268,6 +321,7 @@ def seed_dormant_app(data, app_id, host, port, version="1"):
         )
         for name, value in (("PLATFORM_HOSTNAME", host), ("PLATFORM_MODE", "on-demand")):
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?,?,?,0,'2026-01-01T00:00:00Z')", (app_id, name, value))
+        _seed_row(c, app_id, version, root / "releases" / version)
     c.close()
 
 

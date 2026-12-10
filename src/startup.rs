@@ -166,6 +166,7 @@ pub async fn build(
             max: AtomicUsize::new(host.max_active_workers as usize),
         }),
         requests: Arc::new(Semaphore::new(128)),
+        storage_floor: std::sync::atomic::AtomicU64::new(DEFAULT_STORAGE_FLOOR_BYTES),
         _lock: lock,
     });
     p.startup_recovery().await?;

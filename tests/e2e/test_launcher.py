@@ -151,6 +151,31 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(r.returncode, 125, (cmd, r))
             self.assertNotIn("native_failures", r.stdout)
 
+    def test_app_variables_arrive_on_stdin_and_reserved_names_fail_closed(self):
+        """I8: the gateway passes app variables on stdin (never argv); the launcher re-checks names."""
+        app = make_app(self.root, "envstdin", {"pb_hooks/env.pb.js": """
+routerAdd("GET","/api/test/env", (e) => e.json(200, {
+    value: $os.getenv("APP_VALUE"), multi: $os.getenv("MULTI_LINE"), home: $os.getenv("HOME"),
+    tz: $os.getenv("TZ"), inherited: $os.getenv("SUPERVISOR_SECRET"),
+}));
+"""})
+        for block in (b"LD_PRELOAD=/tmp/x.so\0", b"PATH=/tmp\0", b"HOME=/\0", b"PLATFORM_MODE=x\0",
+                      b"lower=1\0", b"NOEQUALS\0", b"A=unterminated", b"=empty\0"):
+            r = subprocess.run(serve_cmd(app, free_port()), input=block, capture_output=True, timeout=10,
+                               env={"PATH": "/usr/bin:/bin"})
+            self.assertEqual(r.returncode, 125, (block, r))
+        port = free_port()
+        p = subprocess.Popen(serve_cmd(app, port), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret"})
+        self.procs.procs.append(p)
+        p.stdin.write(b"APP_VALUE=from stdin = ok\0MULTI_LINE=a\nb\0")
+        p.stdin.close()
+        wait_health(port, p)
+        env = pb_request(port, "/api/test/env")
+        self.assertEqual(env, {"value": "from stdin = ok", "multi": "a\nb", "home": str(app / "tmp"), "tz": "UTC", "inherited": ""})
+        self.assertNotIn(b"from stdin", Path(f"/proc/{p.pid}/cmdline").read_bytes())
+        self.procs.stop(p)
+
     # ---- native policy under the exact launcher policy (both modes)
 
     def native_config(self, app, sibling, port):

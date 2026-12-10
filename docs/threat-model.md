@@ -40,8 +40,8 @@ Each must be backed by a test in the phase named.
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
 | I5 | Secret values never appear in API responses, errors, logs, argv or the worker environment of another app. | 1 |
 | I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
-| I7 | Workers get only: their release (read), their `pb_data` and tmp (read/write), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port. Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
-| I8 | Only ordinary app variables reach a worker; the environment is otherwise cleared. | 2 |
+| I7 | Workers get only: their release (read), their `pb_data` and private tmp `tmp/worker/` (read/write, D25), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port. Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
+| I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared. | 2 |
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
 | I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |

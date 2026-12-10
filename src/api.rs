@@ -17,7 +17,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, delete, get, patch, post},
+    routing::{MethodRouter, delete, get, patch, post, put},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -176,6 +176,36 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         patch(patch_variables).with_state(p.clone()),
     );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/releases",
+        &[Host, App],
+        get(list_releases).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/releases",
+        &[Host, App],
+        post(upload_release).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/releases/{version}",
+        &[Host, App],
+        delete(delete_release).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/active",
+        &[Host, App],
+        get(get_active).with_state(p.clone()),
+    );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/active",
+        &[Host, App],
+        put(activate).with_state(p.clone()),
+    );
     let router = r
         .router
         .fallback(|| async {
@@ -266,7 +296,7 @@ async fn authorize(
     Ok(caller)
 }
 
-fn key_error(error: db::KeyError) -> ApiError {
+pub(crate) fn key_error(error: db::KeyError) -> ApiError {
     let (code, message) = match error {
         db::KeyError::Invalid => ("invalid_key", "the key is not valid"),
         db::KeyError::Revoked => ("key_revoked", "the key has been revoked"),
@@ -1165,30 +1195,74 @@ async fn patch_variables(
             p.load_app_json(&id).await?.and_then(|v| state_for(&p, &v)),
         ));
     };
+    // D11: a variable the active release requires cannot be deleted (checked under the lock,
+    // so the active release cannot change meanwhile).
+    let (app, _) = load_vars(&p, &id).await?;
+    if let Some(active) = app.active_version.clone() {
+        let (idc, v) = (id.clone(), active.clone());
+        let required =
+            p.db.run(move |c| db::get_release(c, &idc, &v))
+                .await?
+                .and_then(|r| serde_json::from_str::<crate::release::Manifest>(&r.manifest).ok())
+                .map(|m| m.required_variables)
+                .unwrap_or_default();
+        if let Some(ch) = changes
+            .iter()
+            .find(|c| matches!(c.op, db::VarOp::Delete) && required.contains(&c.name))
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "required_variable",
+                "the active release requires this variable; set a new value instead of deleting it",
+            )
+            .details(json!({"name": ch.name, "version": active})));
+        }
+    }
+    let ordinary_changed = changes
+        .iter()
+        .any(|c| !validate::is_reserved_prefix(&c.name));
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let applied =
         p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt, app_key_id.as_deref()))
             .await;
-    let result = match applied {
-        Ok(r) => r,
-        Err(e) => return Err(patch_error(&p, &id, e).await),
-    };
+    if let Err(e) = applied {
+        return Err(patch_error(&p, &id, e).await);
+    }
     p.reload_routes().await?;
+    // D11: a running worker restarts once, through the activation path, when an ordinary
+    // variable changed; platform settings apply without a restart; dormant apps stay dormant.
+    let outcome = if ordinary_changed {
+        p.restart_for_variables(&id, &rt).await
+    } else if rt.runtime_name() == "stopped" {
+        Ok("dormant")
+    } else {
+        Ok("not_needed")
+    };
     let (app, rows) = load_vars(&p, &id).await?;
     let mode = rows
         .iter()
         .find(|r| r.name == "PLATFORM_MODE")
         .and_then(|r| r.value.clone())
         .unwrap_or_else(|| "on-demand".into());
-    let _ = result;
-    // Phase 1: ordinary variables are not injected into workers yet (Phase 2), so no
-    // running worker needs a restart; a dormant app stays dormant either way.
-    let dormant = rt.runtime_name() == "stopped";
-    Ok(ok(json!({
-        "variables": variables_json(&p, &app, &rows),
-        "restart": {"outcome": if dormant { "dormant" } else { "not_needed" }},
-        "state": p.state_json(&app, &mode),
-    })))
+    let variables = variables_json(&p, &app, &rows);
+    match outcome {
+        Ok(outcome) => Ok(ok(json!({
+            "variables": variables,
+            "restart": {"outcome": outcome},
+            "state": p.state_json(&app, &mode),
+        }))),
+        Err(errors) => Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "restart_failed",
+            "the variables were saved, but the app did not start again with them; fix them and patch again",
+        )
+        .details(json!({
+            "committed": true,
+            "variables": variables,
+            "errors": errors.iter().map(|e| json!({"version": e.version, "stage": e.stage, "message": e.message})).collect::<Vec<_>>(),
+        }))
+        .state(p.state_json(&app, &mode))),
+    }
 }
 
 async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
@@ -1220,4 +1294,133 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
             .details(json!({"total_bytes": n, "limit_bytes": validate::MAX_APP_VARIABLE_BYTES})),
         Db(e) => ApiError::internal("database", e),
     }
+}
+
+// ---------------------------------------------------------------- releases and activation
+
+fn app_key_of(caller: &Caller) -> Option<String> {
+    match caller {
+        Caller::App { key_id, .. } => Some(key_id.clone()),
+        _ => None,
+    }
+}
+
+async fn list_releases(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    Ok(ok(p.list_releases(&id).await?))
+}
+
+/// D23: the upload body is read within 120 s and is at most the archive limit.
+const UPLOAD_READ: Duration = Duration::from_secs(120);
+
+async fn upload_release(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let media = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    if media.as_deref() != Some("application/zip") {
+        return Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "send the raw archive with Content-Type: application/zip",
+        ));
+    }
+    let limit = crate::release::LIMITS.archive_bytes as usize;
+    let too_large = || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "release archives are limited to 64 MiB",
+        )
+        .details(json!({"archive_bytes": limit}))
+    };
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return Err(too_large());
+    }
+    // Unknown apps are refused before the body is read.
+    let idc = id.clone();
+    match p.db.run(move |c| db::get_app(c, &idc)).await? {
+        Some(a) if a.lifecycle != "deleting" => {}
+        _ => return Err(ApiError::app_not_found()),
+    }
+    let body = tokio::time::timeout(UPLOAD_READ, to_bytes(req.into_body(), limit))
+        .await
+        .map_err(|_| ApiError::bad_request("the archive was not received within 120 s"))?
+        .map_err(|_| too_large())?;
+    if body.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "archive_invalid",
+            "the request body is empty",
+        ));
+    }
+    let key = app_key_of(&caller);
+    // Detached: a dropped connection never leaves a half-published release.
+    let (created, v) = tokio::spawn(async move { p.upload_release(&id, key, body).await })
+        .await
+        .map_err(|e| ApiError::internal("upload task", e))??;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(v)).into_response())
+}
+
+async fn delete_release(
+    State(p): State<Arc<Platform>>,
+    Path((id, version)): Path<(String, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    let key = app_key_of(&caller);
+    tokio::spawn(async move { p.delete_release(&id, &version, key).await })
+        .await
+        .map_err(|e| ApiError::internal("release deletion task", e))??;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn get_active(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    Ok(ok(p.active_view(&id).await?))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivateReq {
+    version: String,
+}
+
+async fn activate(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(req): JsonBody<ActivateReq>,
+) -> Result<Response, ApiError> {
+    if validate::release_version(&req.version).is_err() {
+        return Err(ApiError::bad_request(
+            "version must match ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ without `..`",
+        ));
+    }
+    let key = app_key_of(&caller);
+    // D13: a detached task holds the per-app lock; a client disconnect does not cancel it.
+    let v = tokio::spawn(async move { p.activate(&id, &req.version, key).await })
+        .await
+        .map_err(|e| ApiError::internal("activation task", e))??;
+    Ok(ok(v))
 }

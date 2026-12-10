@@ -9,9 +9,9 @@ info:
     written `<ENV>_NAME` (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
-    `planned`) and `x-phase` (the phase that implements it). Since Phase 1
-    the operations with `x-phase: 1` are `implemented` and served; the rest
-    are `planned` and answer `404 not_found`. `x-scopes` lists who may call
+    `planned`) and `x-phase` (the phase that implements it). Since Phase 2
+    the operations with `x-phase` 1 or 2 are `implemented` and served; the
+    rest are `planned` and answer `404 not_found`. `x-scopes` lists who may call
     it (`host`, `app`, `anonymous`); the router enforces it centrally (D5).
     Decision IDs `D…` refer to docs/contract-decisions.md.
 
@@ -494,7 +494,7 @@ paths:
       tags: [releases]
       operationId: listReleases
       summary: List releases of an app.
-      x-status: planned
+      x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       responses:
@@ -516,10 +516,21 @@ paths:
       operationId: uploadRelease
       summary: Upload an immutable release ZIP (D7, D8, D9, D20).
       description: |
-        Body is the raw ZIP. Version comes from `manifest.json`. Same
-        version + same content hash is an idempotent `200`; same version +
-        different content is `409 version_conflict`. Upload never activates.
-      x-status: planned
+        Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read
+        within 120 s). Version comes from `manifest.json`. Same version + same
+        content hash (D8) is an idempotent `200`; same version + different
+        content is `409 version_conflict` with `details.existing_hash` and
+        `details.uploaded_hash`. Upload never activates. The archive is
+        checked against D7 before anything is written (`422 archive_invalid`
+        with `details.path`, `422 manifest_invalid`, `422
+        incompatible_runtime` with `details.required`/`details.available`,
+        `413 payload_too_large` for the size, entry, per-file, total and
+        compression-ratio limits, `507 insufficient_storage` when archive +
+        declared size would cross the host free-space floor), extracted into
+        a private staging directory within 30 s and published with an atomic
+        rename. App-key uploads revalidate the key in the publishing
+        transaction. A failed upload leaves no row and no directory.
+      x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       parameters:
@@ -556,7 +567,12 @@ paths:
       tags: [releases]
       operationId: deleteRelease
       summary: Delete an inactive release.
-      x-status: planned
+      description: |
+        `409 release_active` for the active release and for the target or
+        previous release of a running operation; `409 operation_in_progress`
+        while an operation holds the app; `404 release_not_found` otherwise
+        unknown. The row is removed first, then the read-only tree.
+      x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       parameters:
@@ -573,7 +589,7 @@ paths:
       tags: [releases]
       operationId: getActive
       summary: Active release, in-progress intent and last activation outcome (D13).
-      x-status: planned
+      x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       responses:
@@ -588,7 +604,23 @@ paths:
       tags: [releases]
       operationId: activateRelease
       summary: Activate a release (≤ 60 s, revert once on failure, D13–D15).
-      x-status: planned
+      description: |
+        Preflight (no state change): `404 release_not_found`, `422
+        incompatible_runtime`, `422 missing_variables` (`details.missing`),
+        `507 insufficient_storage`, `409 operation_in_progress`, and `503
+        capacity` when no worker slot is free to validate the release. The
+        same healthy active version answers `200` with `outcome: unchanged`
+        and starts nothing. Otherwise the app enters maintenance with a
+        persisted intent, drains for ≤ 5 s, stops its worker, starts the
+        target against the existing `pb_data` and waits ≤ 20 s for
+        `/api/health`. On failure the previous release is started once
+        (code only, never data); if that fails too, the app is disabled.
+        Failures answer `422 activation_failed` with `details.outcome`,
+        `attempted_version`, `active_version`, `recovery`,
+        `data_may_have_changed`, `errors` (each with redacted PocketBase
+        output) and `record`, plus the app `state`. The operation runs
+        detached: a client that disconnects polls `GET .../active`.
+      x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       parameters:
@@ -614,6 +646,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/variables:
     parameters:
@@ -642,11 +675,18 @@ paths:
       operationId: updateVariables
       summary: Atomic bulk update; restarts a running app at most once (D11).
       description: |
-        Phase 1 implements validation, persistence and redaction. Phase 2
-        adds the restart of a running worker and the injection of ordinary
-        variables into the worker environment; until then no worker sees
-        them, so `restart.outcome` is `dormant` for a stopped app and
-        `not_needed` otherwise. App keys may not write `PLATFORM_*` names
+        Ordinary variables (secrets decrypted) are the only variables in the
+        worker environment (I8). After commit, if an ordinary variable
+        changed and the app has a running worker, it restarts once with the
+        same release through the activation path (maintenance, drain, stop,
+        start, readiness): `restart.outcome` is `restarted`. Platform
+        settings apply without a restart (`not_needed`), and a stopped app
+        stays stopped (`dormant`). If the restart fails, the settings stay
+        committed and the answer is `422 restart_failed` with
+        `details.committed: true`, `details.variables` (redacted) and
+        `details.errors`; the worker stays stopped with `health:
+        start_failed`. Deleting a variable the active release lists in
+        `required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names
         (`403 reserved_variable`). Host keys may write the supported
         settings `PLATFORM_HOSTNAME`, `PLATFORM_MODE` and
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400); the other reserved
@@ -855,6 +895,9 @@ components:
     Internal:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Unavailable:
+      description: "`capacity` (no worker slot is free), `app_unavailable` (the platform is stopping), `not_bootstrapped`."
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
       description: "`insufficient_storage` (host free-space floor or app allowance)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
@@ -1028,6 +1071,10 @@ components:
       required: [attempt_id, attempted_version, started_at]
       properties:
         attempt_id: {type: string}
+        kind:
+          type: string
+          enum: [activation, restart]
+          description: "`restart` for the variable restart (D11); only an interrupted restart is recorded as `last`."
         attempted_version: {$ref: "#/components/schemas/Version"}
         previous_version: {type: [string, "null"]}
         started_at: {type: string, format: date-time}

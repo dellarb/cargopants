@@ -5,7 +5,7 @@
  * there is no unrestricted fallback.
  *
  *   launcher --abi
- *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT
+ *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT  < NAME=VALUE\0...   (I8)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR   (D6: no TCP at all)
  */
 #define _GNU_SOURCE
@@ -109,12 +109,56 @@ static int absolute(const char *p) { return p && p[0] == '/' && strlen(p) < MAX_
 static int fmt(char *out, size_t n, const char *f, const char *a) {
     return snprintf(out, n, f, a) >= (int)n;
 }
+/* App variables (I8, D11) arrive on stdin as NUL-terminated NAME=VALUE entries, never in
+ * argv. Names are validated again here: the launcher-controlled and reserved names can
+ * never be set by the gateway, so a bug there cannot override the sandbox environment. */
+#define MAX_ENV (1024 * 1024)
+static char envbuf[MAX_ENV];
+static size_t read_env(void) {
+    size_t n = 0;
+    for (;;) {
+        ssize_t r = read(0, envbuf + n, MAX_ENV - n);
+        if (r < 0) { if (errno == EINTR) continue; die("read environment"); }
+        if (r == 0) break;
+        n += (size_t)r;
+        if (n == MAX_ENV) { fprintf(stderr, "environment too large\n"); exit(125); }
+    }
+    if (n && envbuf[n - 1] != '\0') { fprintf(stderr, "malformed environment\n"); exit(125); }
+    return n;
+}
+static int allowed_name(const char *s, size_t len) {
+    static const char *controlled[] = {"HOME","TMPDIR","TZ","PATH","GOMAXPROCS","GOMEMLIMIT","GOGC","GODEBUG","GOTRACEBACK"};
+    if (len < 1 || len > 128 || !((s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_')) return 0;
+    for (size_t i = 0; i < len; i++)
+        if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_')) return 0;
+    if ((len >= 3 && !strncmp(s, "LD_", 3)) || (len >= 9 && !strncmp(s, "PLATFORM_", 9))) return 0;
+    for (size_t i = 0; i < sizeof(controlled) / sizeof(controlled[0]); i++)
+        if (strlen(controlled[i]) == len && !strncmp(s, controlled[i], len)) return 0;
+    return 1;
+}
+static void apply_env(size_t n) {
+    for (size_t off = 0; off < n;) {
+        char *entry = envbuf + off;
+        size_t len = strlen(entry);
+        char *eq = strchr(entry, '=');
+        if (!eq || !allowed_name(entry, (size_t)(eq - entry))) { fprintf(stderr, "invalid variable name\n"); exit(125); }
+        *eq = '\0';
+        if (setenv(entry, eq + 1, 1)) die("environment");
+        off += len + 1;
+    }
+    explicit_bzero(envbuf, n);
+    int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (null < 0 || dup2(null, 0) < 0) die("stdin");
+    close(null);
+}
 /* Common hardening shared by both modes, run before the filesystem policy. */
-static void harden(const char *tmp, const char *cwd) {
+static void harden(const char *tmp, const char *cwd, size_t env_len) {
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
     if (chdir(cwd) < 0) die("chdir");
-    if (clearenv() || setenv("HOME", tmp, 1) || setenv("TMPDIR", tmp, 1) ||
+    if (clearenv()) die("environment");
+    apply_env(env_len);
+    if (setenv("HOME", tmp, 1) || setenv("TMPDIR", tmp, 1) ||
         setenv("TZ", "UTC", 1) || setenv("GOMAXPROCS", "2", 1)) die("environment");
     if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) die("close_range");
     /* Per-process limits only: not a disk quota or RSS cap (Phase 3/4 revisit). */
@@ -154,7 +198,7 @@ int main(int argc, char **argv) {
             fmt(hooksarg, sizeof hooksarg, "--hooksDir=%s", hooks) ||
             fmt(migarg, sizeof migarg, "--migrationsDir=%s", migs) ||
             fmt(pubarg, sizeof pubarg, "--publicDir=%s", pub)) return 125;
-        harden(tmp, tmp);
+        harden(tmp, tmp, read_env());
         int fd = landlock_begin();
         rule(fd, binary, EXEC | READ);
         rule(fd, release, READ | READDIR);   /* read-only: hooks, migrations, public, manifest */
@@ -177,7 +221,7 @@ int main(int argc, char **argv) {
         if (fmt(dataarg, sizeof dataarg, "--dir=%s", data) ||
             fmt(hooksarg, sizeof hooksarg, "--hooksDir=%s", hooks) ||
             fmt(migarg, sizeof migarg, "--migrationsDir=%s", migs)) return 125;
-        harden(tmp, tmp);
+        harden(tmp, tmp, 0);
         int fd = landlock_begin();
         rule(fd, binary, EXEC | READ);
         rule(fd, hooks, READ | READDIR);     /* image-owned provisioning hook, never ./data */

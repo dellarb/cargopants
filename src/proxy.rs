@@ -87,6 +87,18 @@ pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
     output
 }
 
+/// `503` + `Retry-After: 5` while an operation holds the app (state machine).
+fn maintenance() -> Response {
+    let mut r = err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "app_unavailable",
+        "this app is in maintenance",
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    r
+}
+
 pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Response {
     if p.stopping.load(std::sync::atomic::Ordering::Acquire) {
         return err(
@@ -111,16 +123,7 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
                 "this app has no active release yet",
             );
         }
-        "maintenance" => {
-            let mut r = err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "app_unavailable",
-                "this app is in maintenance",
-            );
-            r.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-            return r;
-        }
+        "maintenance" => return maintenance(),
         "deleting" => {
             return err(
                 StatusCode::NOT_FOUND,
@@ -175,6 +178,14 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
         Ok(Ok(l)) => l,
         Ok(Err(e)) => {
             let capacity = e.to_string().contains("cap reached");
+            // The request passed the route check just before an operation began: answer
+            // like every other request during maintenance.
+            if p.route_snapshot()
+                .get(&host)
+                .is_some_and(|r| r.lifecycle == "maintenance")
+            {
+                return maintenance();
+            }
             return if capacity {
                 err(
                     StatusCode::SERVICE_UNAVAILABLE,

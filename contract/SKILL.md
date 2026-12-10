@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 1. Operations marked `implemented` in /openapi.json are live (discovery, host settings, keys, apps, variables); releases, activation, logs, restart, export/import, sessions and notifications are `planned` and answer 404 until their phase.
+status: Phase 2. Operations marked `implemented` in /openapi.json are live (discovery, host settings, keys, apps, variables, releases, activation); logs, explicit restart, host status, export/import, sessions and notifications are `planned` and answer 404 until their phase.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -11,12 +11,15 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
-## 0. What works today (Phase 1)
+## 0. What works today (Phase 2)
 
-The platform can provision **empty** apps, manage keys, host settings and
-variables, and delete apps. You cannot deploy code yet: releases and
-activation arrive in Phase 2. An app you create answers `503 app_undeployed`
-on its hostname until then, and no PocketBase worker runs for it.
+The platform provisions apps, manages keys, host settings and variables,
+stores immutable release ZIPs, activates them (with one code-only revert on
+failure) and deletes apps. A new app answers `503 app_undeployed` on its
+hostname until its first successful activation, and no PocketBase worker
+runs for it. Logs (`/logs`), explicit restart and host status arrive in
+Phase 3: until then, the activation and restart errors below are your
+diagnostics.
 
 First start (operator, once): run the container with
 `<ENV>_MANAGEMENT_HOST` (the management hostname) and `<ENV>_BOOTSTRAP_KEY`
@@ -83,7 +86,11 @@ pb_public/       # built static frontend
 - `pocketbase` must equal the bundled version exactly (`/api/v1/info` →
   `pocketbase_version`).
 - Missing directories are fine. No symlinks, no `node_modules`, no native
-  binaries, nothing outside those four entries.
+  binaries, nothing outside those four entries. Paths that differ only by
+  case or Unicode normalisation are refused as duplicates.
+- `required_variables` lists ordinary variable names your code needs.
+  Activation refuses with `422 missing_variables` (`details.missing`) until
+  each is set; upload does not check them.
 - Develop and test locally with the same PocketBase version.
 
 ## 3. Upload, then activate
@@ -98,9 +105,23 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 
 - Re-uploading identical content is safe (`200`, `created: false`). Same
   version with different content is `409 version_conflict`: bump the
-  version.
-- Activation takes up to 60 s. It drains traffic for up to 5 s, starts the
-  new version against the existing data and waits for it to become healthy.
+  version. The `content_hash` covers file paths and bytes only, so
+  re-zipping the same tree gives the same hash.
+- Refusals: `422 archive_invalid` (`details.path` names the entry),
+  `422 manifest_invalid`, `422 incompatible_runtime`
+  (`details.required`/`available`), `413 payload_too_large` (limits in
+  `details`), `507 insufficient_storage`.
+- `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active`.
+  `DELETE /api/v1/apps/$APP/releases/<version>` removes an inactive one
+  (`409 release_active` for the active one).
+- Activation takes up to 60 s. It drains traffic for up to 5 s (requests
+  get `503` with `Retry-After: 5` meanwhile), starts the new version against
+  the existing data and waits up to 20 s for it to become healthy.
+- Activating the version that is already active and healthy is a no-op
+  (`outcome: unchanged`).
+- `409 operation_in_progress`: another activation or variable restart is
+  running on this app. `503 capacity`: no worker slot is free on the host to
+  validate the release; retry later.
 - **If your HTTP client times out or disconnects, do not re-send blindly.**
   Poll `GET /api/v1/apps/$APP/active` until `in_progress` is `false`, then read
   `last.outcome`.
@@ -113,7 +134,14 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 | `unchanged` | Already active and healthy | nothing |
 | `reverted` | New version failed; previous code restarted | read `errors`, fix, upload a new version |
 | `revert_failed` | Both failed; app **disabled** | fix and activate; a host admin must re-enable the mode |
-| `failed` | First deploy failed; app still undeployed | fix and retry |
+| `failed` | First deploy failed (app still undeployed), or a retry of the active version failed | fix and retry |
+| `interrupted` | The platform restarted during the attempt; nothing was retried | re-read state, retry if needed |
+
+On failure the answer is `422 activation_failed`; `details.errors[]` gives
+each failed start (`version`, `stage`, `message` with an excerpt of
+PocketBase's output, secrets removed). A disabled app is validated privately
+when you activate it and stays disabled; only a host key can change
+`PLATFORM_MODE`.
 
 **Code is reverted, data is not.** Migrations that ran are never undone
 (`data_may_have_changed: true`). Write migrations that the previous version
@@ -131,9 +159,17 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - An app key must still be valid for the app when the write is applied.
 - Secrets are write-only: reads return `value: null`.
 - Your hooks read them with `$os.getenv("NAME")`.
-- A running app restarts once if needed. If that restart fails you get
-  `422 restart_failed` with `details.committed: true`: the settings **are**
-  saved; fix them and patch again.
+- A running app restarts once when an ordinary variable changes
+  (`restart.outcome: restarted`); a stopped app stays stopped (`dormant`) and
+  picks the values up on its next start. If the restart fails you get
+  `422 restart_failed` with `details.committed: true` and `details.errors`:
+  the settings **are** saved and the app stays stopped; fix them and patch
+  again.
+- You cannot delete a variable the active release requires
+  (`422 required_variable`); set a new value instead.
+- Only your app's ordinary variables are in the worker environment. Your
+  code sees `HOME`/`TMPDIR` (a private temp directory), `TZ=UTC` and nothing
+  from the host.
 - Activation fails with `422 missing_variables` until every
   `required_variables` entry is set.
 
@@ -146,9 +182,10 @@ operation on the same app is running: wait and re-read state.
 
 ## 7. Limits to know
 
-- Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked (defaults).
-- Outbound network from app code is off until the platform's egress
-  capability says otherwise (`/api/v1/host/status` → `capabilities`, host
-  keys).
-- The PocketBase admin UI `/_/` on your app's hostname is off unless a host
-  admin enables it.
+- Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked, ≤ 10,000 entries, ≤ 128 MiB per
+  file (defaults). Validation and extraction must finish within 30 s.
+- Outbound network from app code is denied (the sandbox refuses every
+  outbound connection). A per-app egress setting arrives in Phase 4.
+- Until Phase 3 adds the per-app policy, the PocketBase admin UI `/_/` on
+  your app's hostname is served by PocketBase like any other path and is
+  protected only by the superuser password you set at creation.

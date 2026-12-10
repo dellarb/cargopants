@@ -1,4 +1,4 @@
-name: Phase 1 gates
+name: Phase 1-2 gates
 on:
   push:
     branches: [main]
@@ -24,4 +24,4 @@ jobs:
       - if: matrix.gate == 'launcher'
         run: scripts/e2e.sh launcher
       - if: matrix.gate == 'e2e'
-        run: scripts/e2e.sh gateway platform
+        run: scripts/e2e.sh gateway platform releases

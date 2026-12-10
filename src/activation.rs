@@ -1,0 +1,784 @@
+//! Phase 2 operations: release upload and deletion (D7, D8, D20), transactional
+//! activation with drain, stop, start, readiness and a single code-only revert
+//! (D13–D15), the variable restart (D11), and startup recovery of interrupted
+//! operations and staging debris.
+
+use crate::{
+    db,
+    error::ApiError,
+    lifecycle::StartError,
+    platform::*,
+    release::{self, ArchiveError, LIMITS},
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
+use tokio::time::sleep;
+
+/// D13: ordinary requests drain for at most 5 s; the drain ends early at zero in-flight.
+pub const DRAIN: Duration = Duration::from_secs(5);
+/// D23: release validation and extraction.
+pub const EXTRACT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Free bytes for unprivileged writers on the filesystem holding `path`.
+pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+fn random_hex() -> String {
+    crate::crypto::random::<8>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn release_json(r: &db::ReleaseRow, active: bool) -> Value {
+    json!({
+        "version": r.version,
+        "content_hash": r.content_hash,
+        "size_bytes": r.size_bytes,
+        "uploaded_at": r.uploaded_at,
+        "active": active,
+        "manifest": serde_json::from_str::<Value>(&r.manifest).unwrap_or(Value::Null),
+    })
+}
+
+fn release_not_found(version: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "release_not_found",
+        "no such release for this app",
+    )
+    .details(json!({ "version": version }))
+}
+
+pub fn archive_error(e: ArchiveError) -> ApiError {
+    let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+    match e {
+        ArchiveError::Invalid { message, path } => {
+            let e = ApiError::new(unprocessable, "archive_invalid", message);
+            match path {
+                Some(p) => e.details(json!({ "path": p })),
+                None => e,
+            }
+        }
+        ArchiveError::Manifest(m) => ApiError::new(unprocessable, "manifest_invalid", m),
+        ArchiveError::Runtime {
+            required,
+            available,
+        } => ApiError::new(
+            unprocessable,
+            "incompatible_runtime",
+            "the manifest requires a PocketBase version this platform does not bundle",
+        )
+        .details(json!({ "required": required, "available": available })),
+        ArchiveError::TooLarge(m) => {
+            ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", m).details(json!({
+                "archive_bytes": LIMITS.archive_bytes, "entries": LIMITS.entries,
+                "total_bytes": LIMITS.total_bytes, "file_bytes": LIMITS.file_bytes,
+                "compression_ratio": LIMITS.ratio,
+            }))
+        }
+        ArchiveError::Timeout => ApiError::new(
+            unprocessable,
+            "archive_invalid",
+            "validating and extracting the archive took longer than 30 s",
+        ),
+        ArchiveError::Io(m) => ApiError::internal("release extraction", m),
+    }
+}
+
+/// Fields of an operation intent (D13); `kind` and `prior_lifecycle` are internal additions.
+struct Attempt {
+    intent: Value,
+}
+impl Attempt {
+    fn new(kind: &str, target: &str, previous: Option<&str>, prior_lifecycle: &str) -> Attempt {
+        Attempt {
+            intent: json!({
+                "kind": kind,
+                "attempt_id": format!("a_{}", random_hex()),
+                "attempted_version": target,
+                "previous_version": previous,
+                "started_at": db::now_string(),
+                "finished_at": null,
+                "outcome": null,
+                "recovery": null,
+                "prior_lifecycle": prior_lifecycle,
+            }),
+        }
+    }
+    fn record(
+        &self,
+        outcome: &str,
+        recovery: Option<&str>,
+        data_changed: bool,
+        errors: &[StartError],
+    ) -> Value {
+        let mut r = public_record(&self.intent);
+        r["finished_at"] = json!(db::now_string());
+        r["outcome"] = json!(outcome);
+        r["recovery"] = json!(recovery);
+        r["data_may_have_changed"] = json!(data_changed);
+        r["errors"] = json!(
+            errors
+                .iter()
+                .map(|e| json!({"version": e.version, "stage": e.stage, "message": e.message}))
+                .collect::<Vec<_>>()
+        );
+        r
+    }
+}
+
+/// The contract's `ActivationRecord`: the stored JSON without internal fields.
+pub fn public_record(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("prior_lifecycle");
+    }
+    v
+}
+
+impl Platform {
+    /// D7: refuse work that would cross the host free-space floor.
+    pub fn check_space(&self, needed: u64) -> Result<(), ApiError> {
+        let free = free_bytes(&self.paths.data).map_err(|e| ApiError::internal("statvfs", e))?;
+        let floor = self.storage_floor.load(Ordering::Acquire);
+        if free < floor.saturating_add(needed) {
+            return Err(ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "insufficient_storage",
+                "this would leave less free space than the host floor",
+            )
+            .details(json!({"free_bytes": free, "needed_bytes": needed, "floor_bytes": floor})));
+        }
+        Ok(())
+    }
+
+    async fn app_row(&self, id: &str) -> Result<db::AppRow, ApiError> {
+        let idc = id.to_string();
+        self.db
+            .run(move |c| db::get_app(c, &idc))
+            .await?
+            .filter(|a| a.lifecycle != "deleting")
+            .ok_or_else(ApiError::app_not_found)
+    }
+
+    async fn state_of(&self, id: &str) -> Option<Value> {
+        self.load_app_json(id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.get("state").cloned())
+    }
+
+    async fn busy(&self, id: &str) -> ApiError {
+        ApiError::busy(self.state_of(id).await)
+    }
+
+    /// App keys are revalidated under the operation lock: a key issued for a deleted
+    /// app (whose ID was reused) or revoked meanwhile cannot drive the operation (D5).
+    async fn recheck_app_key(&self, id: &str, app_key: Option<&str>) -> Result<(), ApiError> {
+        let Some(key_id) = app_key.map(str::to_string) else {
+            return Ok(());
+        };
+        let idc = id.to_string();
+        let key = self.db.run(move |c| db::key_by_id(c, &key_id)).await?;
+        match key.filter(|k| k.app_id.as_deref() == Some(idc.as_str())) {
+            None => Err(crate::api::key_error(db::KeyError::Invalid)),
+            Some(k) => k.check_active().map_err(crate::api::key_error),
+        }
+    }
+
+    // ------------------------------------------------------------ releases
+
+    pub async fn list_releases(&self, id: &str) -> Result<Value, ApiError> {
+        let app = self.app_row(id).await?;
+        let idc = id.to_string();
+        let rows = self.db.run(move |c| db::list_releases(c, &idc)).await?;
+        let releases: Vec<Value> = rows
+            .iter()
+            .map(|r| release_json(r, app.active_version.as_deref() == Some(r.version.as_str())))
+            .collect();
+        Ok(json!({ "releases": releases }))
+    }
+
+    /// Validate, extract into private staging, hash, then publish atomically (D7, D8, D20).
+    /// Returns `(created, ReleaseUploaded)`.
+    pub async fn upload_release(
+        self: &Arc<Self>,
+        id: &str,
+        app_key: Option<String>,
+        body: axum::body::Bytes,
+    ) -> Result<(bool, Value), ApiError> {
+        let app = self.app_row(id).await?;
+        let deadline = Instant::now() + EXTRACT_TIMEOUT;
+        let bytes = body.clone();
+        let plan = tokio::task::spawn_blocking(move || {
+            release::inspect(&bytes, &LIMITS, POCKETBASE_VERSION)
+        })
+        .await
+        .map_err(|e| ApiError::internal("archive inspection", e))?
+        .map_err(archive_error)?;
+        self.check_space(body.len() as u64 + plan.declared_bytes)?;
+        let app_dir =
+            checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;
+        let tmp =
+            checked_dir(&app_dir.join("tmp")).map_err(|e| ApiError::internal("app tmp", e))?;
+        let staging = tmp.join(format!("staging-{}", random_hex()));
+        let manifest = plan.manifest.clone();
+        let st = staging.clone();
+        let extracted = tokio::task::spawn_blocking(move || {
+            let r = release::extract(&body, &plan, &st, &LIMITS, deadline);
+            if r.is_err() {
+                let _ = release::remove_tree(&st);
+            }
+            r
+        })
+        .await
+        .map_err(|e| ApiError::internal("archive extraction", e))?
+        .map_err(archive_error)?;
+        let discard = |p: std::path::PathBuf| async move {
+            let _ = tokio::task::spawn_blocking(move || release::remove_tree(&p)).await;
+        };
+        let rt = self.runtime_for(&app.id, app.port);
+        let _publishing = rt.releases.lock().await;
+        let row = db::ReleaseRow {
+            version: manifest.version.clone(),
+            content_hash: extracted.content_hash.clone(),
+            size_bytes: extracted.size_bytes as i64,
+            manifest: serde_json::to_string(&manifest).expect("manifest JSON"),
+            uploaded_at: db::now_string(),
+        };
+        let (idc, v, h) = (
+            id.to_string(),
+            row.version.clone(),
+            row.content_hash.clone(),
+        );
+        let existing = self
+            .db
+            .run(move |c| db::release_outcome(c, &idc, &v, &h))
+            .await?;
+        if let Some(outcome) = existing {
+            discard(staging).await;
+            return self.release_outcome(id, &app, outcome, &row).await;
+        }
+        let target = app_dir.join("releases").join(&row.version);
+        let (t, s) = (target.clone(), staging.clone());
+        let releases_dir = app_dir.join("releases");
+        let moved = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            // A directory without a row is debris of a crashed publication.
+            release::remove_tree(&t)?;
+            std::fs::rename(&s, &t)?;
+            release::seal_root(&t)?;
+            std::fs::File::open(&releases_dir)?.sync_all()
+        })
+        .await
+        .map_err(|e| ApiError::internal("publish task", e))?;
+        if let Err(e) = moved {
+            discard(staging).await;
+            return Err(ApiError::internal("publishing the release", e));
+        }
+        let (idc, created_at, r) = (id.to_string(), app.created_at.clone(), row.clone());
+        let inserted = self
+            .db
+            .run(move |c| db::insert_release(c, &idc, &created_at, app_key.as_deref(), &r))
+            .await;
+        match inserted {
+            Ok(db::InsertRelease::Created(r)) => Ok((
+                true,
+                json!({"release": release_json(&r, false), "created": true}),
+            )),
+            Ok(other) => {
+                if matches!(
+                    other,
+                    db::InsertRelease::AppNotFound | db::InsertRelease::Key(_)
+                ) {
+                    discard(target).await;
+                }
+                self.release_outcome(id, &app, other, &row).await
+            }
+            Err(e) => {
+                discard(target).await;
+                Err(e.into())
+            }
+        }
+    }
+
+    async fn release_outcome(
+        &self,
+        _id: &str,
+        app: &db::AppRow,
+        outcome: db::InsertRelease,
+        uploaded: &db::ReleaseRow,
+    ) -> Result<(bool, Value), ApiError> {
+        match outcome {
+            db::InsertRelease::Created(r) => Ok((
+                true,
+                json!({"release": release_json(&r, false), "created": true}),
+            )),
+            db::InsertRelease::Existing(r) => {
+                let active = app.active_version.as_deref() == Some(r.version.as_str());
+                Ok((
+                    false,
+                    json!({"release": release_json(&r, active), "created": false}),
+                ))
+            }
+            db::InsertRelease::Conflict(r) => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "version_conflict",
+                "this version already exists with different content; upload it under a new version",
+            )
+            .details(json!({
+                "version": r.version,
+                "existing_hash": r.content_hash,
+                "uploaded_hash": uploaded.content_hash,
+            }))),
+            db::InsertRelease::AppNotFound => Err(ApiError::app_not_found()),
+            db::InsertRelease::Key(k) => Err(crate::api::key_error(k)),
+        }
+    }
+
+    /// Delete an inactive release: the row first, then the sealed tree (I10).
+    pub async fn delete_release(
+        self: &Arc<Self>,
+        id: &str,
+        version: &str,
+        app_key: Option<String>,
+    ) -> Result<(), ApiError> {
+        let app = self.app_row(id).await?;
+        if crate::validate::release_version(version).is_err() {
+            return Err(release_not_found(version));
+        }
+        let rt = self.runtime_for(&app.id, app.port);
+        let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
+            return Err(self.busy(id).await);
+        };
+        let _publishing = rt.releases.lock().await;
+        let (idc, v) = (id.to_string(), version.to_string());
+        match self
+            .db
+            .run(move |c| db::delete_release(c, &idc, &v, app_key.as_deref()))
+            .await?
+        {
+            db::DeleteRelease::Deleted => {}
+            db::DeleteRelease::NotFound => return Err(release_not_found(version)),
+            db::DeleteRelease::Active => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "release_active",
+                    "the active release cannot be deleted; activate another version first",
+                )
+                .details(json!({ "version": version })));
+            }
+            db::DeleteRelease::AppNotFound => return Err(ApiError::app_not_found()),
+            db::DeleteRelease::Key(k) => return Err(crate::api::key_error(k)),
+        }
+        let dir = self.app_dir(id).join("releases").join(version);
+        // A failure here leaves a directory without a row, which startup removes.
+        if let Err(e) = tokio::task::spawn_blocking(move || release::remove_tree(&dir))
+            .await
+            .expect("removal task")
+        {
+            eprintln!("app {id}: removing release {version}: {e}");
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ activation
+
+    pub async fn active_view(&self, id: &str) -> Result<Value, ApiError> {
+        let app = self.app_row(id).await?;
+        let parse = |s: &Option<String>| {
+            s.as_deref()
+                .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                .map(|v| public_record(&v))
+        };
+        let intent = parse(&app.activation_intent);
+        Ok(json!({
+            "active_version": app.active_version,
+            "in_progress": intent.is_some() || app.lifecycle == "maintenance",
+            "intent": intent,
+            "last": parse(&app.last_activation),
+            "state": self.state_of(id).await,
+        }))
+    }
+
+    /// `PUT /apps/{id}/active` (D13–D15). The caller runs this in a detached task so a
+    /// client disconnect never cancels it. `Ok` is the 200 body; failures are errors.
+    pub async fn activate(
+        self: &Arc<Self>,
+        id: &str,
+        version: &str,
+        app_key: Option<String>,
+    ) -> Result<Value, ApiError> {
+        let app = self.app_row(id).await?;
+        let rt = self.runtime_for(&app.id, app.port);
+        let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
+            return Err(self.busy(id).await);
+        };
+        // Preflight (≤ 1 s, no state change).
+        self.recheck_app_key(id, app_key.as_deref()).await?;
+        let app = self.app_row(id).await?;
+        if app.lifecycle == "maintenance" || app.activation_intent.is_some() {
+            return Err(self.busy(id).await);
+        }
+        let (idc, v) = (id.to_string(), version.to_string());
+        let (release_row, vars, mode) = self
+            .db
+            .run(move |c| {
+                Ok::<_, rusqlite::Error>((
+                    db::get_release(c, &idc, &v)?,
+                    db::list_variables(c, &idc)?,
+                    db::get_variable(c, &idc, "PLATFORM_MODE")?,
+                ))
+            })
+            .await?;
+        let Some(release_row) = release_row else {
+            return Err(release_not_found(version));
+        };
+        let manifest: release::Manifest = serde_json::from_str(&release_row.manifest)
+            .map_err(|e| ApiError::internal("stored manifest", e))?;
+        if manifest.pocketbase != POCKETBASE_VERSION {
+            return Err(archive_error(ArchiveError::Runtime {
+                required: manifest.pocketbase,
+                available: POCKETBASE_VERSION.into(),
+            }));
+        }
+        let mode = mode
+            .as_deref()
+            .and_then(Mode::parse)
+            .unwrap_or(Mode::OnDemand);
+        let last_outcome = app
+            .last_activation
+            .as_deref()
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            .and_then(|v| v["outcome"].as_str().map(str::to_string));
+        let same = app.active_version.as_deref() == Some(version);
+        let disabled_by_revert =
+            mode == Mode::Disabled && last_outcome.as_deref() == Some("revert_failed");
+        if same && app.health != "start_failed" && !disabled_by_revert {
+            return Ok(json!({
+                "outcome": "unchanged",
+                "attempted_version": version,
+                "active_version": app.active_version,
+                "state": self.state_of(id).await,
+            }));
+        }
+        let set: HashSet<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        let missing: Vec<&String> = manifest
+            .required_variables
+            .iter()
+            .filter(|n| !set.contains(n.as_str()))
+            .collect();
+        if !missing.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "missing_variables",
+                "set every required variable before activating this release",
+            )
+            .details(json!({ "missing": missing, "version": version })));
+        }
+        self.check_space(0)?;
+        let mut slot = rt.worker.lock().await;
+        let running = match slot.as_mut() {
+            Some(w) => matches!(w.child.try_wait(), Ok(None)),
+            None => false,
+        };
+        if !running && let Some(w) = slot.take() {
+            drop(w); // exited on its own; frees its capacity slot
+            rt.state.store(RT_STOPPED, Ordering::Release);
+        }
+        // Validation always starts a worker, so a slot under the host cap must exist.
+        let reserved = if running {
+            None
+        } else {
+            match self.capacity.try_acquire() {
+                Some(g) => Some(g),
+                None => {
+                    return Err(ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "capacity",
+                        "no worker slot is free to validate the release; try again later",
+                    )
+                    .state(self.state_of(id).await.unwrap_or(Value::Null)));
+                }
+            }
+        };
+        let previous = app.active_version.clone();
+        let revert_to = previous.clone().filter(|p| p != version);
+        let attempt = Attempt::new("activation", version, previous.as_deref(), &app.lifecycle);
+        self.enter_maintenance(id, &attempt).await?;
+
+        // Drain, stop, start the target.
+        self.drain(&rt).await;
+        let mut capacity = match (slot.take(), reserved) {
+            (Some(w), _) => self.stop_worker(&rt, w).await,
+            (None, Some(g)) => g,
+            (None, None) => unreachable!("a running worker or a reserved slot"),
+        };
+        let keep = |m: Mode| m == Mode::AlwaysOn || (m == Mode::OnDemand && running);
+        let mut errors = Vec::new();
+        match self.launch(&rt, id, version, capacity).await {
+            Ok(w) => {
+                let w = self.keep_or_stop(&rt, w, keep(mode)).await;
+                let record = attempt.record("activated", Some("not_needed"), true, &[]);
+                self.finish(id, Some(version), Some("ok"), Some(&record), None)
+                    .await?;
+                *slot = w;
+                drop(slot);
+                self.reload_routes().await?;
+                return Ok(json!({
+                    "outcome": "activated",
+                    "attempted_version": version,
+                    "active_version": version,
+                    "record": public_record(&record),
+                    "state": self.state_of(id).await,
+                }));
+            }
+            Err((e, g)) => {
+                capacity = g;
+                errors.push(e);
+            }
+        }
+        if self.stopping.load(Ordering::Acquire) {
+            // Shutdown, not a release failure: leave the intent for startup recovery.
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "the platform is stopping; the attempt is recorded as interrupted on the next start",
+            ));
+        }
+        let data_changed = errors[0].spawned;
+        let (outcome, recovery, active, health, new_mode, worker) = match revert_to.as_deref() {
+            Some(prev) => match self.launch(&rt, id, prev, capacity).await {
+                Ok(w) => {
+                    let w = self.keep_or_stop(&rt, w, keep(mode)).await;
+                    ("reverted", "reverted", Some(prev), "ok", None, w)
+                }
+                Err((e, _)) => {
+                    errors.push(e);
+                    let disable = Some(Mode::Disabled.as_str());
+                    (
+                        "revert_failed",
+                        "revert_failed",
+                        Some(prev),
+                        "start_failed",
+                        disable,
+                        None,
+                    )
+                }
+            },
+            // Retrying the active (unhealthy) version: there is nothing else to revert to.
+            None if same => (
+                "failed",
+                "no_previous",
+                previous.as_deref(),
+                "start_failed",
+                None,
+                None,
+            ),
+            None => (
+                "failed",
+                "no_previous",
+                None,
+                app.health.as_str(),
+                None,
+                None,
+            ),
+        };
+        let record = attempt.record(outcome, Some(recovery), data_changed, &errors);
+        self.finish(id, active, Some(health), Some(&record), new_mode)
+            .await?;
+        *slot = worker;
+        drop(slot);
+        self.reload_routes().await?;
+        let state = self.state_of(id).await.unwrap_or(Value::Null);
+        Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "activation_failed",
+            match outcome {
+                "reverted" => "the new release failed to start; the previous release was restarted (code only, data was not rolled back)",
+                "revert_failed" => "the new release and the previous release both failed to start; the app is now disabled",
+                _ => "the release failed to start",
+            },
+        )
+        .details(json!({
+            "outcome": outcome,
+            "attempted_version": version,
+            "active_version": active,
+            "recovery": recovery,
+            "data_may_have_changed": data_changed,
+            "errors": record["errors"],
+            "record": public_record(&record),
+        }))
+        .state(state))
+    }
+
+    /// D11: after a committed variable change, restart a running worker once with the same
+    /// release. Called with the operation lock held. `Ok` is the `restart.outcome`.
+    pub async fn restart_for_variables(
+        self: &Arc<Self>,
+        id: &str,
+        rt: &Arc<AppRuntime>,
+    ) -> Result<&'static str, Vec<StartError>> {
+        let mut slot = rt.worker.lock().await;
+        let running = match slot.as_mut() {
+            Some(w) => matches!(w.child.try_wait(), Ok(None)),
+            None => false,
+        };
+        let app = match self.app_row(id).await {
+            Ok(a) => a,
+            Err(_) => return Ok("dormant"),
+        };
+        let (true, Some(version), "deployed") =
+            (running, app.active_version.clone(), app.lifecycle.as_str())
+        else {
+            return Ok("dormant");
+        };
+        let attempt = Attempt::new("restart", &version, Some(&version), &app.lifecycle);
+        if self.enter_maintenance(id, &attempt).await.is_err() {
+            return Err(vec![StartError {
+                version,
+                stage: "start",
+                message: "the app could not enter maintenance".into(),
+                spawned: false,
+            }]);
+        }
+        self.drain(rt).await;
+        let capacity = self
+            .stop_worker(rt, slot.take().expect("running worker"))
+            .await;
+        let result = self.launch(rt, id, &version, capacity).await;
+        let (health, worker, outcome) = match result {
+            Ok(w) => ("ok", Some(w), Ok("restarted")),
+            Err((e, _)) => ("start_failed", None, Err(vec![e])),
+        };
+        if let Err(e) = self
+            .finish(id, Some(&version), Some(health), None, None)
+            .await
+        {
+            eprintln!("app {id}: persisting the restart outcome: {}", e.message);
+        }
+        *slot = worker;
+        drop(slot);
+        let _ = self.reload_routes().await;
+        outcome
+    }
+
+    async fn enter_maintenance(&self, id: &str, attempt: &Attempt) -> Result<(), ApiError> {
+        let (idc, intent) = (id.to_string(), attempt.intent.to_string());
+        if !self
+            .db
+            .run(move |c| db::begin_operation(c, &idc, &intent))
+            .await?
+        {
+            return Err(self.busy(id).await);
+        }
+        self.reload_routes().await
+    }
+
+    async fn drain(&self, rt: &AppRuntime) {
+        let until = Instant::now() + DRAIN;
+        while rt.inflight.load(Ordering::Acquire) > 0 && Instant::now() < until {
+            sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn keep_or_stop(&self, rt: &AppRuntime, w: Worker, keep: bool) -> Option<Worker> {
+        if keep {
+            Some(w)
+        } else {
+            drop(self.stop_worker(rt, w).await);
+            None
+        }
+    }
+
+    async fn finish(
+        &self,
+        id: &str,
+        active: Option<&str>,
+        health: Option<&str>,
+        record: Option<&Value>,
+        mode: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let idc = id.to_string();
+        let active = active.map(str::to_string);
+        let health = health.map(str::to_string);
+        let last = record.map(Value::to_string);
+        let mode = mode.map(str::to_string);
+        self.db
+            .run(move |c| {
+                db::finish_operation(
+                    c,
+                    &idc,
+                    &db::Finish {
+                        active_version: active.as_deref(),
+                        health: health.as_deref(),
+                        last: last.as_deref(),
+                        mode: mode.as_deref(),
+                    },
+                )
+            })
+            .await?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ startup recovery
+
+    /// State machine: a persisted intent means the gateway died mid-operation. The worker
+    /// died with it (parent-death signal); record `interrupted` and leave maintenance.
+    pub async fn recover_operations(&self) -> anyhow::Result<()> {
+        for id in self.db.run(db::interrupt_operations).await? {
+            eprintln!(
+                "app {id}: an operation was interrupted by a restart; recorded as interrupted"
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove staging directories and release directories that have no row (a crash
+    /// between extraction and publication, or during release deletion).
+    pub async fn sweep_release_debris(&self) -> anyhow::Result<()> {
+        let (apps, rows) = self
+            .db
+            .run(|c| Ok::<_, rusqlite::Error>((db::list_apps(c)?, db::all_release_versions(c)?)))
+            .await?;
+        let rows: HashSet<(String, String)> = rows.into_iter().collect();
+        for app in apps {
+            let dir = self.app_dir(&app.id);
+            if let Ok(entries) = std::fs::read_dir(dir.join("tmp")) {
+                for e in entries.flatten() {
+                    if e.file_name().to_string_lossy().starts_with("staging-") {
+                        eprintln!("app {}: removing staging leftover", app.id);
+                        release::remove_tree(&e.path())?;
+                    }
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(dir.join("releases")) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !rows.contains(&(app.id.clone(), name.clone())) {
+                        eprintln!(
+                            "app {}: removing release directory {name:?} without a row",
+                            app.id
+                        );
+                        release::remove_tree(&e.path())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

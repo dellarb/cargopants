@@ -1,0 +1,707 @@
+//! Phase 2 API tests without PocketBase: release upload (D7, D8, D20), deletion (I10),
+//! activation preflight and failure outcomes (D13–D15), the variable restart rules (D11),
+//! and startup recovery of interrupted operations and staging debris. The launcher path
+//! does not exist here, so every start attempt fails; successful starts run in the
+//! container e2e suite against the real sandbox and PocketBase.
+
+mod common;
+use axum::http::StatusCode;
+use common::*;
+use platform_gateway::{db, release};
+use serde_json::{Value, json};
+use std::{os::unix::fs::PermissionsExt, path::Path, sync::atomic::Ordering};
+
+fn code(b: &Value) -> &str {
+    b["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not an error body: {b}"))
+}
+
+async fn app_with_base(h: &Harness, id: &str) {
+    h.set_base_domain("example.test").await;
+    h.create_app(id).await;
+}
+
+fn releases_dir(h: &Harness, app: &str) -> std::path::PathBuf {
+    h.p.app_dir(app).join("releases")
+}
+
+fn entries(p: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(p)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Make `version` the healthy active release without starting anything.
+fn seed_active(h: &Harness, app: &str, version: &str, health: &str) {
+    let (a, v, hl) = (app.to_string(), version.to_string(), health.to_string());
+    h.p.db.with(move |c| {
+        c.execute(
+            "UPDATE apps SET lifecycle='deployed', active_version=?2, health=?3 WHERE id=?1",
+            rusqlite::params![a, v, hl],
+        )
+        .unwrap()
+    });
+}
+
+#[tokio::test]
+async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let files: &[(&str, &[u8])] = &[
+        (
+            "pb_hooks/main.pb.js",
+            b"routerAdd('GET','/x',(e)=>e.json(200,{}))\n",
+        ),
+        ("pb_public/index.html", b"<h1>v1</h1>"),
+    ];
+    let zip = release_zip("1.0.0", r#","name":"Notes""#, files);
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["created"], true);
+    let r = &b["release"];
+    assert_eq!(
+        (r["version"].as_str(), r["active"].as_bool()),
+        (Some("1.0.0"), Some(false))
+    );
+    assert_eq!(r["manifest"]["name"], "Notes");
+    // D8: the hash is over the normalised tree, recomputable independently.
+    let manifest = r#"{"version":"1.0.0","pocketbase":"0.40.6","name":"Notes"}"#;
+    let mut tree: Vec<(&str, &[u8])> = files.to_vec();
+    tree.push(("manifest.json", manifest.as_bytes()));
+    assert_eq!(r["content_hash"], release::content_hash(&tree));
+    let hash = r["content_hash"].as_str().unwrap().to_string();
+    // The tree is published read-only, with every native directory present.
+    let dir = releases_dir(&h, "notes").join("1.0.0");
+    assert_eq!(
+        entries(&dir),
+        ["manifest.json", "pb_hooks", "pb_migrations", "pb_public"]
+    );
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        (mode(&dir), mode(&dir.join("pb_public/index.html"))),
+        (0o555, 0o444)
+    );
+    // Same bytes, or the same content zipped differently: 200, nothing new.
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip).await;
+    assert_eq!((s, &b["created"]), (StatusCode::OK, &json!(false)), "{b}");
+    let mut reordered: Vec<(&str, &[u8])> = files.to_vec();
+    reordered.reverse();
+    let (s, b) = h
+        .upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1.0.0", r#","name":"Notes""#, &reordered),
+        )
+        .await;
+    assert_eq!(
+        (s, b["release"]["content_hash"].as_str()),
+        (StatusCode::OK, Some(hash.as_str()))
+    );
+    // Same version, different content: 409 with both hashes; the stored tree is untouched.
+    let (s, b) = h
+        .upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip(
+                "1.0.0",
+                r#","name":"Notes""#,
+                &[("pb_public/index.html", b"<h1>changed</h1>")],
+            ),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "version_conflict"));
+    assert_eq!(b["error"]["details"]["existing_hash"], hash.as_str());
+    assert_ne!(b["error"]["details"]["uploaded_hash"], hash.as_str());
+    assert_eq!(
+        std::fs::read(dir.join("pb_public/index.html")).unwrap(),
+        b"<h1>v1</h1>"
+    );
+    // A second version; the list is newest first and no staging is left behind.
+    let key = h.app_key("notes").await;
+    let (s, _) = h.upload("notes", &key, release_zip("2.0.0", "", &[])).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, b) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/notes/releases",
+            Some(&key),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let versions: Vec<&str> = b["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, ["2.0.0", "1.0.0"]);
+    assert_eq!(
+        entries(&h.p.app_dir("notes").join("tmp")),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn bad_uploads_leave_nothing_behind() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let other_zip = release_zip("1", "", &[("pb_data/data.db", b"x")]);
+    let (s, b) = h.upload("notes", BOOTSTRAP, other_zip).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid")
+    );
+    assert_eq!(b["error"]["details"]["path"], "pb_data/data.db");
+    let (s, b) = h
+        .upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[("pb_hooks/../../x", b"x")]),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid")
+    );
+    let (s, b) = h
+        .upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[("pb_public/a.bin", b"\x7fELF\x02")]),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid"),
+        "{b}"
+    );
+    let (s, b) = h
+        .upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", r#","extra":true"#, &[]),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "manifest_invalid")
+    );
+    let wrong = {
+        let mut z = release_zip("1", "", &[]);
+        let i = z.windows(6).position(|w| w == b"0.40.6").unwrap();
+        z[i..i + 6].copy_from_slice(b"0.39.0");
+        z
+    };
+    let (s, b) = h.upload("notes", BOOTSTRAP, wrong).await;
+    // The patched bytes break the CRC, so either the CRC check or the runtime check refuses it.
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = h.upload("notes", BOOTSTRAP, b"not a zip".to_vec()).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid")
+    );
+    // Wrong media type, oversize declaration, unknown app.
+    let (s, _, b) = raw(
+        &h.shared,
+        "POST",
+        MGMT,
+        "/api/v1/apps/notes/releases",
+        Some(BOOTSTRAP),
+        Some(("application/json", b"{}".to_vec())),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
+    );
+    let big = vec![0u8; 64 * 1024 * 1024 + 1];
+    let (s, b) = h.upload("notes", BOOTSTRAP, big).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+    );
+    let (s, b) = h.upload("nope", BOOTSTRAP, release_zip("1", "", &[])).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    // D7: the free-space floor.
+    h.p.storage_floor.store(u64::MAX / 2, Ordering::Release);
+    let (s, b) = h
+        .upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
+    );
+    // Nothing was published or staged.
+    assert!(entries(&releases_dir(&h, "notes")).is_empty());
+    assert!(entries(&h.p.app_dir("notes").join("tmp")).is_empty());
+    let n: i64 = h.p.db.with(|c| {
+        c.query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn app_keys_are_scoped_and_revalidated_for_release_operations() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    h.create_app("beta").await;
+    let key = h.app_key("alpha").await;
+    let (s, b) = h.upload("beta", &key, release_zip("1", "", &[])).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h.activate("beta", &key, "1").await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _) = h.upload("alpha", &key, release_zip("1", "", &[])).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, b) = h
+        .get(
+            "/api/v1/apps/{id}/active",
+            "/api/v1/apps/beta/active",
+            Some(&key),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    // Revocation is immediate for uploads and activations.
+    let (_, keys) = h
+        .get("/api/v1/keys", "/api/v1/keys?app=alpha", Some(BOOTSTRAP))
+        .await;
+    let id = keys["keys"][0]["id"].as_str().unwrap().to_string();
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = h.upload("alpha", &key, release_zip("2", "", &[])).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+    let (s, b) = h.activate("alpha", &key, "1").await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+}
+
+#[tokio::test]
+async fn first_activation_preflight_and_failure_without_a_previous_release() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "release_not_found"));
+    let (s, b) = h
+        .send(
+            "PUT",
+            "/api/v1/apps/{id}/active",
+            "/api/v1/apps/notes/active",
+            BOOTSTRAP,
+            json!({"version": "../x"}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_request"));
+    let zip = release_zip("1", r#","required_variables":["API_TOKEN","MODE_X"]"#, &[]);
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, zip).await.0,
+        StatusCode::CREATED
+    );
+    // Missing variables block activation, not upload, and change nothing.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "missing_variables")
+    );
+    assert_eq!(
+        b["error"]["details"]["missing"],
+        json!(["API_TOKEN", "MODE_X"])
+    );
+    let (s, b) = h
+        .send("PATCH", "/api/v1/apps/{id}/variables", "/api/v1/apps/notes/variables", BOOTSTRAP,
+              json!({"variables": {"API_TOKEN": {"value": "s3cr3t-token-value", "secret": true}, "MODE_X": {"value": "a"}}}))
+        .await;
+    assert_eq!(
+        (s, &b["restart"]["outcome"]),
+        (StatusCode::OK, &json!("dormant")),
+        "{b}"
+    );
+    // No previous release: the start fails, the app stays undeployed, mode untouched.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "activation_failed"),
+        "{b}"
+    );
+    let d = &b["error"]["details"];
+    assert_eq!(
+        (d["outcome"].as_str(), d["recovery"].as_str()),
+        (Some("failed"), Some("no_previous"))
+    );
+    assert_eq!(
+        (
+            d["active_version"].clone(),
+            d["data_may_have_changed"].clone()
+        ),
+        (Value::Null, json!(false))
+    );
+    assert_eq!(d["errors"][0]["stage"], "start");
+    assert_eq!(b["error"]["state"]["lifecycle"], "undeployed");
+    assert!(!b.to_string().contains("s3cr3t-token-value"));
+    let (s, v) = h
+        .get(
+            "/api/v1/apps/{id}/active",
+            "/api/v1/apps/notes/active",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (v["in_progress"].as_bool(), v["intent"].clone()),
+        (Some(false), Value::Null)
+    );
+    assert_eq!(v["last"]["outcome"], "failed");
+    assert_eq!(v["last"]["attempt_id"], d["record"]["attempt_id"]);
+    assert!(v["last"].get("prior_lifecycle").is_none());
+    // Still undeployed: the hostname keeps answering 503.
+    let (s, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+}
+
+#[tokio::test]
+async fn failed_target_and_failed_revert_disable_the_app_and_keep_the_previous_selection() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    for v in ["1", "2"] {
+        assert_eq!(
+            h.upload("notes", BOOTSTRAP, release_zip(v, "", &[]))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+    }
+    seed_active(&h, "notes", "1", "ok");
+    h.p.reload_routes().await.unwrap();
+    // The same healthy version is a no-op that starts nothing.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("unchanged")),
+        "{b}"
+    );
+    // Target fails, previous fails too (no launcher here): revert_failed, disabled.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "2").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "activation_failed")
+    );
+    let d = &b["error"]["details"];
+    assert_eq!(
+        (d["outcome"].as_str(), d["active_version"].as_str()),
+        (Some("revert_failed"), Some("1"))
+    );
+    assert_eq!(d["errors"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        (
+            d["errors"][0]["version"].as_str(),
+            d["errors"][1]["version"].as_str()
+        ),
+        (Some("2"), Some("1"))
+    );
+    let st = &b["error"]["state"];
+    assert_eq!(
+        (
+            st["mode"].as_str(),
+            st["health"].as_str(),
+            st["lifecycle"].as_str()
+        ),
+        (Some("disabled"), Some("start_failed"), Some("deployed"))
+    );
+    let (_, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
+    assert_eq!(code(&b), "app_disabled");
+    // Disabled by a failed revert: re-activating the same version is a real retry, not a no-op.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, b["error"]["details"]["outcome"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("failed")),
+        "{b}"
+    );
+    assert_eq!(b["error"]["details"]["recovery"], "no_previous");
+    // The active release cannot be deleted; an inactive one can.
+    let hr = &h;
+    let del = move |v: &'static str| async move {
+        hr.api(
+            "DELETE",
+            "/api/v1/apps/{id}/releases/{version}",
+            &format!("/api/v1/apps/notes/releases/{v}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await
+    };
+    let (s, _, b) = del("1").await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "release_active"));
+    let (s, _, _) = del("2").await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(entries(&releases_dir(&h, "notes")), ["1"]);
+    let (s, _, b) = del("2").await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "release_not_found"));
+}
+
+#[tokio::test]
+async fn operations_are_serialised_and_capacity_is_checked_before_maintenance() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let rt = h.p.existing_runtime("notes").unwrap();
+    {
+        let _held = rt.op_lock.clone().try_lock_owned().unwrap();
+        let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::CONFLICT, "operation_in_progress")
+        );
+        assert_eq!(b["error"]["state"]["lifecycle"], "undeployed");
+        let (s, _, b) = h
+            .api(
+                "DELETE",
+                "/api/v1/apps/{id}/releases/{version}",
+                "/api/v1/apps/notes/releases/1",
+                Some(BOOTSTRAP),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::CONFLICT, "operation_in_progress")
+        );
+    }
+    // Every worker slot taken: the activation is refused before anything changes.
+    let mut held = Vec::new();
+    while let Some(g) = h.p.capacity.try_acquire() {
+        held.push(g);
+    }
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!((s, code(&b)), (StatusCode::SERVICE_UNAVAILABLE, "capacity"));
+    let (_, v) = h
+        .get(
+            "/api/v1/apps/{id}/active",
+            "/api/v1/apps/notes/active",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(v["last"], Value::Null);
+    drop(held);
+    h.p.storage_floor.store(u64::MAX / 2, Ordering::Release);
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")
+    );
+}
+
+#[tokio::test]
+async fn required_variables_of_the_active_release_cannot_be_deleted() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let zip = release_zip("1", r#","required_variables":["API_TOKEN"]"#, &[]);
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, zip).await.0,
+        StatusCode::CREATED
+    );
+    let hr = &h;
+    let patch = move |vars: Value| async move {
+        hr.send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            BOOTSTRAP,
+            json!({"variables": vars}),
+        )
+        .await
+    };
+    assert_eq!(
+        patch(json!({"API_TOKEN": {"value": "x", "secret": true}}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // Not active yet: deletion is allowed.
+    assert_eq!(patch(json!({"API_TOKEN": null})).await.0, StatusCode::OK);
+    assert_eq!(
+        patch(json!({"API_TOKEN": {"value": "y"}})).await.0,
+        StatusCode::OK
+    );
+    seed_active(&h, "notes", "1", "ok");
+    let (s, b) = patch(json!({"API_TOKEN": null, "OTHER": {"value": "1"}})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "required_variable")
+    );
+    assert_eq!(b["error"]["details"]["name"], "API_TOKEN");
+    let (_, vars) = h
+        .get(
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert!(
+        vars["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["name"] != "OTHER"),
+        "atomic"
+    );
+    // A new value is fine; a dormant app stays dormant.
+    let (s, b) = patch(json!({"API_TOKEN": {"value": "z"}})).await;
+    assert_eq!(
+        (s, &b["restart"]["outcome"]),
+        (StatusCode::OK, &json!("dormant"))
+    );
+}
+
+#[tokio::test]
+async fn worker_environment_holds_only_ordinary_variables_with_secrets_decrypted() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    h.create_app("other").await;
+    for (app, vars) in [
+        (
+            "notes",
+            json!({"PLAIN": {"value": "p"}, "TOKEN": {"value": "t0p-s3cret", "secret": true}}),
+        ),
+        ("other", json!({"FOREIGN": {"value": "nope"}})),
+    ] {
+        let (s, _) = h
+            .send(
+                "PATCH",
+                "/api/v1/apps/{id}/variables",
+                &format!("/api/v1/apps/{app}/variables"),
+                BOOTSTRAP,
+                json!({"variables": vars}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let (env, secrets) = h.p.worker_env("notes").await.unwrap();
+    assert_eq!(
+        env,
+        vec![
+            ("PLAIN".to_string(), "p".to_string()),
+            ("TOKEN".to_string(), "t0p-s3cret".to_string())
+        ]
+    );
+    assert_eq!(secrets, ["t0p-s3cret"]);
+}
+
+#[tokio::test]
+async fn restart_recovers_interrupted_operations_and_sweeps_release_debris() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("2", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    seed_active(&h, "notes", "1", "ok");
+    // A gateway that died mid-activation left maintenance and an intent behind.
+    let intent = json!({"kind": "activation", "attempt_id": "a_crash", "attempted_version": "2", "previous_version": "1",
+                        "started_at": "2026-12-01T00:00:00Z", "prior_lifecycle": "deployed"});
+    assert!(
+        h.p.db
+            .with(|c| db::begin_operation(c, "notes", &intent.to_string()))
+            .unwrap()
+    );
+    // ... plus staging and an unpublished release directory.
+    let app = h.p.app_dir("notes");
+    std::fs::create_dir_all(app.join("tmp/staging-deadbeef/pb_hooks")).unwrap();
+    std::fs::create_dir_all(app.join("releases/9/pb_public")).unwrap();
+    std::fs::set_permissions(
+        app.join("releases/9"),
+        std::fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    let dir = h.close();
+    let p = start(
+        dir.path(),
+        &[],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let v = p.active_view("notes").await.unwrap();
+    assert_eq!(
+        (v["in_progress"].as_bool(), v["active_version"].as_str()),
+        (Some(false), Some("1"))
+    );
+    assert_eq!(
+        (
+            v["last"]["outcome"].as_str(),
+            v["last"]["attempt_id"].as_str()
+        ),
+        (Some("interrupted"), Some("a_crash"))
+    );
+    assert_eq!(
+        (
+            v["state"]["lifecycle"].as_str(),
+            v["state"]["health"].as_str()
+        ),
+        (Some("deployed"), Some("unknown"))
+    );
+    assert!(v["last"].get("prior_lifecycle").is_none());
+    assert_eq!(entries(&app.join("releases")), ["1", "2"]);
+    assert!(entries(&app.join("tmp")).is_empty());
+}
+
+#[tokio::test]
+async fn deleting_an_app_removes_its_sealed_releases_and_rows() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[("pb_public/a/b/c.txt", b"x")])
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/notes?confirm=notes",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(!h.p.app_dir("notes").exists());
+    assert!(entries(&h.p.paths.apps).is_empty());
+    let n: i64 = h.p.db.with(|c| {
+        c.query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(n, 0);
+}

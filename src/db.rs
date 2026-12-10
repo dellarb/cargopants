@@ -54,6 +54,20 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX keys_app ON keys(app_id);
     ",
+    // 2: Phase 2 releases and the activation intent / last outcome (D13, D20).
+    "
+    CREATE TABLE releases (
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        version TEXT NOT NULL,
+        content_hash TEXT NOT NULL CHECK (content_hash LIKE 'sha256:%'),
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        manifest TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        PRIMARY KEY (app_id, version)
+    ) STRICT;
+    ALTER TABLE apps ADD COLUMN activation_intent TEXT;
+    ALTER TABLE apps ADD COLUMN last_activation TEXT;
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -465,9 +479,14 @@ pub struct AppRow {
     pub health: String,
     pub active_version: Option<String>,
     pub created_at: String,
+    /// D13: JSON intent of the running operation (attempt, target, previous, prior lifecycle).
+    pub activation_intent: Option<String>,
+    /// D13: JSON record of the last finished activation attempt.
+    pub last_activation: Option<String>,
 }
 
-const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at";
+const APP_COLS: &str =
+    "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation";
 
 fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
     Ok(AppRow {
@@ -478,6 +497,8 @@ fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
         health: r.get(4)?,
         active_version: r.get(5)?,
         created_at: r.get(6)?,
+        activation_intent: r.get(7)?,
+        last_activation: r.get(8)?,
     })
 }
 
@@ -588,6 +609,7 @@ pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> 
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let keys = tx.execute("DELETE FROM keys WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [id])?;
+    tx.execute("DELETE FROM releases WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM apps WHERE id = ?1", [id])?;
     tx.commit()?;
     Ok(keys)
@@ -815,6 +837,269 @@ fn upsert_var(
         params![app_id, name, value, sealed, secret as i64, at],
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- releases (D7, D20)
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRow {
+    pub version: String,
+    pub content_hash: String,
+    pub size_bytes: i64,
+    pub manifest: String,
+    pub uploaded_at: String,
+}
+
+const RELEASE_COLS: &str = "version,content_hash,size_bytes,manifest,uploaded_at";
+
+fn release_row(r: &rusqlite::Row) -> rusqlite::Result<ReleaseRow> {
+    Ok(ReleaseRow {
+        version: r.get(0)?,
+        content_hash: r.get(1)?,
+        size_bytes: r.get(2)?,
+        manifest: r.get(3)?,
+        uploaded_at: r.get(4)?,
+    })
+}
+
+/// Newest upload first.
+pub fn list_releases(c: &Connection, app_id: &str) -> rusqlite::Result<Vec<ReleaseRow>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT {RELEASE_COLS} FROM releases WHERE app_id = ?1 ORDER BY rowid DESC"
+    ))?;
+    stmt.query_map([app_id], release_row)?.collect()
+}
+
+pub fn get_release(
+    c: &Connection,
+    app_id: &str,
+    version: &str,
+) -> rusqlite::Result<Option<ReleaseRow>> {
+    c.query_row(
+        &format!("SELECT {RELEASE_COLS} FROM releases WHERE app_id = ?1 AND version = ?2"),
+        params![app_id, version],
+        release_row,
+    )
+    .optional()
+}
+
+pub enum InsertRelease {
+    Created(ReleaseRow),
+    /// D20: same version and the same content hash.
+    Existing(ReleaseRow),
+    /// D20: same version, different content.
+    Conflict(ReleaseRow),
+    AppNotFound,
+    Key(KeyError),
+}
+
+/// Check that the app is still the instance the request started with (`created_at`) and,
+/// for app keys, that the key is still active for it, inside the caller's transaction.
+fn still_authorised(
+    tx: &Connection,
+    app_id: &str,
+    created_at: &str,
+    app_key_id: Option<&str>,
+) -> rusqlite::Result<Result<AppRow, InsertRelease>> {
+    if let Some(key_id) = app_key_id {
+        let Some(key) = key_by_id(tx, key_id)?.filter(|k| k.app_id.as_deref() == Some(app_id))
+        else {
+            return Ok(Err(InsertRelease::Key(KeyError::Invalid)));
+        };
+        if let Err(e) = key.check_active() {
+            return Ok(Err(InsertRelease::Key(e)));
+        }
+    }
+    Ok(match get_app(tx, app_id)? {
+        Some(a) if a.lifecycle != "deleting" && a.created_at == created_at => Ok(a),
+        _ => Err(InsertRelease::AppNotFound),
+    })
+}
+
+/// D20 decision for an existing version, without writing.
+pub fn release_outcome(
+    c: &Connection,
+    app_id: &str,
+    version: &str,
+    content_hash: &str,
+) -> rusqlite::Result<Option<InsertRelease>> {
+    Ok(get_release(c, app_id, version)?.map(|r| {
+        if r.content_hash == content_hash {
+            InsertRelease::Existing(r)
+        } else {
+            InsertRelease::Conflict(r)
+        }
+    }))
+}
+
+pub fn insert_release(
+    c: &mut Connection,
+    app_id: &str,
+    created_at: &str,
+    app_key_id: Option<&str>,
+    row: &ReleaseRow,
+) -> rusqlite::Result<InsertRelease> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Err(e) = still_authorised(&tx, app_id, created_at, app_key_id)? {
+        return Ok(e);
+    }
+    if let Some(outcome) = release_outcome(&tx, app_id, &row.version, &row.content_hash)? {
+        return Ok(outcome);
+    }
+    tx.execute(
+        "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![app_id, row.version, row.content_hash, row.size_bytes, row.manifest, row.uploaded_at],
+    )?;
+    let out = get_release(&tx, app_id, &row.version)?.expect("just inserted");
+    tx.commit()?;
+    Ok(InsertRelease::Created(out))
+}
+
+pub enum DeleteRelease {
+    Deleted,
+    NotFound,
+    Active,
+    AppNotFound,
+    Key(KeyError),
+}
+
+/// I10: the active release (and the target or previous release of a running operation) is never deleted.
+pub fn delete_release(
+    c: &mut Connection,
+    app_id: &str,
+    version: &str,
+    app_key_id: Option<&str>,
+) -> rusqlite::Result<DeleteRelease> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(key_id) = app_key_id {
+        let Some(key) = key_by_id(&tx, key_id)?.filter(|k| k.app_id.as_deref() == Some(app_id))
+        else {
+            return Ok(DeleteRelease::Key(KeyError::Invalid));
+        };
+        if let Err(e) = key.check_active() {
+            return Ok(DeleteRelease::Key(e));
+        }
+    }
+    let Some(app) = get_app(&tx, app_id)?.filter(|a| a.lifecycle != "deleting") else {
+        return Ok(DeleteRelease::AppNotFound);
+    };
+    if app.active_version.as_deref() == Some(version) {
+        return Ok(DeleteRelease::Active);
+    }
+    if let Some(intent) = &app.activation_intent
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(intent)
+        && (v["attempted_version"] == version || v["previous_version"] == version)
+    {
+        return Ok(DeleteRelease::Active);
+    }
+    if tx.execute(
+        "DELETE FROM releases WHERE app_id = ?1 AND version = ?2",
+        params![app_id, version],
+    )? == 0
+    {
+        return Ok(DeleteRelease::NotFound);
+    }
+    tx.commit()?;
+    Ok(DeleteRelease::Deleted)
+}
+
+/// Every (app, version) that has a row, for the startup sweep of orphan release directories.
+pub fn all_release_versions(c: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = c.prepare("SELECT app_id, version FROM releases")?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+// ---------------------------------------------------------------- operations (D13, D14)
+
+/// Enter maintenance with a persisted intent. Refused unless the app is `undeployed` or `deployed`.
+pub fn begin_operation(c: &mut Connection, app_id: &str, intent: &str) -> rusqlite::Result<bool> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let n = tx.execute(
+        "UPDATE apps SET lifecycle = 'maintenance', activation_intent = ?2
+           WHERE id = ?1 AND lifecycle IN ('undeployed','deployed') AND activation_intent IS NULL",
+        params![app_id, intent],
+    )?;
+    tx.commit()?;
+    Ok(n == 1)
+}
+
+/// The persisted outcome of an operation, written in one transaction (state machine invariant 2).
+pub struct Finish<'a> {
+    pub active_version: Option<&'a str>,
+    pub health: Option<&'a str>,
+    /// `Some` replaces `last_activation`.
+    pub last: Option<&'a str>,
+    /// `Some("disabled")` after a failed revert.
+    pub mode: Option<&'a str>,
+}
+
+pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlite::Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let lifecycle = if f.active_version.is_some() {
+        "deployed"
+    } else {
+        "undeployed"
+    };
+    tx.execute(
+        "UPDATE apps SET lifecycle = ?2, active_version = ?3, health = COALESCE(?4, health),
+           last_activation = COALESCE(?5, last_activation), activation_intent = NULL WHERE id = ?1",
+        params![app_id, lifecycle, f.active_version, f.health, f.last],
+    )?;
+    if let Some(mode) = f.mode {
+        upsert_var(
+            &tx,
+            app_id,
+            "PLATFORM_MODE",
+            Some(mode),
+            None,
+            false,
+            &now_string(),
+        )?;
+    }
+    tx.commit()
+}
+
+/// Startup recovery (state machine): every persisted intent becomes `interrupted`.
+/// Returns the affected app IDs.
+pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, activation_intent FROM apps WHERE activation_intent IS NOT NULL OR lifecycle = 'maintenance'",
+        )?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let at = now_string();
+    for (id, intent) in &rows {
+        let mut record = serde_json::from_str::<serde_json::Value>(intent)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let last = record.is_object().then(|| {
+            if let Some(o) = record.as_object_mut() {
+                o.remove("prior_lifecycle");
+                o.insert("finished_at".into(), at.clone().into());
+                o.insert("outcome".into(), "interrupted".into());
+                o.insert("recovery".into(), serde_json::Value::Null);
+                o.insert("data_may_have_changed".into(), true.into());
+            }
+            record.to_string()
+        });
+        tx.execute(
+            "UPDATE apps SET lifecycle = CASE WHEN active_version IS NULL THEN 'undeployed' ELSE 'deployed' END,
+               health = 'unknown', activation_intent = NULL,
+               last_activation = CASE WHEN ?2 IS NULL OR ?3 = '' THEN last_activation ELSE ?2 END
+             WHERE id = ?1",
+            params![id, last, intent],
+        )?;
+    }
+    tx.commit()?;
+    Ok(rows.into_iter().map(|(id, _)| id).collect())
 }
 
 // ---------------------------------------------------------------- tests

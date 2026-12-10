@@ -24,6 +24,8 @@ use tokio::{
 /// D13: readiness deadline per start attempt.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 const TAIL_BYTES: usize = 8192;
+const HEAD_BYTES: usize = 1024;
+const REPORT_TAIL_BYTES: usize = 768;
 const RESTART_BACKOFF: Duration = Duration::from_secs(5);
 
 pub struct Lease {
@@ -57,10 +59,83 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// Keep the last few KiB of a worker stream (bounded; Phase 3 replaces this with real logs).
-fn tail_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
+/// Bounded capture of a worker's stdout/stderr: the first and the last few KiB
+/// (Phase 3 replaces this with real logs).
+#[derive(Default)]
+pub struct Output {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    total: usize,
+}
+impl Output {
+    fn push(&mut self, bytes: &[u8]) {
+        self.total += bytes.len();
+        let room = HEAD_BYTES.saturating_sub(self.head.len());
+        self.head.extend_from_slice(&bytes[..room.min(bytes.len())]);
+        self.tail.extend_from_slice(bytes);
+        let excess = self.tail.len().saturating_sub(TAIL_BYTES);
+        self.tail.drain(..excess);
+    }
+    /// A short, redacted excerpt for error reports: installer tokens and this app's
+    /// secret values are removed (I5), including fragments of a secret cut by the
+    /// excerpt's boundaries.
+    pub fn summary(&self, secrets: &[String]) -> String {
+        let secrets: Vec<&[u8]> = secrets
+            .iter()
+            .map(|s| s.as_bytes())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let text = if self.total <= HEAD_BYTES {
+            scrub(&self.head, &secrets, false, false)
+        } else {
+            let tail = &self.tail[self.tail.len().saturating_sub(REPORT_TAIL_BYTES)..];
+            format!(
+                "{} … {}",
+                scrub(&self.head, &secrets, false, true),
+                scrub(tail, &secrets, true, false)
+            )
+        };
+        redact(&text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Replace every secret, then drop a leading suffix (`cut_start`) or a trailing prefix
+/// (`cut_end`) of any secret, where the excerpt was cut out of a longer stream.
+fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> String {
+    let mut b = bytes.to_vec();
+    for s in secrets {
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(s) {
+                out.extend_from_slice(b"[secret]");
+                i += s.len();
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        b = out;
+    }
+    for s in secrets {
+        let max = s.len().min(b.len());
+        if cut_end && let Some(k) = (1..=max).rev().find(|&k| b.ends_with(&s[..k])) {
+            b.truncate(b.len() - k);
+        }
+        let max = s.len().min(b.len());
+        if cut_start && let Some(k) = (1..=max).rev().find(|&k| b.starts_with(&s[s.len() - k..])) {
+            b.drain(..k);
+        }
+    }
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+fn output_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
     mut stream: R,
-    tail: Arc<std::sync::Mutex<Vec<u8>>>,
+    output: Arc<std::sync::Mutex<Output>>,
 ) {
     tokio::spawn(async move {
         let mut buf = [0u8; 4096];
@@ -68,12 +143,20 @@ fn tail_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
             if n == 0 {
                 break;
             }
-            let mut t = tail.lock().expect("tail");
-            t.extend_from_slice(&buf[..n]);
-            let excess = t.len().saturating_sub(TAIL_BYTES);
-            t.drain(..excess);
+            output.lock().expect("output").push(&buf[..n]);
         }
     });
+}
+
+/// One failed start attempt (D14 `errors[]`).
+#[derive(Debug, Clone)]
+pub struct StartError {
+    pub version: String,
+    /// `start` (refused or exited) or `readiness` (no health answer in time).
+    pub stage: &'static str,
+    pub message: String,
+    /// The process ran, so migrations may have been applied.
+    pub spawned: bool,
 }
 
 pub struct Deleted {
@@ -84,139 +167,276 @@ pub struct Deleted {
 impl Platform {
     // ------------------------------------------------------------ workers
 
-    fn release_dir(&self, route: &AppRoute) -> Result<PathBuf> {
-        let version = route
-            .active_version
-            .as_deref()
-            .context("no active release")?;
+    /// The immutable directory of one release, checked to be a real directory tree.
+    pub fn release_path(&self, id: &str, version: &str) -> Result<PathBuf> {
         ensure!(
             crate::validate::release_version(version).is_ok(),
             "unsafe release version"
         );
-        let dir = checked_dir(&self.app_dir(&route.id).join("releases").join(version))?;
-        for sub in ["pb_hooks", "pb_migrations", "pb_public"] {
+        let dir = checked_dir(&self.app_dir(id).join("releases").join(version))?;
+        for sub in crate::release::NATIVE_DIRS {
             checked_dir(&dir.join(sub))?;
         }
         Ok(dir)
     }
 
+    /// I8: the ordinary variables of one app (secrets decrypted), and the secret values
+    /// so worker output can be redacted before it is reported.
+    pub async fn worker_env(&self, id: &str) -> Result<(Vec<(String, String)>, Vec<String>)> {
+        let idc = id.to_string();
+        let rows = self.db.run(move |c| db::list_variables(c, &idc)).await?;
+        let mut env = Vec::new();
+        let mut secrets = Vec::new();
+        for r in rows {
+            if crate::validate::is_reserved_prefix(&r.name) {
+                continue;
+            }
+            let value = match (&r.value, &r.sealed) {
+                (Some(v), _) if !r.secret => v.clone(),
+                (_, Some(sealed)) if r.secret => {
+                    let plain = self
+                        .crypto
+                        .open(sealed, &crate::crypto::aad(id, &r.name))
+                        .context("a secret variable could not be decrypted")?;
+                    let v = String::from_utf8(plain).context("secret is not UTF-8")?;
+                    secrets.push(v.clone());
+                    v
+                }
+                _ => anyhow::bail!("variable {} is malformed", r.name),
+            };
+            env.push((r.name, value));
+        }
+        Ok((env, secrets))
+    }
+
+    /// Wake path: start the active release for a routed request or the always-on reconciler.
     pub async fn start_worker(&self, route: &AppRoute, slot: &mut Option<Worker>) -> Result<()> {
         let rt = &route.runtime;
         ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
+        let version = route.active_version.clone().context("no active release")?;
         let capacity = self
             .capacity
             .try_acquire()
             .context("active worker cap reached")?;
+        let id = route.id.clone();
+        match self.launch(rt, &route.id, &version, capacity).await {
+            Ok(worker) => {
+                *slot = Some(worker);
+                let _ = self.db.run(move |c| db::set_health(c, &id, "ok")).await;
+                Ok(())
+            }
+            Err((e, _)) => {
+                let _ = self
+                    .db
+                    .run(move |c| db::set_health(c, &id, "start_failed"))
+                    .await;
+                Err(anyhow::anyhow!("{}", e.message))
+            }
+        }
+    }
+
+    /// Start `version` of an app under the launcher and wait for readiness (D13: ≤ 20 s).
+    /// The capacity slot is handed back on failure so the caller can try another release.
+    pub async fn launch(
+        &self,
+        rt: &AppRuntime,
+        id: &str,
+        version: &str,
+        capacity: CapacityGuard,
+    ) -> Result<Worker, (StartError, CapacityGuard)> {
         rt.state.store(RT_STARTING, Ordering::Release);
-        let attempt = async {
-            let app_dir = checked_dir(&self.app_dir(&route.id))?;
-            let release = self.release_dir(route)?;
+        let prepared = async {
+            ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
+            let app_dir = checked_dir(&self.app_dir(id))?;
+            let release = self.release_path(id, version)?;
+            let tmp = app_dir.join("tmp").join("worker");
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(0o700).recursive(true);
+            b.create(&tmp)?;
+            checked_dir(&tmp)?;
             // The port is platform-assigned; refuse one that something else already holds.
             drop(
                 std::net::TcpListener::bind(("127.0.0.1", rt.port))
                     .context("worker port in use")?,
             );
-            self.spawn_and_wait(route, &app_dir, &release, capacity)
-                .await
-        };
-        match attempt.await {
-            Ok(worker) => {
-                *slot = Some(worker);
-                rt.state.store(RT_RUNNING, Ordering::Release);
-                let id = route.id.clone();
-                let _ = self.db.run(move |c| db::set_health(c, &id, "ok")).await;
-                Ok(())
-            }
+            let (env, secrets) = self.worker_env(id).await?;
+            Ok::<_, anyhow::Error>((app_dir, release, tmp, env, secrets))
+        }
+        .await;
+        let (app_dir, release, tmp, env, secrets) = match prepared {
+            Ok(v) => v,
             Err(e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
-                eprintln!("app {}: start failed: {e:#}", route.id);
-                let id = route.id.clone();
-                let _ = self
-                    .db
-                    .run(move |c| db::set_health(c, &id, "start_failed"))
-                    .await;
-                Err(e)
+                eprintln!("app {id}: start of {version} refused: {e:#}");
+                return Err((
+                    StartError {
+                        version: version.into(),
+                        stage: "start",
+                        message: format!("{e:#}"),
+                        spawned: false,
+                    },
+                    capacity,
+                ));
+            }
+        };
+        match self
+            .spawn_and_wait(rt, id, &app_dir, &release, &tmp, env, &secrets)
+            .await
+        {
+            Ok((child, output)) => {
+                let generation = rt.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                rt.state.store(RT_RUNNING, Ordering::Release);
+                *rt.last.lock().expect("last activity") = Instant::now();
+                Ok(Worker {
+                    generation,
+                    child,
+                    tail: output,
+                    capacity,
+                })
+            }
+            Err(mut e) => {
+                rt.state.store(RT_STOPPED, Ordering::Release);
+                e.version = version.into();
+                eprintln!("app {id}: start of {version} failed: {}", e.message);
+                Err((e, capacity))
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_and_wait(
         &self,
-        route: &AppRoute,
+        rt: &AppRuntime,
+        id: &str,
         app_dir: &Path,
         release: &Path,
-        capacity: CapacityGuard,
-    ) -> Result<Worker> {
-        let rt = &route.runtime;
+        tmp: &Path,
+        env: Vec<(String, String)>,
+        secrets: &[String],
+    ) -> Result<(tokio::process::Child, Arc<std::sync::Mutex<Output>>), StartError> {
+        let failed = |stage: &'static str, message: String, spawned: bool| StartError {
+            version: String::new(),
+            stage,
+            message,
+            spawned,
+        };
         let mut child = Command::new(&self.paths.launcher)
             .arg("serve")
             .arg(&self.paths.pocketbase)
             .arg(release)
             .arg(app_dir.join("pb_data"))
-            .arg(app_dir.join("tmp"))
+            .arg(tmp)
             .arg(rt.port.to_string())
             .env_clear()
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()?;
-        let tail = Arc::new(std::sync::Mutex::new(Vec::new()));
+            .spawn()
+            .map_err(|e| {
+                eprintln!("app {id}: spawn launcher: {e}");
+                failed(
+                    "start",
+                    "the sandbox launcher could not be started".into(),
+                    false,
+                )
+            })?;
+        // I8: variables travel through the launcher's stdin (NUL-separated NAME=VALUE),
+        // never argv; the launcher validates the names again and then clears stdin.
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut block = Vec::new();
+            for (k, v) in env {
+                block.extend_from_slice(k.as_bytes());
+                block.push(b'=');
+                block.extend_from_slice(v.as_bytes());
+                block.push(0);
+            }
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(&block).await;
+            });
+        }
+        let output = Arc::new(std::sync::Mutex::new(Output::default()));
         if let Some(out) = child.stdout.take() {
-            tail_reader(out, tail.clone());
+            output_reader(out, output.clone());
         }
         if let Some(err) = child.stderr.take() {
-            tail_reader(err, tail.clone());
+            output_reader(err, output.clone());
         }
         let start = Instant::now();
         let url = format!("http://127.0.0.1:{}/api/health", rt.port);
-        let fail = |what: &str, tail: &std::sync::Mutex<Vec<u8>>| {
-            let text = redact(&String::from_utf8_lossy(&tail.lock().expect("tail")));
-            eprintln!(
-                "app {}: {what}; last worker output: {}",
-                route.id,
-                text.trim()
-            );
-            anyhow::anyhow!("{what}")
+        let report = |what: String, output: &std::sync::Mutex<Output>| {
+            let text = output.lock().expect("output").summary(secrets);
+            if text.is_empty() {
+                what
+            } else {
+                format!("{what}; PocketBase output: {text}")
+            }
         };
         while start.elapsed() < START_TIMEOUT {
-            if child.try_wait()?.is_some() {
-                return Err(fail("PocketBase exited before readiness", &tail));
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    // Let the readers drain what the process wrote before it exited.
+                    sleep(Duration::from_millis(100)).await;
+                    let what = match status.code() {
+                        Some(125) => {
+                            "the sandbox could not be set up (launcher exit 125)".to_string()
+                        }
+                        _ => format!("PocketBase exited before readiness ({status})"),
+                    };
+                    return Err(failed("start", report(what, &output), true));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    return Err(failed(
+                        "start",
+                        format!("waiting for the worker: {e}"),
+                        true,
+                    ));
+                }
             }
             if let Ok(Ok(r)) =
                 timeout(Duration::from_millis(300), self.client.get(&url).send()).await
                 && r.status().is_success()
-                && child.try_wait()?.is_none()
+                && matches!(child.try_wait(), Ok(None))
             {
-                let generation = rt.generation.fetch_add(1, Ordering::Relaxed) + 1;
-                return Ok(Worker {
-                    generation,
-                    child,
-                    tail,
-                    _capacity: capacity,
-                });
+                return Ok((child, output));
             }
             sleep(Duration::from_millis(10)).await;
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
-        Err(fail("PocketBase readiness timeout", &tail))
+        Err(failed(
+            "readiness",
+            report(
+                format!(
+                    "PocketBase did not answer /api/health within {} s",
+                    START_TIMEOUT.as_secs()
+                ),
+                &output,
+            ),
+            true,
+        ))
     }
 
-    pub async fn stop_worker(&self, rt: &AppRuntime, mut worker: Worker) {
+    /// SIGTERM, 3 s grace, SIGKILL, reap. Returns the worker's capacity slot.
+    pub async fn stop_worker(&self, rt: &AppRuntime, worker: Worker) -> CapacityGuard {
+        let Worker {
+            mut child,
+            capacity,
+            ..
+        } = worker;
         rt.state.store(RT_STOPPING, Ordering::Release);
-        if let Some(pid) = worker.child.id() {
+        if let Some(pid) = child.id() {
             // The child is owned and not yet reaped, so the PID cannot have been reused.
             unsafe { libc::kill(pid as i32, libc::SIGTERM) };
         }
-        if timeout(Duration::from_secs(3), worker.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = worker.child.kill().await;
-            let _ = worker.child.wait().await;
+        if timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
         }
         rt.state.store(RT_STOPPED, Ordering::Release);
+        capacity
     }
 
     pub async fn ensure_worker(&self, route: &AppRoute, slot: &mut Option<Worker>) -> Result<()> {
@@ -356,6 +576,8 @@ impl Platform {
         let mut remaining: Vec<&str> = Vec::new();
         let mut worker_stopped = false;
         if let Some(rt) = self.existing_runtime(id) {
+            // An upload that is publishing finishes (or fails) before the directory moves.
+            let _releases = rt.releases.lock().await;
             let worker = rt.worker.lock().await.take();
             if let Some(w) = worker {
                 self.stop_worker(&rt, w).await;
@@ -399,8 +621,9 @@ impl Platform {
         };
         self.runtimes.lock().expect("runtimes").remove(id);
         let _ = self.reload_routes().await;
-        if let Err(e) = tokio::fs::remove_dir_all(aside).await
-            && e.kind() != std::io::ErrorKind::NotFound
+        if let Err(e) = tokio::task::spawn_blocking(move || crate::release::remove_tree(&aside))
+            .await
+            .expect("removal task")
         {
             eprintln!("deletion of {id}: filesystem: {e}");
             remaining.push("files");
@@ -433,9 +656,11 @@ impl Platform {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(".deleted-") {
                 eprintln!("removing leftover {}", entry.file_name().to_string_lossy());
-                std::fs::remove_dir_all(entry.path())?;
+                crate::release::remove_tree(&entry.path())?;
             }
         }
+        self.recover_operations().await?;
+        self.sweep_release_debris().await?;
         Ok(())
     }
 
@@ -460,7 +685,7 @@ impl Platform {
             .apps
             .join(format!(".deleted-{id}-{}", time_now_secs()));
         if std::fs::rename(&dir, &aside).is_ok() {
-            let _ = std::fs::remove_dir_all(&aside);
+            let _ = crate::release::remove_tree(&aside);
         }
     }
 }
@@ -625,6 +850,43 @@ async fn provision_superuser(
                 s.map(|s| s.to_string())
             );
             Err(fail("the provisioning step did not complete"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_excerpts_never_contain_a_secret_or_a_cut_fragment_of_one() {
+        let secret = "S3CRET-0123456789-abcdefghij".to_string();
+        let secrets = [secret.clone()];
+        // Short output: whole secrets are replaced, installer tokens redacted.
+        let mut o = Output::default();
+        o.push(format!("boot {secret} ok /_/#/pbinstall/eyJabc.def done").as_bytes());
+        let s = o.summary(&secrets);
+        assert_eq!(s, "boot [secret] ok /_/#/pbinstall/[redacted] done");
+        // Long output: secrets straddling the head cut and the tail cut leave no fragment.
+        for shift in 0..secret.len() {
+            let mut o = Output::default();
+            let mut head = "h".repeat(HEAD_BYTES - shift);
+            head.push_str(&secret);
+            o.push(head.as_bytes());
+            o.push("m".repeat(20_000).as_bytes());
+            let mut tail = secret.clone();
+            tail.push_str(&"t".repeat(REPORT_TAIL_BYTES - shift - 1));
+            o.push(tail.as_bytes());
+            let s = o.summary(&secrets);
+            for k in 4..=secret.len() {
+                for w in secret.as_bytes().windows(k) {
+                    let frag = std::str::from_utf8(w).unwrap();
+                    assert!(
+                        !s.contains(frag),
+                        "shift {shift}: fragment {frag:?} in {s:?}"
+                    );
+                }
+            }
         }
     }
 }

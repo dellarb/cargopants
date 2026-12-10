@@ -33,6 +33,12 @@ getrandom = "0.3"
 # base64url for tokens and the encryption key.
 base64 = "0.22"
 # RFC 3339 timestamps for keys and apps.
+# Release archives (D7): read-only ZIP parsing, stored/deflate only, no write support.
+# `deflate` is the smallest feature that enables the pure-Rust inflate backend (it also
+# compiles the unused zopfli writer); no zlib, bzip2, zstd, lzma or AES.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# NFC normalisation of archive paths for duplicate detection and the content hash (D7, D8).
+unicode-normalization = "0.1"
 # Request dispatch between the management router and the proxy.
 tower = { version = "0.5", features = ["util"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }

@@ -28,6 +28,8 @@ use tokio::{
 
 pub const POCKETBASE_VERSION: &str = "0.40.6";
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
+/// Host free-space floor for uploads and activation (D7). Phase 3 makes it a host setting.
+pub const DEFAULT_STORAGE_FLOOR_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -61,8 +63,9 @@ pub const RT_STOPPING: u8 = 3;
 pub struct Worker {
     pub generation: usize,
     pub child: Child,
-    pub tail: Arc<StdMutex<Vec<u8>>>,
-    pub _capacity: CapacityGuard,
+    pub tail: Arc<StdMutex<crate::lifecycle::Output>>,
+    /// The worker's slot under the host cap; handed back on stop so an activation can reuse it.
+    pub capacity: CapacityGuard,
 }
 
 /// Per-app mutable runtime, shared by every routing-table snapshot of the app.
@@ -75,6 +78,8 @@ pub struct AppRuntime {
     /// Per-app operation lock (D13): held by create-provisioning, deletion, and the
     /// Phase 2 operations. A second operation gets 409 immediately.
     pub op_lock: Arc<Mutex<()>>,
+    /// Serialises release publication and release deletion with app deletion.
+    pub releases: Mutex<()>,
     pub inflight: AtomicUsize,
     pub generation: AtomicUsize,
     pub last: StdMutex<Instant>,
@@ -90,6 +95,7 @@ impl AppRuntime {
             worker: Mutex::new(None),
             upstream: tokio::sync::RwLock::new(()),
             op_lock: Arc::new(Mutex::new(())),
+            releases: Mutex::new(()),
             inflight: AtomicUsize::new(0),
             generation: AtomicUsize::new(0),
             last: StdMutex::new(Instant::now()),
@@ -185,6 +191,8 @@ pub struct Platform {
     pub bootstrapped: bool,
     pub capacity: Arc<Capacity>,
     pub requests: Arc<Semaphore>,
+    /// Free bytes that uploads and activations must leave on the data filesystem.
+    pub storage_floor: std::sync::atomic::AtomicU64,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
