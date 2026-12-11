@@ -282,7 +282,11 @@
     state.caller = null;
     updateShell();
     replaceMain();
-    renderLogin("Your sign-in is no longer valid (it expired or was revoked). Sign in again.");
+    renderLogin(
+      transport.mode === "session"
+        ? "Your session ended (it timed out, was signed out elsewhere, or its key was revoked or expired). Sign in again."
+        : "Your sign-in is no longer valid (it expired or was revoked). Sign in again."
+    );
   };
 
   function updateShell() {
@@ -353,7 +357,7 @@
     card.appendChild(el("h1", null, state.productName ? state.productName + " dashboard" : "Management dashboard"));
     if (transport.mode === "session") {
       card.appendChild(
-        el("p", { class: "muted" }, "Sign in with a host key. It is exchanged for a short-lived browser session; the key itself is not stored.")
+        el("p", { class: "muted" }, "Sign in with a host key. It is exchanged for a browser session (8 hours at most, ended after 30 minutes idle); the key itself is not stored.")
       );
     } else {
       card.appendChild(
@@ -405,11 +409,6 @@
     links.appendChild(document.createTextNode(" · "));
     links.appendChild(el("a", { href: "/api/v1/info" }, "Discovery"));
     card.appendChild(links);
-    if (transport.mode === "bearer") {
-      card.appendChild(
-        el("p", { class: "small muted" }, "Browser sessions (short-lived cookie sign-in) arrive with the session integration slice; until then key sign-in above is the dashboard login. The UI never grants access by itself — the API checks the key on every request.")
-      );
-    }
     wrap.appendChild(card);
     replaceMain(wrap);
     keyInput.focus();
@@ -1860,7 +1859,8 @@
     updateShell();
     // Brand the login page from the anonymous discovery document (no secrets in it).
     try {
-      var res = await fetch(api.INFO_PATH, { headers: { Accept: "application/json" } });
+      // Always anonymous: a stale session cookie must not turn branding into a 401.
+      var res = await fetch(api.INFO_PATH, { credentials: "omit", headers: { Accept: "application/json" } });
       if (res.ok) {
         var info = await res.json();
         if (info && info.product) {

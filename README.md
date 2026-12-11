@@ -4,13 +4,13 @@ Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
 container, one `./data` bind mount, a Rust gateway that routes by hostname
 and supervises one sandboxed native PocketBase worker per active app.
 
-**Status: Phase 7 (first slice).** The management API provisions apps, manages
+**Status: Phase 7.** The management API provisions apps, manages
 keys, app variables and host settings, accepts immutable release ZIPs,
 activates them with a single code-only revert on failure, serves bounded
 logs and lifecycle controls, and exports/imports portable app archives.
 A responsive management dashboard is served on the management hostname
-(see below); browser-session sign-in is the remaining Phase 7 integration
-slice. Notifications (Phase 6) are parked and not built.
+(see below) with browser-session sign-in. Notifications (Phase 6) are
+parked and not built.
 
 | What | Where |
 | --- | --- |
@@ -56,12 +56,13 @@ management hostname/port that serves the API, never an app hostname — and
 sign in with a **host key**. App keys are refused by the dashboard (they
 can still use the API directly for their app).
 
-- **Sign-in today:** the key is validated against the API and kept only in
-  the tab's memory. Nothing credential-like is saved in the browser, sent
-  in a URL, or logged; closing the tab signs out. Short-lived browser
-  sessions (cookie + CSRF, D10) are the next integration slice: the client
-  already implements that transport behind one config switch, and the
-  dashboard says so honestly until the session endpoints are served.
+- **Sign-in:** the host key is exchanged once for a browser session (D10):
+  an `HttpOnly; SameSite=Strict` cookie, `Secure` and `__Host-` named by
+  default, valid at most 8 hours and ended after 30 idle minutes, on
+  sign-out, or when its key is revoked or expires. The key is not kept;
+  nothing credential-like is saved in browser storage, sent in a URL, or
+  logged; a page reload resumes a live session. Changes made with the
+  cookie carry a CSRF token; scripts keep using bearer keys unchanged.
 - **Apps:** live status and resources; provision an empty app with its
   initial superuser; upload release ZIPs, activate (with the 58 s timeout
   polled via `GET /active`), delete inactive releases; restart.
@@ -82,10 +83,12 @@ can still use the API directly for their app).
 For local Compose testing the management hostname must resolve to the
 listener (for example a `127.0.0.1 manage.example.test` hosts entry); in
 real deployments your proxy/DNS already does this. Do not expose the
-plain-HTTP listener directly: the dashboard sends the host key as a
-bearer header, so it needs the same TLS termination as the API. The
-`<ENV>_COOKIE_SECURE=false` escape hatch remains for plain-HTTP local
-testing and is logged as a warning when set.
+plain-HTTP listener directly: put it behind TLS termination as for the
+API. An ordinary HTTPS reverse proxy that forwards the original `Host`
+works with the defaults — no cookie, proxy or forwarding setting is needed
+(the `Secure` cookie is on by default and `<ENV>_TRUSTED_PROXIES` is only
+for the optional per-app admin-UI IP allow-list). `<ENV>_COOKIE_SECURE=false`
+is for plain-HTTP local testing only and is logged as a warning when set.
 
 ## Checks
 
@@ -126,12 +129,15 @@ scripts/cargo.sh clippy --locked --all-targets -- -D warnings
 scripts/cargo.sh test --locked
 scripts/e2e.sh
 python3 scripts/contract_checks.py render   # after editing openapi.yaml
-scripts/browser-test.sh               # real-Chromium dashboard run vs a local gateway container (needs node + Docker; screenshots to build/browser-evidence/)
+scripts/browser-test.sh               # real-Chromium dashboard run (plain-HTTP lane + stock HTTPS-proxy lane) vs local gateway containers (needs node + Docker; screenshots to build/browser-evidence/)
 ```
 
 The browser lane is local evidence, not part of `scripts/test.sh`: it
-refuses to fake a pass when Chromium or playwright-core is unavailable,
-and its session-mode cases stay skipped until the session backend lands.
+refuses to fake a pass when Chromium or playwright-core is unavailable.
+Its two lanes (`BROWSER_LANES`, default `http https`) run the same spec:
+plain HTTP with the insecure-cookie switch, and Caddy's stock
+`reverse-proxy` command with internal test certificates in front of a
+gateway left at its defaults.
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
 Native AMD64 is the supported V1 target. [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)

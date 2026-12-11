@@ -79,6 +79,19 @@ const MIGRATIONS: &[&str] = &[
         updated_at TEXT NOT NULL
     ) STRICT;
     ",
+    // 4: Phase 7 dashboard sessions (D10). Only the token hash is stored; a session
+    // disappears with the key it was made from.
+    "
+    CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        key_id TEXT NOT NULL REFERENCES keys(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX sessions_key ON sessions(key_id);
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -290,6 +303,71 @@ pub fn touch_key(c: &Connection, id: &str, at: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- sessions (D10)
+
+#[derive(Debug, Clone)]
+pub struct SessionRow {
+    pub id: String,
+    pub key: KeyRow,
+    pub created_at: String,
+    pub expires_at: String,
+    pub last_seen_at: String,
+}
+
+pub fn insert_session(
+    c: &Connection,
+    id: &str,
+    token_hash: &str,
+    key_id: &str,
+    expires_at: &str,
+) -> rusqlite::Result<()> {
+    let stamp = now_string();
+    // Expired rows are only garbage; clear them as new sessions arrive.
+    let idle_cutoff = fmt(now() - Duration::seconds(crate::sessions::IDLE_TIMEOUT_SECONDS));
+    c.execute(
+        "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?2",
+        params![stamp, idle_cutoff],
+    )?;
+    c.execute(
+        "INSERT INTO sessions(id,token_hash,key_id,created_at,expires_at,last_seen_at) VALUES(?1,?2,?3,?4,?5,?4)",
+        params![id, token_hash, key_id, stamp, expires_at],
+    )?;
+    Ok(())
+}
+
+pub fn session_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<SessionRow>> {
+    let Some((id, key_id, created_at, expires_at, last_seen_at)) = c
+        .query_row(
+            "SELECT id,key_id,created_at,expires_at,last_seen_at FROM sessions WHERE token_hash = ?1",
+            [hash],
+            |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    Ok(key_by_id(c, &key_id)?.map(|key| SessionRow {
+        id,
+        key,
+        created_at,
+        expires_at,
+        last_seen_at,
+    }))
+}
+
+pub fn touch_session(c: &Connection, id: &str, at: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
+pub fn delete_session(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 pub enum RevokeOutcome {
     Revoked(Box<KeyRow>),
     NotFound,
@@ -319,6 +397,8 @@ pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcom
         "UPDATE keys SET revoked_at = ?2 WHERE id = ?1",
         params![id, now_string()],
     )?;
+    // D10: a session dies with its key.
+    tx.execute("DELETE FROM sessions WHERE key_id = ?1", [id])?;
     let key = key_by_id(&tx, id)?.expect("row exists");
     tx.commit()?;
     Ok(RevokeOutcome::Revoked(Box::new(key)))

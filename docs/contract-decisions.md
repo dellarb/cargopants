@@ -148,6 +148,33 @@ transaction as the write. See [permissions.md](permissions.md).
 - Session endpoints are part of the contract now; implementation is Phase 7
   unless Phase 1 needs them earlier.
 
+**Phase 7 implementation notes (within the text above, none changes it):**
+
+- *Reverse proxies.* Nothing in session handling reads `X-Forwarded-*` or the
+  trusted-proxy list. HTTPS-ness is the `<ENV>_COOKIE_SECURE` setting
+  (default true), and the cookie is host-only (no `Domain`; the `__Host-`
+  prefix enforces it), so it is never sent to app hostnames. An ordinary TLS
+  proxy that forwards `Host` works with defaults.
+- *Origin rule.* A present `Origin` must be `https://<management host>`
+  (also `http://` when `COOKIE_SECURE=false`); the port is not compared,
+  because cookies are not port-scoped and the public port belongs to the
+  proxy. `Origin: null` fails. An absent `Origin` is allowed (non-browser
+  clients) but the CSRF token is still required.
+- *CSRF token.* Derived from the session token with a domain-separated
+  SHA-256, so nothing extra is stored and a reloaded page recovers it from
+  `GET /api/v1/info` (`caller.via: session`, `caller.csrf_token`,
+  `caller.session_expires_at`; additive fields). It is useless without the
+  HttpOnly cookie.
+- *Lifetimes.* Idle time is measured from `last_seen_at`, written at most
+  every 15 s per session, so the idle cut-off can be up to 15 s later than 30
+  minutes. A session also dies when its key is revoked (row deleted) or
+  expires (checked per request). An unknown, ended or malformed cookie gets
+  `401 session_expired` plus a `Set-Cookie` that clears it; static documents
+  ignore credentials.
+- *Logout.* `DELETE /api/v1/sessions/current` needs the session cookie and
+  CSRF token; a bearer-only caller gets `401 unauthorized` (it has no
+  session to end).
+
 ## Superuser provisioning
 
 ### D6 — Initial superuser mechanism (no argv/log exposure)

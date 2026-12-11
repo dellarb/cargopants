@@ -1,4 +1,4 @@
-"""Dashboard serving (Phase 7, slice one) against the real gateway binary.
+"""Dashboard serving and sessions (Phase 7) against the real gateway binary.
 
 This group proves the served-asset contract (management host only, headers,
 error shape) and drives — over the same HTTP calls the browser UI makes — the
@@ -12,7 +12,7 @@ against this same gateway shape and recorded as local evidence.
 import json
 import unittest
 
-from harness import BOOTSTRAP, MGMT_HOST, Gateway, Workdir, code, http, zip_release
+from harness import BOOTSTRAP, MGMT_HOST, NAMES, Gateway, Workdir, code, http, zip_release
 
 BASE = "apps.example.test"
 PASSPHRASE = "dashboard-e2e-synthetic-passphrase"
@@ -62,7 +62,7 @@ class DashboardServing(unittest.TestCase):
             for asset, ct in [("/assets/config.js", "text/javascript"), ("/assets/app.css", "text/css"), ("/assets/api.js", "text/javascript"), ("/assets/app.js", "text/javascript")]:
                 if asset.endswith("config.js"):
                     s, _, cfg = self.get_dashboard(gw, asset)
-                    self.assertIn('authMode: "bearer"', cfg.decode())
+                    self.assertIn('authMode: "session"', cfg.decode())
                 s, hd, body = self.get_dashboard(gw, asset)
                 self.assertEqual((s, hd["content-type"].startswith(ct), len(body) > 0), (200, True, True), asset)
                 self.assertNotIn(BOOTSTRAP, body.decode())
@@ -96,13 +96,13 @@ class DashboardServing(unittest.TestCase):
     def test_operator_flow_the_ui_drives(self):
         with Workdir() as root:
             gw = self.gateway(root)
-            # Sign-in validation the login form performs (no session backend yet).
+            # Sign-in the login form performs: the host key is exchanged for a session.
             s, _, info = gw.api("GET", "/api/v1/info")
             self.assertEqual((s, info["caller"]["scope"]["type"]), (200, "host"))
             s, _, info = gw.api("GET", "/api/v1/info", key="not-a-real-key-for-the-test-0123456789")
             self.assertEqual((s, code(info)), (401, "invalid_key"))
-            s, _, sessions = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP})
-            self.assertEqual((s, code(sessions)), (404, "not_found"), "session backend is slice two")
+            s, _, sessions = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
+            self.assertEqual((s, "csrf_token" in sessions), (201, True))
 
             self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
             gw.create_app("notes")
@@ -139,3 +139,79 @@ class DashboardServing(unittest.TestCase):
             self.assertEqual((s, code(b)), (422, "confirmation_mismatch"))
             s, _, b = http(gw.port, "DELETE", "/api/v1/apps/notes?confirm=notes", MGMT_HOST, None, BOOTSTRAP)
             self.assertEqual((s, b["deleted"]), (200, True), b)
+
+
+class DashboardSessions(unittest.TestCase):
+    """D10 against the real gateway binary and its real platform database: the
+    session survives a gateway restart (a reload/redeploy does not sign the
+    operator out), ends on idle expiry, logout and key revocation, and an
+    ordinary TLS proxy needs no setting (defaults, no trusted proxies)."""
+
+    def test_session_lifecycle_with_default_settings(self):
+        cookie_name = NAMES["SESSION_COOKIE_SECURE"]
+        csrf_header = NAMES["CSRF_HEADER"]
+        with Workdir() as root:
+            gw = Gateway(root / "data")  # defaults: Secure cookie, no trusted proxies
+            gw.start()
+            self.addCleanup(gw.stop)
+
+            s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
+            self.assertEqual(s, 201, body)
+            cookie = hd["set-cookie"]
+            for flag in ("HttpOnly", "SameSite=Strict", "Path=/", "Secure"):
+                self.assertIn(flag, cookie)
+            self.assertTrue(cookie.startswith(cookie_name + "="), cookie)
+            pair = cookie.split(";")[0]
+            csrf = body["csrf_token"]
+            # An ordinary TLS proxy: plain HTTP to the gateway, original Host, X-Forwarded-*, Origin https.
+            proxy = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https", "X-Forwarded-Host": MGMT_HOST}
+            read = {"Cookie": pair, **proxy}
+            write = {**read, csrf_header: csrf, "Origin": f"https://{MGMT_HOST}"}
+
+            s, _, info = gw.api("GET", "/api/v1/info", key=None, headers=read)
+            self.assertEqual((s, info["caller"]["via"], info["caller"]["csrf_token"]), (200, "session", csrf))
+            s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 4}, key=None, headers=dict(read))
+            self.assertEqual((s, code(b)), (403, "csrf_failed"))
+            s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 4}, key=None, headers=write)
+            self.assertEqual((s, b["max_active_workers"]), (200, 4))
+            s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 5}, key=None, headers={**write, "Origin": "https://other.example"})
+            self.assertEqual((s, code(b)), (403, "csrf_failed"))
+
+            # Bearer wins over a cookie and needs no CSRF token.
+            s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 6}, headers=read)
+            self.assertEqual((s, b["max_active_workers"]), (200, 6))
+
+            # The session lives in the platform DB: a gateway restart keeps it.
+            gw.stop()
+            gw.start()
+            s, _, info = gw.api("GET", "/api/v1/info", key=None, headers=read)
+            self.assertEqual((s, info["caller"]["via"]), (200, "session"))
+
+            # Idle expiry, from the stored timestamp the gateway itself wrote.
+            with gw.db() as c:
+                c.execute("UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00Z'")
+            s, hd, b = gw.api("GET", "/api/v1/apps", key=None, headers=read)
+            self.assertEqual((s, code(b)), (401, "session_expired"))
+            self.assertIn("Max-Age=0", hd["set-cookie"])
+
+            # Logout and key revocation end sessions; the cookie is the only thing sent.
+            s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
+            pair2, csrf2 = hd["set-cookie"].split(";")[0], body["csrf_token"]
+            s, _, _ = gw.api("DELETE", "/api/v1/sessions/current", key=None, headers={"Cookie": pair2, csrf_header: csrf2})
+            self.assertEqual(s, 204)
+            s, _, b = gw.api("GET", "/api/v1/apps", key=None, headers={"Cookie": pair2})
+            self.assertEqual((s, code(b)), (401, "session_expired"))
+
+            s, _, k = gw.api("POST", "/api/v1/keys", {"name": "second", "scope": {"type": "host"}})
+            self.assertEqual(s, 201)
+            s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": k["token"]}, key=None)
+            pair3 = hd["set-cookie"].split(";")[0]
+            self.assertEqual(gw.api("GET", "/api/v1/apps", key=None, headers={"Cookie": pair3})[0], 200)
+            self.assertEqual(gw.api("DELETE", f"/api/v1/keys/{k['id']}")[0], 200)
+            s, _, b = gw.api("GET", "/api/v1/apps", key=None, headers={"Cookie": pair3})
+            self.assertEqual((s, code(b)), (401, "session_expired"))
+
+            # App hostnames never reach session handling.
+            s, hd, _ = gw.host("notes.apps.example.test", "POST", "/api/v1/sessions", body={"key": BOOTSTRAP})
+            self.assertNotEqual(s, 201)
+            self.assertNotIn("set-cookie", hd)

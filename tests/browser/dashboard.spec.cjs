@@ -1,22 +1,34 @@
-/* Real-browser dashboard coverage (Phase 7, slice one).
+/* Real-browser dashboard coverage (Phase 7).
  *
  * Drives the served dashboard in headless Chromium against a REAL gateway
- * container (scripts/browser-test.sh builds and starts it): host-key sign-in,
- * provisioning, variables with a masked secret, ZIP upload, activation,
- * logs, key creation/revocation, host settings, export/import and the
- * deletion danger zone, plus a mobile-viewport pass.
+ * container (scripts/browser-test.sh builds and starts it): browser-session
+ * sign-in (D10), cookie flags, reload resume, CSRF, app-key refusal, key
+ * revocation, idle and absolute expiry, logout, provisioning, staged
+ * variables with a masked secret, ZIP upload, activation, logs, key
+ * creation/revocation, host settings, export/import, the deletion danger
+ * zone and a mobile-viewport pass.
+ *
+ * The same spec runs in two lanes (scripts/browser-test.sh):
+ *   http   plain HTTP loopback, session cookie not Secure (local testing mode)
+ *   https  an ordinary HTTPS reverse proxy with its stock one-line setup in
+ *          front of a gateway left at its defaults (Secure __Host- cookie, no
+ *          trusted-proxy setting, no forwarding configuration)
+ *
+ * Idle/absolute expiry is exercised against the real gateway by moving the
+ * stored session timestamps in its real database (AGE_SESSIONS_CMD), because
+ * a 30-minute/8-hour wait is not a test; the exact boundaries are also pinned
+ * in tests/sessions.rs.
  *
  * What this does NOT cover, honestly:
- *  - Browser-session login/CSRF/expiry/logout: the session backend is the
- *    Phase 7 second slice (Sonnet); those cases are reported as SKIPPED
- *    below and cannot pass until it lands. The session client is mock-tested
- *    in tests/ui/ — mock evidence, not signoff.
+ *  - A wall-clock 30-minute / 8-hour wait (timestamps are moved instead).
  *  - Notifications UI/browser checks: Phase 6 is parked; omitted by design.
  *
- * Exit codes: 0 = every runnable case passed, 1 = a failure, 2 = the harness
- * itself is unavailable (no Chromium / playwright-core) — never a fake pass.
+ * Exit codes: 0 = every case passed, 1 = a failure, 2 = the harness itself is
+ * unavailable (no Chromium / playwright-core) — never a fake pass.
  *
  * Env: DASHBOARD_URL (required), HOST_KEY (required, synthetic),
+ *      COOKIE_SECURE_EXPECTED ("true"/"false"), COOKIE_NAME_EXPECTED,
+ *      CSRF_HEADER_NAME, AGE_SESSIONS_CMD (executable taking "idle"|"absolute"),
  *      EVIDENCE_DIR (screenshots + exported ZIP; default build/browser-evidence)
  */
 "use strict";
@@ -25,7 +37,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execSync } = require("node:child_process");
+const { execSync, execFileSync } = require("node:child_process");
 
 function loadPlaywrightCore() {
   const candidates = [];
@@ -158,15 +170,17 @@ async function main() {
     executablePath,
     args: ["--no-sandbox", "--host-resolver-rules=MAP manage.example.test 127.0.0.1, MAP *.example.test 127.0.0.1"],
   });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, ignoreHTTPSErrors: true });
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
 
   const consoleErrors = [];
+  let allowHttpErrors = false; // set only around deliberate 401/403 checks
   page.on("console", (msg) => {
     // The deliberate wrong-key sign-in step produces one expected 401 network
     // log line; everything else counts. CSP errors are never filtered.
-    if (msg.type() === "error" && !msg.text().includes("favicon") && !msg.text().includes("401 (Unauthorized)")) {
+    if (allowHttpErrors && /\b(401|403)\b/.test(msg.text())) return;
+    if (msg.type() === "error" && !msg.text().includes("favicon") && !/status of 401/.test(msg.text())) {
       consoleErrors.push(msg.text());
     }
   });
@@ -191,29 +205,20 @@ async function main() {
     assert.equal(page.url().includes(hostKey), false, "host key must never appear in a URL");
   }
 
-  // The bundled PocketBase version comes from the anonymous discovery document.
-  // (Node-side requests do not see Chromium's host-resolver rules, and fetch
-  // will not send a manual Host header, so use http.request over loopback.)
-  const loopback = new URL(baseUrl);
-  const info = await new Promise((resolve, reject) => {
-    require("node:http")
-      .get(
-        { host: "127.0.0.1", port: loopback.port, path: "/api/v1/info", headers: { Host: loopback.host } },
-        (res) => {
-          let data = "";
-          res.on("data", (chunk) => (data += chunk));
-          res.on("end", () => {
-            if (res.statusCode !== 200) reject(new Error("discovery /info answered " + res.statusCode + ": " + data));
-            else resolve(JSON.parse(data));
-          });
-        }
-      )
-      .on("error", reject);
-  });
+  let info = null;
+  const secureExpected = process.env.COOKIE_SECURE_EXPECTED === "true";
+  const cookieName = process.env.COOKIE_NAME_EXPECTED;
+  const csrfHeader = process.env.CSRF_HEADER_NAME;
+  const ageSessions = process.env.AGE_SESSIONS_CMD;
+  assert.ok(cookieName && csrfHeader && ageSessions, "browser-test.sh must supply the naming constants and the age helper");
 
   await step("login page renders, branded from /info, no key accepted yet", async () => {
     await page.goto(baseUrl + "/");
     await page.locator('input[type="password"]').first().waitFor();
+    // The bundled PocketBase version comes from the anonymous discovery document.
+    info = await page.evaluate(() => fetch("/api/v1/info").then((r) => r.json()));
+    assert.ok(info.pocketbase_version, "discovery must carry the PocketBase version");
+    assert.equal(info.caller, undefined, "anonymous discovery carries no caller");
     await page.screenshot({ path: path.join(evidenceDir, "login.png") });
   });
 
@@ -232,6 +237,70 @@ async function main() {
     assert.match(await page.locator("body").innerText(), /workers/);
     await assertNoPersistentCredentials();
     await page.screenshot({ path: path.join(evidenceDir, "apps-desktop.png") });
+  });
+
+  await step("session cookie: HttpOnly, SameSite=Strict, Path=/, right Secure flag, invisible to script", async () => {
+    const cookies = await context.cookies();
+    const c = cookies.find((x) => x.name === cookieName);
+    assert.ok(c, "session cookie " + cookieName + " not set; got " + cookies.map((x) => x.name).join(","));
+    assert.equal(c.httpOnly, true);
+    assert.equal(c.sameSite, "Strict");
+    assert.equal(c.path, "/");
+    assert.equal(c.secure, secureExpected);
+    assert.ok(c.expires > Date.now() / 1000 && c.expires < Date.now() / 1000 + 8 * 3600 + 120, "cookie lifetime is the 8 h absolute limit");
+    assert.equal(cookies.length, 1, "no other cookies");
+    const visible = await page.evaluate(() => document.cookie);
+    assert.equal(visible.includes(cookieName), false, "script must not see the session cookie");
+    assert.equal(visible.includes(c.value), false);
+    const html = await page.content();
+    assert.equal(html.includes(hostKey), false, "the host key must not be in the page");
+    await assertNoPersistentCredentials();
+  });
+
+  await step("reload resumes the session and writes still carry a valid CSRF token", async () => {
+    await page.reload();
+    await page.getByRole("heading", { name: "Apps" }).waitFor();
+    await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
+    await page.goto(baseUrl + "/#/host");
+    await page.getByRole("heading", { name: "Host" }).waitFor();
+    const age = page.getByLabel(/Log retention/);
+    const before = await age.inputValue();
+    await age.fill(before === "13" ? "14" : "13");
+    await page.getByRole("button", { name: "Save host settings" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Host settings saved" }).waitFor();
+    await page.goto(baseUrl + "/#/apps");
+    await page.getByRole("heading", { name: "Apps" }).waitFor();
+  });
+
+  await step("cookie-authenticated writes: missing/wrong CSRF token refused, the session's token accepted", async () => {
+    allowHttpErrors = true;
+    try {
+      const r = await page.evaluate(
+        async ({ csrfHeader }) => {
+          const patch = (headers) =>
+            fetch("/api/v1/host/settings", {
+              method: "PATCH",
+              headers: Object.assign({ "Content-Type": "application/json" }, headers),
+              body: JSON.stringify({ max_active_workers: 9 }),
+            }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => null) }));
+          const info = await fetch("/api/v1/info").then((res) => res.json());
+          return {
+            via: info.caller.via,
+            missing: await patch({}),
+            wrong: await patch({ [csrfHeader]: "not-this-sessions-token" }),
+            right: await patch({ [csrfHeader]: info.caller.csrf_token }),
+          };
+        },
+        { csrfHeader }
+      );
+      assert.equal(r.via, "session");
+      assert.deepEqual([r.missing.status, r.missing.body.error.code], [403, "csrf_failed"]);
+      assert.deepEqual([r.wrong.status, r.wrong.body.error.code], [403, "csrf_failed"]);
+      assert.equal(r.right.status, 200);
+      assert.equal(r.right.body.max_active_workers, 9);
+    } finally {
+      allowHttpErrors = false;
+    }
   });
 
   await step("provision an empty app through the UI", async () => {
@@ -333,10 +402,23 @@ async function main() {
     await tokenInput.waitFor();
     const token = await tokenInput.inputValue();
     assert.ok(token.length > 20, "token should be shown in the create response");
+    // App keys never become a browser session: the sign-in page refuses one.
+    allowHttpErrors = true;
+    const appCtx = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const appPage = await appCtx.newPage();
+      await appPage.goto(baseUrl + "/");
+      await appPage.locator('input[type="password"]').first().fill(token);
+      await appPage.getByRole("button", { name: "Sign in" }).click();
+      await appPage.locator(".alert.error").waitFor();
+      assert.match(await appPage.locator(".alert.error").innerText(), /forbidden_scope/);
+      assert.deepEqual(await appCtx.cookies(), [], "an app key must not produce a session cookie");
+    } finally {
+      await appCtx.close();
+      allowHttpErrors = false;
+    }
     await page.getByRole("button", { name: /Dismiss/ }).click();
     // Navigate away and back: the dismissed token must not be re-rendered.
-    // (A full page reload also signs out in bearer mode — the key is memory-
-    // only — which the sign-out step at the end relies on conceptually.)
     await page.locator('[data-nav="apps"]').click();
     await page.getByRole("heading", { name: "Apps" }).waitFor();
     await page.locator('[data-nav="keys"]').click();
@@ -416,17 +498,97 @@ async function main() {
     await page.setViewportSize({ width: 1280, height: 800 });
   });
 
-  await step("sign out returns to the login page", async () => {
+  await step("revoking a host key ends its browser session at once", async () => {
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("heading", { name: "API keys" }).waitFor();
+    const form = page.locator("form").last();
+    await form.getByLabel("Name", { exact: true }).fill("second operator");
+    await form.getByLabel("Scope").selectOption("host");
+    await form.getByRole("button", { name: "Create key" }).click();
+    const tokenInput = page.getByLabel(/New key token/);
+    await tokenInput.waitFor();
+    const second = await tokenInput.inputValue();
+    await page.getByRole("button", { name: /Dismiss/ }).click();
+
+    const otherCtx = await browser.newContext({ ignoreHTTPSErrors: true });
+    allowHttpErrors = true;
+    try {
+      const other = await otherCtx.newPage();
+      await other.goto(baseUrl + "/");
+      await other.locator('input[type="password"]').first().fill(second);
+      await other.getByRole("button", { name: "Sign in" }).click();
+      await other.getByRole("heading", { name: "Apps" }).waitFor();
+      // The first operator revokes the second key.
+      const row = page.locator("tr", { hasText: "second operator" });
+      await row.getByRole("button", { name: "Revoke" }).click();
+      await page.locator(".modal .button.danger").click();
+      await page.locator("tr", { hasText: "second operator" }).filter({ hasText: "revoked" }).waitFor();
+      // The other browser's next request finds its session gone and shows the login page.
+      await other.locator('[data-nav="host"]').click();
+      await other.locator('input[type="password"]').first().waitFor();
+      assert.match(await other.locator(".alert.warning").innerText(), /session ended/i);
+      assert.equal(await other.locator("#topbar").isHidden(), true);
+      // The revoked key cannot start a new session either.
+      await other.locator('input[type="password"]').first().fill(second);
+      await other.getByRole("button", { name: "Sign in" }).click();
+      await other.locator(".alert.error").waitFor();
+      assert.match(await other.locator(".alert.error").innerText(), /key_revoked/);
+    } finally {
+      await otherCtx.close();
+      allowHttpErrors = false;
+    }
+    // The first operator is unaffected.
+    await page.locator('[data-nav="apps"]').click();
+    await page.getByRole("heading", { name: "Apps" }).waitFor();
+  });
+
+  for (const kind of ["idle", "absolute"]) {
+    await step(kind + " session expiry returns to the login page; signing in again works", async () => {
+      execFileSync(ageSessions, [kind], { stdio: "inherit" });
+      allowHttpErrors = true;
+      try {
+        await page.locator('[data-nav="host"]').click();
+        await page.locator('input[type="password"]').first().waitFor();
+        assert.match(await page.locator(".alert.warning").innerText(), /session ended/i);
+        assert.equal(await page.locator("#topbar").isHidden(), true);
+        // The stale cookie is cleared by the server, so a reload is a clean login page, not a loop.
+        await page.reload();
+        await page.locator('input[type="password"]').first().waitFor();
+        assert.equal((await context.cookies()).some((c) => c.name === cookieName), false, "expired cookie must be cleared");
+      } finally {
+        allowHttpErrors = false;
+      }
+      await page.locator('input[type="password"]').first().fill(hostKey);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      // The page returns to the route the operator was on (the host page here).
+      await page.getByRole("heading", { name: "Host", exact: true }).waitFor();
+      await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
+      await page.locator('[data-nav="apps"]').click();
+      await page.getByRole("heading", { name: "Apps" }).waitFor();
+      await page.screenshot({ path: path.join(evidenceDir, "after-" + kind + "-expiry.png") });
+    });
+  }
+
+  await step("sign out ends the session server-side: cookie cleared, replayed cookie refused", async () => {
+    const before = (await context.cookies()).find((c) => c.name === cookieName);
+    assert.ok(before, "signed in before logout");
     await page.locator("#logout-button").click();
     await page.locator('input[type="password"]').first().waitFor();
     assert.equal(await page.locator("#topbar").isHidden(), true);
+    assert.equal((await context.cookies()).some((c) => c.name === cookieName), false, "logout must clear the cookie");
+    // Put the old cookie back as a stolen/stale copy would be: the server no longer knows it.
+    await context.addCookies([before]);
+    allowHttpErrors = true;
+    try {
+      await page.reload();
+      await page.locator('input[type="password"]').first().waitFor();
+      assert.equal(await page.locator("#topbar").isHidden(), true, "a logged-out cookie must not resume a session");
+    } finally {
+      allowHttpErrors = false;
+    }
+    await assertNoPersistentCredentials();
   });
 
-  console.log(
-    "NOTE session login/CSRF/expiry browser cases SKIPPED (integration-dependent): " +
-      "the session backend is the Phase 7 second slice and answers 404 in this build; " +
-      "the client seam is covered by mock tests in tests/ui/, which are not signoff."
-  );
   console.log("NOTE notification controls/browser cases OMITTED: Phase 6 is parked.");
 
   if (consoleErrors.length) {

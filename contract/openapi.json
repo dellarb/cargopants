@@ -168,7 +168,7 @@
         ],
         "operationId": "createSession",
         "summary": "Exchange a host key for a dashboard session (D10).",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 7,
         "x-scopes": [
           "anonymous"
@@ -224,7 +224,7 @@
         ],
         "operationId": "deleteSession",
         "summary": "Log out (revoke the current session).",
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-phase": 7,
         "x-scopes": [
           "host"
@@ -2760,6 +2760,15 @@
                   "bearer",
                   "session"
                 ]
+              },
+              "csrf_token": {
+                "type": "string",
+                "description": "Only for `via: session`: the CSRF token to send as `X-CSRF-Token` on writes. It lets a reloaded dashboard resume; the HttpOnly cookie still has to accompany it (D10)."
+              },
+              "session_expires_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Only for `via: session`: the absolute end of the session."
               }
             }
           }

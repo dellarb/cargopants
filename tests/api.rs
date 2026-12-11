@@ -46,11 +46,13 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phases 1 through 5 deliver exactly their own operations.
+    // Phases 1 through 5 deliver exactly their own operations, plus the Phase 7 session
+    // endpoints (D10). Nothing else from phase 6 or later is served.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
-                let status = if phase.as_i64().unwrap() <= 5 {
+                let status = if phase.as_i64().unwrap() <= 5 || path.starts_with("/api/v1/sessions")
+                {
                     "implemented"
                 } else {
                     "planned"
@@ -404,7 +406,16 @@ async fn scopes_are_enforced_centrally_for_every_route() {
                 r.path
             );
         }
-        if host_ok {
+        if host_ok && r.path == "/api/v1/sessions/current" {
+            // Session-cookie only (permissions.md): a bearer host key passes the scope check
+            // but has no session to end.
+            let (s, _, b) = call(path.clone(), Some(BOOTSTRAP.to_string())).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::UNAUTHORIZED, "unauthorized"),
+                "bearer DELETE /api/v1/sessions/current"
+            );
+        } else if host_ok {
             let (s, _, b) = call(path.clone(), Some(BOOTSTRAP.to_string())).await;
             assert!(
                 s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
@@ -1696,7 +1707,7 @@ async fn request_handling_errors_use_the_error_shape() {
     .await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found"));
     // Planned (later-phase) endpoints are not served yet.
-    for (m, p) in [("POST", "/api/v1/sessions")] {
+    for (m, p) in [("GET", "/api/v1/host/notifications")] {
         let (s, _, b) = raw(&h.shared, m, MGMT, p, Some(BOOTSTRAP), None).await;
         assert!(
             s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED,

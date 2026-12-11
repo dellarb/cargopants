@@ -26,7 +26,9 @@ class RealFilesPass(unittest.TestCase):
 
     def test_operation_status_matches_phase_5(self):
         for method, path, op, _ in cc.operations(SPEC):
-            status = "implemented" if op["x-phase"] <= 5 else "planned"
+            # Phases 1-5, plus the Phase 7 session endpoints (D10), are served.
+            served = op["x-phase"] <= 5 or path.startswith("/api/v1/sessions")
+            status = "implemented" if served else "planned"
             self.assertEqual(op["x-status"], status, (method, path))
 
     def test_spec_core_paths_present(self):

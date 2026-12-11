@@ -40,11 +40,8 @@
 </noscript>
 
 <!--
-  Auth seam (Phase 7, slice one): "bearer" is the mode that works against the
-  implemented API today — the host key is kept in tab memory only. The second
-  slice flips this to "session" once the session endpoints (D10) are served;
-  api.js already implements that client against the contract. Do not flip it
-  before then: session login would fail honestly with a "not available yet" error.
+  Auth mode lives in /assets/config.js ("session" by default, D10): the host key
+  is exchanged for an HttpOnly cookie and never stored by the page.
 -->
 <script src="/assets/config.js"></script>
 <script src="/assets/api.js"></script>

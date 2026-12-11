@@ -115,8 +115,11 @@ mod tests {
 
     #[test]
     fn assets_wire_the_auth_seam_and_required_flows() {
-        // Bearer is the working mode today; session is the named seam for slice two.
-        assert!(CONFIG_JS.contains("authMode: \"bearer\""), "bearer default");
+        // Browser sessions (D10) are the default sign-in; bearer remains the config fallback.
+        assert!(
+            CONFIG_JS.contains("authMode: \"session\""),
+            "session default"
+        );
         assert!(INDEX_HTML.contains("/assets/config.js"), "config wired");
         assert!(API_JS.contains("/api/v1/sessions"), "session seam present");
         assert!(APP_JS.contains("danger"), "danger zone present");

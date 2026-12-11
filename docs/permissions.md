@@ -23,7 +23,7 @@ Callers:
 | GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored |
 | GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored |
 | POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused |
-| DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie only |
+| DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | |
 | PATCH | /api/v1/host/settings | – | ✓ | – | 1 | base-domain move per D2 |
 | GET | /api/v1/host/status | – | ✓ | – | 3 | |

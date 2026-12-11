@@ -178,23 +178,6 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
 }
 
 #[tokio::test]
-async fn session_backend_is_still_planned_in_slice_one() {
-    // Guard against slice creep: the Ember slice must not implement the
-    // session/CSRF backend that belongs to the Sonnet integration slice.
-    let h = Harness::new().await;
-    let (s, _, b) = raw(
-        &h.shared,
-        "POST",
-        MGMT,
-        "/api/v1/sessions",
-        Some(BOOTSTRAP),
-        Some(("application/json", br#"{"key":"x"}"#.to_vec())),
-    )
-    .await;
-    assert_eq!((s, code_of(&b)), (StatusCode::NOT_FOUND, "not_found"));
-}
-
-#[tokio::test]
 async fn api_flows_the_ui_drives_mask_secrets_and_gate_deletion() {
     let h = Harness::new().await;
     h.set_base_domain("example.test").await;

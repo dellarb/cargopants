@@ -30,8 +30,8 @@ function errorResponse(status, code, message = "boom") {
   return jsonResponse(status, { error: { code, message } });
 }
 
-function hostInfo() {
-  return {
+function hostInfo(callerExtra) {
+  const info = {
     product: "Example",
     api_version: "1",
     platform_version: "0",
@@ -39,6 +39,8 @@ function hostInfo() {
     links: { openapi: "/openapi.json", skill: "/SKILL.md" },
     caller: { key_id: "k_aaaaaaaaaaaaaaaa", scope: { type: "host" }, expires_at: null, via: "bearer" },
   };
+  Object.assign(info.caller, callerExtra || {});
+  return info;
 }
 
 function appInfo() {
@@ -115,12 +117,12 @@ test("a mid-session 401 clears credentials and notifies the shell once", async (
   assert.equal(transport.isAuthenticated(), false);
 });
 
-test("session login against an unimplemented backend fails honestly (slice-two seam)", async () => {
+test("session login against a build without the endpoints fails honestly", async () => {
   const fetchImpl = stubFetch(async () => errorResponse(404, "not_found", "no such endpoint"));
   const transport = new api.SessionTransport(fetchImpl);
   await assert.rejects(transport.login("host-token"), (err) => {
     assert.equal(err.code, "sessions_unavailable");
-    assert.match(err.message, /not available on this platform build yet/);
+    assert.match(err.message, /does not serve browser sessions/);
     return true;
   });
   assert.equal(transport.isAuthenticated(), false);
@@ -154,6 +156,46 @@ test("session transport sends CSRF on writes only and logs out via DELETE", asyn
   assert.equal(out.path, "/api/v1/sessions/current");
   assert.equal(out.init.method, "DELETE");
   assert.equal(out.init.headers["X-CSRF-Token"], "csrf-1");
+  assert.equal(transport.isAuthenticated(), false);
+});
+
+test("session restore after a reload recovers the CSRF token from discovery", async () => {
+  const withSession = () =>
+    hostInfo({ via: "session", csrf_token: "csrf-restored", session_expires_at: "2999-01-01T00:00:00Z" });
+  const fetchImpl = stubFetch(async (path) => {
+    if (path === "/api/v1/info") return jsonResponse(200, withSession());
+    return jsonResponse(200, {});
+  });
+  const transport = new api.SessionTransport(fetchImpl);
+  assert.ok(await transport.restore());
+  assert.equal(transport.isAuthenticated(), true);
+  await transport.request("/api/v1/host/settings", { method: "PATCH", body: { max_active_workers: 3 } });
+  assert.equal(fetchImpl.calls.at(-1).init.headers["X-CSRF-Token"], "csrf-restored");
+
+  // No cookie (anonymous discovery) or a bearer caller: nothing to resume.
+  for (const doc of [{ product: "x" }, hostInfo()]) {
+    const t = new api.SessionTransport(stubFetch(async () => jsonResponse(200, doc)));
+    assert.equal(await t.restore(), null);
+    assert.equal(t.isAuthenticated(), false);
+  }
+});
+
+test("a mid-session session_expired 401 clears the session and notifies the shell", async () => {
+  let hits = 0;
+  const fetchImpl = stubFetch(async (path, init) => {
+    if (path === "/api/v1/sessions" && init.method === "POST") {
+      return jsonResponse(201, { csrf_token: "c", expires_at: "2999-01-01T00:00:00Z" });
+    }
+    if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
+    return errorResponse(401, "session_expired", "the dashboard session has ended; sign in again");
+  });
+  const transport = new api.SessionTransport(fetchImpl);
+  transport.onUnauthorized = () => {
+    hits++;
+  };
+  await transport.login("host-token");
+  await assert.rejects(transport.request("/api/v1/apps"), (err) => err.code === "session_expired");
+  assert.equal(hits, 1);
   assert.equal(transport.isAuthenticated(), false);
 });
 

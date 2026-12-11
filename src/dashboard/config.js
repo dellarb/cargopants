@@ -1,11 +1,11 @@
-/* Dashboard configuration seam (Phase 7, slice one).
+/* Dashboard configuration seam (Phase 7).
  *
- * authMode "bearer" is the mode that works against the implemented API today:
- * the host key is kept in tab memory only. The second slice flips this to
- * "session" once POST /api/v1/sessions (D10) is served; api.js already
- * implements that client. Do not flip it before then — session sign-in fails
- * honestly with a "not available yet" error until the backend lands.
+ * authMode "session" (the default now that the D10 session endpoints are
+ * served): the host key is exchanged once at POST /api/v1/sessions for an
+ * HttpOnly cookie; the key itself is never stored and a reload resumes the
+ * session. "bearer" keeps the earlier mode (key held in tab memory only; a
+ * reload signs out) for a platform build without sessions.
  * Served as its own script (never inline) so the dashboard CSP needs no
  * unsafe-inline.
  */
-window.DASHBOARD_CONFIG = { authMode: "bearer" };
+window.DASHBOARD_CONFIG = { authMode: "session" };

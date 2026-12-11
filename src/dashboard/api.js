@@ -5,12 +5,12 @@
  *    GET /api/v1/info and then held ONLY in this object in tab memory. Nothing
  *    credential-like is written to persistent browser storage, cookies set by
  *    script, or URLs. Closing the tab signs out.
- *  - SessionTransport (seam for the Phase 7 second slice): implements the D10
- *    contract client-side — POST /api/v1/sessions {key}, CSRF token kept in
- *    memory, same-origin credentials, DELETE /api/v1/sessions/current on
- *    logout. It is selected only when window.DASHBOARD_CONFIG.authMode is
- *    "session". Until the session endpoints are served it fails with a clear
- *    "not available yet" error instead of pretending to work.
+ *  - SessionTransport (default): the D10 contract client — POST
+ *    /api/v1/sessions {key}, HttpOnly cookie (invisible to script), CSRF token
+ *    kept in memory (recovered from GET /api/v1/info after a reload),
+ *    same-origin credentials, DELETE /api/v1/sessions/current on logout. It
+ *    is selected when window.DASHBOARD_CONFIG.authMode is "session". Against a
+ *    build without the endpoints it fails with a clear "not available" error.
  *
  * This file is a plain script in the browser and a CommonJS module under
  * Node (for the unit tests in tests/ui/). It must not touch the DOM.
@@ -268,7 +268,7 @@
     this.clear(); // nothing to revoke server-side for a bearer key
   };
 
-  /* --- Session transport: D10 client, inactive until slice two serves it. --- */
+  /* --- Session transport: the D10 client. --- */
   function SessionTransport(fetchImpl) {
     BaseTransport.call(this, fetchImpl);
     this.mode = "session";
@@ -325,8 +325,8 @@
         throw new ApiError(
           404,
           "sessions_unavailable",
-          "browser sessions are not available on this platform build yet; " +
-            "ask the operator to use key sign-in (the session integration is a later slice)"
+          "this platform build does not serve browser sessions; " +
+            "set the dashboard authMode to bearer to sign in with the key directly"
         );
       }
       throw err;
@@ -349,7 +349,15 @@
   /* Reload restore for session mode: the cookie may already identify us. */
   SessionTransport.prototype.restore = async function () {
     var info = await this.validate();
-    return isHostCaller(info) ? info : null;
+    var caller = info && info.caller;
+    if (!isHostCaller(info) || caller.via !== "session" || !caller.csrf_token) {
+      this.clear();
+      return null;
+    }
+    // The cookie proved the session; /info hands back the CSRF token the reloaded page lost.
+    this.csrfToken = caller.csrf_token;
+    this.expiresAt = caller.session_expires_at || null;
+    return info;
   };
 
   SessionTransport.prototype.logout = async function () {

@@ -6,15 +6,16 @@ use crate::{
     crypto, db,
     error::ApiError,
     keys,
-    naming::{INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
+    naming::{CSRF_HEADER, INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
     platform::*,
+    sessions,
     validate::{self, HostnameError},
 };
 use axum::{
     Extension, Json, Router,
     body::to_bytes,
     extract::{FromRequest, Path, Query, RawPathParams, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{MethodRouter, delete, get, patch, post, put},
@@ -37,12 +38,21 @@ pub enum Caller {
     Host {
         key_id: String,
         expires_at: Option<String>,
+        /// Set when the caller authenticated with a dashboard session cookie (D10).
+        session: Option<SessionAuth>,
     },
     App {
         key_id: String,
         app: String,
         expires_at: Option<String>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionAuth {
+    pub id: String,
+    pub csrf_token: String,
+    pub expires_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +119,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         SKILL_PATH,
         &[Anonymous],
         get(skill).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/sessions",
+        &[Anonymous],
+        post(create_session).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/sessions/current",
+        &[Host],
+        delete(delete_session).with_state(p.clone()),
     );
     r.add(
         "GET",
@@ -281,7 +303,7 @@ async fn auth(
     mut req: Request,
     next: Next,
 ) -> Response {
-    match authorize(&st, &params, &req.headers().clone()).await {
+    match authorize(&st, &params, req.method(), req.headers()).await {
         Ok(caller) => {
             req.extensions_mut().insert(caller);
             next.run(req).await
@@ -293,7 +315,8 @@ async fn auth(
 async fn authorize(
     st: &AuthState,
     params: &RawPathParams,
-    headers: &axum::http::HeaderMap,
+    method: &Method,
+    headers: &HeaderMap,
 ) -> Result<Caller, ApiError> {
     let p = &st.p;
     let allows = |s: Scope| st.scopes.contains(&s);
@@ -301,9 +324,13 @@ async fn authorize(
     if st.scopes == [Anonymous] {
         return Ok(Caller::Anonymous);
     }
+    // D10: a bearer key wins and the cookie is then ignored entirely.
     let caller = match headers.get(header::AUTHORIZATION) {
-        None => Caller::Anonymous,
         Some(h) => resolve_key(p, h.to_str().unwrap_or("")).await?,
+        None => match sessions::token_from_cookies(headers, p.cfg.cookie_secure) {
+            Some(token) => resolve_session(p, &token, method, headers).await?,
+            None => Caller::Anonymous,
+        },
     };
     if matches!(caller, Caller::Anonymous) && !allows(Anonymous) {
         if !p.bootstrapped {
@@ -315,7 +342,7 @@ async fn authorize(
         }
         return Err(ApiError::unauthorized(
             "unauthorized",
-            "an Authorization: Bearer <key> header is required",
+            "an Authorization: Bearer <key> header or a dashboard session is required",
         ));
     }
     match &caller {
@@ -382,7 +409,88 @@ async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, Ap
         None => Caller::Host {
             key_id: row.id,
             expires_at: row.expires_at,
+            session: None,
         },
+    })
+}
+
+/// 401 for a session that is unknown, expired, idle, or whose key is gone; the stale
+/// cookie is cleared in the same response.
+fn session_gone(p: &Platform) -> ApiError {
+    ApiError::unauthorized(
+        "session_expired",
+        "the dashboard session has ended; sign in again",
+    )
+    .header("set-cookie", sessions::clear_cookie(p.cfg.cookie_secure))
+}
+
+/// D10: resolve a session cookie to a host caller; cookie-authenticated writes also
+/// need the CSRF token and, when an `Origin` is sent, the management origin.
+async fn resolve_session(
+    p: &Arc<Platform>,
+    token: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Caller, ApiError> {
+    if !sessions::plausible_token(token) {
+        return Err(session_gone(p));
+    }
+    let hash = sessions::hash(token);
+    let row =
+        p.db.run(move |c| db::session_by_hash(c, &hash))
+            .await?
+            .ok_or_else(|| session_gone(p))?;
+    let now = db::now();
+    let expires = db::parse_time(&row.expires_at);
+    let last_seen = db::parse_time(&row.last_seen_at);
+    let idle = time::Duration::seconds(sessions::IDLE_TIMEOUT_SECONDS);
+    let alive = expires.is_some_and(|t| t > now)
+        && last_seen.is_some_and(|t| t + idle > now)
+        && row.key.app_id.is_none()
+        && row.key.check_active().is_ok();
+    if !alive {
+        let id = row.id.clone();
+        p.db.run(move |c| db::delete_session(c, &id)).await?;
+        return Err(session_gone(p));
+    }
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        let csrf = sessions::csrf_token(token);
+        let sent = headers
+            .get(CSRF_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let origin_ok = match headers.get(header::ORIGIN) {
+            None => true,
+            Some(o) => o
+                .to_str()
+                .is_ok_and(|o| sessions::origin_ok(o, &p.cfg.management_host, p.cfg.cookie_secure)),
+        };
+        if !sessions::ct_eq(sent, &csrf) || !origin_ok {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "csrf_failed",
+                format!(
+                    "a cookie-authenticated change needs the {CSRF_HEADER} header from this session and, if an Origin is sent, the management origin"
+                ),
+            ));
+        }
+    }
+    let stale = last_seen
+        .is_none_or(|t| now - t >= time::Duration::seconds(sessions::TOUCH_INTERVAL_SECONDS));
+    if stale {
+        let id = row.id.clone();
+        let _ =
+            p.db.run(move |c| db::touch_session(c, &id, &db::now_string()))
+                .await;
+    }
+    Ok(Caller::Host {
+        key_id: row.key.id,
+        expires_at: row.key.expires_at,
+        session: Some(SessionAuth {
+            id: row.id,
+            csrf_token: sessions::csrf_token(token),
+            expires_at: row.expires_at,
+        }),
     })
 }
 
@@ -471,8 +579,19 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
     let _ = &p;
     match caller {
         Caller::Anonymous => {}
-        Caller::Host { key_id, expires_at } => {
+        Caller::Host {
+            key_id,
+            expires_at,
+            session,
+        } => {
             v["caller"] = json!({"key_id": key_id, "scope": {"type": "host"}, "expires_at": expires_at, "via": "bearer"});
+            if let Some(s) = session {
+                // The HttpOnly cookie proves the session; this lets a reloaded dashboard
+                // recover the CSRF token it can no longer hold in memory.
+                v["caller"]["via"] = json!("session");
+                v["caller"]["csrf_token"] = json!(s.csrf_token);
+                v["caller"]["session_expires_at"] = json!(s.expires_at);
+            }
         }
         Caller::App {
             key_id,
@@ -739,6 +858,84 @@ async fn clear_logs(
         .await
         .map_err(|e| ApiError::internal("log clear task", e))?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------- sessions (D10)
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionCreateReq {
+    key: String,
+}
+
+async fn create_session(
+    State(p): State<Arc<Platform>>,
+    JsonBody(req): JsonBody<SessionCreateReq>,
+) -> Result<Response, ApiError> {
+    if !keys::plausible_token(&req.key) {
+        return Err(key_error(db::KeyError::Invalid));
+    }
+    let hash = keys::hash(&req.key);
+    let row =
+        p.db.run(move |c| db::key_by_hash(c, &hash))
+            .await?
+            .ok_or_else(|| key_error(db::KeyError::Invalid))?;
+    row.check_active().map_err(key_error)?;
+    // Sessions are host scope only; an app key never becomes one.
+    if row.app_id.is_some() {
+        return Err(ApiError::forbidden_scope());
+    }
+    let token = sessions::new_token();
+    let id = sessions::new_id();
+    let expires = db::now() + time::Duration::seconds(sessions::ABSOLUTE_LIFETIME_SECONDS);
+    let expires_at = db::fmt(expires);
+    let (i, h, k, e) = (
+        id,
+        sessions::hash(&token),
+        row.id.clone(),
+        expires_at.clone(),
+    );
+    p.db.run(move |c| db::insert_session(c, &i, &h, &k, &e))
+        .await?;
+    let body = json!({
+        "csrf_token": sessions::csrf_token(&token),
+        "expires_at": expires_at,
+        "idle_timeout_seconds": sessions::IDLE_TIMEOUT_SECONDS,
+    });
+    let mut resp = (StatusCode::CREATED, Json(body)).into_response();
+    let h = resp.headers_mut();
+    h.insert(
+        header::SET_COOKIE,
+        sessions::set_cookie(&token, p.cfg.cookie_secure)
+            .parse()
+            .expect("cookie header is ASCII"),
+    );
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(resp)
+}
+
+async fn delete_session(
+    State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    let Caller::Host {
+        session: Some(s), ..
+    } = caller
+    else {
+        return Err(ApiError::unauthorized(
+            "unauthorized",
+            "no dashboard session cookie on this request",
+        ));
+    };
+    p.db.run(move |c| db::delete_session(c, &s.id)).await?;
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        sessions::clear_cookie(p.cfg.cookie_secure)
+            .parse()
+            .expect("cookie header is ASCII"),
+    );
+    Ok(resp)
 }
 
 // ---------------------------------------------------------------- keys

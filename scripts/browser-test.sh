@@ -3,13 +3,17 @@
 #
 # Builds the test image once (scripts/e2e.sh build-only path), starts the
 # gateway on loopback with synthetic-only credentials under ordinary Docker
-# restrictions (read-only rootfs, tmpfs data, cap-drop ALL, no-new-privileges),
+# restrictions (read-only rootfs, data volume, cap-drop ALL, no-new-privileges),
 # then drives it with headless Chromium via playwright-core. Screenshots and
 # the exported ZIP land in build/browser-evidence/.
 #
+# Two lanes (BROWSER_LANES, default "http https"): plain-HTTP local mode, and an
+# ordinary HTTPS reverse proxy (Caddy's stock reverse-proxy command) in front of
+# a gateway at its defaults. Session expiry is exercised by moving the stored
+# timestamps on the lane's test volume (tests/browser/age-sessions.sh).
+#
 # Exit 2 (not a pass) when node, Docker, Chromium or playwright-core is
-# unavailable. This lane is local evidence, not part of scripts/test.sh;
-# session-mode browser cases stay skipped until the second slice lands them.
+# unavailable. This lane is local evidence, not part of scripts/test.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,54 +26,104 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 2
 fi
 
-PORT="${BROWSER_TEST_PORT:-18080}"
-CONTAINER="platform-dashboard-browser-test"
 IMAGE="platform-test"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/build/browser-evidence}"
+LANES="${BROWSER_LANES:-http https}"
 mkdir -p "$EVIDENCE_DIR"
+RUN_ID="$$"
+NET="platform-browser-net-$RUN_ID"
+VOLUME="platform-browser-data-$RUN_ID"
+GATEWAY="platform-browser-gateway-$RUN_ID"
+PROXY="platform-browser-proxy-$RUN_ID"
 
 cleanup() {
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f "$GATEWAY" "$PROXY" >/dev/null 2>&1 || true
+  docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-cleanup
 
 echo "building test image (cached unless inputs changed)…"
 E2E_BUILD_ONLY=1 scripts/e2e.sh
 
 # Naming constants come from the binary itself, never from literals here.
-prefix=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names | sed -n 's/^ENV_PREFIX=//p')
+names=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names)
+name_of() { printf '%s\n' "$names" | sed -n "s/^$1=//p"; }
+prefix=$(name_of ENV_PREFIX)
 if [ -z "$prefix" ]; then
   echo "browser-test.sh: could not read ENV_PREFIX from the gateway" >&2
   exit 2
 fi
 
 BOOTSTRAP="browser-test-synthetic-host-key-0123456789"
-docker run -d --name "$CONTAINER" \
-  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-  --tmpfs /data:uid=10001,gid=10001,mode=0700,size=1g \
-  -p "127.0.0.1:${PORT}:8080" \
-  -e "${prefix}_MANAGEMENT_HOST=manage.example.test" \
-  -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \
-  -e "${prefix}_COOKIE_SECURE=false" \
-  --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
+MGMT_HOST="manage.example.test"
 
-# Wait until discovery answers on the management hostname (plain HTTP loopback).
-ready=0
-for _ in $(seq 1 60); do
-  if curl -fsS -o /dev/null -H 'Host: manage.example.test' "http://127.0.0.1:${PORT}/api/v1/info" 2>/dev/null; then
-    ready=1
-    break
-  fi
-  sleep 1
+start_gateway() { # extra docker args (env, ports) are passed through
+  cleanup
+  docker network create "$NET" >/dev/null
+  docker volume create "$VOLUME" >/dev/null
+  docker run -d --name "$GATEWAY" --network "$NET" --network-alias gw \
+    --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$VOLUME:/data" \
+    -e "${prefix}_MANAGEMENT_HOST=${MGMT_HOST}" \
+    -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \
+    "$@" \
+    --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
+}
+
+wait_ready() { # curl args after the URL
+  local url="$1"; shift
+  for _ in $(seq 1 90); do
+    if curl -fsS -o /dev/null "$@" "$url" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo "browser-test.sh: $url did not become ready" >&2
+  docker logs "$GATEWAY" 2>&1 | tail -40 >&2 || true
+  docker logs "$PROXY" 2>&1 | tail -40 >&2 || true
+  return 1
+}
+
+run_spec() { # url, secure-expected, cookie name, evidence subdir
+  mkdir -p "$EVIDENCE_DIR/$4"
+  DASHBOARD_URL="$1" \
+  HOST_KEY="$BOOTSTRAP" \
+  COOKIE_SECURE_EXPECTED="$2" \
+  COOKIE_NAME_EXPECTED="$3" \
+  CSRF_HEADER_NAME="$(name_of CSRF_HEADER)" \
+  AGE_SESSIONS_CMD="$PWD/tests/browser/age-sessions.sh" \
+  AGE_VOLUME="$VOLUME" AGE_IMAGE="$IMAGE" \
+  EVIDENCE_DIR="$EVIDENCE_DIR/$4" \
+    node tests/browser/dashboard.spec.cjs
+}
+
+for lane in $LANES; do
+  case "$lane" in
+    http)
+      # Local plain-HTTP testing mode (the documented insecure-cookie switch).
+      PORT="${BROWSER_TEST_PORT:-18080}"
+      echo "== lane http: plain HTTP loopback, session cookie not Secure"
+      start_gateway -p "127.0.0.1:${PORT}:8080" -e "${prefix}_COOKIE_SECURE=false"
+      wait_ready "http://127.0.0.1:${PORT}/api/v1/info" -H "Host: ${MGMT_HOST}"
+      run_spec "http://${MGMT_HOST}:${PORT}" false "$(name_of SESSION_COOKIE_INSECURE)" http
+      ;;
+    https)
+      # An ordinary HTTPS reverse proxy in front of a gateway left at its defaults:
+      # no cookie, trusted-proxy or forwarding setting anywhere. The proxy is Caddy's
+      # stock one-line reverse-proxy command (it forwards Host and adds X-Forwarded-*
+      # by itself); --internal-certs only gives the throwaway test hostname a locally
+      # trusted certificate, as a public CA could not issue one for it.
+      SPORT="${BROWSER_TEST_HTTPS_PORT:-18443}"
+      echo "== lane https: stock HTTPS reverse proxy, gateway at defaults"
+      start_gateway
+      docker run -d --name "$PROXY" --network "$NET" -p "127.0.0.1:${SPORT}:443" \
+        caddy:2-alpine caddy reverse-proxy --from "$MGMT_HOST" --to http://gw:8080 --internal-certs >/dev/null
+      wait_ready "https://${MGMT_HOST}:${SPORT}/api/v1/info" -k --resolve "${MGMT_HOST}:${SPORT}:127.0.0.1"
+      run_spec "https://${MGMT_HOST}:${SPORT}" true "$(name_of SESSION_COOKIE_SECURE)" https
+      ;;
+    *)
+      echo "browser-test.sh: unknown lane $lane (use http and/or https)" >&2
+      exit 2
+      ;;
+  esac
 done
-if [ "$ready" != 1 ]; then
-  echo "browser-test.sh: gateway did not become ready" >&2
-  docker logs "$CONTAINER" 2>&1 | tail -40 >&2 || true
-  exit 1
-fi
-
-DASHBOARD_URL="http://manage.example.test:${PORT}" \
-HOST_KEY="$BOOTSTRAP" \
-EVIDENCE_DIR="$EVIDENCE_DIR" \
-  node tests/browser/dashboard.spec.cjs
+echo "BROWSER LANES PASSED: $LANES"

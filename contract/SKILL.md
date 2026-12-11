@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 7 first slice. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import), and the management dashboard is served at the management URL root `/`. Dashboard sign-in currently uses the host key directly (kept in tab memory only); browser sessions are `planned` (D10, second slice) and answer 404 until then. Notifications are parked Phase 6 and also answer 404.
+status: Phase 7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10). Notifications are parked Phase 6 and answer 404.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -283,13 +283,26 @@ operation on the same app is running: wait and re-read state.
 ## Dashboard (browser UI)
 
 Open the management URL root `/` in a browser and sign in with a **host
-key**. That is the whole login: the dashboard validates the key against
-this API (`GET /api/v1/info` must answer caller scope `host`; app keys are
-refused) and keeps it only in tab memory — nothing is written to browser
-storage, no key ever appears in a URL or a log, and closing the tab signs
-out. The UI grants nothing by itself; every button is an API call your
-host key could make, and the platform enforces scope, expiry and
+key**. That is the whole login: the dashboard exchanges the key once at
+`POST /api/v1/sessions` (body `{"key": "..."}`; app keys get
+`403 forbidden_scope`) for an `HttpOnly; SameSite=Strict; Path=/` session
+cookie (`Secure` and `__Host-` named unless `<ENV>_COOKIE_SECURE=false`)
+and forgets the key. Nothing is written to browser storage and no key ever
+appears in a URL or a log. A session ends after **8 hours** at most or
+**30 minutes** without a request, on `DELETE /api/v1/sessions/current`
+(sign out), or when its key is revoked or expires; the API then answers
+`401 session_expired` and clears the cookie. Reloading the page resumes a
+live session. The UI grants nothing by itself; every button is an API call
+your host key could make, and the platform enforces scope, expiry and
 revocation on each one.
+
+For scripts and agents nothing changes: send `Authorization: Bearer <key>`
+(no cookie, no CSRF). If both a bearer key and a cookie are sent, the
+bearer key wins. A cookie-authenticated change (anything but `GET`/`HEAD`)
+must carry the session's token in `X-CSRF-Token` — returned by
+`POST /api/v1/sessions` and, for a resumed page, in `caller.csrf_token` of
+`GET /api/v1/info` — and, when the browser sends an `Origin`, that origin
+must be the management host; otherwise `403 csrf_failed`.
 
 Everything in this guide is in the UI: apps (provision, status/resources,
 restart), releases (upload ZIP, activate with timeout polling, delete
@@ -300,12 +313,8 @@ once at creation). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. There are no
 notification controls: Phase 6 is parked.
 
-Browser sessions (exchange the host key for a short-lived cookie at
-`POST /api/v1/sessions`, CSRF header on writes, D10) are implemented
-client-side in the dashboard behind one config switch but are **not**
-served yet — that backend is the second Phase 7 slice. Until it lands,
-sign-in above is the dashboard login, and enabling session mode early
-fails with an honest “not available yet” message rather than a silent
-fallback. An ordinary TLS reverse proxy that forwards the original
-`Host` needs no extra configuration for the dashboard, exactly as for
-the API (D28); never expose the plain-HTTP listener directly.
+An ordinary TLS reverse proxy that forwards the original `Host` needs no
+extra configuration for the dashboard, exactly as for the API (D28): the
+`Secure` cookie is the default because browsers see HTTPS, and no
+forwarding header or trusted-proxy setting is read for sessions. Never
+expose the plain-HTTP listener directly.
