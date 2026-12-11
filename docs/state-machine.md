@@ -162,9 +162,10 @@ wait, and any persisted intent remains pollable until the task finishes.
   outcome, selection and persisted app state from the same database view.
 - **Crash mid-deletion**: the `deleting` row is resumed (D16).
 - **Egress broker exit after readiness** (D39): outbound fails closed, the
-  worker keeps serving inbound traffic and is not restarted just because an
-  external destination is down; served health is `degraded` (in memory) and
-  `app.egress_broker_failed` is logged once. An explicit restart (or the next
+  worker keeps serving inbound traffic without an automatic restart, served
+  health is `degraded` (in memory), and `app.egress_broker_failed` is logged
+  once. A failed connection to a destination leaves worker health unchanged.
+  An explicit restart (or the next
   ordinary stop/start) spawns a fresh broker. A broker that never signals
   ready within the start deadline, or exits before readiness, fails the start
   through the ordinary `start_failed` + D30 cooldown path.

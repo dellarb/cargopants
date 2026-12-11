@@ -51,8 +51,8 @@ Each must be backed by a test in the phase named.
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
-| I18 | With egress `off` no worker connect succeeds; with `on` a worker can reach only public addresses and the configured DNS resolvers on port 53, every connect is made by the gateway to the checked destination, and a broker that cannot be set up refuses the start (D35). | 4 |
-| I19 | The platform never runs or schedules app jobs; a scheduled on-demand app is woken before a due job and is never idle-stopped or evicted while a job is due or running (D36). | 4 |
+| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. | 4 |
+| I19 | PocketBase runs app jobs. The platform attempts a best-effort wake and protects workers from idle stop and eviction during the configured window and observed execution (D36). | 4 |
 
 ## Reserved management routes
 
@@ -84,10 +84,8 @@ prevents two gateways on one data directory.
 - Sibling metadata (names, sizes via `stat` on paths not granted) remains
   visible to same-UID workers; contents are not.
 - No hard per-app RAM/CPU/disk limit: ordinary Docker gives no cgroup
-  delegation (D37). Memory and storage are reactive (sample, terminate,
-  cooldown) with a kernel `RLIMIT_DATA` backstop for memory. Phase 3 labels each
-  limit hard or reactive (D33): storage allowance and floor are hard only at
-  uploads, memory and CPU are observed only. Nothing is called a quota.
+  delegation (D37). Memory and runtime storage are reactive, CPU is observed
+  only, and the storage admission checks are described in D32–D33.
 - A superuser token minted while the dashboard policy allowed it keeps working
   on ordinary record routes (D29 residual); the policy governs routes, not
   token lifetime. With no trusted proxy an IP restriction sees the proxy's
@@ -96,10 +94,8 @@ prevents two gateways on one data directory.
   are not passed to it, so its own per-IP rate limiting and logs cannot tell
   clients apart.
 - Landlock ABI 6 untested (ABI 8 tested).
-- Egress (D35): `off` (default) denies every worker connect. `on` allows
-  public TCP and DNS to the container's resolvers only, through the
-  gateway's connect broker; siblings stay reachable through their public
-  hostnames, and the host's own public addresses are not distinguished.
+- Egress validation covers the tested topology. See D35 for public sibling
+  access and host routing caveats.
 - Scheduled-job discovery (D36) runs an image-owned hook inside each
   worker's PocketBase; app code in the same VM could alter what it reports,
   which only affects that app's own wakes.
@@ -110,6 +106,6 @@ prevents two gateways on one data directory.
 | Capability | If unavailable |
 | --- | --- |
 | Landlock ABI ≥ 6, seccomp | worker start refused (exit 125, `app_unavailable`); never unrestricted |
-| Protected egress | fallback toggle shipped (D35): public internet only, private ranges blocked; broker setup failure refuses the start |
+| Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
 | Cron wake | always-on fallback with clear status (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

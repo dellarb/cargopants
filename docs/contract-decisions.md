@@ -847,7 +847,7 @@ routing) depends on it.
 | storage allowance | hard for uploads; **reactive** for app writes | D32 |
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
 | memory | **reactive** (Phase 4, D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
-| OOM victim | hard (kernel `oom_score_adj` 800) | per worker; the gateway is never preferred |
+| OOM preference | kernel `oom_score_adj` 800 | biases victim selection toward workers |
 | CPU | observed only | sampled `cpu_percent`, no limit; `GOMAXPROCS=2` |
 
 - `RLIMIT_FSIZE` rises from 64 MiB to **2 GiB**. Evidence: 64 MiB capped the
@@ -856,8 +856,8 @@ routing) depends on it.
   The per-app allowance is the budget, FSIZE only stops a runaway single
   file.
 - Sampling framework: one loop (the reconciler tick) samples RSS and CPU of
-  running workers every 2 s from `/proc/<pid>` (the launcher `exec`s
-  PocketBase, so the PID is PocketBase's), storage every 60 s. A *hard* limit
+  running workers from `/proc/<pid>` (the launcher `exec`s PocketBase).
+  The target intervals are 2 s for RSS/CPU and 60 s for storage. A *hard* limit
   rejects at admission; a *reactive* limit only logs, flags and (D37)
   terminates, always behind the D30 cooldown. Nothing in Phase 3 is called a
   quota.
@@ -936,13 +936,18 @@ its agreed fallback; D38 is the capability matrix.
   set up, the launcher exits 125 or the gateway kills it: the start fails
   and the worker never runs with unbrokered network. If the gateway dies the
   worker dies (parent-death signal); a pending connect then fails.
-- **Exact exposure with `on`:** any public internet host and port over TCP;
-  DNS queries (and any other bytes) to the configured resolvers on port 53;
-  other apps on this host *through their public hostnames*, like any
-  internet client; the host's own public addresses if it has them (the
-  management hostname then still requires a key). Not exposed: loopback
-  services, the management listener directly, sibling workers' ports, the
-  LAN, link-local/metadata. UDP other than DNS (e.g. QUIC) is not available.
+- **Exposure with `on`.** TCP to destinations classified as public is allowed
+  on any port, including the host's own public addresses. Ordinary access to
+  siblings through their public hostnames is intentional. PocketBase auth,
+  collection rules and dashboard policy apply, and management operations
+  still require platform authentication. Configured resolvers can receive
+  arbitrary bytes on port 53, the only UDP allowance. The broker checks the
+  requested destination IP. Host routing, NAT and forwarding determine where
+  an allowed connection ultimately goes. Private-network isolation under
+  arbitrary host routing is outside this guarantee.
+- **Validation scope.** The [Phase 4 handoff](handoffs/phase-4.md) records
+  policy checks and local synthetic DNS/HTTP evidence. General outbound-on
+  operation remains unvalidated. The default remains `off`.
 - Refused connections are logged as `app.egress_blocked` (warn, at most one
   entry a minute per app, with a count and the last destination).
 - *Rationale:* this is the spec's decided fallback, enforced at the only
@@ -952,9 +957,9 @@ its agreed fallback; D38 is the capability matrix.
 ### D36 — Scheduled-job wake (PocketBase-owned jobs)
 
 - **PocketBase owns every job.** The platform never runs, parses or
-  re-schedules app code. It wakes an `on-demand` app before a job is due and
-  keeps it awake while the job runs. `always-on` needs nothing; `disabled`
-  is never woken.
+  re-schedules app code. An `on-demand` app gets a best-effort wake and hold
+  for supported jobs. `always-on` runs independently of cron wake and is the
+  existing mode for critical jobs. `disabled` is never woken.
 - **Discovery from the running worker.** Each start uses a platform-owned,
   worker-readable copy of the release's `pb_hooks` at `apps/<id>/tmp/hooks/`
   plus an image-owned hook (`_platform_cron.pb.js` and its module). On the
@@ -976,7 +981,7 @@ its agreed fallback; D38 is the capability matrix.
   optimise, MFA/OTP cleanup, auto backups) and the platform reporter never
   wake an app; they run whenever it is awake.
 - **Wake window.** For the next due minute *D* of any app job, the reconciler
-  starts the worker at *D − 30 s* (through the ordinary wake path: capacity,
+  targets *D − 30 s* for startup (through the ordinary wake path: capacity,
   eviction, cooldown, maintenance all apply) and treats the app as
   *scheduled* until *D + 20 s*. PocketBase's ticker fires at second 0 of
   each minute and a run's marker is written as it starts.
@@ -991,14 +996,12 @@ its agreed fallback; D38 is the capability matrix.
   like always-on, without changing `PLATFORM_MODE`. A new release resets it.
 - **Status:** `resources.scheduled_jobs` (`unknown` | `none` | `scheduled` |
   `always-on-fallback`, reason, jobs, running) and `resources.next_wake_at`.
-- **Semantics (no missed or duplicate runs within these):** one worker per
-  app and PocketBase's minute ticker mean a job runs at most once per due
-  minute (a worker started inside a due minute first ticks at the next
-  minute). A job is missed when its wake cannot start the worker
-  (`app.cron_wake_failed`, warn, once per due minute) or an operator
-  activation, restart or mode change stops the worker across second 0 of
-  its minute. PocketBase does not catch up missed runs, and neither does the
-  platform.
+- **Missed runs.** A worker started inside the due minute first ticks at the
+  next minute. A late wake, a failed start or an operator action that leaves
+  the worker down at the due boundary can miss a run. Failed wake attempts
+  in the window log `app.cron_wake_failed` once per due minute. A wake that
+  succeeds after the boundary can miss the job without that warning. There
+  is no catch-up. Late-wake changes are pending.
 - **Bounds:** `$app.cron().setTimezone()` / `setInterval()` are not
   observable; such apps must be `always-on`. Jobs are discovered only by
   starting the release: apps deployed before this phase show `unknown`
@@ -1015,26 +1018,27 @@ its agreed fallback; D38 is the capability matrix.
 - **Memory (`PLATFORM_MEMORY_LIMIT`,** bytes from 64 MiB to 1 TiB or
   `unlimited`, default; host keys; a change restarts a running worker
   once):
-  - reactive: RSS is sampled every 2 s; above the limit the worker is killed
-    at once (`app.resource_limit_exceeded`, `resource: memory`) and the D30
+  - reactive: RSS sampling targets 2 s. When a breach is detected and the
+    worker is available for enforcement, it is killed
+    (`app.resource_limit_exceeded`, `resource: memory`) and the D30
     cooldown starts. A wake is allowed after the cooldown; always-on waits
     for it too; nothing is disabled.
-  - kernel backstop: `RLIMIT_DATA` at the limit + 256 MiB (writable private
-    memory, not RSS; measured PocketBase overhead is ~57 MiB above RSS at
-    idle and grows with the heap) stops growth between samples. Go reports a refused allocation as
-    `out of memory` and exits; that exit is logged as the same event and
+  - kernel backstop: `RLIMIT_DATA` at the limit + 256 MiB caps the worker's
+    data segment and relevant writable private allocations. RSS and total
+    container memory can still exceed the configured threshold. Go reports a
+    refused allocation as `out of memory` and exits. That exit is logged as the same event and
     always counts toward the cooldown.
   - `GOMEMLIMIT` is set to 90 % of the limit so Go's collector works to stay
     below it (a target, not enforcement).
-- **OOM preference:** every worker sets `oom_score_adj` to 800 (raising it
-  needs no privilege), so under the container's memory cap the kernel kills
-  a worker, never the gateway first; that death follows D30 (one immediate
-  retry for an unstable signal death, then cooldown).
+- **OOM preference:** every worker sets `oom_score_adj` to 800, which biases
+  kernel OOM victim selection toward workers. A worker's OOM death follows
+  D30 (one immediate retry for an unstable signal death, then cooldown).
 - **Storage:** the allowance (D32) stays hard at upload. A *running* worker
-  whose sampled storage (every 60 s) exceeds it is terminated
+  whose sampled storage exceeds it is terminated
   (`resource: storage`) behind the cooldown; a dormant app is only flagged,
-  so the owner can still wake it to clean up. The free-space floor is
-  checked before an upload writes anything (the body is held in memory,
+  so the owner can still wake it to clean up. Storage samples target 60 s,
+  with staggered checks in the reconciler. Storage-timer changes are pending.
+  The free-space floor is checked before an upload writes anything (the body is held in memory,
   ≤ 64 MiB, and extraction is admitted with declared sizes and headroom) and
   before activation; Phase 5 import must apply the same check.
 - **CPU:** observed only (`cpu_percent`); `GOMAXPROCS=2` bounds Go's
@@ -1051,10 +1055,10 @@ Served as `capabilities` and `limits` in `GET /api/v1/host/status`.
 | --- | --- | --- | --- | --- |
 | Egress `off` (default) | hard | Landlock `connect` handled with no rule; seccomp TCP-only sockets | none | every connect `EACCES` |
 | Egress `on` | public-only (fallback) | seccomp user-notification broker in the gateway; gateway-made connects injected with `ADDFD` | kernel ≥ 5.14 (ADDFD send), 5.19 (wait-killable); Docker default seccomp allows `seccomp`/`ioctl`; gateway is the worker's parent (Yama ptrace scope ≤ 1) | setup failure → start fails (exit 125); broker ready signal required within the start deadline (D39); gateway gone → worker gone |
-| Cron wake | supported | discovery from the running worker; reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic jobs → always-on fallback; wake failure logged; no catch-up |
-| Memory limit | reactive | RSS sample 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
-| OOM preference | hard | `oom_score_adj` 800 | none | kernel kills a worker first |
-| Storage allowance | hard at upload, reactive otherwise | sample 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |
+| Cron wake | best effort | discovery from the running worker; reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic jobs → always-on fallback; wake failure logged; no catch-up |
+| Memory limit | reactive | RSS sample target 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
+| OOM preference | kernel bias | `oom_score_adj` 800 | victim selection is kernel-controlled | favours killing a worker |
+| Storage allowance | hard at upload, reactive otherwise | sample target 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |
 | CPU | unsupported | observed; `GOMAXPROCS=2` | no cgroup delegation | — |
 | Landlock ABI ≥ 6 + seccomp | hard | launcher | kernel ≥ 6.12 | start refused (exit 125) |
 

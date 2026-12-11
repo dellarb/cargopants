@@ -63,10 +63,9 @@ Known gaps:
   or DNS automation.
 - Security controls fail closed. Never silently fall back to an unrestricted
   worker.
-- Scope: trusted, single-operator private hosting, not hostile multi-tenancy.
-  Do not claim an isolation boundary stronger than the tests demonstrate.
-  Native app authentication is PocketBase's job. The platform adds no
-  authentication in front of hosted apps.
+- Scope is private hosting by a single operator who trusts the code they
+  deploy. PocketBase applies each app's native authentication and collection
+  rules. Isolation claims are bounded by the [threat model](threat-model.md).
 - **Platform DB** (one central SQLite file) holds apps, releases, host
   variables, app variables, API keys and minimal extras such as sessions.
   Native PocketBase data stays entirely separate. Use durable transactions and
@@ -297,29 +296,24 @@ GET    /api/v1/apps/{id}/logs
     forwarded headers.
   - Ordinary users' native auth must keep working.
   - No platform management routes on app domains.
-- **Egress (decided):** a per-app, admin-only toggle that is off by default.
-  1. Attempt *protected* egress first: block the management API, sibling apps,
-     the host and private/internal networks, while keeping native
-     HTTP/SMTP/OAuth/DNS working with stock PocketBase. No PocketBase fork,
-     elevated Docker capabilities or sidecar.
-  2. **If full protection proves too hard, ship a simpler on/off toggle
-     instead.** "On" allows public internet only. Loopback (including the
-     management API), private/LAN (RFC1918, ULA), link-local and metadata
-     addresses stay blocked, for both IPv4 and IPv6. Sibling-app and
-     destination-level filtering is out of scope. Document the exact
-     exposure. The toggle stays default-off and admin-only. Do not spend a
-     long spike chasing finer filtering.
+- **Egress (D35):** outbound stays off by default. The per-app, admin-only
+  opt-in allows TCP to addresses classified as public and DNS to the
+  configured resolvers (TCP/UDP port 53, the only UDP allowance). Ordinary
+  access to public apps, including siblings via their public hostnames, is
+  intentional and their normal authentication and access rules still apply.
+  The broker checks destination addresses. Private-network isolation under
+  arbitrary host routing and general outbound-on operation are outside the
+  validated scope (D35).
+  - With outbound on, PocketBase and the broker must both signal readiness
+    within the existing start deadline. A later broker exit fails subsequent
+    outbound connects closed and serves in-memory `degraded` health. Inbound
+    keeps running until the next ordinary stop/start (D39).
   - Host-level notification connectivity is separate from app egress.
-- **Cron wake:** auto-detect native PocketBase cron schedules only where this
-  is reliable.
-  - Wake shortly before the due time and stay awake through execution.
-  - No separate job engine and no source parsing.
-  - Investigate dynamic registration, timezones, completion, restarts and
-    missed/duplicate runs.
-  - Known issue: schedules registered via `cron.add` are only discoverable
-    from a running worker. Phase 4 must solve or explicitly bound this.
-  - Unsupported cases fall back to always-on, with clear status. Never promise
-    auto-wake that cannot be delivered.
+- **Cron wake (D36):** best-effort wake and hold for supported schedules
+  discovered from a running worker. PocketBase runs the jobs. Missed runs
+  have no catch-up. Detected unsupported schedules can keep the worker awake
+  via `always-on-fallback`. For critical jobs, set the existing `always-on`
+  mode so they can run without depending on a scheduled wake.
 - **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP/SSE
   counts, active release, runtime status, next wake (where supported), and
   storage for data/releases/logs. No history charts.
@@ -328,9 +322,10 @@ GET    /api/v1/apps/{id}/logs
   - Per-app allowance (unlimited allowed).
   - A free-space floor for upload, deploy and import, with storage accounting
     that includes staging and decompression.
-  - Hard per-app RAM/disk limits only if they are proven under normal
-    unprivileged Docker. Otherwise they are labelled **reactive
-    sampling/termination**, never "quotas". Never weaken limits silently.
+  - Runtime memory and storage enforcement in ordinary Docker use **reactive
+    sampling and termination** (D37). The sampling intervals are targets.
+    The memory allocation backstop covers only data-segment and relevant
+    writable private allocations. CPU is observed only.
   - On a breach: log, notify, terminate, then allow a wake after a bounded
     cooldown, with no permanent disable. Always-on cannot defeat the
     cooldown. Avoid log floods and restart storms.
