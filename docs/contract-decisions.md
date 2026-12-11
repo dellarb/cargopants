@@ -1036,8 +1036,10 @@ its agreed fallback; D38 is the capability matrix.
 - **Storage:** the allowance (D32) stays hard at upload. A *running* worker
   whose sampled storage exceeds it is terminated
   (`resource: storage`) behind the cooldown; a dormant app is only flagged,
-  so the owner can still wake it to clean up. Storage samples target 60 s,
-  with staggered checks in the reconciler. Storage-timer changes are pending.
+  so the owner can still wake it to clean up. Storage enforcement samples
+  target 60 s on their own timer, with staggered checks in the reconciler;
+  display refreshes (`GET /apps/{id}`) and upload-preflight observations
+  refresh the reported value but never defer that timer.
   The free-space floor is checked before an upload writes anything (the body is held in memory,
   ≤ 64 MiB, and extraction is admitted with declared sizes and headroom) and
   before activation; Phase 5 import must apply the same check.

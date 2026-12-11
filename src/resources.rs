@@ -59,14 +59,36 @@ pub fn app_storage(app_dir: &Path) -> Storage {
 }
 
 impl Platform {
-    /// Re-walk one app's directories now (blocking work off the async threads).
+    /// Live/display observation (D32): re-walks storage so status and the
+    /// upload preflight are current, and flags an app over its allowance.
+    /// It never re-arms storage enforcement: only the sampler's own sample
+    /// (`enforcement_storage`) moves that timer, so repeated display or
+    /// preflight refreshes cannot defer the reactive check.
     pub async fn refresh_storage(&self, id: &str) -> Option<Storage> {
+        self.sample_storage(id, false).await
+    }
+
+    /// The enforcement sampler's own walk: updates the live value and
+    /// re-arms the independent enforcement timer.
+    async fn enforcement_storage(&self, id: &str) -> Option<Storage> {
+        self.sample_storage(id, true).await
+    }
+
+    async fn sample_storage(&self, id: &str, enforcement: bool) -> Option<Storage> {
         let rt = self.existing_runtime(id)?;
         let dir = self.app_dir(id);
         let s = tokio::task::spawn_blocking(move || app_storage(&dir))
             .await
             .ok()?;
-        rt.sample.lock().expect("sample").storage = Some((Instant::now(), s));
+        let at = Instant::now();
+        {
+            let mut sample = rt.sample.lock().expect("sample");
+            if enforcement {
+                sample.record_enforcement_storage(at, s);
+            } else {
+                sample.observe_storage(at, s);
+            }
+        }
         if let Some(route) = self.route_snapshot().values().find(|r| r.id == id) {
             self.flag_over_allowance(route, s);
         }
@@ -213,20 +235,21 @@ impl Platform {
                 s.cpu_percent = None;
                 s.prev_ticks = None;
             }
-            let stale = rt
+            // Enforcement has its own timer: only the sampler's own samples
+            // re-arm it, never a display or upload-preflight observation.
+            let due = rt
                 .sample
                 .lock()
                 .expect("sample")
-                .storage
-                .is_none_or(|(at, _)| at.elapsed() >= STORAGE_SAMPLE_EVERY);
+                .storage_enforcement_due(Instant::now(), STORAGE_SAMPLE_EVERY);
             // Stagger first samples across ticks so a start with many apps does not walk them all at once.
-            if stale && (tick as usize + route.id.len()).is_multiple_of(4) {
+            if due && (tick as usize + route.id.len()).is_multiple_of(4) {
                 due_storage.push(route.clone());
             }
         }
         for route in due_storage {
             if let (Some(s), Some(allowance)) =
-                (self.refresh_storage(&route.id).await, route.allowance)
+                (self.enforcement_storage(&route.id).await, route.allowance)
                 && s.total() > allowance
             {
                 self.enforce_allowance(&route, s, allowance).await;
@@ -344,4 +367,37 @@ pub fn limits_json() -> Value {
         {"name": "oom_preference", "kind": "hard", "note": "kernel oom_score_adj 800 per worker: under container memory pressure a worker is killed before the gateway"},
         {"name": "cpu", "kind": "unsupported", "note": "sampled percentage only; GOMAXPROCS 2 bounds parallelism"},
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fake clock: instants are supplied explicitly, so no sleeping and no
+    /// live targets. An observation just before the deadline must not defer
+    /// enforcement; only the sampler's own sample re-arms the timer.
+    #[test]
+    fn storage_observations_never_rearm_enforcement() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let small = Storage {
+            data: 10,
+            releases: 0,
+            logs: 0,
+        };
+        let mut sample = ResourceSample::default();
+        // Never enforced: due immediately.
+        assert!(sample.storage_enforcement_due(t0, STORAGE_SAMPLE_EVERY));
+        sample.record_enforcement_storage(t0, small);
+        assert!(!sample.storage_enforcement_due(at(59), STORAGE_SAMPLE_EVERY));
+        // Live observation at +59 s updates the reported value...
+        sample.observe_storage(at(59), Storage { data: 20, ..small });
+        assert_eq!(sample.storage.map(|(_, s)| s.data), Some(20));
+        // ...but enforcement is still due at +60 s from the enforcement sample.
+        assert!(sample.storage_enforcement_due(at(60), STORAGE_SAMPLE_EVERY));
+        // The sampler's own sample re-arms only from its own time.
+        sample.record_enforcement_storage(at(60), small);
+        assert!(!sample.storage_enforcement_due(at(119), STORAGE_SAMPLE_EVERY));
+        assert!(sample.storage_enforcement_due(at(120), STORAGE_SAMPLE_EVERY));
+    }
 }

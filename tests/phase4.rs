@@ -390,6 +390,108 @@ async fn memory_and_storage_breaches_terminate_a_running_worker_behind_the_coold
 }
 
 #[tokio::test]
+async fn display_and_upload_refreshes_do_not_defer_storage_enforcement() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "full").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "full",
+        "PLATFORM_STORAGE_ALLOWANCE",
+        json!({"value": "1048576"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    std::fs::write(
+        h.p.app_dir("full").join("pb_data").join("big"),
+        vec![0u8; 2 << 20],
+    )
+    .unwrap();
+    // Display refresh (GET one app): live storage is reported and the app is
+    // flagged, but nothing is terminated and enforcement is not re-armed.
+    let (s, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/full", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["resources"]["storage_over_allowance"], true, "{b}");
+    assert!(
+        b["resources"]["storage_bytes"]["data"].as_u64().unwrap() >= (2 << 20),
+        "{b}"
+    );
+    assert!(
+        rt.worker.lock().await.is_some(),
+        "display refresh must not terminate"
+    );
+    // Upload preflight: refused over the allowance, and also only an
+    // observation -- it must not re-arm enforcement either.
+    assert!(h.p.check_allowance("full", 1).await.is_err());
+    assert!(rt.worker.lock().await.is_some());
+    // The sampler is still due on its independent timer (tick 0 staggers
+    // "full", length 4): the running worker is terminated behind the cooldown.
+    h.p.sample_resources(0).await;
+    assert!(
+        rt.worker.lock().await.is_none(),
+        "enforcement must not be deferred by display/upload refreshes"
+    );
+    assert_eq!(rt.runtime_name(), "stopped");
+    assert!(rt.cooldown.lock().unwrap().remaining().is_some());
+    let ev = events(&h, "full").await;
+    assert!(
+        ev.contains(&"app.resource_limit_exceeded".to_string()),
+        "{ev:?}"
+    );
+    // A dormant app over its allowance is only flagged: no termination, no
+    // cooldown, so its owner can still wake it to clean up. (Length 8 also
+    // staggers on tick 0.)
+    h.create_app_with_base("idlefull").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "idlefull",
+        "PLATFORM_STORAGE_ALLOWANCE",
+        json!({"value": "1048576"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    std::fs::write(
+        h.p.app_dir("idlefull").join("pb_data").join("big"),
+        vec![0u8; 2 << 20],
+    )
+    .unwrap();
+    let idle_rt = h.p.existing_runtime("idlefull").unwrap();
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/idlefull",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["resources"]["storage_over_allowance"], true, "{b}");
+    h.p.sample_resources(0).await;
+    assert!(
+        idle_rt.cooldown.lock().unwrap().remaining().is_none(),
+        "dormant app must not be put in cooldown"
+    );
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/idlefull",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["resources"]["storage_over_allowance"], true, "{b}");
+    let ev = events(&h, "idlefull").await;
+    assert!(
+        ev.contains(&"app.storage_allowance_exceeded".to_string()),
+        "{ev:?}"
+    );
+    assert!(
+        !ev.contains(&"app.resource_limit_exceeded".to_string()),
+        "{ev:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
     use platform_gateway::egress::spawn_broker;
     use std::{os::unix::net::UnixStream, time::Instant};

@@ -140,8 +140,35 @@ pub struct ResourceSample {
     pub rss_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub prev_ticks: Option<(u64, Instant)>,
+    /// The latest observed storage and when it was observed (live reporting).
     pub storage: Option<(Instant, Storage)>,
+    /// When the enforcement sampler last took its own storage sample. Kept
+    /// separate from `storage` so display/upload observations never defer
+    /// the reactive allowance check.
+    pub storage_enforced_at: Option<Instant>,
     pub over_allowance_logged: Option<Instant>,
+}
+
+impl ResourceSample {
+    /// Record a live observation (status display, upload preflight): updates
+    /// the reported value only, never the enforcement timer.
+    pub fn observe_storage(&mut self, at: Instant, storage: Storage) {
+        self.storage = Some((at, storage));
+    }
+
+    /// Record the enforcement sampler's own sample: updates the reported
+    /// value and re-arms the enforcement timer.
+    pub fn record_enforcement_storage(&mut self, at: Instant, storage: Storage) {
+        self.observe_storage(at, storage);
+        self.storage_enforced_at = Some(at);
+    }
+
+    /// True when the enforcement sampler is due, judged only by
+    /// `storage_enforced_at` (never enforced yet counts as due).
+    pub fn storage_enforcement_due(&self, now: Instant, every: Duration) -> bool {
+        self.storage_enforced_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= every)
+    }
 }
 
 /// D36: what the platform knows about an app's scheduled jobs and its current wake window.
