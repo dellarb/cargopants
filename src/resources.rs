@@ -100,6 +100,32 @@ impl Platform {
             let ago = rt.last.lock().expect("last activity").elapsed();
             crate::db::fmt(crate::db::now() - ago)
         });
+        // D36: scheduled-job discovery and the next planned wake.
+        let route = self.route_snapshot().values().find(|r| r.id == id).cloned();
+        let next_wake = route.as_ref().and_then(|r| self.next_wake(r));
+        let memory_limit = route.as_ref().and_then(|r| r.memory_limit);
+        let cron = {
+            let c = rt.cron.lock().expect("cron");
+            let active = route.as_ref().and_then(|r| r.active_version.clone());
+            match c
+                .discovery
+                .as_ref()
+                .filter(|d| Some(&d.version) == active.as_ref())
+            {
+                Some(d) => json!({
+                    "status": d.status.as_str(),
+                    "reason": d.status.reason(),
+                    "jobs": d.jobs,
+                    "running": c.running,
+                }),
+                None => json!({
+                    "status": "unknown",
+                    "reason": "no worker of the active release has reported its jobs yet; they are discovered on the next start",
+                    "jobs": [],
+                    "running": 0,
+                }),
+            }
+        };
         let mut out = json!({
             "rss_bytes": if running { json!(sample_rss) } else { Value::Null },
             "cpu_percent": if running { json!(sample_cpu) } else { Value::Null },
@@ -107,7 +133,9 @@ impl Platform {
             "last_activity_at": last_activity,
             "http_inflight": ordinary,
             "sse_streams": inflight.saturating_sub(ordinary),
-            "next_wake_at": Value::Null,
+            "next_wake_at": next_wake.map(crate::db::fmt),
+            "scheduled_jobs": cron,
+            "memory_limit_bytes": memory_limit,
             "storage_allowance_bytes": allowance,
             "storage_over_allowance": storage
                 .zip(allowance)
@@ -133,11 +161,7 @@ impl Platform {
             "max_active_workers": self.capacity.max.load(Ordering::Acquire),
             "apps": apps,
             "limits": limits_json(),
-            "capabilities": {
-                "egress": {"mode": "unsupported", "reason": "Phase 4: workers cannot open outbound connections"},
-                "cron_wake": {"mode": "unsupported", "reason": "Phase 4: use always-on for scheduled jobs"},
-                "resource_limits": {"mode": "reactive", "reason": "memory and CPU are observed, not limited; storage is limited at uploads and flagged when exceeded"},
-            },
+            "capabilities": capabilities_json(self.resolvers.len()),
         })
     }
 
@@ -148,11 +172,27 @@ impl Platform {
         let mut due_storage = Vec::new();
         for route in routes.values() {
             let rt = &route.runtime;
-            if let Ok(slot) = rt.worker.try_lock()
+            if let Ok(mut slot) = rt.worker.try_lock()
                 && let Some(w) = slot.as_ref()
                 && let Some(pid) = w.child.id()
             {
                 let sampled = read_proc(pid);
+                // D37: reactive memory limit on sampled RSS (never while an operation owns the worker).
+                if let (Some((rss, _)), Some(limit)) = (sampled, route.memory_limit)
+                    && rss > limit
+                    && let Ok(_op) = rt.op_lock.try_lock()
+                    && let Some(w) = slot.take()
+                {
+                    self.terminate_for_limit(
+                        rt,
+                        w,
+                        "memory",
+                        format!("worker RSS {rss} bytes exceeds the memory limit of {limit} bytes (reactive, sampled every {} s): terminated; a wake is allowed after the cooldown", WORKER_SAMPLE_EVERY.as_secs()),
+                        json!({"rss_bytes": rss, "limit_bytes": limit}),
+                    )
+                    .await;
+                    continue;
+                }
                 let mut s = rt.sample.lock().expect("sample");
                 if let Some((rss, ticks)) = sampled {
                     s.rss_bytes = Some(rss);
@@ -185,12 +225,39 @@ impl Platform {
             }
         }
         for route in due_storage {
-            self.refresh_storage(&route.id).await;
+            if let (Some(s), Some(allowance)) =
+                (self.refresh_storage(&route.id).await, route.allowance)
+                && s.total() > allowance
+            {
+                self.enforce_allowance(&route, s, allowance).await;
+            }
         }
         self.check_host_floor();
     }
 
-    /// Reactive limit (D32): flag and log an app over its allowance; terminate nothing.
+    /// D37: a running worker over its storage allowance is terminated (reactive, sampled every
+    /// minute) behind the D30 cooldown; a dormant app is only flagged, so a wake after the
+    /// cooldown still lets the owner clean up.
+    async fn enforce_allowance(&self, route: &AppRoute, s: Storage, allowance: u64) {
+        let rt = &route.runtime;
+        let Ok(_op) = rt.op_lock.try_lock() else {
+            return;
+        };
+        let Ok(mut slot) = rt.worker.try_lock() else {
+            return;
+        };
+        let Some(w) = slot.take() else { return };
+        self.terminate_for_limit(
+            rt,
+            w,
+            "storage",
+            format!("storage {} bytes exceeds the allowance of {allowance} bytes (reactive, sampled every {} s): terminated; a wake is allowed after the cooldown", s.total(), STORAGE_SAMPLE_EVERY.as_secs()),
+            json!({"total_bytes": s.total(), "allowance_bytes": allowance}),
+        )
+        .await;
+    }
+
+    /// Reactive limit (D32): flag and log an app over its allowance (D37 terminates).
     fn flag_over_allowance(&self, route: &AppRoute, s: Storage) {
         let Some(allowance) = route.allowance else {
             return;
@@ -212,7 +279,7 @@ impl Platform {
             Event::StorageAllowanceExceeded,
             Level::Warn,
             format!(
-                "storage {} bytes exceeds the allowance of {allowance} bytes (reactive: nothing was stopped)",
+                "storage {} bytes exceeds the allowance of {allowance} bytes (reactive)",
                 s.total()
             ),
             json!({"total_bytes": s.total(), "allowance_bytes": allowance, "data": s.data, "releases": s.releases, "logs": s.logs}),
@@ -245,7 +312,25 @@ fn fs_total_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(s.f_blocks.saturating_mul(s.f_frsize))
 }
 
-/// D33: every limit with its honest kind.
+/// D38: the capability matrix as served (`GET /host/status`).
+pub fn capabilities_json(resolvers: usize) -> Value {
+    json!({
+        "egress": {
+            "mode": "public-only",
+            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by Landlock). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
+        },
+        "cron_wake": {
+            "mode": "supported",
+            "reason": "PocketBase runs the jobs. Jobs registered by startup hook code are discovered from the worker and an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs; jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release.",
+        },
+        "resource_limits": {
+            "mode": "reactive",
+            "reason": "no cgroup delegation in ordinary Docker: memory (PLATFORM_MEMORY_LIMIT) and storage allowance are sampled and the worker terminated behind the cooldown; memory also has a kernel RLIMIT_DATA backstop. CPU is observed only.",
+        },
+    })
+}
+
+/// D33/D37: every limit with its honest kind.
 pub fn limits_json() -> Value {
     json!([
         {"name": "max_active_workers", "kind": "hard", "note": "admission: idle eviction, else 503 capacity"},
@@ -253,9 +338,10 @@ pub fn limits_json() -> Value {
         {"name": "exec_timeout", "kind": "hard", "note": "gateway response deadline; does not stop app code"},
         {"name": "open_files", "kind": "hard", "note": "kernel RLIMIT_NOFILE 512 per worker"},
         {"name": "file_size", "kind": "hard", "note": "kernel RLIMIT_FSIZE 2 GiB per file; a backstop, not a quota"},
-        {"name": "storage_allowance", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads are refused; app writes are only sampled and flagged"},
-        {"name": "storage_floor", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads and activation are refused below it; otherwise only reported"},
-        {"name": "memory", "kind": "unsupported", "note": "RSS is observed; PLATFORM_MEMORY_LIMIT is not available"},
-        {"name": "cpu", "kind": "unsupported", "note": "sampled percentage only"},
+        {"name": "storage_allowance", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads are refused; app writes are sampled every 60 s and a running worker over it is terminated (cooldown)"},
+        {"name": "storage_floor", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads (checked before any byte is written, including extraction headroom) and activation are refused below it; otherwise only reported"},
+        {"name": "memory", "kind": "reactive", "note": "PLATFORM_MEMORY_LIMIT: RSS sampled every 2 s, a worker above it is terminated (cooldown); kernel RLIMIT_DATA backstop at the limit + 256 MiB; GOMEMLIMIT 90 %"},
+        {"name": "oom_preference", "kind": "hard", "note": "kernel oom_score_adj 800 per worker: under container memory pressure a worker is killed before the gateway"},
+        {"name": "cpu", "kind": "unsupported", "note": "sampled percentage only; GOMAXPROCS 2 bounds parallelism"},
     ])
 }

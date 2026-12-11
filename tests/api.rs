@@ -1103,9 +1103,11 @@ async fn variables_secrets_and_reserved_settings() {
         names,
         [
             "PLATFORM_ADMIN_UI",
+            "PLATFORM_EGRESS",
             "PLATFORM_EXEC_TIMEOUT",
             "PLATFORM_HOSTNAME",
             "PLATFORM_IDLE_TIMEOUT",
+            "PLATFORM_MEMORY_LIMIT",
             "PLATFORM_MODE",
             "PLATFORM_STORAGE_ALLOWANCE"
         ]
@@ -1336,8 +1338,9 @@ async fn variables_secrets_and_reserved_settings() {
         .await;
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
     for (name, want) in [
-        ("PLATFORM_EGRESS", "unsupported_setting"),
-        ("PLATFORM_MEMORY_LIMIT", "unsupported_setting"),
+        ("PLATFORM_EGRESS", "validation_failed"),
+        ("PLATFORM_MEMORY_LIMIT", "validation_failed"),
+        ("PLATFORM_NOTIFY", "unsupported_setting"),
         ("PLATFORM_NOPE", "reserved_variable"),
     ] {
         let (s, b) = h

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the test image and run the container e2e groups under ordinary Docker restrictions:
-# read-only rootfs, no capabilities, no-new-privileges, default seccomp, no network.
-# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform)
+# read-only rootfs, no capabilities, no-new-privileges, default seccomp, no network. The resolver
+# config points at a loopback mock the phase4 group serves (D35 DNS tests).
+# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
 #   E2E_SKIP_BUILD=1   skip fetch+build when the image already exists (the
 #                      runner builds once, then fans groups out to containers)
@@ -28,4 +29,5 @@ fi
 docker run --rm "${platform[@]}" --init --read-only --network none --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 2g --pids-limit 512 \
   --tmpfs /data:uid=10001,gid=10001,mode=0700,size=1g \
+  -v "$PWD/tests/e2e/resolv.conf:/etc/resolv.conf:ro" \
   -e E2E_REPORT=/data/report.json "$tag" "$@"

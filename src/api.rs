@@ -1121,8 +1121,21 @@ const SETTINGS_NOW: &[&str] = &[
     "PLATFORM_EXEC_TIMEOUT",
     "PLATFORM_ADMIN_UI",
     "PLATFORM_STORAGE_ALLOWANCE",
+    "PLATFORM_EGRESS",
+    "PLATFORM_MEMORY_LIMIT",
 ];
+/// D11/D35/D37: settings that change how a worker is started, so a running worker restarts.
+const RUNTIME_SETTINGS: &[&str] = &["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"];
 const MIN_ALLOWANCE: u64 = 1024 * 1024;
+/// D37: 64 MiB (PocketBase idles at ~30 MiB RSS) to 1 TiB, or `unlimited`.
+const MIN_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn valid_memory_limit(v: &str) -> bool {
+    v == "unlimited"
+        || (!v.starts_with('+')
+            && v.parse::<u64>()
+                .is_ok_and(|n| (MIN_MEMORY_LIMIT..=(1u64 << 40)).contains(&n)))
+}
 
 fn valid_allowance(v: &str) -> bool {
     v == "unlimited"
@@ -1130,11 +1143,7 @@ fn valid_allowance(v: &str) -> bool {
             && v.parse::<u64>()
                 .is_ok_and(|n| (MIN_ALLOWANCE..=(1u64 << 50)).contains(&n)))
 }
-const SETTINGS_LATER: &[&str] = &[
-    "PLATFORM_EGRESS",
-    "PLATFORM_NOTIFY",
-    "PLATFORM_MEMORY_LIMIT",
-];
+const SETTINGS_LATER: &[&str] = &["PLATFORM_NOTIFY"];
 
 fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Value> {
     let _ = p;
@@ -1149,7 +1158,8 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                     "PLATFORM_MODE" => "on-demand".into(),
                     "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
                     "PLATFORM_ADMIN_UI" => "off".into(),
-                    "PLATFORM_STORAGE_ALLOWANCE" => "unlimited".into(),
+                    "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".into(),
+                    "PLATFORM_EGRESS" => "off".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
                 app.created_at.clone(),
@@ -1228,7 +1238,7 @@ fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarCha
         return Ok(match name {
             "PLATFORM_HOSTNAME" => set(validate::default_hostname_template(app_id)),
             "PLATFORM_MODE" => set("on-demand".into()),
-            "PLATFORM_ADMIN_UI" => set("off".into()),
+            "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => set("off".into()),
             _ => db::VarChange {
                 name: name.into(),
                 op: db::VarOp::Delete,
@@ -1288,6 +1298,18 @@ fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarCha
                 &format!("PLATFORM_ADMIN_UI {m}"),
             )),
         },
+        "PLATFORM_EGRESS" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_EGRESS must be off or on",
+        )),
+        "PLATFORM_MEMORY_LIMIT" if !valid_memory_limit(&w.value) => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_MEMORY_LIMIT is `unlimited` or a whole number of bytes from 67108864 to 1099511627776",
+        )),
         "PLATFORM_STORAGE_ALLOWANCE" if !valid_allowance(&w.value) => Err(reserved_err(
             name,
             unprocessable,
@@ -1464,12 +1486,26 @@ async fn apply_app_variables(
         (db::VarOp::Set { value: Some(v), .. }, "PLATFORM_MODE") => Mode::parse(v),
         _ => None,
     });
-    let old_mode = {
+    let (old_mode, runtime_changed) = {
         let (_, rows) = load_vars(&p, &id).await?;
-        rows.iter()
-            .find(|r| r.name == "PLATFORM_MODE")
-            .and_then(|r| r.value.as_deref().and_then(Mode::parse))
-            .unwrap_or(Mode::OnDemand)
+        let old = |name: &str| {
+            rows.iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.value.clone())
+        };
+        let mode = old("PLATFORM_MODE")
+            .as_deref()
+            .and_then(Mode::parse)
+            .unwrap_or(Mode::OnDemand);
+        // D35/D37: a worker setting that really changes value restarts a running worker once.
+        let runtime_changed = changes.iter().any(|c| {
+            RUNTIME_SETTINGS.contains(&c.name.as_str())
+                && match &c.op {
+                    db::VarOp::Set { value, .. } => *value != old(&c.name),
+                    db::VarOp::Delete => old(&c.name).is_some_and(|v| v != "unlimited"),
+                }
+        });
+        (mode, runtime_changed)
     };
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let applied =
@@ -1498,7 +1534,9 @@ async fn apply_app_variables(
             Ok(false) => Ok("dormant"),
             Err(e) => return Err(e),
         }
-    } else if ordinary_changed && new_mode.unwrap_or(old_mode) != Mode::Disabled {
+    } else if (ordinary_changed || runtime_changed)
+        && new_mode.unwrap_or(old_mode) != Mode::Disabled
+    {
         p.restart_for_variables(&id, &rt).await
     } else if rt.runtime_name() == "stopped" {
         Ok("dormant")

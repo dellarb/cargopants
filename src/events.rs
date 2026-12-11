@@ -1,4 +1,4 @@
-//! Stable internal event types (D34) for Phase 6 notifications. Phase 3 only records them
+//! Stable internal event types (D34) for Phase 6 notifications. Phases 3 and 4 only record them
 //! as lifecycle log entries (`fields.event`); nothing is delivered anywhere, and any later
 //! delivery must never block or recurse into the call that records the event (I16).
 
@@ -18,10 +18,14 @@ pub enum Event {
     OutputDropped,
     StorageAllowanceExceeded,
     StorageFloorCrossed,
+    ResourceLimitExceeded,
+    CronWakeFailed,
+    EgressBlocked,
+    EgressBrokerFailed,
 }
 
 impl Event {
-    pub const ALL: [Event; 14] = [
+    pub const ALL: [Event; 18] = [
         Event::WorkerStarted,
         Event::WorkerStopped,
         Event::StartFailed,
@@ -36,6 +40,10 @@ impl Event {
         Event::OutputDropped,
         Event::StorageAllowanceExceeded,
         Event::StorageFloorCrossed,
+        Event::ResourceLimitExceeded,
+        Event::CronWakeFailed,
+        Event::EgressBlocked,
+        Event::EgressBrokerFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -54,6 +62,10 @@ impl Event {
             Event::OutputDropped => "app.output_dropped",
             Event::StorageAllowanceExceeded => "app.storage_allowance_exceeded",
             Event::StorageFloorCrossed => "host.storage_floor_crossed",
+            Event::ResourceLimitExceeded => "app.resource_limit_exceeded",
+            Event::CronWakeFailed => "app.cron_wake_failed",
+            Event::EgressBlocked => "app.egress_blocked",
+            Event::EgressBrokerFailed => "app.egress_broker_failed",
         }
     }
 }

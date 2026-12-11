@@ -40,7 +40,7 @@ Each must be backed by a test in the phase named.
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
 | I5 | Secret values never appear in API responses, errors, logs, argv or the worker environment of another app. | 1 |
 | I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
-| I7 | Workers get only: their release (read), their `pb_data` and private tmp `tmp/worker/` (read/write, D25), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port. Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
+| I7 | Workers get only: their release and the platform-composed hooks copy `tmp/hooks/` (read, D36), their `pb_data` and private tmp `tmp/worker/` (read/write, D25), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port; with egress `on` also `/etc/resolv.conf` and the CA bundle (read, D35). Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
 | I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared. | 2 |
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
 | I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
@@ -51,6 +51,8 @@ Each must be backed by a test in the phase named.
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
+| I18 | With egress `off` no worker connect succeeds; with `on` a worker can reach only public addresses and the configured DNS resolvers on port 53, every connect is made by the gateway to the checked destination, and a broker that cannot be set up refuses the start (D35). | 4 |
+| I19 | The platform never runs or schedules app jobs; a scheduled on-demand app is woken before a due job and is never idle-stopped or evicted while a job is due or running (D36). | 4 |
 
 ## Reserved management routes
 
@@ -81,7 +83,9 @@ prevents two gateways on one data directory.
 
 - Sibling metadata (names, sizes via `stat` on paths not granted) remains
   visible to same-UID workers; contents are not.
-- No hard per-app RAM/CPU/disk limit (Phase 4 decides). Phase 3 labels each
+- No hard per-app RAM/CPU/disk limit: ordinary Docker gives no cgroup
+  delegation (D37). Memory and storage are reactive (sample, terminate,
+  cooldown) with a kernel `RLIMIT_DATA` backstop for memory. Phase 3 labels each
   limit hard or reactive (D33): storage allowance and floor are hard only at
   uploads, memory and CPU are observed only. Nothing is called a quota.
 - A superuser token minted while the dashboard policy allowed it keeps working
@@ -92,8 +96,13 @@ prevents two gateways on one data directory.
   are not passed to it, so its own per-IP rate limiting and logs cannot tell
   clients apart.
 - Landlock ABI 6 untested (ABI 8 tested).
-- Egress: the PB1 policy denies all worker-originated TCP connects;
-  outbound HTTP/SMTP/OAuth from apps does not work until Phase 4.
+- Egress (D35): `off` (default) denies every worker connect. `on` allows
+  public TCP and DNS to the container's resolvers only, through the
+  gateway's connect broker; siblings stay reachable through their public
+  hostnames, and the host's own public addresses are not distinguished.
+- Scheduled-job discovery (D36) runs an image-owned hook inside each
+  worker's PocketBase; app code in the same VM could alter what it reports,
+  which only affects that app's own wakes.
 - A request timeout does not stop app code still running inside the worker.
 
 ## Capability fallbacks
@@ -101,6 +110,6 @@ prevents two gateways on one data directory.
 | Capability | If unavailable |
 | --- | --- |
 | Landlock ABI ≥ 6, seccomp | worker start refused (exit 125, `app_unavailable`); never unrestricted |
-| Protected egress | Phase 4 fallback toggle (public internet only, private ranges blocked), else stays off |
-| Cron wake | always-on fallback with clear status |
+| Protected egress | fallback toggle shipped (D35): public internet only, private ranges blocked; broker setup failure refuses the start |
+| Cron wake | always-on fallback with clear status (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

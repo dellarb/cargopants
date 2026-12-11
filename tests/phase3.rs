@@ -107,6 +107,10 @@ fn fake_worker(h: &Harness, rt: &AppRuntime) -> Worker {
             .kill_on_drop(true)
             .spawn()
             .unwrap(),
+        version: "1".into(),
+        tmp: std::env::temp_dir(),
+        memory_limit: None,
+        broker: None,
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().expect("a free slot"),
     }
@@ -479,16 +483,17 @@ async fn phase_3_settings_validate_apply_and_survive_a_restart() {
         )
         .await;
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
-    // Still unsupported until Phase 4+: egress, notify, memory.
-    for name in [
-        "PLATFORM_EGRESS",
-        "PLATFORM_NOTIFY",
-        "PLATFORM_MEMORY_LIMIT",
-    ] {
+    // Notifications are still a later phase; egress and memory validate (Phase 4).
+    let (s, b) = set_var(&h, "notes", "PLATFORM_NOTIFY", json!({"value": "1"})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_setting")
+    );
+    for name in ["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"] {
         let (s, b) = set_var(&h, "notes", name, json!({"value": "1"})).await;
         assert_eq!(
             (s, code(&b)),
-            (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_setting"),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
             "{name}"
         );
     }
@@ -690,8 +695,9 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
         .iter()
         .map(|l| (l["name"].as_str().unwrap(), l["kind"].as_str().unwrap()))
         .collect();
-    assert_eq!(kinds["memory"], "unsupported");
+    assert_eq!(kinds["memory"], "reactive");
     assert_eq!(kinds["cpu"], "unsupported");
+    assert_eq!(kinds["oom_preference"], "hard");
     assert_eq!(kinds["max_active_workers"], "hard");
     assert_eq!(
         kinds["storage_allowance"],

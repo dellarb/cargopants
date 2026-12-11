@@ -464,17 +464,17 @@ class LifecycleAndResources(unittest.TestCase):
                 written = data / "apps" / "app-0" / "tmp" / "worker" / "big.bin"
                 self.assertEqual(written.stat().st_size, 70 * 1024 * 1024)
                 self.assertTrue(worker_pid(gw.app_port("app-0")), "the worker survived the large write")
-                # The app's own writes are only flagged (reactive), never stopped.
+                # The app's own writes are sampled and flagged (reactive). Phase 4 (D37) also
+                # terminates a running worker at its next storage sample: see test_phase4.
                 set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="1048576")
                 res = app_state(gw, "app-0")["resources"]
                 self.assertGreater(res["storage_bytes"]["data"], 70 * 1024 * 1024)
                 self.assertTrue(res["storage_over_allowance"])
-                self.assertEqual(gw.host(host, path="/api/health")[0], 200, "not terminated, not blocked")
                 self.assertIn("app.storage_allowance_exceeded", events(gw, "app-0"))
                 # An upload is refused again, and logs count in the app's storage.
                 self.assertGreater(res["storage_bytes"]["logs"], 0)
                 limits = {l["name"]: l["kind"] for l in gw.api("GET", "/api/v1/host/status")[2]["limits"]}
-                self.assertEqual((limits["memory"], limits["file_size"]), ("unsupported", "hard"))
+                self.assertEqual((limits["memory"], limits["file_size"]), ("reactive", "hard"))
             finally:
                 gw.stop()
 

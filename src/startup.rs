@@ -41,6 +41,7 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
         launcher: bin.join(naming::LAUNCHER_NAME),
         provision_hooks: libexec.join("provision/pb_hooks"),
         provision_migrations: libexec.join("provision/empty_migrations"),
+        cron_hooks: libexec.join("cron"),
     };
     for (what, p) in [
         ("PocketBase", &paths.pocketbase),
@@ -51,6 +52,7 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
     for (what, p) in [
         ("provisioning hooks", &paths.provision_hooks),
         ("provisioning migrations dir", &paths.provision_migrations),
+        ("scheduled-job hooks", &paths.cron_hooks),
     ] {
         ensure!(p.is_dir(), "{what} not found at {}", p.display());
     }
@@ -174,12 +176,19 @@ pub async fn build(
             host.log_max_age_days,
         )),
         below_floor: AtomicBool::new(false),
+        resolvers: Arc::new(crate::egress::system_resolvers()),
         _lock: lock,
     });
     p.startup_recovery().await?;
     p.reload_routes()
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    // D36: discovered schedules survive restarts, so dormant apps are still woken.
+    for (id, d) in p.db.run(|c| crate::db::all_cron(c)).await? {
+        if let Some(rt) = p.existing_runtime(&id) {
+            rt.cron.lock().expect("cron").discovery = Some(d);
+        }
+    }
     Ok(p)
 }
 

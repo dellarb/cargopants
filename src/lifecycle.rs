@@ -33,6 +33,28 @@ const TAIL_BYTES: usize = 8192;
 const HEAD_BYTES: usize = 1024;
 const REPORT_TAIL_BYTES: usize = 768;
 
+/// D36: how often a running worker's scheduled-job report is read.
+const CRON_OBSERVE_EVERY: Duration = Duration::from_secs(1);
+
+/// D35-D37: per-start launcher options read from the app's settings.
+pub struct WorkerOptions {
+    pub hooks: PathBuf,
+    pub egress: bool,
+    pub memory_limit: Option<u64>,
+    /// False when the reporting hook could not be added (a release file uses its name).
+    pub discovery: bool,
+}
+
+/// Content hash of the image-owned hook files, so an image update recomposes hooks dirs.
+fn hook_stamp(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for f in crate::cron::HOOK_FILES {
+        h.update(std::fs::read(dir.join(f)).unwrap_or_default());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// D30: a start was refused because the app is cooling down after failures.
 #[derive(Debug)]
 pub struct CooldownError(pub Duration);
@@ -122,9 +144,21 @@ pub struct Output {
     head: Vec<u8>,
     tail: Vec<u8>,
     total: usize,
+    /// D37: Go reported `out of memory` (a refused allocation under the RLIMIT_DATA
+    /// backstop); seen while streaming, since the message precedes a long stack dump.
+    pub out_of_memory: bool,
+    carry: Vec<u8>,
 }
+const OOM_NEEDLE: &[u8] = b"out of memory";
 impl Output {
     fn push(&mut self, bytes: &[u8]) {
+        if !self.out_of_memory {
+            let mut window = std::mem::take(&mut self.carry);
+            window.extend_from_slice(bytes);
+            self.out_of_memory = window.windows(OOM_NEEDLE.len()).any(|w| w == OOM_NEEDLE);
+            let keep = window.len().saturating_sub(OOM_NEEDLE.len() - 1);
+            self.carry = window.split_off(keep);
+        }
         self.total += bytes.len();
         let room = HEAD_BYTES.saturating_sub(self.head.len());
         self.head.extend_from_slice(&bytes[..room.min(bytes.len())]);
@@ -230,6 +264,21 @@ pub struct StartError {
     pub message: String,
     /// The process ran, so migrations may have been applied.
     pub spawned: bool,
+}
+
+/// D39: with egress off, PocketBase readiness alone gates a start. With egress on, the
+/// broker must also have positively signaled that its thread is polling the listener;
+/// a missing signal is never treated as ready, and an exited broker fails the start.
+fn broker_ready(egress: bool, broker: Option<&crate::egress::BrokerHandle>) -> bool {
+    !egress || broker.is_some_and(crate::egress::BrokerHandle::is_ready)
+}
+
+fn broker_failure(egress: bool, broker: Option<&crate::egress::BrokerHandle>) -> Option<String> {
+    if egress {
+        broker.and_then(crate::egress::BrokerHandle::failure_reason)
+    } else {
+        None
+    }
 }
 
 pub struct Deleted {
@@ -341,6 +390,7 @@ impl Platform {
         use std::os::unix::process::ExitStatusExt;
         let uptime = w.started.elapsed();
         *rt.started.lock().expect("started") = None;
+        rt.egress_degraded.store(false, Ordering::Release);
         self.log_event(
             &rt.id,
             Event::Crashed,
@@ -348,7 +398,25 @@ impl Platform {
             format!("worker exited on its own ({status}) after {} s", uptime.as_secs()),
             serde_json::json!({"status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
         );
-        if uptime >= STABLE_UPTIME {
+        rt.cron.lock().expect("cron").running = 0;
+        // D37: Go reports an allocation refused by the RLIMIT_DATA backstop as "out of memory";
+        // that is a resource breach and always earns the cooldown, however long it ran.
+        let out_of_memory = w.memory_limit.is_some_and(|limit| {
+            let hit = w.tail.lock().expect("output").out_of_memory;
+            if hit {
+                self.log_event(
+                    &rt.id,
+                    Event::ResourceLimitExceeded,
+                    Level::Error,
+                    format!("worker ran out of memory under its {limit} byte limit (kernel RLIMIT_DATA backstop); a wake is allowed after the cooldown"),
+                    serde_json::json!({"resource": "memory", "limit_bytes": limit, "enforcement": "rlimit_data"}),
+                );
+            }
+            hit
+        });
+        if out_of_memory {
+            self.note_start_failure(rt);
+        } else if uptime >= STABLE_UPTIME {
             rt.cooldown.lock().expect("cooldown").clear();
         } else if status.signal().is_none()
             || !rt.cooldown.lock().expect("cooldown").take_signal_retry()
@@ -371,6 +439,7 @@ impl Platform {
                     && r.lifecycle == "deployed"
                     && rt.state.load(Ordering::Acquire) == RT_RUNNING
                     && rt.inflight.load(Ordering::Acquire) == 0
+                    && !rt.scheduled.load(Ordering::Acquire)
             })
             .map(|r| (*r.runtime.last.lock().expect("last activity"), r.clone()))
             .filter(|(last, _)| last.elapsed() >= MIN_EVICT_IDLE)
@@ -385,6 +454,7 @@ impl Platform {
                 continue;
             };
             let idle = rt.inflight.load(Ordering::Acquire) == 0
+                && !rt.scheduled.load(Ordering::Acquire)
                 && rt.last.lock().expect("last activity").elapsed() >= MIN_EVICT_IDLE
                 && rt.state.load(Ordering::Acquire) == RT_RUNNING;
             if !idle {
@@ -442,13 +512,16 @@ impl Platform {
                     .context("worker port in use")?,
             );
             let (env, secrets) = self.worker_env(id).await?;
-            Ok::<_, anyhow::Error>((app_dir, release, tmp, env, secrets))
+            let opts = self.worker_options(id, &app_dir, &release, version).await?;
+            crate::cron::reset(&tmp);
+            Ok::<_, anyhow::Error>((app_dir, release, tmp, env, secrets, opts))
         }
         .await;
-        let (app_dir, release, tmp, env, secrets) = match prepared {
+        let (app_dir, release, tmp, env, secrets, opts) = match prepared {
             Ok(v) => v,
             Err(e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
+                rt.egress_degraded.store(false, Ordering::Release);
                 eprintln!("app {id}: start of {version} refused: {e:#}");
                 self.log_event(
                     id,
@@ -468,12 +541,28 @@ impl Platform {
                 ));
             }
         };
+        if !opts.discovery {
+            self.record_cron(
+                id,
+                rt,
+                crate::cron::Discovery {
+                    version: version.into(),
+                    jobs: Vec::new(),
+                    status: crate::cron::Status::Unknown(format!(
+                        "the release's pb_hooks already has a file named {}; scheduled-job discovery is unavailable",
+                        crate::cron::HOOK_FILES[0]
+                    )),
+                },
+            )
+            .await;
+        }
         match self
-            .spawn_and_wait(rt, id, &app_dir, &release, &tmp, env, &secrets)
+            .spawn_and_wait(rt, id, &app_dir, &release, &tmp, env, &secrets, &opts)
             .await
         {
-            Ok((child, output)) => {
+            Ok((child, output, broker)) => {
                 let generation = rt.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                rt.egress_degraded.store(false, Ordering::Release);
                 rt.state.store(RT_RUNNING, Ordering::Release);
                 let now = Instant::now();
                 *rt.last.lock().expect("last activity") = now;
@@ -491,16 +580,23 @@ impl Platform {
                     format!("worker started on release {version}"),
                     serde_json::json!({"version": version, "generation": generation}),
                 );
+                // D36: the readiness check was the worker's first request, so its report exists.
+                self.collect_cron(rt, version, &tmp).await;
                 Ok(Worker {
                     generation,
                     child,
                     started: now,
+                    version: version.into(),
+                    tmp,
+                    memory_limit: opts.memory_limit,
+                    broker,
                     tail: output,
                     capacity,
                 })
             }
             Err(mut e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
+                rt.egress_degraded.store(false, Ordering::Release);
                 e.version = version.into();
                 eprintln!("app {id}: start of {version} failed: {}", e.message);
                 self.log_event(
@@ -525,7 +621,17 @@ impl Platform {
         tmp: &Path,
         env: Vec<(String, String)>,
         secrets: &[String],
-    ) -> Result<(tokio::process::Child, Arc<std::sync::Mutex<Output>>), StartError> {
+        opts: &WorkerOptions,
+    ) -> Result<
+        (
+            tokio::process::Child,
+            Arc<std::sync::Mutex<Output>>,
+            Option<crate::egress::BrokerHandle>,
+        ),
+        StartError,
+    > {
+        // D13/D39: one bounded deadline covers the handoff and both readiness signals.
+        let deadline = Instant::now() + START_TIMEOUT;
         let failed = |stage: &'static str, message: String, spawned: bool| StartError {
             version: String::new(),
             stage,
@@ -534,6 +640,22 @@ impl Platform {
         };
         let mut command = Command::new(&self.paths.launcher);
         let parent = std::process::id() as libc::pid_t;
+        // D35: with egress on, the launcher hands its seccomp listener back over fd 3.
+        let handoff = if opts.egress {
+            Some(std::os::unix::net::UnixStream::pair().map_err(|e| {
+                eprintln!("app {id}: egress handoff socket: {e}");
+                failed(
+                    "start",
+                    "the egress broker could not be set up".into(),
+                    false,
+                )
+            })?)
+        } else {
+            None
+        };
+        let theirs = handoff
+            .as_ref()
+            .map(|(_, t)| std::os::fd::AsRawFd::as_raw_fd(t));
         // Install this before exec, including the launcher's blocking read of stdin.
         // The parent PID check closes the race where the gateway dies before prctl.
         unsafe {
@@ -543,6 +665,9 @@ impl Platform {
                 }
                 if libc::getppid() != parent {
                     return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                if let Some(fd) = theirs {
+                    crate::egress::install_fd3(fd)?;
                 }
                 Ok(())
             });
@@ -554,6 +679,9 @@ impl Platform {
             .arg(app_dir.join("pb_data"))
             .arg(tmp)
             .arg(rt.port.to_string())
+            .arg(&opts.hooks)
+            .arg(if opts.egress { "on" } else { "off" })
+            .arg(opts.memory_limit.unwrap_or(0).to_string())
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -583,6 +711,60 @@ impl Platform {
                 let _ = stdin.write_all(&block).await;
             });
         }
+        let mut broker: Option<crate::egress::BrokerHandle> = None;
+        if let Some((ours, theirs)) = handoff {
+            drop(theirs);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(failed(
+                    "start",
+                    "the egress broker could not be set up within the start deadline; the worker was not started"
+                        .into(),
+                    false,
+                ));
+            }
+            let received = tokio::task::spawn_blocking(move || {
+                crate::egress::receive_listener(&ours, remaining)
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|r| r);
+            match received {
+                Ok(listener) => {
+                    match crate::egress::spawn_broker(
+                        id.to_string(),
+                        listener,
+                        self.resolvers.clone(),
+                        self.egress_logger(rt),
+                    ) {
+                        Ok(handle) => broker = Some(handle),
+                        Err(e) => {
+                            eprintln!("app {id}: egress broker thread: {e}");
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            return Err(failed(
+                                "start",
+                                "the egress broker could not be set up (broker thread could not be started); the worker was not started"
+                                    .into(),
+                                false,
+                            ));
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("app {id}: egress broker handoff: {e}");
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(failed(
+                        "start",
+                        "the egress broker could not be set up (launcher exit 125 or no seccomp listener); the worker was not started".into(),
+                        false,
+                    ));
+                }
+            }
+        }
         let output = Arc::new(std::sync::Mutex::new(Output::default()));
         let errors = Arc::new(std::sync::Mutex::new(Output::default()));
         let sink = LineSink::new(self.logs.clone(), id, secrets);
@@ -592,7 +774,6 @@ impl Platform {
         if let Some(err) = child.stderr.take() {
             output_reader(err, errors.clone(), sink);
         }
-        let start = Instant::now();
         let url = format!("http://127.0.0.1:{}/api/health", rt.port);
         let report = |what: String, output: &std::sync::Mutex<Output>| {
             let text = [output, &errors]
@@ -607,7 +788,12 @@ impl Platform {
                 format!("{what}; PocketBase output: {text}")
             }
         };
-        while start.elapsed() < START_TIMEOUT {
+        // D39: readiness is PocketBase's answer AND (with egress on) the broker's
+        // positive signal, both inside the one start deadline. A broker that exits
+        // here fails the start at once; the partial worker is cleaned up below and
+        // the caller applies the existing D30 cooldown, as for any failed start.
+        let mut pocketbase_ready = false;
+        while Instant::now() < deadline {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     // Let the readers drain what the process wrote before it exited.
@@ -629,28 +815,69 @@ impl Platform {
                     ));
                 }
             }
-            if let Ok(Ok(r)) =
-                timeout(Duration::from_millis(300), self.client.get(&url).send()).await
-                && r.status().is_success()
-                && matches!(child.try_wait(), Ok(None))
-            {
-                return Ok((child, output));
+            if let Some(reason) = broker_failure(opts.egress, broker.as_ref()) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                sleep(Duration::from_millis(100)).await;
+                return Err(failed(
+                    "readiness",
+                    report(
+                        format!(
+                            "the egress broker exited before readiness ({reason}); the worker was stopped so outbound traffic stays fail closed"
+                        ),
+                        &output,
+                    ),
+                    true,
+                ));
             }
-            sleep(Duration::from_millis(10)).await;
+            if pocketbase_ready {
+                if broker_ready(opts.egress, broker.as_ref()) {
+                    // The worker keeps its stderr excerpt: Go's fatal errors go there (D37).
+                    return Ok((child, errors, broker));
+                }
+            } else {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let attempt = Duration::from_millis(300).min(left);
+                if let Ok(Ok(r)) = timeout(attempt, self.client.get(&url).send()).await
+                    && r.status().is_success()
+                    && matches!(child.try_wait(), Ok(None))
+                {
+                    pocketbase_ready = true;
+                    if broker_ready(opts.egress, broker.as_ref()) {
+                        return Ok((child, errors, broker));
+                    }
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            sleep(Duration::from_millis(10).min(left)).await;
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
-        Err(failed(
-            "readiness",
-            report(
+        let what = if opts.egress && !broker_ready(opts.egress, broker.as_ref()) {
+            if pocketbase_ready {
                 format!(
-                    "PocketBase did not answer /api/health within {} s",
+                    "PocketBase answered /api/health but the egress broker did not signal readiness within {} s; the worker was stopped so outbound traffic stays fail closed",
                     START_TIMEOUT.as_secs()
-                ),
-                &output,
-            ),
-            true,
-        ))
+                )
+            } else {
+                format!(
+                    "PocketBase did not answer /api/health within {} s and the egress broker did not signal readiness; the worker was stopped",
+                    START_TIMEOUT.as_secs()
+                )
+            }
+        } else {
+            format!(
+                "PocketBase did not answer /api/health within {} s",
+                START_TIMEOUT.as_secs()
+            )
+        };
+        Err(failed("readiness", report(what, &output), true))
     }
 
     /// SIGTERM, 3 s grace, SIGKILL, reap. Returns the worker's capacity slot. `reason` is
@@ -666,8 +893,12 @@ impl Platform {
             capacity,
             started,
             generation,
+            version,
+            tmp,
             ..
         } = worker;
+        // D36: keep what this worker reported before it goes (e.g. a validation start).
+        self.collect_cron(rt, &version, &tmp).await;
         rt.state.store(RT_STOPPING, Ordering::Release);
         if let Some(pid) = child.id() {
             // The child is owned and not yet reaped, so the PID cannot have been reused.
@@ -679,6 +910,8 @@ impl Platform {
         }
         rt.state.store(RT_STOPPED, Ordering::Release);
         *rt.started.lock().expect("started") = None;
+        rt.egress_degraded.store(false, Ordering::Release);
+        rt.cron.lock().expect("cron").running = 0;
         self.log_event(
             &rt.id,
             Event::WorkerStopped,
@@ -779,6 +1012,36 @@ impl Platform {
                         if w.started.elapsed() >= STABLE_UPTIME {
                             rt.cooldown.lock().expect("cooldown").clear();
                         }
+                        // D39: the broker thread exited under a still-running worker.
+                        // Its listener is gone, so outbound connections fail closed;
+                        // the worker is marked degraded and kept serving inbound
+                        // traffic. It is not restarted for this, and a destination
+                        // being unreachable never reaches this branch (that is a
+                        // per-connection error in the broker, not a broker exit).
+                        if let Some(reason) = w.broker.as_ref().and_then(|b| b.failure_reason()) {
+                            rt.egress_degraded.store(true, Ordering::Release);
+                            if w.broker.as_ref().is_some_and(|b| b.take_failure_report()) {
+                                self.log_event(
+                                    &rt.id,
+                                    Event::EgressBrokerFailed,
+                                    Level::Warn,
+                                    format!(
+                                        "egress broker exited ({reason}); outbound connections now fail closed, the worker keeps serving inbound traffic and is not restarted (restart the app to restore outbound)"
+                                    ),
+                                    serde_json::json!({"reason": reason, "generation": w.generation}),
+                                );
+                            }
+                        }
+                        let due = rt
+                            .cron
+                            .lock()
+                            .expect("cron")
+                            .observed
+                            .is_none_or(|t| t.elapsed() >= CRON_OBSERVE_EVERY);
+                        if due {
+                            let (version, tmp) = (w.version.clone(), w.tmp.clone());
+                            self.collect_cron(rt, &version, &tmp).await;
+                        }
                     }
                     Err(_) => continue,
                 }
@@ -796,11 +1059,26 @@ impl Platform {
                 continue;
             }
             if route.mode == Mode::AlwaysOn {
+                rt.scheduled.store(false, Ordering::Release);
                 if slot.is_none() {
                     // Errors are already counted (cooldown) or are a full host; try again later.
                     let _ = self.ensure_worker(route, &mut slot).await;
                 }
-            } else if rt.inflight.load(Ordering::Acquire) == 0
+                continue;
+            }
+            // D36: an on-demand app is woken shortly before a discovered job is due, kept up
+            // while one runs, and kept up entirely when its jobs cannot be planned (fallback).
+            let (window, fallback, running) =
+                self.cron_plan(route, time::OffsetDateTime::now_utc());
+            let wanted = window.is_some() || fallback;
+            let scheduled = wanted || (running > 0 && slot.is_some());
+            rt.scheduled.store(scheduled, Ordering::Release);
+            if wanted && slot.is_none() {
+                if let Err(e) = self.ensure_worker(route, &mut slot).await {
+                    self.note_wake_failure(route, window, &e);
+                }
+            } else if !scheduled
+                && rt.inflight.load(Ordering::Acquire) == 0
                 && rt.last.lock().expect("last activity").elapsed() >= route.idle
                 && let Some(w) = slot.take()
             {
@@ -822,6 +1100,236 @@ impl Platform {
             tick += 1;
             sleep(Duration::from_millis(200)).await;
         }
+    }
+
+    /// D35-D37: how this app's next worker is started.
+    async fn worker_options(
+        &self,
+        id: &str,
+        app_dir: &Path,
+        release: &Path,
+        version: &str,
+    ) -> Result<WorkerOptions> {
+        let idc = id.to_string();
+        let (egress, memory) = self
+            .db
+            .run(move |c| {
+                Ok::<_, rusqlite::Error>((
+                    db::get_variable(c, &idc, "PLATFORM_EGRESS")?,
+                    db::get_variable(c, &idc, "PLATFORM_MEMORY_LIMIT")?,
+                ))
+            })
+            .await?;
+        let hooks = app_dir.join("tmp").join("hooks");
+        let (src, platform, dest) = (
+            release.join("pb_hooks"),
+            self.paths.cron_hooks.clone(),
+            hooks.clone(),
+        );
+        let stamp = format!("{version}\n{}", hook_stamp(&platform));
+        let discovery = tokio::task::spawn_blocking(move || {
+            crate::cron::compose_hooks(&src, &platform, &dest, &stamp)
+        })
+        .await
+        .context("composing hooks")?
+        .context("composing the worker's hooks directory")?;
+        Ok(WorkerOptions {
+            hooks,
+            egress: egress.as_deref() == Some("on"),
+            memory_limit: memory.and_then(|m| m.parse().ok()),
+            discovery,
+        })
+    }
+
+    /// D35: refused connections, at most one log entry a minute per app (with a count).
+    fn egress_logger(&self, rt: &AppRuntime) -> crate::egress::OnBlock {
+        let (logs, app, state) = (self.logs.clone(), rt.id.clone(), rt.egress_log.clone());
+        Box::new(move |proto, dest| {
+            let mut s = state.lock().expect("egress log");
+            s.unreported += 1;
+            if s.last
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+            {
+                return;
+            }
+            let count = std::mem::take(&mut s.unreported);
+            s.last = Some(Instant::now());
+            drop(s);
+            let dest = dest
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "an unsupported address".into());
+            let proto = match proto {
+                crate::egress::Proto::Tcp => "tcp",
+                crate::egress::Proto::Udp => "udp",
+            };
+            logs.lifecycle(
+                &app,
+                Level::Warn,
+                format!("outbound {proto} connection to {dest} refused: only public addresses and the DNS resolvers are reachable ({count} refused since the last entry)"),
+                json!({"event": Event::EgressBlocked.as_str(), "protocol": proto, "destination": dest, "count": count}),
+            );
+        })
+    }
+
+    /// D36: record a discovery (memory and platform DB), unless it is unchanged.
+    pub async fn record_cron(&self, id: &str, rt: &AppRuntime, d: crate::cron::Discovery) {
+        {
+            let mut c = rt.cron.lock().expect("cron");
+            if c.discovery.as_ref() == Some(&d) {
+                return;
+            }
+            c.discovery = Some(d.clone());
+            c.due = None;
+        }
+        let idc = id.to_string();
+        if let Err(e) = self.db.run(move |c| db::put_cron(c, &idc, &d)).await {
+            eprintln!("app {id}: storing the scheduled-job discovery: {e:#}");
+        }
+    }
+
+    /// D36: read what the worker's hook reported; a fallback stays for the same release.
+    pub async fn collect_cron(&self, rt: &AppRuntime, version: &str, tmp: &Path) {
+        let o = crate::cron::observe(tmp);
+        let found = {
+            let mut c = rt.cron.lock().expect("cron");
+            c.running = o.running;
+            c.observed = Some(Instant::now());
+            let Some(first) = o.first else { return };
+            let d = crate::cron::Discovery::from_reports(version, &first, o.latest.as_deref());
+            let sticky = c.discovery.as_ref().is_some_and(|old| {
+                old.version == version && matches!(old.status, crate::cron::Status::Fallback(_))
+            });
+            if sticky && !matches!(d.status, crate::cron::Status::Fallback(_)) {
+                return;
+            }
+            d
+        };
+        self.record_cron(&rt.id, rt, found).await;
+    }
+
+    /// D36: `(due minute if inside its wake window, fallback keep-awake, running jobs)`.
+    pub fn cron_plan(
+        &self,
+        route: &AppRoute,
+        now: time::OffsetDateTime,
+    ) -> (Option<time::OffsetDateTime>, bool, usize) {
+        let mut c = route.runtime.cron.lock().expect("cron");
+        let running = c.running;
+        let Some(d) = c
+            .discovery
+            .clone()
+            .filter(|d| route.active_version.as_deref() == Some(d.version.as_str()))
+        else {
+            c.due = None;
+            return (None, false, running);
+        };
+        match d.status {
+            crate::cron::Status::Fallback(_) => (None, true, running),
+            crate::cron::Status::Scheduled => {
+                let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
+                let lead = time::Duration::try_from(crate::cron::WAKE_LEAD).expect("lead");
+                if c.due.is_none_or(|due| now > due + hold) {
+                    c.due = d.next_due(now - hold);
+                }
+                let window = c.due.filter(|due| now >= *due - lead && now <= *due + hold);
+                (window, false, running)
+            }
+            _ => (None, false, running),
+        }
+    }
+
+    /// D36: the planned wake time for status (`next_wake_at`), on-demand apps only.
+    pub fn next_wake(&self, route: &AppRoute) -> Option<time::OffsetDateTime> {
+        if route.mode != Mode::OnDemand || route.lifecycle != "deployed" {
+            return None;
+        }
+        let (_, fallback, _) = self.cron_plan(route, time::OffsetDateTime::now_utc());
+        if fallback {
+            return None;
+        }
+        let lead = time::Duration::try_from(crate::cron::WAKE_LEAD).expect("lead");
+        route
+            .runtime
+            .cron
+            .lock()
+            .expect("cron")
+            .due
+            .map(|d| d - lead)
+    }
+
+    /// D36: a wake that could not start the worker is logged once per due minute.
+    fn note_wake_failure(
+        &self,
+        route: &AppRoute,
+        window: Option<time::OffsetDateTime>,
+        e: &anyhow::Error,
+    ) {
+        let rt = &route.runtime;
+        {
+            let mut c = rt.cron.lock().expect("cron");
+            let repeat = c.wake_failure_logged.is_some_and(|(due, at)| {
+                due == window && (window.is_some() || at.elapsed() < Duration::from_secs(600))
+            });
+            if repeat {
+                return;
+            }
+            c.wake_failure_logged = Some((window, Instant::now()));
+        }
+        let due = window.map(crate::db::fmt);
+        self.log_event(
+            &rt.id,
+            Event::CronWakeFailed,
+            Level::Warn,
+            format!(
+                "scheduled-job wake could not start the worker: {e:#}; a job due now may not run"
+            ),
+            json!({"due_at": due, "reason": format!("{e:#}")}),
+        );
+    }
+
+    /// D37: terminate a worker over a reactive limit: log, stop at once, cooldown. A wake is
+    /// allowed after the cooldown; nothing is disabled.
+    pub async fn terminate_for_limit(
+        &self,
+        rt: &AppRuntime,
+        worker: Worker,
+        resource: &'static str,
+        message: String,
+        fields: serde_json::Value,
+    ) {
+        let Worker {
+            mut child,
+            capacity,
+            started,
+            generation,
+            ..
+        } = worker;
+        rt.state.store(RT_STOPPING, Ordering::Release);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        rt.state.store(RT_STOPPED, Ordering::Release);
+        *rt.started.lock().expect("started") = None;
+        rt.egress_degraded.store(false, Ordering::Release);
+        rt.cron.lock().expect("cron").running = 0;
+        drop(capacity);
+        let mut fields = fields;
+        fields["resource"] = resource.into();
+        fields["enforcement"] = "reactive".into();
+        self.log_event(
+            &rt.id,
+            Event::ResourceLimitExceeded,
+            Level::Error,
+            message,
+            fields,
+        );
+        self.log_event(
+            &rt.id,
+            Event::WorkerStopped,
+            Level::Info,
+            format!("worker stopped ({resource}_limit)"),
+            json!({"reason": format!("{resource}_limit"), "uptime_seconds": started.elapsed().as_secs(), "generation": generation}),
+        );
+        self.note_start_failure(rt);
     }
 
     pub async fn shutdown_workers(&self) {
@@ -1133,6 +1641,44 @@ async fn provision_superuser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_is_seen_across_chunks_and_after_a_long_dump() {
+        let mut o = Output::default();
+        o.push(b"booting\nfatal error: runtime: out o");
+        assert!(!o.out_of_memory);
+        o.push(b"f memory\n");
+        o.push(&vec![b'g'; 100_000]);
+        assert!(o.out_of_memory, "a split message still counts");
+        let mut quiet = Output::default();
+        quiet.push(b"memory is fine; out of");
+        quiet.push(b" order");
+        assert!(!quiet.out_of_memory);
+    }
+
+    #[test]
+    fn egress_off_readiness_is_pocketbase_only_and_on_requires_the_broker_signal() {
+        use crate::egress::{BrokerHandle, BrokerState};
+        let ready = BrokerHandle::synthetic(BrokerState::Ready, None);
+        let starting = BrokerHandle::synthetic(BrokerState::Starting, None);
+        let failed =
+            BrokerHandle::synthetic(BrokerState::Failed, Some("synthetic broker failure".into()));
+        // Egress off: no broker is spawned and none is consulted.
+        assert!(broker_ready(false, None));
+        assert!(broker_ready(false, Some(&failed)));
+        assert_eq!(broker_failure(false, Some(&failed)), None);
+        // Egress on: only the positive signal counts.
+        assert!(broker_ready(true, Some(&ready)));
+        assert!(!broker_ready(true, None), "no handle, no readiness");
+        assert!(!broker_ready(true, Some(&starting)), "not yet signaled");
+        assert!(!broker_ready(true, Some(&failed)));
+        assert_eq!(
+            broker_failure(true, Some(&failed)),
+            Some("synthetic broker failure".into())
+        );
+        assert_eq!(broker_failure(true, Some(&starting)), None);
+        assert_eq!(broker_failure(true, Some(&ready)), None);
+    }
 
     #[test]
     fn output_excerpts_never_contain_a_secret_or_a_cut_fragment_of_one() {

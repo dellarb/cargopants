@@ -68,6 +68,17 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE apps ADD COLUMN activation_intent TEXT;
     ALTER TABLE apps ADD COLUMN last_activation TEXT;
     ",
+    // 3: Phase 4 scheduled-job discovery per app (D36); removed with the app.
+    "
+    CREATE TABLE cron_schedules (
+        app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        version TEXT NOT NULL,
+        jobs TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('unknown','none','scheduled','fallback')),
+        reason TEXT,
+        updated_at TEXT NOT NULL
+    ) STRICT;
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -695,6 +706,36 @@ pub fn all_platform_settings(
         out.entry(app).or_default().insert(name, value);
     }
     Ok(out)
+}
+
+/// D36: persist one app's discovered schedule (replacing the previous one).
+pub fn put_cron(c: &Connection, app_id: &str, d: &crate::cron::Discovery) -> rusqlite::Result<()> {
+    let jobs = serde_json::to_string(&d.jobs).expect("jobs json");
+    c.execute(
+        "INSERT INTO cron_schedules (app_id, version, jobs, status, reason, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(app_id) DO UPDATE SET version = ?2, jobs = ?3, status = ?4, reason = ?5, updated_at = ?6",
+        params![app_id, d.version, jobs, d.status.db_name(), d.status.reason(), fmt(now())],
+    )?;
+    Ok(())
+}
+
+/// D36: every stored schedule, for loading into the runtimes at startup.
+pub fn all_cron(c: &Connection) -> rusqlite::Result<Vec<(String, crate::cron::Discovery)>> {
+    let mut stmt = c.prepare("SELECT app_id, version, jobs, status, reason FROM cron_schedules")?;
+    stmt.query_map([], |r| {
+        let jobs: String = r.get(2)?;
+        let status: String = r.get(3)?;
+        Ok((
+            r.get::<_, String>(0)?,
+            crate::cron::Discovery {
+                version: r.get(1)?,
+                jobs: serde_json::from_str(&jobs).unwrap_or_default(),
+                status: crate::cron::Status::from_db(&status, r.get(4)?),
+            },
+        ))
+    })?
+    .collect()
 }
 
 pub fn get_variable(c: &Connection, app_id: &str, name: &str) -> rusqlite::Result<Option<String>> {

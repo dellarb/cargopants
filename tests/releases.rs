@@ -350,6 +350,10 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
             .kill_on_drop(true)
             .spawn()
             .unwrap(),
+        version: "1".into(),
+        tmp: std::env::temp_dir(),
+        memory_limit: None,
+        broker: None,
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().unwrap(),
     });

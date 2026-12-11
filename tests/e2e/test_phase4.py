@@ -1,0 +1,471 @@
+"""Phase 4 gate flows with the real gateway, launcher, broker and pinned PocketBase, under the
+ordinary Docker restrictions and `--network none`: egress off/on (D35) against local mocks only
+(a loopback DNS server on the configured resolver address and an HTTP mock on its port 53;
+"public" destinations are unreachable because the container has no network), scheduled-job
+discovery and wake (D36), and the memory limit's reactive and kernel-backstop terminations
+(D37). All data is synthetic."""
+import datetime as dt
+import errno
+import fcntl
+import http.client as httpc
+import json
+import os
+import select
+import socket
+import struct
+import subprocess
+import threading
+import time
+import unittest
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from harness import *
+
+BASE = "apps.example.test"
+RESOLVER = "127.0.0.53"  # tests/e2e/resolv.conf
+NATIVE = BIN / "native-check"
+
+# Synthetic names served by the mock resolver.
+A_RECORDS = {
+    "dns-host.synthetic.test": RESOLVER,
+    "public.synthetic.test": "44.0.0.1",
+    "lan.synthetic.test": "10.0.0.5",
+    "loop.synthetic.test": "127.0.0.1",
+    "meta.synthetic.test": "169.254.169.254",
+}
+AAAA_RECORDS = {"v6.synthetic.test": "fd00::1"}
+
+
+def host_of(app):
+    return f"{app}.{BASE}"
+
+
+def logs(gw, app, **params):
+    q = "&".join(f"{k}={v}" for k, v in params.items())
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/logs" + (f"?{q}" if q else ""))
+    assert s == 200, (s, b)
+    return b["entries"]
+
+
+def events(gw, app):
+    return [e["fields"]["event"] for e in logs(gw, app, source="lifecycle", limit=1000)
+            if e.get("fields") and "event" in e["fields"]]
+
+
+def lifecycle(gw, app, event):
+    return [e for e in logs(gw, app, source="lifecycle", limit=1000) if (e.get("fields") or {}).get("event") == event]
+
+
+def app_state(gw, app):
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}")
+    assert s == 200, (s, b)
+    return b
+
+
+def set_ok(gw, app, **settings):
+    s, _, b = gw.set_vars(app, {k: {"value": v} for k, v in settings.items()})
+    assert s == 200, (s, b)
+    return b
+
+
+def deploy(gw, app, version="1", **variables):
+    """Create, upload and activate through the real API (activation discovers jobs)."""
+    gw.create_app(app)
+    if variables:
+        set_ok(gw, app, **variables)
+    release = zip_release("phase4", {"pb_migrations/.keep": None,
+                                     "manifest.json": json.dumps({"version": version, "pocketbase": "0.40.6"})})
+    s, _, b = gw.upload(app, release)
+    assert s == 201, (s, b)
+    s, _, b = gw.activate(app, version)
+    assert s == 200, (s, b)
+
+
+def new_gateway(root):
+    gw = Gateway(root / "data")
+    gw.start()
+    s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+    assert s == 200, b
+    return gw
+
+
+# ---------------------------------------------------------------- local mocks
+
+
+def dns_answer(query):
+    """A minimal authoritative answer for the synthetic names (A/AAAA, else empty NOERROR)."""
+    qid, _flags, qd = struct.unpack(">HHH", query[:6])
+    i, labels = 12, []
+    while query[i]:
+        labels.append(query[i + 1:i + 1 + query[i]].decode())
+        i += 1 + query[i]
+    qtype, _qclass = struct.unpack(">HH", query[i + 1:i + 5])
+    question = query[12:i + 5]
+    name = ".".join(labels).lower()
+    answers = []
+    if qtype == 1 and name in A_RECORDS:
+        answers.append((1, socket.inet_pton(socket.AF_INET, A_RECORDS[name])))
+    if qtype == 28 and name in AAAA_RECORDS:
+        answers.append((28, socket.inet_pton(socket.AF_INET6, AAAA_RECORDS[name])))
+    known = name in A_RECORDS or name in AAAA_RECORDS
+    out = struct.pack(">HHHHHH", qid, 0x8180 if known else 0x8183, 1, len(answers), 0, 0) + question
+    for t, rdata in answers:
+        out += struct.pack(">HHHIH", 0xC00C, t, 1, 5, len(rdata)) + rdata
+    return out
+
+
+class Mocks:
+    """UDP DNS and an HTTP server, both on RESOLVER port 53 (the only non-public destination
+    the broker allows; this is how the tests prove bytes flow through an injected socket)."""
+
+    def __init__(self, mgmt_port):
+        self.dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.dns.bind((RESOLVER, 53))
+        self.queries = []
+        mgmt = mgmt_port
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redirect-mgmt":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{mgmt}/api/v1/info")
+                    self.end_headers()
+                    return
+                if self.path == "/redirect-public":
+                    self.send_response(302)
+                    self.send_header("Location", "http://public.synthetic.test/")
+                    self.end_headers()
+                    return
+                body = b"hello-from-mock"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.http = ThreadingHTTPServer((RESOLVER, 53), Handler)
+        self.stop = threading.Event()
+        threading.Thread(target=self._dns_loop, daemon=True).start()
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def _dns_loop(self):
+        self.dns.settimeout(0.2)
+        while not self.stop.is_set():
+            try:
+                q, addr = self.dns.recvfrom(2048)
+            except socket.timeout:
+                continue
+            try:
+                self.queries.append(q)
+                self.dns.sendto(dns_answer(q), addr)
+            except Exception:
+                pass
+
+    def close(self):
+        self.stop.set()
+        self.http.shutdown()
+        self.http.server_close()
+        self.dns.close()
+
+
+# ---------------------------------------------------------------- a deny-all broker (launcher test)
+
+NOTIF_RECV, NOTIF_SEND = 0xC0502100, 0xC0182101
+
+
+def deny_all_broker(listener, done):
+    """The gateway's role, reduced to 'refuse every connect' (D35), via the same ioctls."""
+    p = select.poll()
+    p.register(listener, select.POLLIN)
+    while not done.is_set():
+        for _, ev in p.poll(200):
+            if ev & select.POLLIN:
+                buf = bytearray(80)
+                try:
+                    fcntl.ioctl(listener, NOTIF_RECV, buf, True)
+                except OSError:
+                    continue
+                nid = struct.unpack_from("Q", buf, 0)[0]
+                try:
+                    fcntl.ioctl(listener, NOTIF_SEND, struct.pack("QqiI", nid, 0, -errno.EACCES, 0))
+                except OSError:
+                    pass
+            elif ev & (select.POLLHUP | select.POLLERR):
+                return
+
+
+class Egress(unittest.TestCase):
+    def test_off_is_fail_closed_and_on_reaches_only_public_and_dns(self):
+        with Workdir() as root:
+            gw = new_gateway(root)
+            mocks = Mocks(gw.port)
+            try:
+                deploy(gw, "out-on")
+                deploy(gw, "out-off")
+                deploy(gw, "peer")
+                peer_port = gw.app_port("peer")
+                self.assertEqual(gw.host(host_of("peer"), path="/api/health")[0], 200)
+                b = set_ok(gw, "out-on", PLATFORM_EGRESS="on")
+                self.assertIn(b["restart"]["outcome"], ("restarted", "dormant"), b)
+
+                def fetch(app, url):
+                    s, _, b = gw.host(host_of(app), path="/api/test/fetch?url=" + url, timeout=30)
+                    self.assertEqual(s, 200, b)
+                    return b
+
+                # Off (default): every outbound connection fails closed, DNS included.
+                for url in (f"http://{RESOLVER}:53/hello", "http://44.0.0.1/", f"http://127.0.0.1:{gw.port}/"):
+                    self.assertIn("permission denied", fetch("out-off", url).get("error", ""), url)
+                self.assertIn("operation not permitted", fetch("out-off", "http://dns-host.synthetic.test:53/hello").get("error", ""))
+                self.assertIn("permission denied", gw.host(host_of("out-off"), path="/api/test/ca")[2].get("error", ""))
+
+                # On: DNS through the configured resolver, then a real HTTP exchange over a
+                # connection the gateway made and injected.
+                b = fetch("out-on", "http://dns-host.synthetic.test:53/hello")
+                self.assertEqual((b.get("status"), b.get("body")), (200, "hello-from-mock"), b)
+                self.assertTrue(mocks.queries, "the worker's resolver used the mock DNS server")
+                b = fetch("out-on", f"http://{RESOLVER}:53/hello")
+                self.assertEqual(b.get("status"), 200, b)
+                self.assertGreater(gw.host(host_of("out-on"), path="/api/test/ca")[2].get("bytes", 0), 100_000)
+                # Public destinations are allowed by policy; there is no network, so the kernel
+                # answers "unreachable" (not "permission denied"): nothing left the container.
+                for url in ("http://44.0.0.1/", "http://public.synthetic.test/", "http://[2606:4700::1111]/",
+                            "http://[::ffff:44.0.0.1]/", f"http://dns-host.synthetic.test:53/redirect-public"):
+                    err = fetch("out-on", url).get("error", "")
+                    self.assertIn("network is unreachable", err, url)
+                # Refused: loopback (management API, a sibling worker, the resolver on another
+                # port), LAN, CGNAT/metadata, link-local, ULA, IPv6 loopback, and redirects there.
+                refused = [
+                    f"http://127.0.0.1:{gw.port}/api/v1/info",
+                    f"http://loop.synthetic.test:{gw.port}/api/v1/info",
+                    f"http://127.0.0.1:{peer_port}/api/health",
+                    f"http://{RESOLVER}:80/",
+                    "http://[::1]:80/", f"http://[::ffff:127.0.0.1]:{gw.port}/",
+                    "http://10.0.0.5/", "http://lan.synthetic.test/", "http://192.168.1.1/", "http://172.16.0.1/",
+                    "http://100.100.100.200/", "http://169.254.169.254/latest/meta-data/",
+                    "http://meta.synthetic.test/", "http://[fd00:ec2::254]/", "http://[fe80::1]/",
+                    "http://v6.synthetic.test/", "http://0.0.0.0/", "http://224.0.0.1/",
+                    "http://dns-host.synthetic.test:53/redirect-mgmt",
+                ]
+                for url in refused:
+                    self.assertIn("permission denied", fetch("out-on", url).get("error", ""), url)
+                blocked = lifecycle(gw, "out-on", "app.egress_blocked")
+                self.assertTrue(blocked, "refusals are logged")
+                self.assertLessEqual(len(blocked), 2, "at most one entry a minute (with a count)")
+                # Turning it off restarts the worker without egress.
+                b = set_ok(gw, "out-on", PLATFORM_EGRESS="off")
+                self.assertEqual(b["restart"]["outcome"], "restarted", b)
+                self.assertIn("permission denied", fetch("out-on", f"http://{RESOLVER}:53/hello").get("error", ""))
+                # Management stayed separate throughout: the app host serves only the app.
+                s, _, b = gw.host(host_of("out-on"), path="/api/v1/info")
+                self.assertNotIn("api", b if isinstance(b, dict) else {}, b)
+            finally:
+                mocks.close()
+                gw.stop()
+
+    def test_launcher_egress_policy_and_fail_closed_setup(self):
+        with Workdir() as root:
+            app = root / "native"
+            shutil.copytree(FIXTURES / "basic", app / "release")
+            for d in ("pb_data", "tmp"):
+                (app / d).mkdir()
+            (app / "pb_data" / "marker").write_text("own")
+            sibling = root / "sibling" / "pb_data"
+            sibling.mkdir(parents=True)
+            (sibling / "marker").write_text("sibling")
+            (root / "platform.db").write_text("synthetic")
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                (app / "tmp" / "native-config").write_text(
+                    f"{os.getpid()} {port} {sibling / 'marker'} {root / 'platform.db'} "
+                    f"{app / 'release' / 'pb_public' / 'index.html'} egress")
+                cmd = [str(LAUNCHER), "serve", str(NATIVE), str(app / "release"), str(app / "pb_data"),
+                       str(app / "tmp"), str(free_port()), str(app / "release" / "pb_hooks"), "on", str(64 << 20)]
+                # EGRESS=on without the broker socket: refused before anything runs.
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 125, r)
+                self.assertIn("egress broker socket missing", r.stderr)
+                self.assertNotIn("native_failures", r.stdout)
+                # Bad egress or memory arguments are refused too.
+                for i, bad in ((8, "maybe"), (9, "1048576"), (9, "12x")):
+                    c = list(cmd)
+                    c[i] = bad
+                    r = subprocess.run(c, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+                    self.assertEqual(r.returncode, 125, (bad, r))
+                # With a broker that refuses everything, the sandbox's egress rules hold.
+                ours, theirs = socket.socketpair()
+                done = threading.Event()
+                # The gateway's fd 3 handoff (Python's own descriptors are close-on-exec).
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, close_fds=False,
+                                        preexec_fn=lambda: os.dup2(theirs.fileno(), 3))
+                theirs.close()
+                _, fds, _, _ = socket.recv_fds(ours, 1, 1)
+                self.assertEqual(len(fds), 1, "the launcher handed over its seccomp listener")
+                t = threading.Thread(target=deny_all_broker, args=(fds[0], done), daemon=True)
+                t.start()
+                out, err = proc.communicate(timeout=20)
+                done.set()
+                os.close(fds[0])
+                ours.close()
+                for check in ("egress_udp_socket", "egress_sendto_address", "egress_sendmsg", "egress_sendmmsg",
+                              "egress_udp_connect_brokered", "foreign_connect", "foreign_bind", "unix_socket",
+                              "raw_socket", "memory_backstop", "memory_target",
+                              "egress_resolv_conf_readable", "sibling_read", "platform_db_read"):
+                    self.assertIn(f"{check}=passed", out, (check, out, err))
+                self.assertIn("native_failures=0", out, (out, err))
+                self.assertEqual(proc.returncode, 0, (out, err))
+                r = subprocess.run([str(LAUNCHER), "--abi"], capture_output=True, text=True)
+                note(self, f"landlock_abi={r.stdout.strip()}")
+                self.assertGreaterEqual(int(r.stdout), 6)
+
+
+class ScheduledJobs(unittest.TestCase):
+    def test_discovery_wake_completion_restart_and_fallback(self):
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                now = dt.datetime.now(dt.timezone.utc)
+                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="35000", PLATFORM_IDLE_TIMEOUT="1")
+                wake_at = (due - dt.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                res = app_state(gw, "jobs")["resources"]
+                self.assertEqual(res["scheduled_jobs"]["status"], "scheduled", res)
+                self.assertEqual(res["scheduled_jobs"]["jobs"], [{"id": "tick", "expression": expr}])
+                self.assertEqual(res["next_wake_at"], wake_at)
+                port = gw.app_port("jobs")
+                wait_for(lambda: worker_pid(port) is None, 15, "dormant after the activation's validation start")
+
+                # Durable: a restarted gateway knows the schedule without starting anything.
+                gw.stop()
+                gw.start()
+                res = app_state(gw, "jobs")["resources"]
+                self.assertEqual((res["scheduled_jobs"]["status"], res["next_wake_at"]), ("scheduled", wake_at), res)
+                self.assertIsNone(worker_pid(port), "no worker before the wake window")
+
+                # A job registered at runtime: the app falls back to being kept awake.
+                deploy(gw, "dyn", PLATFORM_IDLE_TIMEOUT="1")
+                self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
+
+                # The wake: 30 s before the due minute, not earlier.
+                pid = wait_for(lambda: worker_pid(port), (due - dt.datetime.now(dt.timezone.utc)).total_seconds() + 5,
+                               "the scheduled wake")
+                woke = dt.datetime.now(dt.timezone.utc)
+                lead = (due - woke).total_seconds()
+                note(self, f"wake_lead_seconds={lead:.1f}")
+                self.assertTrue(25 <= lead <= 31, lead)
+                self.assertIn("app.worker_started", events(gw, "jobs"))
+
+                # PocketBase runs the job at the due minute (35 s long here).
+                start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
+                                 45, "the job start")
+                ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
+                note(self, f"job_start_offset_seconds={(ran - due).total_seconds():.2f}")
+                self.assertTrue(0 <= (ran - due).total_seconds() < 3, ran)
+                # Past the 20 s hold window only the running job's marker keeps it up.
+                time.sleep(max(0.0, (due + dt.timedelta(seconds=26) - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+                res = app_state(gw, "jobs")["resources"]
+                self.assertEqual(res["scheduled_jobs"]["running"], 1, res)
+                self.assertEqual(worker_pid(port), pid, "kept up while the job runs (idle timeout is 1 s)")
+                wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
+                         45, "the job end")
+                self.assertEqual(worker_pid(port), pid, "the same worker finished the job")
+                # After the hold window and the job's end, the idle timeout applies again.
+                wait_for(lambda: worker_pid(port) is None, 40, "idle stop after the job")
+                starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
+                self.assertEqual(len(starts), 1, "exactly one run for the due minute")
+                self.assertNotIn("app.cron_wake_failed", events(gw, "jobs"))
+
+                # The runtime registration was reported by the minute tick: kept awake.
+                res = wait_for(lambda: (lambda r: r if r["scheduled_jobs"]["status"] == "always-on-fallback" else None)(
+                    app_state(gw, "dyn")["resources"]), 70, "the fallback")
+                self.assertIn("late", res["scheduled_jobs"]["reason"])
+                time.sleep(3)
+                self.assertTrue(worker_pid(gw.app_port("dyn")), "kept running despite a 1 s idle timeout")
+            finally:
+                gw.stop()
+
+
+class MemoryLimit(unittest.TestCase):
+    def test_the_kernel_backstop_stops_pocketbase_cleanly(self):
+        """Go/PocketBase under RLIMIT_DATA, with no gateway sampler involved (D37)."""
+        with Workdir() as root:
+            app = root / "solo"
+            shutil.copytree(FIXTURES / "phase4", app / "release")
+            for d in ("pb_data", "tmp"):
+                (app / d).mkdir()
+            port = free_port()
+            cmd = [str(LAUNCHER), "serve", str(POCKETBASE), str(app / "release"), str(app / "pb_data"),
+                   str(app / "tmp"), str(port), str(app / "release" / "pb_hooks"), "off", str(64 << 20)]
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                wait_for(lambda: http(port, "GET", "/api/health", "solo.test", timeout=2)[0] == 200, 20, "PocketBase")
+                self.assertEqual(http(port, "GET", "/api/test/alloc?mb=8", "solo.test")[0], 200, "small use is fine")
+                try:
+                    http(port, "GET", "/api/test/alloc?mb=600", "solo.test", timeout=30)
+                except (OSError, httpc.HTTPException):
+                    pass
+                _, err = proc.communicate(timeout=30)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"out of memory", err, err[:2000])
+
+
+    def test_reactive_and_backstop_terminations_cool_down_and_spare_the_rest(self):
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                deploy(gw, "hungry")
+                deploy(gw, "calm")
+                limit = 100 * 1024 * 1024
+                set_ok(gw, "hungry", PLATFORM_MEMORY_LIMIT=str(limit))
+                self.assertEqual(gw.host(host_of("hungry"), path="/api/health")[0], 200)
+                pid = worker_pid(gw.app_port("hungry"))
+                lim = {l.split("  ")[0].strip(): l for l in Path(f"/proc/{pid}/limits").read_text().splitlines()}
+                self.assertIn(str(limit + (256 << 20)), lim["Max data size"])
+                self.assertEqual(Path(f"/proc/{pid}/oom_score_adj").read_text().strip(), "800")
+                self.assertEqual(gw.host(host_of("calm"), path="/api/health")[0], 200)
+
+                # Reactive: ~160 MiB held for 8 s is above the limit and below the backstop.
+                t = time.monotonic()
+                s, _, _ = gw.host(host_of("hungry"), path="/api/test/alloc?mb=160&hold=8000", timeout=30)
+                self.assertNotEqual(s, 200, "the worker was terminated mid-request")
+                self.assertLess(time.monotonic() - t, 8, "within a couple of samples")
+                breach = lifecycle(gw, "hungry", "app.resource_limit_exceeded")
+                self.assertTrue(breach and breach[0]["fields"]["enforcement"] == "reactive", breach)
+                self.assertIn("app.cooldown_started", events(gw, "hungry"))
+                s, h, b = gw.host(host_of("hungry"), path="/api/health")
+                self.assertEqual((s, code(b)), (503, "app_unavailable"), b)
+                self.assertIn("retry-after", h)
+                self.assertEqual(gw.host(host_of("calm"), path="/api/health")[0], 200, "others are unaffected")
+                # A wake is allowed after the bounded cooldown; nothing is disabled.
+                wait_for(lambda: gw.host(host_of("hungry"), path="/api/health")[0] == 200, 20, "wake after cooldown")
+                self.assertEqual(app_state(gw, "hungry")["state"]["mode"], "on-demand")
+
+                # Backstop: a fast 600 MiB allocation is refused by the kernel first.
+                s, _, _ = gw.host(host_of("hungry"), path="/api/test/alloc?mb=600&hold=0", timeout=30)
+                self.assertNotEqual(s, 200)
+                wait_for(lambda: any(e["fields"].get("enforcement") in ("rlimit_data", "reactive")
+                                     for e in lifecycle(gw, "hungry", "app.resource_limit_exceeded")[:1]), 10,
+                         "the second breach is logged")
+                kinds = {e["fields"]["enforcement"] for e in lifecycle(gw, "hungry", "app.resource_limit_exceeded")}
+                note(self, f"breach_enforcements={sorted(kinds)}")
+                s, h, b = gw.host(host_of("hungry"), path="/api/health")
+                self.assertEqual((s, code(b)), (503, "app_unavailable"), b)
+                self.assertGreaterEqual(int(h["retry-after"]), 5, "the cooldown grows; no restart storm")
+                self.assertEqual(gw.proc.poll(), None, "the gateway survived")
+                self.assertEqual(gw.host(host_of("calm"), path="/api/health")[0], 200)
+            finally:
+                gw.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,6 +62,7 @@ pub fn paths(dir: &Path) -> Paths {
         launcher: PathBuf::from("/nonexistent/launcher"),
         provision_hooks: PathBuf::from("/nonexistent/hooks"),
         provision_migrations: PathBuf::from("/nonexistent/migrations"),
+        cron_hooks: PathBuf::from("/nonexistent/cron"),
     }
 }
 

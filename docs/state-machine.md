@@ -11,7 +11,7 @@ An app's state is three persisted fields plus one observed field:
 | --- | --- | --- | --- |
 | `lifecycle` | `undeployed`, `deployed`, `maintenance`, `deleting` | yes | platform operations |
 | `mode` | `on-demand`, `always-on`, `disabled` | yes (`PLATFORM_MODE`) | host callers; the platform sets `disabled` after a failed revert |
-| `health` | `ok`, `start_failed`, `unknown` | yes | result of the last start attempt of the active release |
+| `health` | `ok`, `start_failed`, `unknown`, `degraded` | first three yes; `degraded` in memory only | result of the last start attempt of the active release; `degraded` = running worker whose egress broker exited (D39) |
 | `runtime` | `stopped`, `starting`, `running`, `stopping` | no (in memory) | gateway |
 
 Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
@@ -27,7 +27,10 @@ Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
 - `deleting`: deletion started (D16). Terminal; the row disappears.
 
 `health` starts `unknown` and becomes `ok`/`start_failed` after each start of
-the active release (activation, wake, restart).
+the active release (activation, wake, restart). `degraded` is never persisted:
+while a running worker's egress broker has exited, the served health reads
+`degraded` and `runtime` stays `running` (D39); the persisted value is the
+last start attempt's result.
 
 ## Traffic outcome by state
 
@@ -61,8 +64,9 @@ When a wake finds `max_active_workers` taken, the least recently used worker
 that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
 in-flight request or SSE stream and has been quiet for at least 1 s is stopped
 (reason `evicted`) and its slot is reused. Always-on, `disabled`,
-transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps are
-never evicted. Candidates are only `try_lock`ed and re-checked under their slot
+transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps (D36:
+a discovered job due or running, or the always-on fallback) are never evicted
+or idle-stopped. Candidates are only `try_lock`ed and re-checked under their slot
 lock, so a request cannot be in flight on an evicted generation. With no
 candidate the answer is `503 capacity` and nothing is queued. Activation and
 explicit restart use the same eviction to find their slot.
@@ -157,6 +161,13 @@ wait, and any persisted intent remains pollable until the task finishes.
   restart continue under the operation lock. `GET /active` reads the intent,
   outcome, selection and persisted app state from the same database view.
 - **Crash mid-deletion**: the `deleting` row is resumed (D16).
+- **Egress broker exit after readiness** (D39): outbound fails closed, the
+  worker keeps serving inbound traffic and is not restarted just because an
+  external destination is down; served health is `degraded` (in memory) and
+  `app.egress_broker_failed` is logged once. An explicit restart (or the next
+  ordinary stop/start) spawns a fresh broker. A broker that never signals
+  ready within the start deadline, or exits before readiness, fails the start
+  through the ordinary `start_failed` + D30 cooldown path.
 
 ## Invariants (tested from Phase 2)
 

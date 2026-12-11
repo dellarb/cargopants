@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "test_platform", "releases": "test_releases", "phase3": "test_phase3"}
+GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "test_platform", "releases": "test_releases", "phase3": "test_phase3", "phase4": "test_phase4"}
 
 
 def main():

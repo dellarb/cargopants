@@ -194,6 +194,15 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - After repeated failed starts the app **cools down** (5 s doubling to 5 min):
   its hostname answers `503 app_unavailable` with `Retry-After` and nothing
   is started. A restart, activation or variable change by you clears it.
+- **Scheduled jobs** (`cronAdd` in your hooks) are run by PocketBase. For an
+  `on-demand` app the host learns them from the worker on each start of a
+  release (activation always starts one) and wakes the app 30 s before a job
+  is due (UTC) and keeps it up while the job runs; `resources.next_wake_at`
+  and `resources.scheduled_jobs` show the plan. Jobs registered later (from a
+  request or another job) switch the app to `always-on-fallback`: it is kept
+  awake. Changing the cron timezone or interval is not seen by the host: use
+  `always-on` then. A job due while the app cannot start (disabled, cooling
+  down, host full) does not run; PocketBase does not catch up missed runs.
 
 ## 6. Errors
 
@@ -206,8 +215,17 @@ operation on the same app is running: wait and re-read state.
 
 - Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked, ≤ 10,000 entries, ≤ 128 MiB per
   file (defaults). Validation and extraction must finish within 30 s.
-- Outbound network from app code is denied (the sandbox refuses every
-  outbound connection). A per-app egress setting arrives in Phase 4.
+- Outbound network from app code is denied by default. The host key can set
+  `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
+  IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS
+  through the container's resolvers. Loopback (the management API, other
+  apps' workers), private/LAN, CGNAT, link-local and cloud-metadata
+  addresses are refused (`connect: permission denied`, logged as
+  `app.egress_blocked`). With egress on, a start also requires the broker to
+  signal ready within the 20 s deadline. If the broker exits afterwards the
+  app shows `health: degraded`, outbound fails closed and the worker is not
+  restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through
+  their public hostnames like any internet site.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
   hostname (`403 admin_ui_blocked`). The host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
@@ -230,7 +248,10 @@ operation on the same app is running: wait and re-read state.
   request-log database is separate.
 - **Storage and limits** (`resources` on the app, `GET /api/v1/host/status`):
   `PLATFORM_STORAGE_ALLOWANCE` makes uploads fail with `507
-  storage_allowance_exceeded`; writes by your app are only measured and
-  flagged (`storage_over_allowance`), not stopped. Memory and CPU are
-  observed, not limited. Nothing here is a quota unless the host status
-  limits table says `hard`. A single file is capped at 2 GiB.
+  storage_allowance_exceeded`; writes by your app are measured every minute
+  and a running worker over the allowance is terminated, then may wake again
+  after the cooldown (`storage_over_allowance`). `PLATFORM_MEMORY_LIMIT`
+  (host key) terminates a worker whose sampled RSS exceeds it, with a kernel
+  backstop on allocations; a terminated worker cools down and is never
+  disabled. CPU is observed, not limited. Nothing here is a quota unless the
+  host status limits table says `hard`. A single file is capped at 2 GiB.

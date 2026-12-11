@@ -1,0 +1,630 @@
+//! Scheduled-job wake (D36). PocketBase owns and runs every job; the platform only learns the
+//! schedules from the running worker, wakes an on-demand app shortly before a job is due and
+//! keeps it awake while a job runs. There is no job engine and no source parsing.
+//!
+//! Discovery: an image-owned hook (copied next to the release's `pb_hooks` in a per-app,
+//! platform-owned directory) writes PocketBase's own `$app.cron().jobs()` list into the
+//! worker's temp directory on the first request a new worker serves (the gateway's readiness
+//! check), and again every minute while it runs. It also wraps each app job so a run leaves a
+//! `run-*` marker while it executes. Expressions are evaluated here with PocketBase's own
+//! grammar and semantics (`tools/cron`, v0.40.6) in UTC, the worker's and PocketBase's default.
+
+use serde::Deserialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use time::{OffsetDateTime, Time};
+
+/// Wake this long before a due minute (a cold start is ~50 ms; migrations may take longer).
+pub const WAKE_LEAD: Duration = Duration::from_secs(30);
+/// Keep the app awake this long after the due minute so a job can start and leave its marker
+/// (PocketBase's ticker fires at second 0; the marker is written as the job starts).
+pub const WAKE_HOLD: Duration = Duration::from_secs(20);
+/// Name of the platform's own reporting job, never woken for.
+pub const REPORT_JOB: &str = "__platform_cron_report__";
+/// Directory under the worker's temp dir that the hook writes.
+pub const REPORT_DIR: &str = ".platform-cron";
+/// The image-owned hook files (copied into the composed hooks directory).
+pub const HOOK_FILES: [&str; 2] = ["_platform_cron.pb.js", "_platform_cron.js"];
+const MAX_REPORT_BYTES: u64 = 256 * 1024;
+
+/// One parsed PocketBase cron expression: bit sets of allowed values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    minutes: u64,
+    hours: u64,
+    days: u64,
+    months: u64,
+    weekdays: u64,
+}
+
+/// PocketBase's macros (`tools/cron/schedule.go`).
+fn macro_expr(expr: &str) -> Option<&'static str> {
+    Some(match expr {
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@monthly" => "0 0 1 * *",
+        "@weekly" => "0 0 * * 0",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@hourly" => "0 * * * *",
+        _ => return None,
+    })
+}
+
+/// Go's `strconv.Atoi` for the inputs a cron segment can hold (optional sign, digits).
+fn atoi(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn segment(seg: &str, min: i64, max: i64) -> Option<u64> {
+    let mut slots = 0u64;
+    for part in seg.split(',') {
+        let step_parts: Vec<&str> = part.split('/').collect();
+        let step = match step_parts.len() {
+            1 => 1,
+            2 => {
+                let s = atoi(step_parts[1])?;
+                if s < 1 || s > max {
+                    return None;
+                }
+                s
+            }
+            _ => return None,
+        };
+        let (lo, hi) = if step_parts[0] == "*" {
+            (min, max)
+        } else {
+            let range: Vec<&str> = step_parts[0].split('-').collect();
+            match range.len() {
+                1 => {
+                    if step != 1 {
+                        return None;
+                    }
+                    let v = atoi(range[0])?;
+                    if v < min || v > max {
+                        return None;
+                    }
+                    (v, v)
+                }
+                2 => {
+                    let lo = atoi(range[0])?;
+                    if lo < min || lo > max {
+                        return None;
+                    }
+                    let hi = atoi(range[1])?;
+                    if hi < lo || hi > max {
+                        return None;
+                    }
+                    (lo, hi)
+                }
+                _ => return None,
+            }
+        };
+        let mut i = lo;
+        while i <= hi {
+            slots |= 1 << i;
+            i += step;
+        }
+    }
+    Some(slots)
+}
+
+impl Schedule {
+    /// The expressions PocketBase accepts, with the same meaning; `None` otherwise.
+    pub fn parse(expr: &str) -> Option<Schedule> {
+        let expr = macro_expr(expr).unwrap_or(expr);
+        let s: Vec<&str> = expr.split(' ').collect();
+        if s.len() != 5 {
+            return None;
+        }
+        Some(Schedule {
+            minutes: segment(s[0], 0, 59)?,
+            hours: segment(s[1], 0, 23)?,
+            days: segment(s[2], 1, 31)?,
+            months: segment(s[3], 1, 12)?,
+            weekdays: segment(s[4], 0, 6)?,
+        })
+    }
+
+    /// PocketBase's `IsDue`: every field must match (day-of-month AND day-of-week).
+    pub fn is_due(&self, t: OffsetDateTime) -> bool {
+        self.minutes & (1 << t.minute()) != 0
+            && self.hours & (1 << t.hour()) != 0
+            && self.days & (1 << t.day()) != 0
+            && self.weekdays & (1 << t.weekday().number_days_from_sunday()) != 0
+            && self.months & (1 << u8::from(t.month())) != 0
+    }
+
+    /// The first due minute at or after `from` (UTC, whole minutes), within about five years.
+    pub fn next_due(&self, from: OffsetDateTime) -> Option<OffsetDateTime> {
+        let from = from.to_offset(time::UtcOffset::UTC);
+        let mut day = from.date();
+        let first_minute = from.time().hour() as u32 * 60
+            + from.time().minute() as u32
+            + u32::from(from.time().second() > 0 || from.time().nanosecond() > 0);
+        for d in 0..(366 * 5) {
+            let probe = day.midnight().assume_utc();
+            let date_ok = self.days & (1 << day.day()) != 0
+                && self.months & (1 << u8::from(day.month())) != 0
+                && self.weekdays & (1 << probe.weekday().number_days_from_sunday()) != 0;
+            if date_ok {
+                let start = if d == 0 { first_minute } else { 0 };
+                for m in start..(24 * 60) {
+                    let (h, min) = ((m / 60) as u8, (m % 60) as u8);
+                    if self.hours & (1 << h) != 0 && self.minutes & (1 << min) != 0 {
+                        let t = Time::from_hms(h, min, 0).ok()?;
+                        return Some(day.with_time(t).assume_utc());
+                    }
+                }
+            }
+            day = day.next_day()?;
+        }
+        None
+    }
+}
+
+/// A job as PocketBase reports it (`Job.MarshalJSON`: id + expression).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, serde::Serialize)]
+pub struct Job {
+    pub id: String,
+    pub expression: String,
+}
+
+#[derive(Deserialize)]
+struct Report {
+    v: u32,
+    jobs: Vec<Job>,
+}
+
+/// PocketBase's internal maintenance jobs (`__pb…`) and the platform's reporter never wake an
+/// app; they run whenever it is awake.
+pub fn is_app_job(id: &str) -> bool {
+    !id.starts_with("__pb") && id != REPORT_JOB
+}
+
+/// What one look at a worker's report directory found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// Jobs registered by the time the worker served its first request.
+    pub first: Option<Vec<Job>>,
+    /// Jobs registered at the last periodic report.
+    pub latest: Option<Vec<Job>>,
+    /// Jobs currently running (markers).
+    pub running: usize,
+}
+
+/// Read a small regular file the worker may have written, never following a symlink.
+fn read_report(path: &Path) -> Option<Vec<Job>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(MAX_REPORT_BYTES).read_to_string(&mut text).ok()?;
+    let r: Report = serde_json::from_str(&text).ok()?;
+    (r.v == 1).then_some(r.jobs)
+}
+
+/// Look at `<worker tmp>/.platform-cron` (app-writable: bounded, no symlinks followed).
+pub fn observe(worker_tmp: &Path) -> Observed {
+    let dir = worker_tmp.join(REPORT_DIR);
+    let Ok(meta) = fs::symlink_metadata(&dir) else {
+        return Observed::default();
+    };
+    if !meta.is_dir() {
+        return Observed::default();
+    }
+    let running = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .take(10_000)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
+                .count()
+        })
+        .unwrap_or(0);
+    Observed {
+        first: read_report(&dir.join("first.json")),
+        latest: read_report(&dir.join("report.json")),
+        running,
+    }
+}
+
+/// Remove what a previous worker left (called before every start; no worker is running).
+pub fn reset(worker_tmp: &Path) {
+    let dir = worker_tmp.join(REPORT_DIR);
+    if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        let _ = crate::release::remove_tree(&dir);
+    } else {
+        let _ = fs::remove_file(&dir);
+    }
+}
+
+/// Per-app discovery outcome, durable in the platform DB (`cron_schedules`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// No worker of the active release has reported yet.
+    Unknown(String),
+    /// The release registers no app jobs.
+    None,
+    /// Wakes are planned from these jobs.
+    Scheduled,
+    /// Jobs were registered after startup (or cannot be evaluated): the app is kept awake.
+    Fallback(String),
+}
+impl Status {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Status::Unknown(_) => "unknown",
+            Status::None => "none",
+            Status::Scheduled => "scheduled",
+            Status::Fallback(_) => "always-on-fallback",
+        }
+    }
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Status::Unknown(r) | Status::Fallback(r) => Some(r),
+            _ => None,
+        }
+    }
+    pub fn from_db(status: &str, reason: Option<String>) -> Status {
+        let r = reason.unwrap_or_default();
+        match status {
+            "none" => Status::None,
+            "scheduled" => Status::Scheduled,
+            "fallback" => Status::Fallback(r),
+            _ => Status::Unknown(r),
+        }
+    }
+    pub fn db_name(&self) -> &'static str {
+        match self {
+            Status::Fallback(_) => "fallback",
+            Status::Unknown(_) => "unknown",
+            Status::None => "none",
+            Status::Scheduled => "scheduled",
+        }
+    }
+}
+
+/// The discovered schedule of one app's release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discovery {
+    pub version: String,
+    pub jobs: Vec<Job>,
+    pub status: Status,
+}
+
+impl Discovery {
+    /// Classify a first report (and an optional later one) for `version`.
+    pub fn from_reports(version: &str, first: &[Job], latest: Option<&[Job]>) -> Discovery {
+        let jobs: Vec<Job> = first
+            .iter()
+            .filter(|j| is_app_job(&j.id))
+            .cloned()
+            .collect();
+        let status = if let Some(bad) = jobs
+            .iter()
+            .find(|j| Schedule::parse(&j.expression).is_none())
+        {
+            Status::Fallback(format!(
+                "job {:?} has an expression the platform cannot evaluate",
+                bad.id
+            ))
+        } else if let Some(late) = latest.and_then(|l| {
+            l.iter().filter(|j| is_app_job(&j.id)).find(|j| {
+                !jobs
+                    .iter()
+                    .any(|f| f.id == j.id && f.expression == j.expression)
+            })
+        }) {
+            Status::Fallback(format!(
+                "job {:?} was registered or changed after startup, so a cold start may not register it",
+                late.id
+            ))
+        } else if jobs.is_empty() {
+            Status::None
+        } else {
+            Status::Scheduled
+        };
+        Discovery {
+            version: version.into(),
+            jobs,
+            status,
+        }
+    }
+
+    /// The earliest due minute at or after `from` among the app jobs.
+    pub fn next_due(&self, from: OffsetDateTime) -> Option<OffsetDateTime> {
+        if self.status != Status::Scheduled {
+            return None;
+        }
+        self.jobs
+            .iter()
+            .filter_map(|j| Schedule::parse(&j.expression)?.next_due(from))
+            .min()
+    }
+}
+
+/// Copy the release's `pb_hooks` and the image-owned reporting hook into `dest` (a
+/// platform-owned directory the worker may only read). Returns `false` when the release
+/// already uses one of the hook file names, in which case nothing is injected and discovery is
+/// unavailable for that release. `stamp` makes repeated starts of the same release cheap.
+pub fn compose_hooks(
+    release_hooks: &Path,
+    platform_hooks: &Path,
+    dest: &Path,
+    stamp: &str,
+) -> std::io::Result<bool> {
+    let stamp_file = dest.with_extension("stamp");
+    let collides = HOOK_FILES
+        .iter()
+        .any(|f| fs::symlink_metadata(release_hooks.join(f)).is_ok());
+    if fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp)
+        && fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir())
+    {
+        return Ok(!collides);
+    }
+    let _ = fs::remove_file(&stamp_file);
+    if fs::symlink_metadata(dest).is_ok() {
+        crate::release::remove_tree(dest)?;
+    }
+    copy_tree(release_hooks, dest)?;
+    if !collides {
+        for f in HOOK_FILES {
+            fs::copy(platform_hooks.join(f), dest.join(f))?;
+        }
+    }
+    fs::write(&stamp_file, stamp)?;
+    Ok(!collides)
+}
+
+fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut b = fs::DirBuilder::new();
+    b.mode(0o700);
+    b.create(dest)?;
+    let mut stack: Vec<(PathBuf, PathBuf)> = vec![(src.to_path_buf(), dest.to_path_buf())];
+    while let Some((from, to)) = stack.pop() {
+        for e in fs::read_dir(&from)? {
+            let e = e?;
+            let m = fs::symlink_metadata(e.path())?;
+            let target = to.join(e.file_name());
+            if m.is_dir() {
+                b.create(&target)?;
+                stack.push((e.path(), target));
+            } else if m.is_file() {
+                fs::copy(e.path(), &target)?;
+            } else {
+                // Releases hold only directories and regular files (D7); anything else is refused.
+                return Err(std::io::Error::other("unexpected file type in a release"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).unwrap()
+    }
+
+    fn due(expr: &str, t: OffsetDateTime) -> bool {
+        Schedule::parse(expr).unwrap().is_due(t)
+    }
+
+    #[test]
+    fn grammar_matches_pocketbase() {
+        // Accepted by PocketBase v0.40.6 tools/cron (schedule_test.go cases and Atoi quirks).
+        for ok in [
+            "* * * * *",
+            "*/2 * * * *",
+            "1-30/5 * * * *",
+            "0,5,10 1-3 * * 1-5",
+            "@hourly",
+            "@yearly",
+            "@annually",
+            "@monthly",
+            "@weekly",
+            "@daily",
+            "@midnight",
+            "59 23 31 12 6",
+            "+5 * * * *",
+            "05 * * * *",
+            "*/59 * * * *",
+            "0 0 1-31/30 * *",
+        ] {
+            assert!(Schedule::parse(ok).is_some(), "{ok} should parse");
+        }
+        for bad in [
+            "",
+            "* * * *",
+            "* * * * * *",
+            "*  * * * *",
+            "60 * * * *",
+            "* 24 * * *",
+            "* * 0 * *",
+            "* * 32 * *",
+            "* * * 0 *",
+            "* * * 13 *",
+            "* * * * 7",
+            "5/2 * * * *",
+            "*/0 * * * *",
+            "*/60 * * * *",
+            "1-2-3 * * * *",
+            "3-1 * * * *",
+            "a * * * *",
+            "-1 * * * *",
+            "1/2/3 * * * *",
+            "@every 5m",
+            "@reboot",
+            " * * * * *",
+        ] {
+            assert!(Schedule::parse(bad).is_none(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn due_requires_every_field_like_pocketbase() {
+        // 2026-12-11 is a Friday (weekday 5).
+        let t = at("2026-12-11T04:30:00Z");
+        assert!(due("30 4 11 12 5", t));
+        assert!(due("*/15 * * * *", t));
+        assert!(
+            !due("30 4 11 12 1", t),
+            "day-of-month AND day-of-week, not OR"
+        );
+        assert!(!due("0 * * * *", t));
+        assert!(due("@daily", at("2026-12-12T00:00:00Z")));
+    }
+
+    #[test]
+    fn next_due_is_the_first_matching_whole_minute() {
+        let s = Schedule::parse("*/2 * * * *").unwrap();
+        assert_eq!(
+            s.next_due(at("2026-12-11T04:30:00Z")),
+            Some(at("2026-12-11T04:30:00Z"))
+        );
+        assert_eq!(
+            s.next_due(at("2026-12-11T04:30:01Z")),
+            Some(at("2026-12-11T04:32:00Z"))
+        );
+        let s = Schedule::parse("0 3 * * 0").unwrap();
+        assert_eq!(
+            s.next_due(at("2026-12-11T04:30:00Z")),
+            Some(at("2026-12-13T03:00:00Z"))
+        );
+        let s = Schedule::parse("0 0 29 2 *").unwrap();
+        assert_eq!(
+            s.next_due(at("2026-12-11T04:30:00Z")),
+            Some(at("2028-02-29T00:00:00Z"))
+        );
+        // Day 31 in a 30-day month never matches; 31 February never exists.
+        assert_eq!(
+            Schedule::parse("0 0 31 2 *")
+                .unwrap()
+                .next_due(at("2026-12-11T04:30:00Z")),
+            None
+        );
+        // Agrees with is_due minute by minute across a day boundary.
+        let s = Schedule::parse("17,43 */5 * * 1-5").unwrap();
+        let mut t = at("2026-12-11T20:00:00Z");
+        let next = s.next_due(t).unwrap();
+        while !s.is_due(t) {
+            t += time::Duration::minutes(1);
+        }
+        assert_eq!(next, t);
+    }
+
+    #[test]
+    fn discovery_classifies_reports() {
+        let job = |id: &str, e: &str| Job {
+            id: id.into(),
+            expression: e.into(),
+        };
+        let first = vec![
+            job("__pbLogsCleanup__", "0 */6 * * *"),
+            job(REPORT_JOB, "* * * * *"),
+            job("nightly", "0 3 * * *"),
+        ];
+        let d = Discovery::from_reports("1.0.0", &first, Some(&first));
+        assert_eq!(d.status, Status::Scheduled);
+        assert_eq!(d.jobs, vec![job("nightly", "0 3 * * *")]);
+        assert_eq!(
+            d.next_due(at("2026-12-11T04:30:00Z")),
+            Some(at("2026-12-12T03:00:00Z"))
+        );
+        let internal_only = Discovery::from_reports("1.0.0", &first[..2], None);
+        assert_eq!(internal_only.status, Status::None);
+        assert_eq!(internal_only.next_due(at("2026-12-11T04:30:00Z")), None);
+        let mut later = first.clone();
+        later.push(job("dynamic", "*/5 * * * *"));
+        assert!(matches!(
+            Discovery::from_reports("1.0.0", &first, Some(&later)).status,
+            Status::Fallback(_)
+        ));
+        let changed = vec![job("nightly", "0 4 * * *")];
+        assert!(matches!(
+            Discovery::from_reports("1.0.0", &first, Some(&changed)).status,
+            Status::Fallback(_)
+        ));
+        // A removal at runtime is not a new registration.
+        assert_eq!(
+            Discovery::from_reports("1.0.0", &first, Some(&first[..2])).status,
+            Status::Scheduled
+        );
+    }
+
+    #[test]
+    fn reports_are_bounded_and_never_follow_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        assert_eq!(observe(tmp), Observed::default());
+        let rd = tmp.join(REPORT_DIR);
+        fs::create_dir(&rd).unwrap();
+        fs::write(
+            rd.join("first.json"),
+            r#"{"v":1,"phase":"first","jobs":[{"id":"a","expression":"* * * * *"}]}"#,
+        )
+        .unwrap();
+        fs::write(rd.join("run-abc"), "{}").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", rd.join("report.json")).unwrap();
+        let o = observe(tmp);
+        assert_eq!(o.first.as_ref().map(Vec::len), Some(1));
+        assert_eq!(o.latest, None, "a symlinked report is ignored");
+        assert_eq!(o.running, 1);
+        fs::remove_file(rd.join("report.json")).unwrap();
+        fs::write(
+            rd.join("report.json"),
+            vec![b' '; (MAX_REPORT_BYTES + 1) as usize],
+        )
+        .unwrap();
+        assert_eq!(observe(tmp).latest, None, "oversized report is ignored");
+        reset(tmp);
+        assert!(!rd.exists());
+    }
+
+    #[test]
+    fn composed_hooks_copy_the_release_and_refuse_a_name_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rel, plat, dest) = (
+            dir.path().join("rel"),
+            dir.path().join("plat"),
+            dir.path().join("hooks"),
+        );
+        fs::create_dir_all(rel.join("lib")).unwrap();
+        fs::write(rel.join("main.pb.js"), "// app").unwrap();
+        fs::write(rel.join("lib/util.js"), "// lib").unwrap();
+        fs::create_dir(&plat).unwrap();
+        for f in HOOK_FILES {
+            fs::write(plat.join(f), "// platform").unwrap();
+        }
+        assert!(compose_hooks(&rel, &plat, &dest, "v1").unwrap());
+        assert!(dest.join("lib/util.js").is_file() && dest.join(HOOK_FILES[0]).is_file());
+        // Same stamp: reused as is.
+        fs::write(dest.join("marker"), "").unwrap();
+        assert!(compose_hooks(&rel, &plat, &dest, "v1").unwrap());
+        assert!(dest.join("marker").exists());
+        // New stamp with a colliding release file: rebuilt, nothing injected.
+        fs::write(rel.join(HOOK_FILES[0]), "// the app's own").unwrap();
+        assert!(!compose_hooks(&rel, &plat, &dest, "v2").unwrap());
+        assert!(!dest.join("marker").exists());
+        assert_eq!(
+            fs::read_to_string(dest.join(HOOK_FILES[0])).unwrap(),
+            "// the app's own"
+        );
+        assert!(!dest.join(HOOK_FILES[1]).exists());
+    }
+}

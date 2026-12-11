@@ -739,8 +739,8 @@ routing) depends on it.
   the app is `on-demand`, `deployed`, `running`, not holding an operation
   lock, has no in-flight request and no SSE stream, and was last active at
   least 1 s ago; the least recently used wins. Always-on, disabled,
-  transitioning (starting/stopping/maintenance) and scheduled (Phase 4)
-  apps are never candidates. Candidates are examined with `try_lock` only
+  transitioning (starting/stopping/maintenance) and scheduled (D36: a job
+  due or running) apps are never candidates. Candidates are examined with `try_lock` only
   (no lock-order wait), and the worker is stopped under its slot lock after
   re-checking idleness, so a request cannot be in flight on an evicted
   generation. The freed slot goes to the waker. No candidate → `503
@@ -825,7 +825,8 @@ routing) depends on it.
     `app.storage_allowance_exceeded` (warn, at most once per 10 min) and the
     app's `resources.storage_over_allowance` is true. Nothing is terminated
     and wakes are not blocked in Phase 3 (blocking would stop the owner from
-    cleaning up); termination/hard enforcement is Phase 4C.
+    cleaning up). Phase 4 terminates a *running* worker over its allowance
+    (D37); a dormant app is still only flagged.
   - Activation writes nothing new and is not blocked by the allowance.
 - `storage_floor_bytes` (host setting, default 256 MiB, 0 allowed) replaces
   the fixed constant. Uploads need `free ≥ floor + archive + declared
@@ -845,8 +846,9 @@ routing) depends on it.
 | single file 2 GiB | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
 | storage allowance | hard for uploads; **reactive** for app writes | D32 |
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
-| memory | **unsupported** in Phase 3 | `PLATFORM_MEMORY_LIMIT` stays `422 unsupported_setting`; RSS is observed only |
-| CPU | observed only | sampled `cpu_percent`, no limit |
+| memory | **reactive** (Phase 4, D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
+| OOM victim | hard (kernel `oom_score_adj` 800) | per worker; the gateway is never preferred |
+| CPU | observed only | sampled `cpu_percent`, no limit; `GOMAXPROCS=2` |
 
 - `RLIMIT_FSIZE` rises from 64 MiB to **2 GiB**. Evidence: 64 MiB capped the
   SQLite `data.db`/WAL and any upload, killing a worker with SIGXFSZ long
@@ -856,7 +858,7 @@ routing) depends on it.
 - Sampling framework: one loop (the reconciler tick) samples RSS and CPU of
   running workers every 2 s from `/proc/<pid>` (the launcher `exec`s
   PocketBase, so the PID is PocketBase's), storage every 60 s. A *hard* limit
-  rejects at admission; a *reactive* limit only logs, flags and (Phase 4)
+  rejects at admission; a *reactive* limit only logs, flags and (D37)
   terminates, always behind the D30 cooldown. Nothing in Phase 3 is called a
   quota.
 - No metrics history: only the latest sample is kept.
@@ -869,5 +871,227 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 `app.restarted`, `app.mode_changed`, `app.cooldown_started`,
 `app.activated`, `app.activation_failed`, `app.logs_cleared`,
 `app.output_dropped`, `app.storage_allowance_exceeded`,
-`host.storage_floor_crossed`. Emitting writes the lifecycle entry only;
+`host.storage_floor_crossed`, and from Phase 4 `app.resource_limit_exceeded`
+(D37; `fields.resource` is `memory` or `storage`), `app.cron_wake_failed`
+(D36), `app.egress_blocked` (D35, at most one entry a minute with a
+count) and `app.egress_broker_failed` (D39, once per broker exit, with a
+non-secret `reason`). Emitting writes the lifecycle entry only;
 Phase 6 attaches delivery to the same call and must never block it (I16).
+
+## Phase 4 decisions
+
+Conditional capabilities (spec §5, Phase 4 card). Each is implemented with
+its agreed fallback; D38 is the capability matrix.
+
+### D35 — Egress: the agreed public-only fallback toggle
+
+- **Protected egress was not attempted beyond the time box.** Blocking
+  sibling apps and the management API *by destination* needs hostname-level
+  filtering of connections to public addresses (siblings are reachable
+  through the operator's public proxy), which stock PocketBase and an
+  unprivileged single container cannot provide without a proxy or a fork.
+  The spec's fallback applies.
+- `PLATFORM_EGRESS`: `off` (default) or `on`; host keys only (D5). A change
+  restarts a running worker once (D11); dormant apps stay dormant. Export /
+  import resets it to `off` (D18).
+- **Off** is the PB1 policy, unchanged: Landlock handles `connect` with no
+  rule, so every TCP connect fails `EACCES`; seccomp allows only TCP stream
+  sockets (no UDP, UNIX, raw, netlink, ICMP).
+- **On.** The launcher stops handling `connect` in Landlock (bind stays the
+  worker's one port), installs a seccomp *user-notification* filter for
+  `connect(2)` (wait-killable), sends the listener to the gateway over an
+  inherited UNIX socket (fd 3) and only then applies the main filter, which
+  additionally allows UDP sockets but denies `sendto` with an address,
+  `sendmsg` and `sendmmsg` (every way to name a destination other than
+  `connect`). The gateway's broker thread, one per worker, reads the
+  destination from `/proc/<pid>/mem`, the socket protocol from the
+  `system.sockprotoname` attribute and the descriptor flags from
+  `/proc/<pid>/fdinfo`, re-checks that the notification is still live, and
+  decides:
+  - **TCP** to a public unicast address (IPv4, IPv6, IPv4-mapped): allowed,
+    any port.
+  - **TCP or UDP** to a nameserver listed in the container's
+    `/etc/resolv.conf`, port 53 only: allowed (Docker's embedded resolver
+    is `127.0.0.11`).
+  - Everything else: `EACCES`. Refused ranges: `0/8`, `10/8`,
+    `100.64/10` (CGNAT, some metadata services), `127/8` (management API,
+    sibling workers), `169.254/16` (link-local, cloud metadata), `172.16/12`,
+    `192.0.0/24`, `192.0.2/24`, `192.88.99/24`, `192.168/16`, `198.18/15`,
+    `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`; for IPv6 everything
+    outside `2000::/3` (`::1`, ULA `fc00::/7` incl. `fd00:ec2::254`,
+    link-local, multicast, NAT64, IPv4-compatible) and inside it
+    `2001::/23` (incl. Teredo), `2001:db8::/32`, `2002::/16`, `3fff::/20`.
+    Any other address family or an unreadable request is refused.
+  - An allowed connect is performed **by the gateway** on its own socket
+    (same family and type, non-blocking), which is injected over the
+    worker's descriptor (`SECCOMP_IOCTL_NOTIF_ADDFD`, `SETFD`); the worker's
+    call returns what its own would have (`EINPROGRESS` for Go's
+    non-blocking sockets). The worker's own connect never executes, so a
+    destination changed after the check is never used (no TOCTOU), and the
+    filter never answers "continue".
+  - The worker also gets read access to `/etc/resolv.conf` and the image's
+    CA bundle (`/etc/ssl/certs/ca-certificates.crt`, copied into the
+    runtime image) so DNS and HTTPS work.
+- **Fail closed.** If the filter, the handoff or the broker thread cannot be
+  set up, the launcher exits 125 or the gateway kills it: the start fails
+  and the worker never runs with unbrokered network. If the gateway dies the
+  worker dies (parent-death signal); a pending connect then fails.
+- **Exact exposure with `on`:** any public internet host and port over TCP;
+  DNS queries (and any other bytes) to the configured resolvers on port 53;
+  other apps on this host *through their public hostnames*, like any
+  internet client; the host's own public addresses if it has them (the
+  management hostname then still requires a key). Not exposed: loopback
+  services, the management listener directly, sibling workers' ports, the
+  LAN, link-local/metadata. UDP other than DNS (e.g. QUIC) is not available.
+- Refused connections are logged as `app.egress_blocked` (warn, at most one
+  entry a minute per app, with a count and the last destination).
+- *Rationale:* this is the spec's decided fallback, enforced at the only
+  unprivileged choke point a single ordinary container offers; no
+  capability, namespace, sidecar, proxy or PocketBase change.
+
+### D36 — Scheduled-job wake (PocketBase-owned jobs)
+
+- **PocketBase owns every job.** The platform never runs, parses or
+  re-schedules app code. It wakes an `on-demand` app before a job is due and
+  keeps it awake while the job runs. `always-on` needs nothing; `disabled`
+  is never woken.
+- **Discovery from the running worker.** Each start uses a platform-owned,
+  worker-readable copy of the release's `pb_hooks` at `apps/<id>/tmp/hooks/`
+  plus an image-owned hook (`_platform_cron.pb.js` and its module). On the
+  first request a new worker serves — the gateway's readiness check, after
+  every `onBootstrap` handler — it writes PocketBase's own
+  `$app.cron().jobs()` list to `<worker tmp>/.platform-cron/first.json`;
+  it re-reports (`report.json`) after any request that changed the
+  registrations and every minute while awake. Activation always
+  starts a worker, so every release is discovered at activation, also for
+  dormant apps; the result is stored in `cron_schedules` and survives
+  restarts. The gateway reads these app-writable files bounded (256 KiB),
+  without following symlinks. Expressions are evaluated with PocketBase
+  v0.40.6's grammar and semantics (`tools/cron`: macros, 5 fields, all
+  fields must match), in UTC (PocketBase's default; the worker's `TZ` is
+  UTC).
+- `__hooks` in the worker points at the copy. A release that already has a
+  file with the hook's name gets no discovery (`unknown`, with the reason).
+- **Excluded:** PocketBase's internal jobs (`__pb…`: logs cleanup, DB
+  optimise, MFA/OTP cleanup, auto backups) and the platform reporter never
+  wake an app; they run whenever it is awake.
+- **Wake window.** For the next due minute *D* of any app job, the reconciler
+  starts the worker at *D − 30 s* (through the ordinary wake path: capacity,
+  eviction, cooldown, maintenance all apply) and treats the app as
+  *scheduled* until *D + 20 s*. PocketBase's ticker fires at second 0 of
+  each minute and a run's marker is written as it starts.
+- **Completion.** The hook wraps each app job (same id and expression) so a
+  run leaves a `run-*` marker for as long as it executes; while any marker
+  exists the app is *scheduled*. A scheduled app is never idle-stopped or
+  evicted (D30). After that the normal idle timeout applies.
+- **Fallback to always-on.** If a later report shows an app job that the
+  first report did not have (registered from a request, another job or a
+  timer), or an expression cannot be evaluated, the app's status becomes
+  `always-on-fallback` for that release: it is kept running and started
+  like always-on, without changing `PLATFORM_MODE`. A new release resets it.
+- **Status:** `resources.scheduled_jobs` (`unknown` | `none` | `scheduled` |
+  `always-on-fallback`, reason, jobs, running) and `resources.next_wake_at`.
+- **Semantics (no missed or duplicate runs within these):** one worker per
+  app and PocketBase's minute ticker mean a job runs at most once per due
+  minute (a worker started inside a due minute first ticks at the next
+  minute). A job is missed when its wake cannot start the worker
+  (`app.cron_wake_failed`, warn, once per due minute) or an operator
+  activation, restart or mode change stops the worker across second 0 of
+  its minute. PocketBase does not catch up missed runs, and neither does the
+  platform.
+- **Bounds:** `$app.cron().setTimezone()` / `setInterval()` are not
+  observable; such apps must be `always-on`. Jobs are discovered only by
+  starting the release: apps deployed before this phase show `unknown`
+  until their next start. A superuser "run now" of a job also leaves a
+  marker (the app stays awake while it runs).
+
+### D37 — Resource controls in ordinary Docker
+
+- **Checked and unavailable without privileges:** cgroup v2 is mounted
+  read-only in an ordinary container (no delegation), so no per-worker hard
+  memory, CPU or I/O limit; no disk quota (needs project quotas or
+  `CAP_SYS_ADMIN`). `RLIMIT_CPU` kills rather than throttles and is not used.
+  Nothing here is called a quota.
+- **Memory (`PLATFORM_MEMORY_LIMIT`,** bytes from 64 MiB to 1 TiB or
+  `unlimited`, default; host keys; a change restarts a running worker
+  once):
+  - reactive: RSS is sampled every 2 s; above the limit the worker is killed
+    at once (`app.resource_limit_exceeded`, `resource: memory`) and the D30
+    cooldown starts. A wake is allowed after the cooldown; always-on waits
+    for it too; nothing is disabled.
+  - kernel backstop: `RLIMIT_DATA` at the limit + 256 MiB (writable private
+    memory, not RSS; measured PocketBase overhead is ~57 MiB above RSS at
+    idle and grows with the heap) stops growth between samples. Go reports a refused allocation as
+    `out of memory` and exits; that exit is logged as the same event and
+    always counts toward the cooldown.
+  - `GOMEMLIMIT` is set to 90 % of the limit so Go's collector works to stay
+    below it (a target, not enforcement).
+- **OOM preference:** every worker sets `oom_score_adj` to 800 (raising it
+  needs no privilege), so under the container's memory cap the kernel kills
+  a worker, never the gateway first; that death follows D30 (one immediate
+  retry for an unstable signal death, then cooldown).
+- **Storage:** the allowance (D32) stays hard at upload. A *running* worker
+  whose sampled storage (every 60 s) exceeds it is terminated
+  (`resource: storage`) behind the cooldown; a dormant app is only flagged,
+  so the owner can still wake it to clean up. The free-space floor is
+  checked before an upload writes anything (the body is held in memory,
+  ≤ 64 MiB, and extraction is admitted with declared sizes and headroom) and
+  before activation; Phase 5 import must apply the same check.
+- **CPU:** observed only (`cpu_percent`); `GOMAXPROCS=2` bounds Go's
+  parallelism. Disclosed as unsupported.
+- Landlock ABI 6 (kernel 6.12) is what the native AMD64 gate runs on; the
+  launcher still refuses ABI < 6 (exit 125). Same-UID metadata visibility
+  of sibling paths is unchanged and disclosed.
+
+### D38 — Capability matrix
+
+Served as `capabilities` and `limits` in `GET /api/v1/host/status`.
+
+| Capability | Mode | Enforcement | Constraints | Failure behaviour |
+| --- | --- | --- | --- | --- |
+| Egress `off` (default) | hard | Landlock `connect` handled with no rule; seccomp TCP-only sockets | none | every connect `EACCES` |
+| Egress `on` | public-only (fallback) | seccomp user-notification broker in the gateway; gateway-made connects injected with `ADDFD` | kernel ≥ 5.14 (ADDFD send), 5.19 (wait-killable); Docker default seccomp allows `seccomp`/`ioctl`; gateway is the worker's parent (Yama ptrace scope ≤ 1) | setup failure → start fails (exit 125); broker ready signal required within the start deadline (D39); gateway gone → worker gone |
+| Cron wake | supported | discovery from the running worker; reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic jobs → always-on fallback; wake failure logged; no catch-up |
+| Memory limit | reactive | RSS sample 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
+| OOM preference | hard | `oom_score_adj` 800 | none | kernel kills a worker first |
+| Storage allowance | hard at upload, reactive otherwise | sample 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |
+| CPU | unsupported | observed; `GOMAXPROCS=2` | no cgroup delegation | — |
+| Landlock ABI ≥ 6 + seccomp | hard | launcher | kernel ≥ 6.12 | start refused (exit 125) |
+
+Tested kernel: Linux `6.12.118+deb13-amd64` (Landlock ABI 6), Docker 29.10.1
+default seccomp profile, `--cap-drop ALL`, `--read-only`,
+`no-new-privileges`, non-root UID 10001.
+
+### D39 — Egress broker readiness and post-ready broker exit
+
+- **Off is unchanged.** With `PLATFORM_EGRESS=off` no broker is spawned and
+  readiness is PocketBase's `/api/health` answer alone, as before.
+- **On requires a positive broker signal.** The broker thread signals ready
+  when it is running and about to poll the seccomp listener. A start is not
+  ready — and is never routed — until PocketBase has answered `/api/health`
+  *and* the broker has signaled ready. Both signals share the one D13 start
+  deadline (20 s, covering the launcher handoff too); there is no second
+  wait loop. A broker that exits before signaling, or that has not signaled
+  by the deadline, fails the start with stage `readiness` and a non-secret
+  reason (whether PocketBase answered or not); the partial worker is killed
+  and reaped, and the existing D30 cooldown/backoff applies exactly as for
+  any other failed start. Failing to spawn the broker thread fails the
+  start at stage `start`, as a failed handoff already did.
+- **After readiness.** If the broker thread exits while its worker is still
+  running, the listener it owned is dropped, so later outbound connects
+  fail closed (the filter never answers "continue" and the worker never
+  gains unbrokered network, D35). The worker keeps serving inbound traffic
+  and is **not** restarted for this; its served `state.health` is
+  `degraded` while it runs (an in-memory value of the existing health
+  field — the persisted health remains the last start attempt's result, so
+  no schema change), and the exit is logged once as
+  `app.egress_broker_failed` with a non-secret reason. The next ordinary
+  stop/start (idle stop, restart, activation) spawns a fresh broker. A
+  same-version activation PUT on a degraded app is still `unchanged`:
+  restoring outbound is an explicit restart, not an automatic one.
+- **A down destination is not a broker exit.** A refused or unreachable
+  external destination is a per-connection result inside the broker
+  (`EACCES`/`ENETUNREACH` …) and never degrades or restarts the app.
+- **No blanket waits.** Readiness is a polled handle kept with the worker;
+  nobody joins the broker (or any unrelated) thread. When a worker stops,
+  its broker sees the listener hang up and exits on its own.

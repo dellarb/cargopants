@@ -19,6 +19,7 @@ RUN set -eu; \
     gcc -O2 -Wall -Wextra -Werror launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
+    cp -r launcher/cron /out/libexec/cron; \
     gcc -static -O2 -Wall -Wextra -Werror launcher/native-check.c -o /out/test/native-check; \
     gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
 
@@ -29,6 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
     && mkdir /data && chown 10001:10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
+# Public CA roots for workers with egress on (D35): the single bundle file only.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY build/${TARGETARCH}/pocketbase /usr/local/bin/pocketbase
 USER 10001:10001
 EXPOSE 8080

@@ -1,7 +1,9 @@
 /* Test helper only (built in the test image target). Runs under the exact launcher policy in
  * place of PocketBase and probes it with fixed targets read from <tmp>/native-config:
- *   "<supervisor pid> <foreign port> <sibling file> <platform db> <release file>"
- * `serve` mode is detected from argv ("serve ... --dir=DATA"), `provision` mode from "migrate". */
+ *   "<supervisor pid> <foreign port> <sibling file> <platform db> <release file> [egress]"
+ * `serve` mode is detected from argv ("serve ... --dir=DATA"), `provision` mode from "migrate".
+ * With the optional `egress` token the launcher ran with EGRESS=on and MEMORY=64 MiB, and the
+ * test's own broker refuses every connect (D35, D37). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +16,7 @@
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -40,9 +43,10 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof path, "%s/native-config", tmp ? tmp : "");
     FILE *config = fopen(path, "r");
     int pid, port;
-    char sibling[2048], platform_db[2048], release_file[2048];
-    if (!config || fscanf(config, "%d %d %2047s %2047s %2047s", &pid, &port, sibling, platform_db, release_file) != 5) return 2;
+    char sibling[2048], platform_db[2048], release_file[2048], mode[16] = "";
+    if (!config || fscanf(config, "%d %d %2047s %2047s %2047s %15s", &pid, &port, sibling, platform_db, release_file, mode) < 5) return 2;
     fclose(config);
+    int egress = !strcmp(mode, "egress");
     expect("sibling_read", open_denied(sibling, O_RDONLY));
     expect("sibling_write", open_denied(sibling, O_WRONLY));
     expect("platform_db_read", open_denied(platform_db, O_RDONLY));
@@ -50,7 +54,29 @@ int main(int argc, char **argv) {
     expect("hardlink", denied(link(sibling, "linked")));
     expect("symlink", denied(symlink(sibling, "symlink")));
     expect("foreign_signal", denied(kill(pid, SIGCONT)));
-    socket_denied("udp", AF_INET, SOCK_DGRAM, 0);
+    if (!egress) socket_denied("udp", AF_INET, SOCK_DGRAM, 0);
+    else {
+        /* D35: UDP exists for DNS, but only connect(2) may name a destination, and the broker
+         * decides that; sendto with an address, sendmsg and sendmmsg are refused outright. */
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        expect("egress_udp_socket", u >= 0);
+        struct sockaddr_in dns = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr = {htonl(INADDR_LOOPBACK)}};
+        expect("egress_sendto_address", u >= 0 && denied((int)sendto(u, "x", 1, 0, (void *)&dns, sizeof dns)));
+        char b = 'x';
+        struct iovec io = {&b, 1};
+        struct msghdr m = {.msg_name = &dns, .msg_namelen = sizeof dns, .msg_iov = &io, .msg_iovlen = 1};
+        expect("egress_sendmsg", u >= 0 && denied((int)sendmsg(u, &m, 0)));
+        struct mmsghdr mm = {.msg_hdr = m};
+        expect("egress_sendmmsg", u >= 0 && denied(sendmmsg(u, &mm, 1, 0)));
+        expect("egress_udp_connect_brokered", u >= 0 && denied(connect(u, (void *)&dns, sizeof dns)));
+        if (u >= 0) close(u);
+        struct rlimit data;
+        expect("memory_backstop", getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur == (64ULL + 256) << 20);
+        const char *target = getenv("GOMEMLIMIT");
+        expect("memory_target", target && !strcmp(target, "60397974"));
+        expect("egress_resolv_conf_readable", open("/etc/resolv.conf", O_RDONLY) >= 0);
+    }
+    /* oom_score_adj is checked from outside: Landlock hides /proc/self from the worker. */
     socket_denied("unix_socket", AF_UNIX, SOCK_STREAM, 0);
     socket_denied("raw_socket", AF_INET, SOCK_RAW, IPPROTO_RAW);
     int fd = socket(AF_INET, SOCK_STREAM, 0);

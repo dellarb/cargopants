@@ -71,6 +71,17 @@ pub struct Worker {
     pub generation: usize,
     pub child: Child,
     pub started: Instant,
+    /// The release this worker runs (D36 discovery belongs to it).
+    pub version: String,
+    /// The worker's private temp directory (where the D36 hook reports).
+    pub tmp: PathBuf,
+    /// D37: the memory limit the worker was started with, if any.
+    pub memory_limit: Option<u64>,
+    /// D35: the egress broker serving this worker, when it was started with egress on.
+    /// D39: kept so startup waits for its positive ready signal and a later broker exit
+    /// is observable as a degraded app instead of a silently unbrokered one.
+    pub broker: Option<crate::egress::BrokerHandle>,
+    /// Bounded excerpt of the worker's stderr (D37: Go's `out of memory` fatal error).
     pub tail: Arc<StdMutex<crate::lifecycle::Output>>,
     /// The worker's slot under the host cap; handed back on stop so an activation can reuse it.
     pub capacity: CapacityGuard,
@@ -133,6 +144,26 @@ pub struct ResourceSample {
     pub over_allowance_logged: Option<Instant>,
 }
 
+/// D36: what the platform knows about an app's scheduled jobs and its current wake window.
+#[derive(Default)]
+pub struct CronRuntime {
+    pub discovery: Option<crate::cron::Discovery>,
+    /// The due minute of the current or next wake window.
+    pub due: Option<time::OffsetDateTime>,
+    /// Jobs running now (markers left by the hook).
+    pub running: usize,
+    pub observed: Option<Instant>,
+    /// A failed wake is logged once per due minute (or once per 10 min for the fallback).
+    pub wake_failure_logged: Option<(Option<time::OffsetDateTime>, Instant)>,
+}
+
+/// D35: refused outbound connections are logged at most once a minute per app.
+#[derive(Default)]
+pub struct EgressLog {
+    pub last: Option<Instant>,
+    pub unreported: u64,
+}
+
 /// Per-app mutable runtime, shared by every routing-table snapshot of the app.
 pub struct AppRuntime {
     pub id: String,
@@ -157,6 +188,16 @@ pub struct AppRuntime {
     pub touched: AtomicBool,
     /// When the current worker became ready (for uptime).
     pub started: StdMutex<Option<Instant>>,
+    /// D36: discovered jobs and the wake window.
+    pub cron: StdMutex<CronRuntime>,
+    /// D30/D36: true while a scheduled job is due or running; never evicted or idle-stopped.
+    pub scheduled: AtomicBool,
+    /// D35: rate limit for refused-connection log entries.
+    pub egress_log: Arc<StdMutex<EgressLog>>,
+    /// D39: the running worker's egress broker has exited; outbound now fails closed and
+    /// the served health is `degraded` while the worker keeps serving inbound traffic.
+    /// In memory only: the persisted health stays the last start attempt's result.
+    pub egress_degraded: AtomicBool,
 }
 impl AppRuntime {
     pub fn new(id: &str, port: u16) -> AppRuntime {
@@ -177,6 +218,10 @@ impl AppRuntime {
             sample: StdMutex::new(ResourceSample::default()),
             touched: AtomicBool::new(false),
             started: StdMutex::new(None),
+            cron: StdMutex::new(CronRuntime::default()),
+            scheduled: AtomicBool::new(false),
+            egress_log: Arc::new(StdMutex::new(EgressLog::default())),
+            egress_degraded: AtomicBool::new(false),
         }
     }
     pub fn runtime_name(&self) -> &'static str {
@@ -202,6 +247,8 @@ pub struct AppRoute {
     pub admin_ui: crate::access::AdminUi,
     /// D32: `PLATFORM_STORAGE_ALLOWANCE`; `None` is unlimited.
     pub allowance: Option<u64>,
+    /// D37: `PLATFORM_MEMORY_LIMIT`; `None` is unlimited.
+    pub memory_limit: Option<u64>,
     pub active_version: Option<String>,
     pub runtime: Arc<AppRuntime>,
 }
@@ -235,6 +282,8 @@ pub struct Paths {
     pub launcher: PathBuf,
     pub provision_hooks: PathBuf,
     pub provision_migrations: PathBuf,
+    /// D36: the image-owned scheduled-job reporting hook.
+    pub cron_hooks: PathBuf,
 }
 
 pub struct ProvisionRequest<'a> {
@@ -278,6 +327,8 @@ pub struct Platform {
     pub logs: Arc<crate::logs::LogStore>,
     /// Edge detector for the host free-space floor event.
     pub below_floor: AtomicBool,
+    /// D35: the container's DNS resolvers (the only non-public egress destinations).
+    pub resolvers: Arc<Vec<std::net::IpAddr>>,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
@@ -336,6 +387,9 @@ impl Platform {
             let allowance = s
                 .and_then(|m| m.get("PLATFORM_STORAGE_ALLOWANCE"))
                 .and_then(|v| v.parse::<u64>().ok());
+            let memory_limit = s
+                .and_then(|m| m.get("PLATFORM_MEMORY_LIMIT"))
+                .and_then(|v| v.parse::<u64>().ok());
             table.insert(
                 app.hostname.clone(),
                 Arc::new(AppRoute {
@@ -347,6 +401,7 @@ impl Platform {
                     exec_timeout: Duration::from_secs(exec),
                     admin_ui,
                     allowance,
+                    memory_limit,
                     active_version: app.active_version,
                     runtime: rt,
                 }),
@@ -374,14 +429,19 @@ impl Platform {
 
     /// The contract's `AppState` for one app.
     pub fn state_json(&self, row: &db::AppRow, mode: &str) -> Value {
-        let runtime = self
-            .existing_runtime(&row.id)
-            .map(|r| r.runtime_name())
-            .unwrap_or("stopped");
+        let rt = self.existing_runtime(&row.id);
+        let runtime = rt.as_ref().map(|r| r.runtime_name()).unwrap_or("stopped");
+        // D39: a running worker whose egress broker exited is served as health
+        // `degraded` (existing health field, in-memory value; the row keeps the last
+        // start attempt's result). It is not restarted for this.
+        let degraded = runtime == "running"
+            && rt
+                .as_ref()
+                .is_some_and(|r| r.egress_degraded.load(Ordering::Acquire));
         json!({
             "lifecycle": row.lifecycle,
             "mode": mode,
-            "health": row.health,
+            "health": if degraded { "degraded" } else { &row.health },
             "runtime": runtime,
             "active_version": row.active_version,
         })
