@@ -208,7 +208,13 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   or interval, which it cannot see) are not pinned: use `always-on` for
   those and for critical jobs. A job due while the app cannot start
   (disabled, cooling down, host full) does not run, and PocketBase does not
-  catch up missed runs; there is no replay and no late-wake monitor.
+  catch up missed runs; there is no replay. A report-only monitor shows, per
+  due minute, when the worker became ready relative to it
+  (`resources.scheduled_jobs.last_wake`: `ready_before_due`, `late`,
+  `missed`, with `lead_seconds`, and separately whether a run was observed),
+  and logs `app.cron_wake_late` / `app.cron_wake_missed`; it changes nothing
+  and never reports a job as completed. Use `always-on` for jobs that must
+  never be missed.
 
 ## 6. Errors
 

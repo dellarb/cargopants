@@ -182,6 +182,12 @@ pub struct CronRuntime {
     pub observed: Option<Instant>,
     /// A failed wake is logged once per due minute (or once per 10 min for the fallback).
     pub wake_failure_logged: Option<(Option<time::OffsetDateTime>, Instant)>,
+    /// D40: the live generation's readiness stamp (set at readiness completion,
+    /// cleared on exit/stop); `None` while no worker of the active release is ready.
+    pub ready: Option<crate::cron::ReadyStamp>,
+    /// D40: the wake monitor's record for the current/last due minute (in
+    /// memory only; the persisted discovery in `cron_schedules` is unaffected).
+    pub wake: Option<crate::cron::WakeRecord>,
 }
 
 /// D35: refused outbound connections are logged at most once a minute per app.

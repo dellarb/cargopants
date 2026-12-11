@@ -1116,7 +1116,7 @@ components:
         scheduled_jobs:
           type: object
           description: Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. With the internal scheduled-wake gate off by default, a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null), an unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.
-          required: [status, reason, jobs, running]
+          required: [status, reason, jobs, running, last_wake]
           properties:
             status: {type: string, enum: [unknown, none, scheduled, always-on-fallback]}
             reason: {type: [string, "null"]}
@@ -1129,6 +1129,33 @@ components:
                   id: {type: string}
                   expression: {type: string}
             running: {type: integer, description: Jobs executing right now.}
+            last_wake:
+              type: [object, "null"]
+              description: >-
+                Report-only record of the current or latest due minute for a
+                `scheduled` active release (D40); null for unknown/none/
+                always-on-fallback or before the first tracked due minute. It
+                reports the worker's readiness against the due minute only: a
+                job running or having returned is never reported as completed,
+                and nothing is replayed, pinned or re-scheduled from it.
+              required: [due_at, ready_at, lead_seconds, outcome, execution]
+              properties:
+                due_at: {type: string, format: date-time, description: The due minute (UTC) being judged.}
+                ready_at:
+                  type: [string, "null"]
+                  format: date-time
+                  description: When the live worker generation became startup-ready (the existing readiness point, gate-independent); null when no live worker of the active release was ready.
+                lead_seconds:
+                  type: [integer, "null"]
+                  description: Signed seconds from readiness to the due minute; positive means ready before the job was due. Null when no readiness was observed.
+                outcome:
+                  type: string
+                  enum: [pending, ready_before_due, late, missed]
+                  description: pending until the due minute (or the hold) is reached; late when the first live readiness came after the due minute; missed when no live readiness existed by due + 20 s; ready_before_due otherwise. Report-only — it never claims a run happened or did not happen.
+                execution:
+                  type: string
+                  enum: [unobserved, observed_running, observed_marker_cleared]
+                  description: What the image-owned hook's run markers showed for this due minute. observed_marker_cleared means the wrapping hook returned or threw, never that the job succeeded.
         storage_bytes:
           type: object
           properties:

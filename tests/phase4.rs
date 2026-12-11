@@ -857,6 +857,157 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
     assert!(rt.cooldown.lock().unwrap().remaining().is_none());
 }
 
+#[tokio::test]
+async fn the_wake_monitor_reports_late_and_missed_readiness_and_changes_nothing() {
+    // D40: report-only. The monitor classifies each due minute from the live
+    // ready stamp and logs at most one entry per due minute; it never starts,
+    // stops or pins a worker, never rewrites PLATFORM_MODE or the discovery.
+    let h = Harness::new().await; // gate off (the V1 default)
+    let rt = seed_running(&h, "jobs").await;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    // Every minute is due; judged at a fixed instant so the first pass arms
+    // the tracked due minute deterministically (04:30:00Z).
+    let now = at("2026-12-11T04:30:10Z");
+
+    // Not ready and still inside the hold: pending, nothing logged.
+    h.p.cron_monitor_once(now);
+    let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+    assert_eq!(rec.outcome, cron::WakeOutcome::Pending, "{rec:?}");
+    assert_eq!(rec.due, at("2026-12-11T04:30:00Z"), "{rec:?}");
+    assert_eq!(rec.version, "1");
+    assert!(
+        !events(&h, "jobs")
+            .await
+            .iter()
+            .any(|e| e == "app.cron_wake_late" || e == "app.cron_wake_missed"),
+        "a pending due minute is not reported"
+    );
+
+    // Ready after the due minute: one late entry, with a negative lead.
+    rt.cron.lock().unwrap().ready = Some(cron::ReadyStamp {
+        generation: 1,
+        version: "1".into(),
+        at: at("2026-12-11T04:30:05Z"),
+    });
+    h.p.cron_monitor_once(at("2026-12-11T04:30:15Z"));
+    let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+    assert_eq!(rec.outcome, cron::WakeOutcome::Late, "{rec:?}");
+    assert_eq!(rec.lead_seconds(), Some(-5));
+    // Repeated passes keep the same record and log it only once.
+    h.p.cron_monitor_once(at("2026-12-11T04:30:20Z"));
+    let (_, body) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(
+        body["resources"]["scheduled_jobs"]["last_wake"]["outcome"], "late",
+        "{body}"
+    );
+    assert_eq!(
+        body["resources"]["scheduled_jobs"]["last_wake"]["lead_seconds"], -5,
+        "{body}"
+    );
+    assert_eq!(
+        body["resources"]["scheduled_jobs"]["last_wake"]["execution"], "unobserved",
+        "readiness is never reported as completion: {body}"
+    );
+    let ev = events(&h, "jobs").await;
+    assert_eq!(
+        ev.iter().filter(|e| *e == "app.cron_wake_late").count(),
+        1,
+        "{ev:?}"
+    );
+    assert!(!ev.contains(&"app.cron_wake_missed".to_string()), "{ev:?}");
+
+    // The monitor changed nothing: the worker is still the seeded one, the
+    // mode is unchanged and the discovery is unchanged.
+    assert_eq!(rt.runtime_name(), "running");
+    assert!(rt.worker.lock().await.is_some());
+    assert_eq!(variable(&h, "jobs", "PLATFORM_MODE").await, "on-demand");
+    let stored = h.p.db.with(|c| platform_gateway::db::all_cron(c).unwrap());
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1.status, cron::Status::Scheduled);
+}
+
+#[tokio::test]
+async fn the_wake_monitor_marks_a_due_minute_missed_only_after_the_hold() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "jobs").await;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    // A dead generation's stamp is cleared by the exit/stop paths, so no
+    // stamp means the worker is not ready; it stays pending inside the hold.
+    rt.cron.lock().unwrap().ready = None;
+    h.p.cron_monitor_once(at("2026-12-11T04:30:10Z"));
+    assert!(
+        !events(&h, "jobs")
+            .await
+            .contains(&"app.cron_wake_missed".to_string())
+    );
+    h.p.cron_monitor_once(at("2026-12-11T04:30:25Z"));
+    let ev = events(&h, "jobs").await;
+    assert_eq!(
+        ev.iter().filter(|e| *e == "app.cron_wake_missed").count(),
+        1,
+        "{ev:?}"
+    );
+    let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+    assert_eq!(rec.outcome, cron::WakeOutcome::Missed, "{rec:?}");
+    assert_eq!(rec.ready_at, None);
+    // Still report-only: same worker, mode and discovery.
+    assert_eq!(rt.runtime_name(), "running");
+    assert_eq!(variable(&h, "jobs", "PLATFORM_MODE").await, "on-demand");
+}
+
+#[tokio::test]
+async fn the_wake_monitor_is_silent_when_the_worker_was_ready_before_due() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "jobs").await;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    rt.cron.lock().unwrap().ready = Some(cron::ReadyStamp {
+        generation: 1,
+        version: "1".into(),
+        at: at("2026-12-11T04:29:30Z"),
+    });
+    h.p.cron_monitor_once(at("2026-12-11T04:30:01Z"));
+    let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+    assert_eq!(rec.outcome, cron::WakeOutcome::ReadyBeforeDue, "{rec:?}");
+    assert_eq!(rec.lead_seconds(), Some(30));
+    let ev = events(&h, "jobs").await;
+    assert!(
+        !ev.iter()
+            .any(|e| e == "app.cron_wake_late" || e == "app.cron_wake_missed"),
+        "a ready worker is not reported: {ev:?}"
+    );
+    // Non-scheduled discovery is not due-tracked at all.
+    let other = seed_running(&h, "plain").await;
+    h.p.record_cron("plain", &other, discovery("1", &[], cron::Status::None))
+        .await;
+    h.p.cron_monitor_once(at("2026-12-11T04:30:02Z"));
+    assert!(other.cron.lock().unwrap().wake.is_none());
+    let (_, body) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/plain", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(
+        body["resources"]["scheduled_jobs"]["last_wake"],
+        Value::Null,
+        "{body}"
+    );
+}
+
 impl Harness {
     async fn create_app_with_base(&self, id: &str) {
         self.set_base_domain("apps.test").await;

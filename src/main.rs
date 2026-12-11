@@ -68,6 +68,8 @@ async fn main() -> Result<()> {
     }
     let (stop_tx, stop_rx) = watch::channel(false);
     let reconcile = tokio::spawn(p.clone().reconcile_loop());
+    // D40: report-only wake monitor alongside the reconciler; aborted with it below.
+    let cron_monitor = tokio::spawn(p.clone().cron_monitor_loop());
     let signal_p = p.clone();
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -99,6 +101,7 @@ async fn main() -> Result<()> {
         None => main_server.await?,
     }
     reconcile.abort();
+    cron_monitor.abort();
     let _: Arc<_> = p;
     Ok(())
 }

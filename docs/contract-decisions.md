@@ -935,7 +935,9 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 (D37; `fields.resource` is `memory` or `storage`), `app.cron_wake_failed`
 (D36; gated wakes and, with the gate off, kept-awake starts),
 `app.egress_blocked` (D35, at most one entry a minute with a count) and `app.egress_broker_failed` (D39, once per broker exit, with a
-non-secret `reason`). Emitting writes the lifecycle entry only;
+non-secret `reason`), plus from the D40 wake monitor `app.cron_wake_late`
+and `app.cron_wake_missed` (at most one each per due minute). Emitting
+writes the lifecycle entry only;
 Phase 6 attaches delivery to the same call and must never block it (I16).
 
 ## Phase 4 decisions
@@ -1082,8 +1084,9 @@ its agreed fallback; D38 is the capability matrix.
   window (gate on) or for a kept-awake app (gate off) log
   `app.cron_wake_failed` with the existing once-per-window suppression. A
   start that succeeds after the boundary can miss the job without that
-  warning. There is no catch-up, no automatic replay and no late-wake
-  monitor; wake timing/monitoring is future hardening behind the gate.
+  warning. There is no catch-up and no automatic replay; the report-only
+  D40 monitor records and reports such a due minute as late/missed without
+  changing any behaviour.
 - **Bounds:** `$app.cron().setTimezone()` / `setInterval()` are not
   observable; such apps must be `always-on`. Jobs are discovered only by
   starting the release: apps deployed before this phase show `unknown`
@@ -1139,7 +1142,7 @@ Served as `capabilities` and `limits` in `GET /api/v1/host/status`.
 | --- | --- | --- | --- | --- |
 | Egress `off` (default) | hard | Landlock `connect` handled with no rule; seccomp TCP-only sockets | none | every connect `EACCES` |
 | Egress `on` | public-only (fallback) | seccomp user-notification broker in the gateway; gateway-made connects injected with `ADDFD` | kernel ≥ 5.14 (ADDFD send), 5.19 (wait-killable); Docker default seccomp allows `seccomp`/`ioctl`; gateway is the worker's parent (Yama ptrace scope ≤ 1) | setup failure → start fails (exit 125); broker ready signal required within the start deadline (D39); gateway gone → worker gone |
-| Cron wake (internal gate, default off) | kept-awake (default) / best effort (gate on) | discovery from the running worker; gate off: known schedules kept awake; gate on: reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic/changed jobs → always-on fallback in both states; unknown discovery is not pinned (use explicit always-on); start failure logged; no catch-up, no late-wake monitor |
+| Cron wake (internal gate, default off) | kept-awake (default) / best effort (gate on) | discovery from the running worker; gate off: known schedules kept awake; gate on: reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic/changed jobs → always-on fallback in both states; unknown discovery is not pinned (use explicit always-on); start failure logged; no catch-up, no replay; D40 report-only late/missed monitor |
 | Memory limit | reactive | RSS sample target 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
 | OOM preference | kernel bias | `oom_score_adj` 800 | victim selection is kernel-controlled | favours killing a worker |
 | Storage allowance | hard at upload, reactive otherwise | sample target 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |
@@ -1183,3 +1186,49 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
 - **No blanket waits.** Readiness is a polled handle kept with the worker;
   nobody joins the broker (or any unrelated) thread. When a worker stops,
   its broker sees the listener hang up and exits on its own.
+
+### D40 — Scheduled-wake monitor (report-only)
+
+- **What it is.** A second gateway loop (`cron_monitor_loop`, beside
+  `reconcile_loop`) that observes, for each on-demand app whose active
+  release's discovery is `scheduled`, whether the live worker was
+  startup-ready by each due minute, and records/reports the result. It is
+  observation only: it never starts, stops, retries, pins or evicts a
+  worker, and never rewrites `PLATFORM_MODE`, the discovery status or any
+  setting.
+- **Ready signal.** The launch path stamps `CronRuntime.ready` at the one
+  existing readiness completion point (PocketBase's `/api/health` answer,
+  plus the broker's positive signal when egress is on, D39), with the
+  generation, version and UTC time. The stamp is cleared whenever that
+  worker exits (crash, limit termination) or is stopped, so only the live
+  generation can satisfy a due minute. The monitor reads the stamp; it
+  adds no health polling and does not infer readiness from logs or ports.
+- **Lead time.** `lead_seconds = due − ready_at`, signed, from the stamp's
+  own time — not from the tick that noticed it.
+- **Outcomes** (per due minute, one record, latest only): `pending` until
+  the due minute or the hold is reached; `ready_before_due` when a live
+  stamp existed at or before the due minute; `late` when the first live
+  readiness came after the due minute; `missed` when no live readiness
+  existed by due + `WAKE_HOLD` (20 s, the same constant as D36). A worker
+  that died before the due minute has no stamp and therefore reports
+  `missed` (`app.cron_wake_failed` still covers the failed start itself).
+- **Execution stays separate and never claims completion.** `execution` is
+  `unobserved` | `observed_running` | `observed_marker_cleared`, derived
+  from the hook's existing run markers. `observed_marker_cleared` means the
+  wrapping hook returned or threw, never that the job succeeded; a ready
+  worker with no marker is `unobserved`, not "ran" and not "missed".
+- **Where it is exposed.** `resources.scheduled_jobs.last_wake` (`due_at`,
+  `ready_at`, `lead_seconds`, `outcome`, `execution`), null unless the
+  active release's status is `scheduled`; plus `app.cron_wake_late` /
+  `app.cron_wake_missed` (warn, once per due minute, with due, ready, lead,
+  outcome and execution in `fields`). In memory only: a gateway restart
+  starts a fresh record and never back-fills past dues.
+- **No policy change.** The V1 default (internal wake gate off: a known
+  schedule keeps the app awake), request wakes, explicit per-app
+  `always-on`, the worker cap, eviction eligibility, the D30 cooldown and
+  the D37 limits are unchanged — the monitor only makes a late or missed
+  due visible, including on the kept-awake path where the app is up but
+  was not ready in time. There is no catch-up and no replay; PocketBase
+  still owns execution, and an app that repeatedly misses its due minute
+  belongs in explicit `always-on`.
+

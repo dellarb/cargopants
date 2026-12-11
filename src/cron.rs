@@ -374,6 +374,123 @@ pub fn kept_awake_without_wake(
     })
 }
 
+/// D40: when one worker generation became startup-ready. Stamped by the
+/// launch path at the existing readiness completion point (PocketBase's
+/// answer, plus the broker's positive signal with egress on, D39) — the
+/// monitor never polls readiness itself. Cleared when that worker exits
+/// or stops, so a stamp only ever describes the live generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyStamp {
+    pub generation: usize,
+    pub version: String,
+    pub at: OffsetDateTime,
+}
+
+/// D40: report-only outcome of one due minute for a `scheduled` app. This
+/// describes the *worker's readiness* against the due minute only; it
+/// never claims a job ran or succeeded (see `WakeExecution`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WakeOutcome {
+    #[default]
+    Pending,
+    /// A live ready stamp at or before the due minute was observed.
+    ReadyBeforeDue,
+    /// The first live ready stamp landed after the due minute.
+    Late,
+    /// No live ready stamp by due + `WAKE_HOLD`.
+    Missed,
+}
+impl WakeOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WakeOutcome::Pending => "pending",
+            WakeOutcome::ReadyBeforeDue => "ready_before_due",
+            WakeOutcome::Late => "late",
+            WakeOutcome::Missed => "missed",
+        }
+    }
+    pub fn terminal(&self) -> bool {
+        !matches!(self, WakeOutcome::Pending)
+    }
+}
+
+/// D40: what the run-markers proved about execution, kept separate from
+/// the wake outcome. A cleared marker only means the wrapping hook
+/// returned or threw — never that the job succeeded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WakeExecution {
+    #[default]
+    Unobserved,
+    ObservedRunning,
+    ObservedCleared,
+}
+impl WakeExecution {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WakeExecution::Unobserved => "unobserved",
+            WakeExecution::ObservedRunning => "observed_running",
+            WakeExecution::ObservedCleared => "observed_marker_cleared",
+        }
+    }
+}
+
+/// D40: the monitor's record for one due minute (the latest only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeRecord {
+    pub version: String,
+    pub due: OffsetDateTime,
+    pub ready_at: Option<OffsetDateTime>,
+    pub outcome: WakeOutcome,
+    pub execution: WakeExecution,
+}
+impl WakeRecord {
+    pub fn new(version: String, due: OffsetDateTime) -> WakeRecord {
+        WakeRecord {
+            version,
+            due,
+            ready_at: None,
+            outcome: WakeOutcome::Pending,
+            execution: WakeExecution::Unobserved,
+        }
+    }
+    /// Signed whole seconds from readiness to the due minute: positive
+    /// when the worker was ready before the job was due.
+    pub fn lead_seconds(&self) -> Option<i64> {
+        self.ready_at.map(|r| (self.due - r).whole_seconds())
+    }
+}
+
+/// D40: classify one due minute from the live ready stamp (if any) at
+/// `now`. A stamp after the due minute is `Late` whenever observed; a
+/// stamp at or before it confirms `ReadyBeforeDue` once the due minute
+/// is reached; no stamp by due + hold is `Missed`.
+pub fn classify_wake(
+    due: OffsetDateTime,
+    ready_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+    hold: Duration,
+) -> WakeOutcome {
+    let hold = time::Duration::try_from(hold).expect("hold");
+    match ready_at {
+        Some(at) if at > due => WakeOutcome::Late,
+        Some(_) if now >= due => WakeOutcome::ReadyBeforeDue,
+        Some(_) => WakeOutcome::Pending,
+        None if now > due + hold => WakeOutcome::Missed,
+        None => WakeOutcome::Pending,
+    }
+}
+
+/// D40: the next execution observation from the current marker count.
+pub fn execution_after(prev: WakeExecution, running: usize) -> WakeExecution {
+    if running > 0 {
+        WakeExecution::ObservedRunning
+    } else if prev == WakeExecution::ObservedRunning {
+        WakeExecution::ObservedCleared
+    } else {
+        prev
+    }
+}
+
 /// Copy the release's `pb_hooks` and the image-owned reporting hook into `dest` (a
 /// platform-owned directory the worker may only read). Returns `false` when the release
 /// already uses one of the hook file names, in which case nothing is injected and discovery is
@@ -625,6 +742,91 @@ mod tests {
             Some(&disc(Status::Scheduled)),
             None
         ));
+    }
+
+    #[test]
+    fn wake_monitor_classifies_ready_stamps_against_the_due_minute() {
+        let due = at("2026-12-11T03:00:00Z");
+        let hold = Duration::from_secs(20);
+        let ready = |s: &str| Some(at(s));
+        // Ready before the window, judged before and at the due minute.
+        assert_eq!(
+            classify_wake(
+                due,
+                ready("2026-12-11T02:59:00Z"),
+                at("2026-12-11T02:59:30Z"),
+                hold
+            ),
+            WakeOutcome::Pending
+        );
+        assert_eq!(
+            classify_wake(due, ready("2026-12-11T02:59:00Z"), due, hold),
+            WakeOutcome::ReadyBeforeDue
+        );
+        // Ready exactly at the due minute counts as ready; 1 ms after is late.
+        assert_eq!(
+            classify_wake(due, ready("2026-12-11T03:00:00Z"), due, hold),
+            WakeOutcome::ReadyBeforeDue
+        );
+        assert_eq!(
+            classify_wake(
+                due,
+                Some(at("2026-12-11T03:00:00Z") + time::Duration::milliseconds(1)),
+                at("2026-12-11T03:00:01Z"),
+                hold
+            ),
+            WakeOutcome::Late
+        );
+        // No stamp: pending through the hold, missed after it.
+        assert_eq!(
+            classify_wake(due, None, at("2026-12-11T03:00:20Z"), hold),
+            WakeOutcome::Pending
+        );
+        assert_eq!(
+            classify_wake(due, None, at("2026-12-11T03:00:21Z"), hold),
+            WakeOutcome::Missed
+        );
+        // A stamp that arrives after the hold still classifies by its own time.
+        assert_eq!(
+            classify_wake(
+                due,
+                ready("2026-12-11T03:05:00Z"),
+                at("2026-12-11T03:05:00Z"),
+                hold
+            ),
+            WakeOutcome::Late
+        );
+        // Lead is signed seconds from readiness to due.
+        let mut rec = WakeRecord::new("1".into(), due);
+        assert_eq!(rec.lead_seconds(), None);
+        rec.ready_at = ready("2026-12-11T02:59:30Z");
+        assert_eq!(rec.lead_seconds(), Some(30));
+        rec.ready_at = ready("2026-12-11T03:00:10Z");
+        assert_eq!(rec.lead_seconds(), Some(-10));
+    }
+
+    #[test]
+    fn wake_monitor_execution_never_claims_completion() {
+        assert_eq!(
+            execution_after(WakeExecution::Unobserved, 0),
+            WakeExecution::Unobserved
+        );
+        assert_eq!(
+            execution_after(WakeExecution::Unobserved, 1),
+            WakeExecution::ObservedRunning
+        );
+        assert_eq!(
+            execution_after(WakeExecution::ObservedRunning, 2),
+            WakeExecution::ObservedRunning
+        );
+        assert_eq!(
+            execution_after(WakeExecution::ObservedRunning, 0),
+            WakeExecution::ObservedCleared
+        );
+        assert_eq!(
+            execution_after(WakeExecution::ObservedCleared, 0),
+            WakeExecution::ObservedCleared
+        );
     }
 
     #[test]

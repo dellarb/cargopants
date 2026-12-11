@@ -22,7 +22,7 @@ The product name is a working title; see [naming.md](naming.md).
 | [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
 | [porting-plan.md](porting-plan.md) | What is ported from the spike, with which tests. |
 | [engineering-policy.md](engineering-policy.md) | Fixtures, CI gates, dependency and lockfile policy. |
-| [handoffs/](handoffs/) | Phase gate handoffs. |
+| [handoffs/](handoffs/) | Phase gate handoffs (including the Phase 4 scheduled-sleep gate and the D40 report-only wake monitor). |
 
 Precedence: the spec wins over everything; contract decisions refine the
 spec without changing approved behaviour; the OpenAPI file and permission

@@ -149,11 +149,26 @@ impl Platform {
                                 .to_string()
                         })
                     });
+                    // D40: the wake monitor's latest record, scheduled apps only
+                    // (the fallback/unknown/none states are not due-tracked).
+                    let last_wake = (d.status == crate::cron::Status::Scheduled)
+                        .then(|| c.wake.as_ref().filter(|w| w.version == d.version))
+                        .flatten()
+                        .map(|w| {
+                            json!({
+                                "due_at": crate::db::fmt(w.due),
+                                "ready_at": w.ready_at.map(crate::db::fmt),
+                                "lead_seconds": w.lead_seconds(),
+                                "outcome": w.outcome.as_str(),
+                                "execution": w.execution.as_str(),
+                            })
+                        });
                     json!({
                         "status": d.status.as_str(),
                         "reason": reason,
                         "jobs": d.jobs,
                         "running": c.running,
+                        "last_wake": last_wake,
                     })
                 }
                 None => json!({
@@ -161,6 +176,7 @@ impl Platform {
                     "reason": "no worker of the active release has reported its jobs yet; they are discovered on the next start",
                     "jobs": [],
                     "running": 0,
+                    "last_wake": Value::Null,
                 }),
             }
         };
@@ -356,12 +372,12 @@ pub fn capabilities_json(resolvers: usize, scheduled_wake: bool) -> Value {
     let cron_wake = if scheduled_wake {
         json!({
             "mode": "best-effort",
-            "reason": "PocketBase runs the jobs. Internal gate on (not a supported end-user feature): jobs registered by startup hook code are discovered from the worker, an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs, and jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release.",
+            "reason": "PocketBase runs the jobs. Internal gate on (not a supported end-user feature): jobs registered by startup hook code are discovered from the worker, an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs, and jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
         })
     } else {
         json!({
             "mode": "kept-awake",
-            "reason": "PocketBase runs the jobs. The scheduled-job wake is gated off by default (internal gate; wake timing is future hardening): an on-demand app with jobs discovered from its running worker is kept awake instead of sleeping, so PocketBase can run them, while an app with no discovered jobs sleeps normally. Schedules that cannot be reliably detected (unknown discovery, a hook-name collision, an unobservable timezone/interval change) are not pinned: set PLATFORM_MODE=always-on for those. Discovery happens on each start of a release; there is no catch-up for missed runs.",
+            "reason": "PocketBase runs the jobs. The scheduled-job wake is gated off by default (internal gate; wake timing is future hardening): an on-demand app with jobs discovered from its running worker is kept awake instead of sleeping, so PocketBase can run them, while an app with no discovered jobs sleeps normally. Schedules that cannot be reliably detected (unknown discovery, a hook-name collision, an unobservable timezone/interval change) are not pinned: set PLATFORM_MODE=always-on for those. Discovery happens on each start of a release; there is no catch-up for missed runs. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
         })
     };
     json!({

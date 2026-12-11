@@ -322,8 +322,11 @@ GET    /api/v1/apps/{id}/logs
   reliably detected (unknown discovery, a hook-name collision, an
   unobservable timezone/interval change) are not pinned: set the existing
   per-app `always-on` mode for those, and for critical jobs generally.
-  Missed runs have no catch-up and there is no late-wake monitor; wake
-  timing is future hardening behind the gate.
+  Missed runs have no catch-up and no replay. A report-only wake monitor
+  (D40) records each due minute's readiness outcome (readiness lead time
+  versus the due minute, `late`, `missed`, and separately whether a job run
+  was observed) in `resources.scheduled_jobs.last_wake` and logs it, without
+  starting, stopping, pinning or replaying anything.
 - **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP/SSE
   counts, active release, runtime status, next wake (gated branch only;
   null by default), and storage for data/releases/logs. No history charts.

@@ -20,12 +20,14 @@ pub enum Event {
     StorageFloorCrossed,
     ResourceLimitExceeded,
     CronWakeFailed,
+    CronWakeLate,
+    CronWakeMissed,
     EgressBlocked,
     EgressBrokerFailed,
 }
 
 impl Event {
-    pub const ALL: [Event; 18] = [
+    pub const ALL: [Event; 20] = [
         Event::WorkerStarted,
         Event::WorkerStopped,
         Event::StartFailed,
@@ -42,6 +44,8 @@ impl Event {
         Event::StorageFloorCrossed,
         Event::ResourceLimitExceeded,
         Event::CronWakeFailed,
+        Event::CronWakeLate,
+        Event::CronWakeMissed,
         Event::EgressBlocked,
         Event::EgressBrokerFailed,
     ];
@@ -64,6 +68,8 @@ impl Event {
             Event::StorageFloorCrossed => "host.storage_floor_crossed",
             Event::ResourceLimitExceeded => "app.resource_limit_exceeded",
             Event::CronWakeFailed => "app.cron_wake_failed",
+            Event::CronWakeLate => "app.cron_wake_late",
+            Event::CronWakeMissed => "app.cron_wake_missed",
             Event::EgressBlocked => "app.egress_blocked",
             Event::EgressBrokerFailed => "app.egress_broker_failed",
         }

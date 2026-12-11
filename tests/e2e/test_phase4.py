@@ -410,6 +410,66 @@ class ScheduledJobs(unittest.TestCase):
             finally:
                 gw.stop()
 
+    def test_wake_monitor_reports_readiness_lead_and_changes_nothing(self):
+        # D40, report-only: with the gate off (the V1 default) a known-scheduled
+        # app is kept awake, so the monitor records that the live worker was
+        # ready before the due minute (positive lead), logs no late/missed
+        # entry, and changes neither the mode nor the discovery. PocketBase
+        # still runs exactly one job; nothing is claimed as completed.
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                now = dt.datetime.now(dt.timezone.utc)
+                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="8000", PLATFORM_IDLE_TIMEOUT="1")
+                res = app_state(gw, "jobs")
+                self.assertEqual((res["state"]["mode"], res["resources"]["scheduled_jobs"]["status"]),
+                                 ("on-demand", "scheduled"), res)
+                port = gw.app_port("jobs")
+                wait_for(lambda: worker_pid(port), 15, "kept awake after activation")
+
+                # PocketBase runs the job at the due minute.
+                remaining = (due - dt.datetime.now(dt.timezone.utc)).total_seconds()
+                start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
+                                 max(40, remaining + 30), "the job start")
+                ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
+                wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
+                         45, "the job end")
+
+                # The monitor's record for that due minute: ready before it.
+                def record():
+                    lw = app_state(gw, "jobs")["resources"]["scheduled_jobs"]["last_wake"]
+                    return lw if lw and lw["outcome"] != "pending" else None
+                lw = wait_for(record, 30, "the wake record to settle")
+                note(self, f"wake_outcome={lw['outcome']} lead_seconds={lw['lead_seconds']}")
+                self.assertEqual(lw["outcome"], "ready_before_due", lw)
+                # Under the gate-off policy the worker is ready from activation,
+                # not 30 s before due, so the lead is positive and bounded by the
+                # app's uptime rather than by the (unused) wake lead.
+                self.assertGreater(lw["lead_seconds"], 0, lw)
+                uptime = app_state(gw, "jobs")["resources"]["uptime_seconds"]
+                self.assertLessEqual(lw["lead_seconds"], uptime + 2, (lw, uptime))
+                self.assertIsNotNone(lw["ready_at"])
+                self.assertIn(lw["execution"], ("unobserved", "observed_running", "observed_marker_cleared"), lw)
+                reported_due = dt.datetime.fromisoformat(lw["due_at"].replace("Z", "+00:00"))
+                self.assertEqual(reported_due, due, lw)
+                reported_ready = dt.datetime.fromisoformat(lw["ready_at"].replace("Z", "+00:00"))
+                self.assertEqual(int((reported_due - reported_ready).total_seconds()), lw["lead_seconds"], lw)
+
+                # Report-only: no late/missed entry, mode and status unchanged,
+                # the same worker still running, exactly one run.
+                self.assertNotIn("app.cron_wake_late", events(gw, "jobs"))
+                self.assertNotIn("app.cron_wake_missed", events(gw, "jobs"))
+                res = app_state(gw, "jobs")
+                self.assertEqual((res["state"]["mode"], res["resources"]["scheduled_jobs"]["status"]),
+                                 ("on-demand", "scheduled"), res)
+                self.assertTrue(worker_pid(port), "still kept awake")
+                starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
+                self.assertEqual(len(starts), 1, "exactly one run; nothing replayed")
+            finally:
+                gw.stop()
+
     def test_gated_discovery_wake_completion_restart_and_fallback(self):
         # The retained opt-in branch, explicitly gated on (internal only):
         # discovery, the wake 30 s before due, completion hold, restart

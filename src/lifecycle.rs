@@ -399,6 +399,7 @@ impl Platform {
             serde_json::json!({"status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
         );
         rt.cron.lock().expect("cron").running = 0;
+        rt.cron.lock().expect("cron").ready = None;
         // D37: Go reports an allocation refused by the RLIMIT_DATA backstop as "out of memory";
         // that is a resource breach and always earns the cooldown, however long it ran.
         let out_of_memory = w.memory_limit.is_some_and(|limit| {
@@ -575,6 +576,13 @@ impl Platform {
                 let now = Instant::now();
                 *rt.last.lock().expect("last activity") = now;
                 *rt.started.lock().expect("started") = Some(now);
+                // D40: stamp this generation's readiness at the same completion
+                // point; the wake monitor reads it and never polls readiness itself.
+                rt.cron.lock().expect("cron").ready = Some(crate::cron::ReadyStamp {
+                    generation,
+                    version: version.into(),
+                    at: time::OffsetDateTime::now_utc(),
+                });
                 {
                     let mut s = rt.sample.lock().expect("sample");
                     s.rss_bytes = None;
@@ -920,6 +928,7 @@ impl Platform {
         *rt.started.lock().expect("started") = None;
         rt.egress_degraded.store(false, Ordering::Release);
         rt.cron.lock().expect("cron").running = 0;
+        rt.cron.lock().expect("cron").ready = None;
         self.log_event(
             &rt.id,
             Event::WorkerStopped,
@@ -1192,6 +1201,10 @@ impl Platform {
             }
             c.discovery = Some(d.clone());
             c.due = None;
+            // D40: a new release's wake record starts clean; the old one's stops tracking.
+            if c.wake.as_ref().is_some_and(|w| w.version != d.version) {
+                c.wake = None;
+            }
         }
         let idc = id.to_string();
         if let Err(e) = self.db.run(move |c| db::put_cron(c, &idc, &d)).await {
@@ -1295,6 +1308,138 @@ impl Platform {
             .map(|d| d - lead)
     }
 
+    /// D40: one report-only wake-monitor pass. For each on-demand app whose
+    /// active release's discovery is `scheduled`, track the current due
+    /// minute against the live generation's ready stamp and the run-marker
+    /// count, and emit exactly one `app.cron_wake_late`/`app.cron_wake_missed`
+    /// per due minute when the worker was not ready in time. This pass never
+    /// starts, stops or pins a worker, never retries and never touches
+    /// `PLATFORM_MODE` or the discovery status: the reconciler (gate off:
+    /// kept awake; gate on: wake window), request wakes, caps and cooldowns
+    /// keep their existing behaviour, and PocketBase still owns every job
+    /// with no catch-up or replay. It awaits nothing per app, so a slow
+    /// unrelated start/stop elsewhere cannot delay it.
+    pub fn cron_monitor_once(&self, now: time::OffsetDateTime) {
+        struct Hit {
+            app: String,
+            record: crate::cron::WakeRecord,
+        }
+        let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
+        let mut hits: Vec<Hit> = Vec::new();
+        for route in self.route_snapshot().values() {
+            if route.mode != Mode::OnDemand || route.lifecycle != "deployed" {
+                continue;
+            }
+            let rt = &route.runtime;
+            let mut hit = None;
+            {
+                let mut c = rt.cron.lock().expect("cron");
+                let tracked = c.discovery.clone().filter(|d| {
+                    d.status == crate::cron::Status::Scheduled
+                        && route.active_version.as_deref() == Some(d.version.as_str())
+                });
+                let Some(d) = tracked else {
+                    // Fallback/unknown/none or another release: nothing is
+                    // tracked for this app (its last record is not carried
+                    // across a release or a status change).
+                    c.wake = None;
+                    continue;
+                };
+                let ready_at = c
+                    .ready
+                    .as_ref()
+                    .filter(|s| s.version == d.version)
+                    .map(|s| s.at);
+                let running = c.running;
+                let needs_arm = match &c.wake {
+                    None => true,
+                    Some(w) => {
+                        w.version != d.version || (w.outcome.terminal() && now > w.due + hold)
+                    }
+                };
+                if needs_arm {
+                    c.wake = d
+                        .next_due(now - hold)
+                        .map(|due| crate::cron::WakeRecord::new(d.version.clone(), due));
+                }
+                let Some(w) = c.wake.as_mut() else {
+                    continue;
+                };
+                let was = w.outcome;
+                if !w.outcome.terminal() {
+                    // Only the live stamp counts until the outcome settles:
+                    // a worker that died before the due minute had its stamp
+                    // cleared by the exit/stop path, so it cannot pass here.
+                    w.ready_at = ready_at;
+                }
+                w.outcome =
+                    crate::cron::classify_wake(w.due, w.ready_at, now, crate::cron::WAKE_HOLD);
+                w.execution = crate::cron::execution_after(w.execution, running);
+                if matches!(
+                    w.outcome,
+                    crate::cron::WakeOutcome::Late | crate::cron::WakeOutcome::Missed
+                ) && was != w.outcome
+                {
+                    hit = Some(Hit {
+                        app: rt.id.clone(),
+                        record: w.clone(),
+                    });
+                }
+            }
+            if let Some(h) = hit {
+                hits.push(h);
+            }
+        }
+        for h in hits {
+            let record = &h.record;
+            let (event, what) = match record.outcome {
+                crate::cron::WakeOutcome::Late => (
+                    Event::CronWakeLate,
+                    "scheduled worker became ready after its due minute; a job due then cannot run in that worker and PocketBase does not catch up",
+                ),
+                crate::cron::WakeOutcome::Missed => (
+                    Event::CronWakeMissed,
+                    "scheduled worker was not ready by its due minute plus the hold; a job due then may not run and PocketBase does not catch up",
+                ),
+                _ => continue,
+            };
+            self.log_event(
+                &h.app,
+                event,
+                Level::Warn,
+                format!(
+                    "{what}: due {}, ready {}, lead {} s",
+                    crate::db::fmt(record.due),
+                    record
+                        .ready_at
+                        .map(crate::db::fmt)
+                        .unwrap_or_else(|| "never".into()),
+                    record
+                        .lead_seconds()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                json!({
+                    "due_at": crate::db::fmt(record.due),
+                    "ready_at": record.ready_at.map(crate::db::fmt),
+                    "lead_seconds": record.lead_seconds(),
+                    "outcome": record.outcome.as_str(),
+                    "execution": record.execution.as_str(),
+                    "version": record.version,
+                }),
+            );
+        }
+    }
+
+    /// D40: the monitor loop, alongside `reconcile_loop` (spawned and aborted
+    /// with it in `main`). Observation only — see `cron_monitor_once`.
+    pub async fn cron_monitor_loop(self: Arc<Self>) {
+        while !self.stopping.load(Ordering::Acquire) {
+            self.cron_monitor_once(time::OffsetDateTime::now_utc());
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     /// D36: a wake that could not start the worker is logged once per due minute.
     fn note_wake_failure(
         &self,
@@ -1354,6 +1499,7 @@ impl Platform {
         *rt.started.lock().expect("started") = None;
         rt.egress_degraded.store(false, Ordering::Release);
         rt.cron.lock().expect("cron").running = 0;
+        rt.cron.lock().expect("cron").ready = None;
         drop(capacity);
         let mut fields = fields;
         fields["resource"] = resource.into();
