@@ -217,9 +217,10 @@ pub struct AppRuntime {
     pub started: StdMutex<Option<Instant>>,
     /// D36: discovered jobs and the wake window.
     pub cron: StdMutex<CronRuntime>,
-    /// D30/D36: true while a scheduled job is due, running, or kept awake
-    /// under the gate-off policy (known schedule/fallback); never evicted or
-    /// idle-stopped.
+    /// D30/D36: the reconciler's cached mirror of `Platform::cron_protected`,
+    /// refreshed on each tick. Eviction re-derives protection live from
+    /// `cron_plan` instead of trusting this alone, so a newly recorded
+    /// known schedule protects its worker before the next tick.
     pub scheduled: AtomicBool,
     /// D35: rate limit for refused-connection log entries.
     pub egress_log: Arc<StdMutex<EgressLog>>,

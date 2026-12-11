@@ -428,22 +428,30 @@ impl Platform {
     /// D30: the least recently used worker that is genuinely idle gives up its slot.
     /// Candidates are only ever `try_lock`ed (no lock-order wait) and re-checked under
     /// their slot lock, which requests take before counting themselves in flight.
+    /// Scheduled protection is derived live from `cron_plan` (see `cron_protected`)
+    /// at selection and again under the slot lock, never from the reconciler's
+    /// cached `scheduled` flag alone: a schedule recorded since the last tick
+    /// (or loaded at startup) protects its worker immediately.
     pub async fn evict_idle(&self, requester: &AppRuntime) -> Option<CapacityGuard> {
         let routes = self.route_snapshot();
-        let mut candidates: Vec<(Instant, Arc<AppRoute>)> = routes
-            .values()
-            .filter(|r| {
-                let rt = &r.runtime;
-                !std::ptr::eq(&**rt, requester)
-                    && r.mode == Mode::OnDemand
-                    && r.lifecycle == "deployed"
-                    && rt.state.load(Ordering::Acquire) == RT_RUNNING
-                    && rt.inflight.load(Ordering::Acquire) == 0
-                    && !rt.scheduled.load(Ordering::Acquire)
-            })
-            .map(|r| (*r.runtime.last.lock().expect("last activity"), r.clone()))
-            .filter(|(last, _)| last.elapsed() >= MIN_EVICT_IDLE)
-            .collect();
+        let now = time::OffsetDateTime::now_utc();
+        let mut candidates: Vec<(Instant, Arc<AppRoute>)> = Vec::new();
+        for r in routes.values() {
+            let rt = &r.runtime;
+            if std::ptr::eq(&**rt, requester)
+                || r.mode != Mode::OnDemand
+                || r.lifecycle != "deployed"
+                || rt.state.load(Ordering::Acquire) != RT_RUNNING
+                || rt.inflight.load(Ordering::Acquire) != 0
+                || self.cron_protected(r, now)
+            {
+                continue;
+            }
+            let last = *rt.last.lock().expect("last activity");
+            if last.elapsed() >= MIN_EVICT_IDLE {
+                candidates.push((last, r.clone()));
+            }
+        }
         candidates.sort_by_key(|(last, _)| *last);
         for (_, r) in candidates {
             let rt = &r.runtime;
@@ -454,7 +462,7 @@ impl Platform {
                 continue;
             };
             let idle = rt.inflight.load(Ordering::Acquire) == 0
-                && !rt.scheduled.load(Ordering::Acquire)
+                && !self.cron_protected(&r, time::OffsetDateTime::now_utc())
                 && rt.last.lock().expect("last activity").elapsed() >= MIN_EVICT_IDLE
                 && rt.state.load(Ordering::Acquire) == RT_RUNNING;
             if !idle {
@@ -1209,6 +1217,20 @@ impl Platform {
             d
         };
         self.record_cron(&rt.id, rt, found).await;
+    }
+
+    /// D36: whether a running worker is protected from idle stop/eviction
+    /// right now, derived live from `cron_plan` — the single policy source
+    /// for both the reconciler and eviction. With the gate off, a known
+    /// schedule (or the fallback) for the active release keeps the app
+    /// awake at every instant; with it on, only the fallback, the wake
+    /// window, or a running job protect it. Unknown/`none` discovery and
+    /// another release's schedule never protect. Judged from the discovery
+    /// already recorded in `rt.cron`, so it takes effect immediately,
+    /// independent of the next reconcile tick updating `rt.scheduled`.
+    pub fn cron_protected(&self, route: &AppRoute, now: time::OffsetDateTime) -> bool {
+        let (window, keep_awake, running) = self.cron_plan(route, now);
+        window.is_some() || keep_awake || running > 0
     }
 
     /// D36: `(due minute if inside the gated wake window, keep-awake, running jobs)`.

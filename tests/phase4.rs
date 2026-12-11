@@ -307,6 +307,70 @@ async fn a_known_schedule_is_kept_awake_by_default_and_unscheduled_apps_sleep() 
 }
 
 #[tokio::test]
+async fn a_known_schedule_protects_against_eviction_before_the_next_reconcile_tick() {
+    // The reported eviction bug: protection came only from the reconciler's
+    // cached `scheduled` flag, so a worker whose known schedule had been
+    // recorded since the last tick could be evicted as ordinary idle.
+    // Eviction must judge the live policy (`cron_plan`) immediately.
+    let h = Harness::new().await; // gate off (the V1 default)
+    let jobs = seed_running(&h, "jobs").await;
+    let plain = seed_running(&h, "plain").await;
+    // Unknown discovery is not pinned: `plain` stays an ordinary idle worker.
+    h.p.record_cron(
+        "plain",
+        &plain,
+        discovery("1", &[], cron::Status::Unknown("no report yet".into())),
+    )
+    .await;
+    h.p.record_cron(
+        "jobs",
+        &jobs,
+        discovery("1", &[("nightly", "0 3 * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    // Precondition: no reconcile tick has run, so the cached flag is still
+    // false for the known-scheduled app. This test must not call
+    // `reconcile_once` before evicting.
+    assert!(
+        !jobs.scheduled.load(Ordering::Acquire),
+        "precondition: the tick-cached flag has not been refreshed yet"
+    );
+    h.create_app_with_base("requester").await;
+    h.p.reload_routes().await.unwrap();
+    let requester = h.p.existing_runtime("requester").unwrap();
+    h.p.capacity.max.store(1, Ordering::SeqCst);
+    // Ordinary selection still works: the unknown-schedule idle worker is
+    // eligible and is the one evicted, not the known-scheduled worker.
+    let guard =
+        h.p.evict_idle(&requester)
+            .await
+            .expect("an ordinary idle worker is eligible");
+    assert_eq!(
+        plain.runtime_name(),
+        "stopped",
+        "ordinary idle worker evicted"
+    );
+    assert!(plain.worker.lock().await.is_none());
+    assert_eq!(
+        jobs.runtime_name(),
+        "running",
+        "known schedule protects before a later tick"
+    );
+    assert!(jobs.worker.lock().await.is_some());
+    drop(guard);
+    // With no eligible worker left, eviction fails normally (the caller
+    // answers 503 capacity; no queue, no forced eviction) and the
+    // scheduled worker is untouched. Stored mode is never rewritten.
+    assert!(
+        h.p.evict_idle(&requester).await.is_none(),
+        "no eligible worker: normal capacity handling"
+    );
+    assert_eq!(jobs.runtime_name(), "running");
+    assert!(jobs.worker.lock().await.is_some());
+    assert_eq!(variable(&h, "jobs", "PLATFORM_MODE").await, "on-demand");
+}
+
+#[tokio::test]
 async fn apps_without_a_known_schedule_sleep_normally_by_default() {
     let h = Harness::new().await;
     // Reported no jobs: normal idle sleep despite the worker being up.

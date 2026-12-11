@@ -741,7 +741,11 @@ routing) depends on it.
   least 1 s ago; the least recently used wins. Always-on, disabled,
   transitioning (starting/stopping/maintenance) and scheduled (D36: a job
   due or running in the gated branch, or kept awake for a known schedule or
-  the fallback with the gate off) apps are never candidates. Candidates are examined with `try_lock` only
+  the fallback with the gate off) apps are never candidates. Scheduled
+  protection is judged live from the active release's recorded discovery
+  (`cron_plan`) at selection and again under the slot lock, not from the
+  reconciler tick's cached flag, so it applies as soon as a schedule is
+  known, including one loaded at startup. Candidates are examined with `try_lock` only
   (no lock-order wait), and the worker is stopped under its slot lock after
   re-checking idleness, so a request cannot be in flight on an evicted
   generation. The freed slot goes to the waker. No candidate → `503
