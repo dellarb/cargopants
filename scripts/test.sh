@@ -42,6 +42,16 @@
 # in its own container concurrently (own PID/network/data namespaces,
 # dynamically allocated ports, fresh temp dirs — the isolation the groups
 # already had as separate run.py invocations, now also across containers).
+# The phase4 group is fanned out as five shards (see tests/e2e/run.py):
+# its three scheduled-job tests each wait out a wall-clock minute boundary,
+# so serially they cost ~350 s of e2e wall; as separate containers those
+# waits overlap and the group's cost becomes its longest single test.
+# Every phase4 test still runs exactly once. Groups are launched
+# longest-first (the due-minute shards first) so the semaphore fan-out
+# approximates longest-processing-time scheduling instead of starting the
+# longest test only after a slot frees. Selecting `phase4` explicitly, or
+# TEST_PARALLEL=0 / TEST_E2E_JOBS=1 serial fallbacks, still runs the whole
+# module serially in one container through the unchanged wrappers.
 # Each suite writes a fragment that is appended to raw.log in canonical
 # suite order afterwards, so the parser sees exactly the serial byte
 # layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
@@ -239,8 +249,12 @@ run_one() {
 }
 
 # --- execution step start (offline harness replaces between these markers) ---
-# Canonical e2e group order; must match run.py's GROUPS (tests/e2e/run.py).
-E2E_GROUPS_ALL=(launcher gateway platform releases phase3 phase4 phase5 dashboard)
+# Launch order for the fan-out (also the order fragments are concatenated
+# into raw.log; the parser is order-insensitive within the segment).
+# Longest predicted groups first: the phase4-* shard names are from
+# run.py SHARDS; together they partition test_phase4 exactly once, which
+# the per-run test count in summary.txt verifies.
+E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

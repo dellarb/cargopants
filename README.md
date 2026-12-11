@@ -99,7 +99,7 @@ detail to a per-run folder and prints only a short summary:
 scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
-scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard (a full run fans phase4 out as its five shards; see tests/e2e/run.py)
 scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
 scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)

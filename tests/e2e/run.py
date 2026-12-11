@@ -11,13 +11,42 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "test_platform", "releases": "test_releases", "phase3": "test_phase3", "phase4": "test_phase4", "phase5": "test_phase5", "dashboard": "test_dashboard"}
 
+# Fan-out shards used by scripts/test.sh's parallel full run: each name is one
+# container holding only the listed tests from the module. `phase4` stays a
+# single selectable group (direct e2e.sh runs, `--suite e2e phase4`, and the
+# TEST_PARALLEL=0 / TEST_E2E_JOBS=1 serial fallback run every phase4 test in
+# one container), but the three scheduled-job tests each wait out a
+# wall-clock minute boundary (60-115 s) plus a real PocketBase job run, so
+# back-to-back they cost ~350 s of e2e wall — nearly the whole suite.
+# Sharding them into separate containers runs those waits concurrently; the
+# tests are independent (own gateway, own data dir, dynamic ports), and the
+# equality of the shard partition with the module is what keeps coverage
+# unchanged: every phase4 test runs exactly once across the shards.
+# Shards are deliberately excluded from the default all-groups run above:
+# including both `phase4` and its shards there would run each test twice.
+SHARDS = {
+    "phase4-egress": ("test_phase4", ["Egress"]),
+    "phase4-scheduled-default": ("test_phase4", ["ScheduledJobs.test_default_off_known_schedule_stays_awake_and_runs_unscheduled_sleeps"]),
+    "phase4-scheduled-monitor": ("test_phase4", ["ScheduledJobs.test_wake_monitor_reports_readiness_lead_and_changes_nothing"]),
+    "phase4-scheduled-gated": ("test_phase4", ["ScheduledJobs.test_gated_discovery_wake_completion_restart_and_fallback"]),
+    "phase4-memory": ("test_phase4", ["MemoryLimit"]),
+}
+
+SELECTABLE = {**GROUPS, **SHARDS}
+
 
 def main():
     wanted = sys.argv[1:] or list(GROUPS)
     report = {"architecture": platform.machine(), "kernel": platform.release(), "groups": {}}
     ok = True
     for name in wanted:
-        suite = unittest.defaultTestLoader.loadTestsFromName(GROUPS[name])
+        entry = SELECTABLE[name]
+        if isinstance(entry, tuple):
+            module, selections = entry
+            suite = unittest.defaultTestLoader.loadTestsFromNames(
+                [f"{module}.{selection}" for selection in selections])
+        else:
+            suite = unittest.defaultTestLoader.loadTestsFromName(entry)
         started = time.time()
         result = unittest.TextTestRunner(verbosity=2, buffer=False).run(suite)
         report["groups"][name] = {
