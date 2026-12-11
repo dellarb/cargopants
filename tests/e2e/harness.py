@@ -11,6 +11,7 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -48,6 +49,21 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def note(case, msg):
+    """Diagnostic under the currently running test; the layered runner
+    (scripts/test.sh) files it in that test's detail log."""
+    print(f"NOTE {case.id()}: {msg}", flush=True)
+
+
+def check_eq(expected, actual):
+    """Equality check whose failure prefixes the caller's source location:
+    ``<file>:<line>: expected <expected>, got <actual>``."""
+    if expected != actual:
+        frame = sys._getframe(1)
+        where = f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno}"
+        raise AssertionError(f"{where}: expected {expected!r}, got {actual!r}")
 
 
 def wait_for(fn, seconds=15, what="condition"):

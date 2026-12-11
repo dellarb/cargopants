@@ -45,6 +45,28 @@ when exposing it to other machines.
 
 ## Checks
 
+Run the full required suite through the layered runner, which writes all
+detail to a per-run folder and prints only a short summary:
+
+```sh
+scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
+scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
+scripts/test.sh --suite rust --exact <name>
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3
+scripts/test.sh --last                # reprint newest summary (no run)
+scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
+scripts/test.sh --prune --keep N      # keep only the newest N runs
+```
+
+Each run lands in `build/test-logs/run-<id>/` (gitignored, newest linked as
+`build/test-logs/latest`): `summary.txt` (the stdout summary),
+`failures.txt` (every failure with `file:line`), `detail/<suite>/<test>.log`
+per test, `raw.log` (complete engine output), `tests.txt`, `meta.txt` and
+an append-only `history.tsv`. Never re-run to see more — read
+`failures.txt` first. Suites run sequentially, each bounded by
+`TEST_TIMEOUT` seconds (default 1800); e2e also inherits `e2e.sh`'s
+container limits. The individual wrappers remain the entry points CI calls:
+
 ```sh
 scripts/check.sh
 scripts/cargo.sh fmt --check

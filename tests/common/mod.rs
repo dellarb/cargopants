@@ -372,6 +372,33 @@ pub fn in_days(days: i64) -> String {
     platform_gateway::db::fmt(platform_gateway::db::now() + time::Duration::days(days))
 }
 
+/// Diagnostic for the currently running test, written to that test's detail
+/// log by `scripts/test.sh` (libtest captures it and shows it with the
+/// failure section; see `docs/engineering-policy.md`). The test name is the
+/// libtest thread name.
+pub fn note(msg: &str) {
+    let test = std::thread::current()
+        .name()
+        .unwrap_or("<unknown>")
+        .to_string();
+    eprintln!("NOTE {test}: {msg}");
+}
+
+/// Equality check whose failure prefixes the caller's source location:
+/// `<file>:<line>: expected <expected>, got <actual>`. `#[track_caller]`
+/// plus the explicit `Location::caller()` keep the reported line at the
+/// call site, not inside this helper.
+#[track_caller]
+pub fn check_eq<T>(expected: &T, actual: &T)
+where
+    T: PartialEq + std::fmt::Debug,
+{
+    if expected != actual {
+        let loc = std::panic::Location::caller();
+        panic!("{loc}: expected {expected:?}, got {actual:?}");
+    }
+}
+
 /// A release ZIP built in memory: `manifest.json` for `version` plus `files`.
 pub fn release_zip(version: &str, extra_manifest: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write;
