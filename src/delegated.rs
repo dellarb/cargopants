@@ -5,7 +5,7 @@ use crate::{
     error::ApiError,
     lifecycle::provision_managed,
     logs::Level,
-    platform::{AppRoute, Mode, Platform, Worker},
+    platform::{AppRoute, Mode, Platform},
 };
 use axum::{
     Extension, Json,
@@ -471,20 +471,27 @@ async fn execute(
         Target::Users => Some((USERS, None)),
         Target::Settings => None,
     };
-    let mut slot = rt.worker.lock().await;
-    let worker = slot.as_mut().ok_or_else(failed)?;
-    let version = current.active_version.as_deref();
-    if Some(worker.version.as_str()) != version
-        || worker.child.try_wait().map_err(|_| failed())?.is_some()
-    {
-        return Err(failed());
-    }
+    // The worker lock is held only to bind this operation to one live generation of the
+    // current release. The app operation lock (`_op`, held to the end) keeps activation,
+    // restart, mode changes, deletion and the reconciler away, and `Native::call` re-checks
+    // the generation and the caller's key before every native request, so a slow native
+    // call never makes ordinary app traffic queue behind this dispatch.
+    let generation = {
+        let mut slot = rt.worker.lock().await;
+        let worker = slot.as_mut().ok_or_else(failed)?;
+        if Some(worker.version.as_str()) != current.active_version.as_deref()
+            || worker.child.try_wait().map_err(|_| failed())?.is_some()
+        {
+            return Err(failed());
+        }
+        worker.generation
+    };
     let native = Native {
         p,
         port: app.port,
         caller,
         app: id,
-        worker,
+        generation,
     };
     let identity = &enrolled.identity;
     let auth = native
@@ -559,7 +566,7 @@ struct Native<'a> {
     port: u16,
     caller: &'a Caller,
     app: &'a str,
-    worker: &'a Worker,
+    generation: usize,
 }
 
 impl Native<'_> {
@@ -582,7 +589,7 @@ impl Native<'_> {
             key.check_active().map_err(key_error)?;
         }
         if self.p.existing_runtime(self.app).is_none_or(|rt| {
-            rt.generation.load(std::sync::atomic::Ordering::Acquire) != self.worker.generation
+            rt.generation.load(std::sync::atomic::Ordering::Acquire) != self.generation
         }) {
             return Err(failed());
         }

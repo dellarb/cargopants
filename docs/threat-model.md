@@ -53,6 +53,7 @@ Each must be backed by a test in the phase named.
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
 | I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. | 4 |
 | I19 | PocketBase runs app jobs. By default (internal wake gate off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; the opt-in wake window (gate on) is retained only for future hardening and protects during the window and observed execution (D36). | 4 |
+| I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. | 10 |
 
 ## Reserved management routes
 
@@ -93,7 +94,7 @@ prevents two gateways on one data directory.
 - PocketBase sees every request from `127.0.0.1`; forwarded client addresses
   are not passed to it, so its own per-IP rate limiting and logs cannot tell
   clients apart.
-- Landlock ABI 6 untested (ABI 8 tested).
+- Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12; ABI 8 was tested in the spike; ABI 7 is untested.
 - Egress validation covers the tested topology. See D35 for public sibling
   access and host routing caveats.
 - Scheduled-job discovery (D36) runs an image-owned hook inside each

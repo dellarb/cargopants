@@ -1,0 +1,27 @@
+# Changelog
+
+Unreleased candidate. **Nothing here is tagged, published or deployed.** The
+product name is a working title (see `docs/naming.md`).
+
+## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
+
+- Phase 0-5: contract, sandboxed per-app PocketBase workers behind a hostname
+  gateway, immutable release upload and transactional activation, per-app
+  variables with write-only secrets, proxy trust and native-admin policy,
+  bounded logs, resource limits, egress broker, scheduled-job handling,
+  passphrase-protected export/import.
+- Phase 6 (D41): host notifications (webhook/ntfy, Telegram, SMTP) from sealed
+  settings with bounded delivery.
+- Phase 7: management dashboard with browser sessions and CSRF.
+- Phase 9 (optional): ARM64 packaging is code-ready; **ARM64 support is not
+  claimed**.
+- Phase 10 (optional, **default off**): delegated PocketBase administration
+  (D42). Per-app opt-in; no app is enrolled and no key has these switches unless
+  a host configures it. Unreleased pending an independent review and operator
+  go; the native dashboard handoff is not provided.
+- Closeout: the Phase 10 static scan fails honestly on missing inputs or
+  findings; a slow delegated call no longer holds the worker lock against
+  ordinary app traffic (calls for one app stay serialized); the dashboard warns
+  against authenticated plain SMTP (behaviour and defaults unchanged); release
+  Compose UAT asserts the upload/rollback responses; the dashboard client-IP
+  allow-list has browser coverage.

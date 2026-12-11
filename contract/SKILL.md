@@ -311,7 +311,11 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   placeholders, or `preset: "ntfy"` which ends the URL at the topic),
   `telegram` (`bot_token`, `chat_id`, optional `api_base`), and `smtp`
   (`host`, `port`, optional `username`/`password`, `from`, `to`, `tls`:
-  `starttls` default, `tls`, or `none` for cleartext LAN relays).
+  `starttls` default, `tls`, or `none`: cleartext, for a trusted LAN relay
+  that needs no login. Do not send an SMTP `username`/`password` with
+  `tls:"none"`: they cross the network unencrypted. It is accepted
+  (existing relays keep working) and the dashboard warns, but the platform
+  does not block it).
   `http://` targets are accepted only for loopback hosts; everything else
   must be `https`.
 - **Credentials are write-only and sealed.** Reads mask them as `null`.
@@ -393,3 +397,13 @@ List requests accept `page` only. Record writes return 204. SMTP passwords
 and ordinary user passwords are write-only. An enabled but dormant app
 must receive an ordinary request before delegated access. The native
 dashboard retains its configured access policy.
+
+Delegated calls for one app are serialized: only one runs at a time, and an
+overlapping call (or one that arrives during activation, restart, a mode
+change or deletion) is refused at once with `409 operation_in_progress` rather than
+queued. Retry after a short delay (about 1-5 s) and never fire parallel
+delegated calls at the same app. A call is bounded (4 s per native step) and
+fails `503` if the worker stops, is replaced or the key is revoked midway; it
+never starts a stopped app, so send an ordinary request first. A slow
+delegated call does not hold up the app's ordinary traffic. Different apps do
+not serialize against each other.

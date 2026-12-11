@@ -7,7 +7,7 @@
 # then drives it with headless Chromium via playwright-core. Screenshots and
 # the exported ZIP land in build/browser-evidence/.
 #
-# Two lanes (BROWSER_LANES, default "http https"): plain-HTTP local mode, and an
+# Three lanes (BROWSER_LANES, default "http https clientip"): plain-HTTP local mode, an
 # ordinary HTTPS reverse proxy (Caddy's stock reverse-proxy command) in front of
 # a gateway at its defaults. Session expiry is exercised by moving the stored
 # timestamps on the lane's test volume (tests/browser/age-sessions.sh).
@@ -28,7 +28,7 @@ fi
 
 IMAGE="platform-test"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/build/browser-evidence}"
-LANES="${BROWSER_LANES:-http https}"
+LANES="${BROWSER_LANES:-http https clientip}"
 mkdir -p "$EVIDENCE_DIR"
 RUN_ID="$$"
 NET="platform-browser-net-$RUN_ID"
@@ -120,8 +120,37 @@ for lane in $LANES; do
       wait_ready "https://${MGMT_HOST}:${SPORT}/api/v1/info" -k --resolve "${MGMT_HOST}:${SPORT}:127.0.0.1"
       run_spec "https://${MGMT_HOST}:${SPORT}" true "$(name_of SESSION_COOKIE_SECURE)" https
       ;;
+    clientip)
+      # Dashboard client-IP coverage: a stock Caddy reverse proxy (it adds X-Forwarded-For)
+      # that the gateway trusts, on a private network with fixed synthetic addresses. The
+      # spec sets the per-app admin-UI allow-list through the dashboard form and two
+      # throwaway containers (.21, .22) make ordinary GETs through the proxy. Override the
+      # network prefix with BROWSER_CLIENTIP_PREFIX when 172.29.61 is already in use.
+      CPORT="${BROWSER_TEST_CLIENTIP_PORT:-18081}"
+      CP="${BROWSER_CLIENTIP_PREFIX:-172.29.61}"
+      echo "== lane clientip: trusted stock proxy, two synthetic client addresses"
+      cleanup
+      docker network create --subnet "${CP}.0/24" "$NET" >/dev/null
+      docker volume create "$VOLUME" >/dev/null
+      docker run -d --name "$GATEWAY" --network "$NET" --ip "${CP}.10" --network-alias gw \
+        --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        -v "$VOLUME:/data" \
+        -e "${prefix}_MANAGEMENT_HOST=${MGMT_HOST}" \
+        -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \
+        -e "${prefix}_COOKIE_SECURE=false" \
+        -e "${prefix}_TRUSTED_PROXIES=${CP}.11/32" \
+        --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
+      docker run -d --name "$PROXY" --network "$NET" --ip "${CP}.11" --network-alias proxy \
+        -p "127.0.0.1:${CPORT}:80" \
+        caddy:2-alpine caddy reverse-proxy --from :80 --to http://gw:8080 >/dev/null
+      wait_ready "http://127.0.0.1:${CPORT}/api/v1/info" -H "Host: ${MGMT_HOST}"
+      CLIENT_IP_PROBE="$PWD/tests/browser/client-ip-probe.sh" \
+      CLIENT_IP_SOURCES="${CP}.21,${CP}.22" \
+      PROBE_NETWORK="$NET" PROBE_TARGET="${CP}.11" \
+        run_spec "http://${MGMT_HOST}:${CPORT}" false "$(name_of SESSION_COOKIE_INSECURE)" clientip
+      ;;
     *)
-      echo "browser-test.sh: unknown lane $lane (use http and/or https)" >&2
+      echo "browser-test.sh: unknown lane $lane (use http, https and/or clientip)" >&2
       exit 2
       ;;
   esac

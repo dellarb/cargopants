@@ -414,6 +414,35 @@ async function main() {
     await assertNoPersistentCredentials();
   });
 
+  if (process.env.CLIENT_IP_PROBE) {
+    // Lane clientip: the allow-list is edited through the ordinary dashboard form, and
+    // plain GETs come from two separately addressed synthetic containers via a stock
+    // proxy that the gateway is configured to trust.
+    await step("client-IP allow-list set in the dashboard follows each source", async () => {
+      const { execFileSync } = require("node:child_process");
+      const [addrA, addrB] = process.env.CLIENT_IP_SOURCES.split(",");
+      const probe = (addr) => execFileSync(process.env.CLIENT_IP_PROBE, [addr, "notes.example.test", "/_/"], { encoding: "utf8" }).trim();
+      const setAdminUi = async (value) => {
+        await page.locator('.tabs a[href*="tab=variables"]').click();
+        await page.getByLabel(/PLATFORM_ADMIN_UI/).waitFor();
+        await page.getByLabel(/PLATFORM_ADMIN_UI/).fill(value);
+        await page.getByRole("button", { name: "Save platform settings" }).click();
+        await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
+      };
+      assert.equal(probe(addrA), "403", "off by default");
+      assert.equal(probe(addrB), "403", "off by default");
+      await setAdminUi(addrA + "/32");
+      assert.equal(probe(addrA), "200", "listed source reaches the native admin route");
+      assert.equal(probe(addrB), "403", "unlisted source is refused");
+      await setAdminUi(addrB + "/32");
+      assert.equal(probe(addrA), "403", "no longer listed");
+      assert.equal(probe(addrB), "200", "now listed");
+      await setAdminUi("off");
+      assert.equal(probe(addrB), "403", "off again");
+      await assertNoPersistentCredentials();
+    });
+  }
+
   await step("logs tab renders retained entries", async () => {
     await page.locator('.tabs a[href*="tab=logs"]').click();
     await page.getByRole("button", { name: "Fetch logs" }).waitFor();
@@ -477,6 +506,19 @@ async function main() {
     await page.locator(".toast.success").filter({ hasText: "Host settings saved" }).waitFor();
     const text = await page.locator("body").innerText();
     assert.match(text, /hard|reactive/, "limits table must label enforcement kinds");
+  });
+
+  await step("plain SMTP shows a cleartext warning, stronger with a login (nothing saved)", async () => {
+    await page.goto(baseUrl + "/#/host");
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    const warn = page.locator("[data-testid=smtp-plain-warning]");
+    assert.equal((await warn.innerText()).trim(), "", "no warning for the default STARTTLS mode");
+    await page.getByLabel("SMTP encryption").selectOption("none");
+    await warn.getByText("Cleartext SMTP").waitFor();
+    await page.getByLabel("SMTP username").fill("synthetic-user");
+    await warn.getByText("Authenticated plain SMTP is not recommended").waitFor();
+    await page.getByLabel("SMTP encryption").selectOption("starttls");
+    await page.waitForFunction(() => document.querySelector("[data-testid=smtp-plain-warning]").innerText.trim() === "");
   });
 
   await step("notification settings save masked and test fails honestly", async () => {

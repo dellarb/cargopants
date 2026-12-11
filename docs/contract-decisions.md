@@ -1259,7 +1259,10 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
   applied (the caller is already a host admin who can configure any
   destination; this differs from the sandboxed-worker egress broker, D35).
   SMTP `tls` is `starttls` (default; fails closed when not advertised),
-  `tls` (implicit) or `none` (cleartext, LAN relays only). Telegram
+  `tls` (implicit) or `none` (cleartext, trusted LAN relays without login
+  only). `none` stays accepted with a username/password so existing relays
+  keep working, but the dashboard and agent docs warn that authenticated
+  plain SMTP exposes the credentials and every message; defaults unchanged. Telegram
   `api_base` defaults to `https://api.telegram.org` and may point at a
   local Bot API server or a test mock.
 - **Event mapping.** Subscriptions are the five contract kinds; internal
@@ -1364,8 +1367,15 @@ app egress policy.
 
 Delegated calls require an enrolled, deployed, enabled app and an already
 running worker. Dormant and down workers return 503 without a wake; busy
-or maintenance returns 409. Requests hold the app operation and worker
-locks through the bounded native request and never retry a write. The host
+or maintenance returns 409 (`operation_in_progress`; callers retry after a
+short delay, never in parallel). A request holds the app operation lock
+through the bounded native requests, so delegated calls for one app are
+serialized and exclude activation, restart, mode changes, deletion and the
+reconciler. It holds the worker lock only to bind to one live generation of
+the active release; every native step re-checks that generation and the
+caller's key, so a stalled native call never queues ordinary app traffic
+(tested by `test_slow_delegated_call_does_not_queue_app_traffic`). Writes are
+never retried. The host
 policy and rotation endpoints may stop a live worker for private
 provisioning. The next ordinary request or always-on reconcile can restart
 it. Audit events contain only app ID, actor key ID, fixed operation and

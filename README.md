@@ -4,7 +4,12 @@ Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
 container, one `./data` bind mount, a Rust gateway that routes by hostname
 and supervises one sandboxed native PocketBase worker per active app.
 
-**Status: Phase 7.** The management API provisions apps, manages
+**Status: V1 release candidate under Phase 8 review: not tagged, published or
+deployed.** Phases 0-7 and the Phase 6 notifications are implemented. Two
+optional add-ons are outside the V1 gate: Phase 9 (ARM64 packaging is code-ready,
+**ARM64 support is not claimed**) and Phase 10 (delegated PocketBase
+administration, **default off**, unreleased, no native admin handoff). The
+management API provisions apps, manages
 keys, app variables and host settings, accepts immutable release ZIPs,
 activates them with a single code-only revert on failure, serves bounded
 logs and lifecycle controls, and exports/imports portable app archives.
@@ -18,7 +23,9 @@ host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
 | Phase plan | [`docs/v1-phases.md`](docs/v1-phases.md) |
-| Latest gate handoff | [`docs/handoffs/phase-6.md`](docs/handoffs/phase-6.md) |
+| Latest handoffs | [`docs/handoffs/phase-10-acceptance.md`](docs/handoffs/phase-10-acceptance.md), [`phase-10.md`](docs/handoffs/phase-10.md) |
+| Release checklist, baseline, kernels, upgrade | [`docs/release-checklist.md`](docs/release-checklist.md), [`CHANGELOG.md`](CHANGELOG.md) |
+| Reverse proxy (Caddy, NPM, wildcard DNS) | [`docs/reverse-proxy.md`](docs/reverse-proxy.md) |
 | Runnable examples | [`examples/`](examples/README.md) (curl workflow, sample release) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
 | Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
@@ -26,7 +33,7 @@ host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 
 ## Local Compose bootstrap
 
-On a Linux host with Docker Compose and Landlock ABI 6 or later, run these
+On a Linux host with Docker Compose and Landlock ABI 6 or later (Linux 6.12+), run these
 commands from a fresh checkout. The data directory is owned by the container
 UID and the management hostname is selected by the HTTP `Host` header.
 
@@ -101,7 +108,7 @@ detail to a per-run folder and prints only a short summary:
 scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
-scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard (a full run fans phase4 out as its five shards; see tests/e2e/run.py)
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 (a full run fans phase4 out as its five shards; see tests/e2e/run.py)
 scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
 scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)
@@ -131,18 +138,24 @@ scripts/cargo.sh clippy --locked --all-targets -- -D warnings
 scripts/cargo.sh test --locked
 scripts/e2e.sh
 python3 scripts/contract_checks.py render   # after editing openapi.yaml
-scripts/browser-test.sh               # real-Chromium dashboard run (plain-HTTP lane + stock HTTPS-proxy lane) vs local gateway containers (needs node + Docker; screenshots to build/browser-evidence/)
+scripts/browser-test.sh               # real-Chromium dashboard run (plain-HTTP, stock HTTPS-proxy and trusted-proxy client-IP lanes) vs local gateway containers (needs node + Docker; screenshots to build/browser-evidence/)
+scripts/evidence/phase10-compose-uat.sh   # disposable release Compose UAT (direct plain HTTP, no proxy); saves build/evidence/compose-uat-<sha>.txt
+scripts/evidence/phase10-static-scan.sh   # exit 0 clean, 1 findings, 2 inputs missing (not a pass)
 ```
 
 The browser lane is local evidence, not part of `scripts/test.sh`: it
 refuses to fake a pass when Chromium or playwright-core is unavailable.
-Its two lanes (`BROWSER_LANES`, default `http https`) run the same spec:
-plain HTTP with the insecure-cookie switch, and Caddy's stock
+Its three lanes (`BROWSER_LANES`, default `http https clientip`) run the same
+spec: plain HTTP with the insecure-cookie switch; Caddy's stock
 `reverse-proxy` command with internal test certificates in front of a
-gateway left at its defaults.
+gateway left at its defaults; and a trusted-proxy lane where the allow-list
+is set in the dashboard form and two synthetic client addresses make ordinary
+requests through the proxy. Nginx Proxy Manager is not tested; see
+[`docs/reverse-proxy.md`](docs/reverse-proxy.md).
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
-Native AMD64 is the supported V1 target. Native Linux ARM64 packaging is
+Native AMD64 is the supported V1 target (Landlock ABI 6+, see
+[`docs/release-checklist.md`](docs/release-checklist.md)). Native Linux ARM64 packaging is
 code-ready under [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)
 but ARM64 support is **not claimed** until the native contract, Rust,
 launcher, gateway and Compose UAT suites pass on a real ARM64 host under

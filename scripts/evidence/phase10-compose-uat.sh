@@ -2,8 +2,23 @@
 # Bounded disposable Phase 8/10 Compose UAT on native AMD64.
 # Synthetic data only; the bootstrap value stays in a temp env file and is
 # never printed. Follows the documented flows in examples/curl-workflow.sh.
+#
+# Talks to the gateway's plain-HTTP port DIRECTLY: no reverse proxy is in front
+# in this script. Proxy coverage lives in scripts/browser-test.sh (stock Caddy
+# HTTPS lane, and the trusted-proxy client-IP lane). Nginx Proxy Manager is not
+# exercised anywhere.
+#
+# Writes build/evidence/compose-uat-<sha>[-dirty].txt (override: EVIDENCE_OUT):
+# the exact commit, tree state, host versions and every PASS line.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
+sha=$(git rev-parse HEAD)
+dirty=""; [ -z "$(git status --porcelain)" ] || dirty="-dirty"
+EVIDENCE_OUT="${EVIDENCE_OUT:-$PWD/build/evidence/compose-uat-${sha}${dirty}.txt}"
+mkdir -p "$(dirname "$EVIDENCE_OUT")"
+exec > >(tee "$EVIDENCE_OUT") 2>&1
+echo "commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean) date=$(date -u +%FT%TZ)"
+echo "host=$(uname -srm) docker=$(docker version --format '{{.Server.Version}}' 2>/dev/null) compose=$(docker compose version --short 2>/dev/null)"
 T=$(mktemp -d /tmp/p10-uat.XXXXXX)
 PORT=18099
 MH="manage.example.test"
@@ -44,7 +59,7 @@ BOOT=$(openssl rand -hex 32)
   "$prefix" "$MH" "$prefix" "$BOOT" > "$T/platform.env")
 compose up -d >/dev/null
 wait_mgmt || die "gateway not ready"
-echo "PASS up: /api/v1/info 200 on plain HTTP normal port, no proxy/trusted-proxy settings"
+echo "PASS up: /api/v1/info 200 on the plain HTTP normal port with no proxy/trusted-proxy settings (direct, no proxy in front)"
 
 # 1. Documented agent flow: app -> variables -> release -> activation.
 [ "$(api PATCH /api/v1/host/settings '{"base_domain":"apps.example.test"}')" = 200 ] || die "host settings"
@@ -108,23 +123,49 @@ done
 [ "$ok" = 1 ] || die "imported app did not serve"
 echo "PASS export/import: portable ZIP restored to a second app that serves on its own hostname"
 
-# 5. Failed activation reverts (negative path) on the imported app.
-before=$(curl -s -H "Host: uat2.example.test" "$API/api/hello")
-mkdir -p "$T/bad"
+# 5. Failed start rolls back (negative path) on the imported app. Each response is
+#    checked against the documented contract: a normal upload is 201 (the archive is
+#    valid; only starting it fails), the activation answers 422 activation_failed
+#    with outcome "reverted", and the previous release stays active and serving.
+mkdir -p "$T/bad/pb_hooks"
 printf '{"version":"2.0.0","pocketbase":"0.40.6"}\n' > "$T/bad/manifest.json"
-printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js" 2>/dev/null || { mkdir -p "$T/bad/pb_hooks"; printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js"; }
+printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js"
 (cd "$T/bad" && python3 -c '
 import zipfile, pathlib
 with zipfile.ZipFile(pathlib.Path("..")/"bad.zip","w") as z:
-    for p in pathlib.Path(".").rglob("*"):
+    for p in sorted(pathlib.Path(".").rglob("*")):
         if p.is_file(): z.write(p, p.as_posix())')
-curl -s -o /dev/null -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" -H "Content-Type: application/zip" \
-  --data-binary "@$T/bad.zip" "$API/api/v1/apps/uat2/releases"
-bad=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+badup=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: application/zip" --data-binary "@$T/bad.zip" "$API/api/v1/apps/uat2/releases")
+[ "$badup" = 201 ] || die "upload of the (valid-archive) broken release answered $badup, expected 201"
+bad=$(curl -s -o "$T/bad.json" -w '%{http_code}' -X PUT -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
   -H "Content-Type: application/json" -d '{"version":"2.0.0"}' "$API/api/v1/apps/uat2/active")
-after=$(curl -s -H "Host: uat2.example.test" "$API/api/hello")
-[ "$before" = "$after" ] && [ -n "$after" ] || die "failed activation did not revert (http=$bad)"
-echo "PASS negative path: failed activation (http=$bad) reverted; prior release still served"
+[ "$bad" = 422 ] || die "failed activation answered $bad, expected 422"
+python3 -I - "$T/bad.json" <<'PY' || die "failed activation body is not activation_failed/reverted"
+import json, sys
+e = json.load(open(sys.argv[1]))["error"]
+assert e["code"] == "activation_failed", e["code"]
+assert e["details"]["outcome"] == "reverted", e["details"]["outcome"]
+PY
+[ "$(curl -s -o "$T/active.json" -w '%{http_code}' -H "Authorization: Bearer $BOOT" -H "Host: $MH" "$API/api/v1/apps/uat2/active")" = 200 ] || die "GET active"
+python3 -I - "$T/active.json" <<'PY' || die "active version is not the previous release"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("active_version", d.get("version")) == "1.0.0", d
+PY
+# The app must serve the previous release again. A single first read straight after the
+# rollback can land while the reverted worker is still coming up, so allow a short bounded
+# wait and record when that happened rather than hiding it.
+after=""; first_len=""
+for i in $(seq 1 30); do
+  after=$(curl -s -H "Host: uat2.example.test" "$API/api/hello" || true)
+  [ "$i" = 1 ] && first_len=${#after} && first_body=$after
+  printf '%s' "$after" | grep -q 'uat-hello' && break
+  sleep 1
+done
+printf '%s' "$after" | grep -q 'uat-hello' || die "failed activation did not revert (http=$bad)"
+[ "$i" = 1 ] || echo "NOTE: first read after rollback was not the previous release (len=$first_len body=$first_body); served it after $i tries"
+echo "PASS negative path: upload 201, activation 422 activation_failed/reverted; 1.0.0 stays active and served"
 
 # 6. Native secrets absent from the platform DB rows that are text-scannable.
 for marker in uat-secret-marker-xyz uat-synthetic-password-123; do
@@ -132,4 +173,4 @@ for marker in uat-secret-marker-xyz uat-synthetic-password-123; do
   [ "${hits:-0}" = 0 ] || die "secret marker found in platform.db"
 done
 echo "PASS secrets: synthetic secret and superuser password absent from platform.db"
-echo "COMPOSE UAT PASS"
+echo "COMPOSE UAT PASS commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean)"

@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 import unittest
 import zipfile
@@ -242,3 +243,51 @@ class DelegatedAdministration(unittest.TestCase):
             # Disabled mode refuses delegated dispatch with 503.
             self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
             self.request(source, "GET", "/settings", 503)
+
+    def test_slow_delegated_call_does_not_queue_app_traffic(self):
+        # A delegated call to a stalled worker waits out the native timeout (D42: bounded,
+        # then 503). Ordinary app traffic must not wait behind it for the worker lock: the
+        # request is admitted (visible as http_inflight) while the delegated call is still
+        # running. SIGSTOP on the app's own disposable worker makes the native call slow.
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            self.request(source, "PUT", "/policy", 204, {"collections": {}})
+            self.assertEqual(source.host(HOST)[0], 200)
+            wait_for(lambda: children(source.proc.pid), 20, "worker after ordinary request")
+            self.request(source, "GET", "/settings", 200)
+            pid = children(source.proc.pid)[0]
+            results = {}
+            admin_done = threading.Event()
+
+            def delegated():
+                results["admin"] = source.api("GET", "/api/v1/apps/notes/pocketbase/settings")[0]
+                admin_done.set()
+
+            def ordinary():
+                try:
+                    results["ordinary"] = source.host(HOST)[0]
+                except OSError as err:
+                    results["ordinary"] = repr(err)
+
+            def inflight():
+                return source.api("GET", "/api/v1/apps/notes")[2]["resources"]["http_inflight"]
+
+            os.kill(pid, signal.SIGSTOP)
+            threads = [threading.Thread(target=delegated), threading.Thread(target=ordinary)]
+            try:
+                threads[0].start()
+                time.sleep(0.5)
+                self.assertFalse(admin_done.is_set(), "the delegated call must still be in progress")
+                threads[1].start()
+                # Old behaviour: admitted only after the delegated call released the worker lock.
+                wait_for(lambda: inflight() == 1, 2.5, "ordinary request admitted during delegated call")
+                self.assertFalse(admin_done.is_set(), "admission waited for the delegated call")
+            finally:
+                os.kill(pid, signal.SIGCONT)
+                for thread in threads:
+                    thread.join(30)
+            self.assertEqual(results.get("ordinary"), 200, results)
+            self.assertIn(results.get("admin"), (200, 503), results)
+            self.assertEqual(children(source.proc.pid), [pid], "the same worker generation kept serving")
+            self.request(source, "GET", "/settings", 200)

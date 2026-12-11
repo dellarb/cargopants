@@ -47,7 +47,7 @@ Measured spike numbers are synthetic guidance, not SLAs:
 
 Known gaps:
 
-- Landlock ABI 8 has been tested; ABI 6 has not.
+- Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12 and ABI 8 was tested in the spike; ABI 7 has not been tested.
 - Sibling metadata remains visible to workers.
 - There is no hard per-app RAM or disk quota.
 

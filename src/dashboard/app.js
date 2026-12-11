@@ -1610,7 +1610,23 @@
     mail.section.appendChild(field("SMTP password", mailPass, maskedHint(!!cfg.smtp && cfg.smtp.password === null)));
     mail.section.appendChild(field("SMTP from address", mailFrom));
     mail.section.appendChild(field("SMTP recipients (comma-separated)", mailTo));
-    mail.section.appendChild(field("SMTP encryption", mailTls, "starttls fails closed when the server does not offer it. “No encryption” sends credentials in cleartext — LAN relays only."));
+    mail.section.appendChild(field("SMTP encryption", mailTls, "starttls fails closed when the server does not offer it. “No encryption” is cleartext for trusted LAN relays without login only."));
+    var mailPlainWarn = el("div", { class: "spacer-06", "data-testid": "smtp-plain-warning" });
+    mail.section.appendChild(mailPlainWarn);
+    function refreshPlainWarning() {
+      mailPlainWarn.textContent = "";
+      if (mailTls.value !== "none") return;
+      var authenticated = mailUser.value.trim() !== "" || mailPass.value !== "" || !!(cfg.smtp && cfg.smtp.password === null);
+      mailPlainWarn.appendChild(alertBox("warning", authenticated ? "Authenticated plain SMTP is not recommended" : "Cleartext SMTP",
+        authenticated
+          ? "With no encryption the SMTP username, password and every message cross the network in cleartext. Use STARTTLS or implicit TLS for any server that requires a login; keep “No encryption” for a trusted LAN relay that needs none."
+          : "Messages are sent unencrypted. Use only for a trusted LAN relay; prefer STARTTLS or implicit TLS."));
+    }
+    [mailTls, mailUser, mailPass].forEach(function (c) {
+      c.addEventListener("input", refreshPlainWarning);
+      c.addEventListener("change", refreshPlainWarning);
+    });
+    refreshPlainWarning();
 
     /* Test buttons (one attempt each; report the sanitized result) */
     var testRow = el("div", { class: "row" });
