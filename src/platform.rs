@@ -217,7 +217,9 @@ pub struct AppRuntime {
     pub started: StdMutex<Option<Instant>>,
     /// D36: discovered jobs and the wake window.
     pub cron: StdMutex<CronRuntime>,
-    /// D30/D36: true while a scheduled job is due or running; never evicted or idle-stopped.
+    /// D30/D36: true while a scheduled job is due, running, or kept awake
+    /// under the gate-off policy (known schedule/fallback); never evicted or
+    /// idle-stopped.
     pub scheduled: AtomicBool,
     /// D35: rate limit for refused-connection log entries.
     pub egress_log: Arc<StdMutex<EgressLog>>,

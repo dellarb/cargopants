@@ -141,6 +141,12 @@ pub async fn build(
         );
     }
     let host = db.with(|c| db::host_settings(c))?;
+    if cfg.scheduled_wake {
+        eprintln!(
+            "warning: {} is on: the internal scheduled-job wake branch is enabled for future hardening. It is not a supported end-user feature; the supported V1 behaviour is the default (gate off, known schedules kept awake).",
+            naming::env_name("SCHEDULED_WAKE")
+        );
+    }
     let apps_root = paths.apps.clone();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -183,7 +189,8 @@ pub async fn build(
     p.reload_routes()
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-    // D36: discovered schedules survive restarts, so dormant apps are still woken.
+    // D36: discovered schedules survive restarts, so a dormant known-scheduled
+    // app is kept awake (default) or woken in its window (gate on) as before.
     for (id, d) in p.db.run(|c| crate::db::all_cron(c)).await? {
         if let Some(rt) = p.existing_runtime(&id) {
             rt.cron.lock().expect("cron").discovery = Some(d);

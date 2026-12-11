@@ -309,14 +309,24 @@ GET    /api/v1/apps/{id}/logs
     outbound connects closed and serves in-memory `degraded` health. Inbound
     keeps running until the next ordinary stop/start (D39).
   - Host-level notification connectivity is separate from app egress.
-- **Cron wake (D36):** best-effort wake and hold for supported schedules
-  discovered from a running worker. PocketBase runs the jobs. Missed runs
-  have no catch-up. Detected unsupported schedules can keep the worker awake
-  via `always-on-fallback`. For critical jobs, set the existing `always-on`
-  mode so they can run without depending on a scheduled wake.
+- **Scheduled jobs (D36):** PocketBase runs the jobs; the platform only
+  discovers supported schedules from a running worker. The scheduled-wake
+  branch sits behind a single internal gate that defaults off and is not a
+  supported end-user feature. With the gate off (V1), an on-demand app with
+  known registered jobs is kept awake instead of sleeping between runs, its
+  stored `PLATFORM_MODE` is unchanged, and its effective state shows the
+  kept-awake reason with no planned wake. An app with no discovered jobs
+  sleeps normally. Detected unsupported or changed schedules (registered
+  or changed after startup, an unevaluable expression) keep the worker
+  awake via `always-on-fallback`, as before. Schedules that cannot be
+  reliably detected (unknown discovery, a hook-name collision, an
+  unobservable timezone/interval change) are not pinned: set the existing
+  per-app `always-on` mode for those, and for critical jobs generally.
+  Missed runs have no catch-up and there is no late-wake monitor; wake
+  timing is future hardening behind the gate.
 - **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP/SSE
-  counts, active release, runtime status, next wake (where supported), and
-  storage for data/releases/logs. No history charts.
+  counts, active release, runtime status, next wake (gated branch only;
+  null by default), and storage for data/releases/logs. No history charts.
 - **Resource limits:**
   - Host worker cap.
   - Per-app allowance (unlimited allowed).

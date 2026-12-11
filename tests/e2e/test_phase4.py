@@ -2,8 +2,8 @@
 ordinary Docker restrictions and `--network none`: egress off/on (D35) against local mocks only
 (a loopback DNS server on the configured resolver address and an HTTP mock on its port 53;
 "public" destinations are unreachable because the container has no network), scheduled-job
-discovery and wake (D36), and the memory limit's reactive and kernel-backstop terminations
-(D37). All data is synthetic."""
+discovery with the default-off kept-awake policy and the retained gated wake (D36), and the
+memory limit's reactive and kernel-backstop terminations (D37). All data is synthetic."""
 import datetime as dt
 import errno
 import fcntl
@@ -69,6 +69,18 @@ def set_ok(gw, app, **settings):
     return b
 
 
+def set_ok_when_free(gw, app, **settings):
+    """set_ok, retrying the documented 409 while a kept-awake start owns the
+    app (D36: the reconciler holds the operation lock during the start)."""
+    def attempt():
+        s, _, b = gw.set_vars(app, {k: {"value": v} for k, v in settings.items()})
+        if s == 200:
+            return b
+        assert s == 409 and b["error"]["code"] == "operation_in_progress", (s, b)
+        return None
+    return wait_for(attempt, 20, f"{app} free for a variable update")
+
+
 def deploy(gw, app, version="1", **variables):
     """Create, upload and activate through the real API (activation discovers jobs)."""
     gw.create_app(app)
@@ -82,12 +94,24 @@ def deploy(gw, app, version="1", **variables):
     assert s == 200, (s, b)
 
 
-def new_gateway(root):
-    gw = Gateway(root / "data")
+def new_gateway(root, env=None):
+    gw = Gateway(root / "data", env=env)
     gw.start()
     s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
     assert s == 200, b
     return gw
+
+
+def deploy_plain(gw, app, **variables):
+    """Upload/activate the jobless `basic` fixture (no cronAdd anywhere)."""
+    gw.create_app(app)
+    if variables:
+        set_ok(gw, app, **variables)
+    release = zip_release("basic", {"manifest.json": json.dumps({"version": "1", "pocketbase": "0.40.6"})})
+    s, _, b = gw.upload(app, release)
+    assert s == 201, (s, b)
+    s, _, b = gw.activate(app, "1")
+    assert s == 200, (s, b)
 
 
 # ---------------------------------------------------------------- local mocks
@@ -326,9 +350,72 @@ class Egress(unittest.TestCase):
 
 
 class ScheduledJobs(unittest.TestCase):
-    def test_discovery_wake_completion_restart_and_fallback(self):
+    def test_default_off_known_schedule_stays_awake_and_runs_unscheduled_sleeps(self):
+        # D36 with the internal wake gate off (the default): a known scheduled
+        # on-demand app is kept awake so PocketBase runs its job; its stored
+        # mode stays on-demand and no wake is planned. No wake timing, no
+        # late-wake monitor; an unscheduled app sleeps normally.
         with Workdir() as root:
             gw = new_gateway(root)
+            try:
+                now = dt.datetime.now(dt.timezone.utc)
+                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="15000", PLATFORM_IDLE_TIMEOUT="1")
+                res = app_state(gw, "jobs")
+                self.assertEqual(res["state"]["mode"], "on-demand", res)
+                self.assertEqual(res["resources"]["scheduled_jobs"]["status"], "scheduled", res)
+                self.assertEqual(res["resources"]["scheduled_jobs"]["jobs"], [{"id": "tick", "expression": expr}], res)
+                self.assertIn("gated off", res["resources"]["scheduled_jobs"]["reason"] or "", res)
+                self.assertIsNone(res["resources"]["next_wake_at"], res)
+                port = gw.app_port("jobs")
+                pid = wait_for(lambda: worker_pid(port), 15, "kept awake after activation")
+                time.sleep(3)  # past the 1 s idle timeout, well before the due minute
+                self.assertEqual(worker_pid(port), pid, "kept awake, not idle-stopped")
+                self.assertEqual(app_state(gw, "jobs")["state"]["runtime"], "running")
+
+                # Unscheduled: sleeps normally (woken by a request, idle-stopped after 1 s).
+                deploy_plain(gw, "plain", PLATFORM_IDLE_TIMEOUT="1")
+                plain_port = gw.app_port("plain")
+                wait_for(lambda: worker_pid(plain_port) is None, 15, "plain dormant after activation")
+                self.assertEqual(app_state(gw, "plain")["resources"]["scheduled_jobs"]["status"], "none")
+                self.assertEqual(gw.host(host_of("plain"), path="/api/health")[0], 200)
+                self.assertTrue(worker_pid(plain_port), "plain woke for the request")
+                wait_for(lambda: worker_pid(plain_port) is None, 15, "plain idle-stopped")
+
+                # Durable: a restarted gateway knows the schedule and keeps the
+                # app awake again without any request waking it.
+                gw.stop()
+                gw.start()
+                res = app_state(gw, "jobs")
+                self.assertEqual((res["state"]["mode"], res["resources"]["scheduled_jobs"]["status"]),
+                                 ("on-demand", "scheduled"), res)
+                self.assertIsNone(res["resources"]["next_wake_at"], res)
+                pid = wait_for(lambda: worker_pid(port), 15, "kept awake after gateway restart")
+
+                # PocketBase itself runs the job at the due minute.
+                remaining = (due - dt.datetime.now(dt.timezone.utc)).total_seconds()
+                start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
+                                 max(40, remaining + 30), "the job start")
+                ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
+                note(self, f"job_start_offset_seconds={(ran - due).total_seconds():.2f}")
+                self.assertTrue(0 <= (ran - due).total_seconds() < 3, ran)
+                wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
+                         45, "the job end")
+                time.sleep(3)  # past the idle timeout again: still kept awake
+                self.assertEqual(worker_pid(port), pid, "same worker after the job")
+                starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
+                self.assertEqual(len(starts), 1, "exactly one run for the due minute")
+                self.assertNotIn("app.cron_wake_failed", events(gw, "jobs"))
+            finally:
+                gw.stop()
+
+    def test_gated_discovery_wake_completion_restart_and_fallback(self):
+        # The retained opt-in branch, explicitly gated on (internal only):
+        # discovery, the wake 30 s before due, completion hold, restart
+        # durability and the runtime-registration fallback.
+        with Workdir() as root:
+            gw = new_gateway(root, env={env_name("SCHEDULED_WAKE"): "true"})
             try:
                 now = dt.datetime.now(dt.timezone.utc)
                 due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
@@ -426,7 +513,7 @@ class MemoryLimit(unittest.TestCase):
                 deploy(gw, "hungry")
                 deploy(gw, "calm")
                 limit = 100 * 1024 * 1024
-                set_ok(gw, "hungry", PLATFORM_MEMORY_LIMIT=str(limit))
+                set_ok_when_free(gw, "hungry", PLATFORM_MEMORY_LIMIT=str(limit))
                 self.assertEqual(gw.host(host_of("hungry"), path="/api/health")[0], 200)
                 pid = worker_pid(gw.app_port("hungry"))
                 lim = {l.split("  ")[0].strip(): l for l in Path(f"/proc/{pid}/limits").read_text().splitlines()}

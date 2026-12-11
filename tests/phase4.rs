@@ -204,12 +204,38 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
         )
         .await;
     assert_eq!(b["capabilities"]["egress"]["mode"], "public-only");
-    assert_eq!(b["capabilities"]["cron_wake"]["mode"], "supported");
+    // Default: the internal scheduled-wake gate is off, so the capability is
+    // the kept-awake policy, not a supported wake feature (D36).
+    assert_eq!(b["capabilities"]["cron_wake"]["mode"], "kept-awake");
     assert_eq!(b["capabilities"]["resource_limits"]["mode"], "reactive");
 }
 
+/// The retained opt-in branch, explicitly gated on (D36). No test in this
+/// harness may rely on the wall-clock phase of a due minute: plans are
+/// judged at fixed instants through `cron_plan(route, now)`, and a running
+/// job is the hook's `run-*` marker file, exactly as in production.
+async fn gated_harness() -> Harness {
+    Harness::with(&[
+        ("BOOTSTRAP_KEY", BOOTSTRAP.to_string()),
+        ("SCHEDULED_WAKE", "true".to_string()),
+    ])
+    .await
+}
+
+fn at(s: &str) -> time::OffsetDateTime {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).unwrap()
+}
+
+fn route_of(h: &Harness, id: &str) -> Arc<AppRoute> {
+    h.p.route_snapshot()
+        .values()
+        .find(|r| r.id == id)
+        .unwrap()
+        .clone()
+}
+
 #[tokio::test]
-async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
+async fn a_known_schedule_is_kept_awake_by_default_and_unscheduled_apps_sleep() {
     let h = Harness::new().await;
     let rt = seed_running(&h, "jobs").await;
     let (s, _) = set_var(
@@ -221,11 +247,12 @@ async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    // Every minute is due, so the app is always inside a wake window.
+    // A nightly job, nowhere near due at any plausible test time: with the
+    // gate off the app is kept awake anyway, so PocketBase can run the job.
     h.p.record_cron(
         "jobs",
         &rt,
-        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+        discovery("1", &[("nightly", "0 3 * * *")], cron::Status::Scheduled),
     )
     .await;
     h.p.reconcile_once().await;
@@ -233,15 +260,35 @@ async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
     assert_eq!(
         rt.runtime_name(),
         "running",
-        "idle for 120 s with a 1 s timeout, but a job is due"
+        "idle for 120 s with a 1 s timeout, but a known schedule keeps it awake"
     );
+    // The stored mode is unchanged; the effective state says kept awake.
+    let (_, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(b["state"]["mode"], "on-demand", "{b}");
+    assert_eq!(b["state"]["runtime"], "running", "{b}");
+    assert_eq!(
+        b["resources"]["scheduled_jobs"]["status"], "scheduled",
+        "{b}"
+    );
+    assert!(
+        b["resources"]["scheduled_jobs"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("gated off"),
+        "{b}"
+    );
+    assert_eq!(b["resources"]["next_wake_at"], Value::Null, "{b}");
+    assert_eq!(variable(&h, "jobs", "PLATFORM_MODE").await, "on-demand");
+    // Kept awake means never evicted for a slot, like the fallback.
     h.create_app_with_base("requester").await;
     h.p.reload_routes().await.unwrap();
     let requester = h.p.existing_runtime("requester").unwrap();
     h.p.capacity.max.store(1, Ordering::SeqCst);
     assert!(
         h.p.evict_idle(&requester).await.is_none(),
-        "a scheduled app is never evicted"
+        "a kept-awake scheduled app is never evicted"
     );
     // A schedule of another release does not count: the idle worker is stopped.
     h.p.record_cron(
@@ -260,7 +307,137 @@ async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
 }
 
 #[tokio::test]
-async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
+async fn apps_without_a_known_schedule_sleep_normally_by_default() {
+    let h = Harness::new().await;
+    // Reported no jobs: normal idle sleep despite the worker being up.
+    let rt = seed_running(&h, "plain").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "plain",
+        "PLATFORM_IDLE_TIMEOUT",
+        json!({"value": "1"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.record_cron("plain", &rt, discovery("1", &[], cron::Status::None))
+        .await;
+    h.p.reconcile_once().await;
+    assert!(!rt.scheduled.load(Ordering::Acquire));
+    assert_eq!(
+        rt.runtime_name(),
+        "stopped",
+        "unscheduled apps retain sleep"
+    );
+    // Unknown discovery (no usable report) is not pinned either: such apps
+    // are documented to use explicit always-on, not held awake indefinitely.
+    let rt = seed_running(&h, "mystery").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "mystery",
+        "PLATFORM_IDLE_TIMEOUT",
+        json!({"value": "1"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.record_cron(
+        "mystery",
+        &rt,
+        discovery(
+            "1",
+            &[],
+            cron::Status::Unknown("discovery is unavailable".into()),
+        ),
+    )
+    .await;
+    h.p.reconcile_once().await;
+    assert!(!rt.scheduled.load(Ordering::Acquire));
+    assert_eq!(rt.runtime_name(), "stopped", "unknown is not pinned");
+}
+
+#[tokio::test]
+async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
+    // The retained gated branch. Timing is deterministic: the wake window is
+    // judged at fixed instants, and the running job is a marker file.
+    let h = gated_harness().await;
+    let rt = seed_running(&h, "jobs").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "jobs",
+        "PLATFORM_IDLE_TIMEOUT",
+        json!({"value": "1"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    let route = route_of(&h, "jobs");
+    // 04:29:50 is inside [due-30s, due+20s] for the 04:30 due minute;
+    // 04:29:25 is in the gap after the 04:29 hold ends (:20) and before the
+    // next lead begins (:30). Fixed instants, never the wall clock.
+    let (window, keep_awake, _) = h.p.cron_plan(&route, at("2026-12-11T04:29:50Z"));
+    assert_eq!(window, Some(at("2026-12-11T04:30:00Z")));
+    assert!(!keep_awake);
+    let (window, keep_awake, _) = h.p.cron_plan(&route, at("2026-12-11T04:29:25Z"));
+    assert_eq!(window, None);
+    assert!(!keep_awake);
+    // A running job (the hook's marker in the worker tmp) holds the worker
+    // against the 1 s idle timeout and against eviction.
+    let report_dir = rt
+        .worker
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .tmp
+        .join(cron::REPORT_DIR);
+    std::fs::create_dir_all(&report_dir).unwrap();
+    std::fs::write(report_dir.join("run-test"), "{}").unwrap();
+    h.p.reconcile_once().await;
+    assert!(rt.scheduled.load(Ordering::Acquire));
+    assert_eq!(
+        rt.runtime_name(),
+        "running",
+        "idle for 120 s with a 1 s timeout, but a job is running"
+    );
+    h.create_app_with_base("requester").await;
+    h.p.reload_routes().await.unwrap();
+    let requester = h.p.existing_runtime("requester").unwrap();
+    h.p.capacity.max.store(1, Ordering::SeqCst);
+    assert!(
+        h.p.evict_idle(&requester).await.is_none(),
+        "a scheduled app is never evicted"
+    );
+    // A schedule of another release does not count: the idle worker is stopped.
+    std::fs::remove_file(report_dir.join("run-test")).unwrap();
+    // The reconciler re-reads markers at most once a second; clear the
+    // in-memory count it already observed so this step is timing-free.
+    rt.cron.lock().unwrap().running = 0;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("0.9", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    h.p.reconcile_once().await;
+    assert!(!rt.scheduled.load(Ordering::Acquire));
+    assert_eq!(rt.runtime_name(), "stopped");
+    // The schedule is durable.
+    let stored = h.p.db.with(|c| platform_gateway::db::all_cron(c).unwrap());
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1.version, "0.9");
+}
+
+#[tokio::test]
+async fn a_kept_awake_start_that_cannot_start_is_reported_once_and_cools_down() {
+    // Default (gate off): the kept-awake start uses the ordinary wake path,
+    // so a failure is logged once and the D30 cooldown applies.
     let h = Harness::new().await;
     let rt = seed_running(&h, "jobs").await;
     rt.worker.lock().await.take();
@@ -268,7 +445,43 @@ async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
     h.p.record_cron(
         "jobs",
         &rt,
-        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+        discovery("1", &[("nightly", "0 3 * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    // There is no launcher in this harness: the start is attempted and fails.
+    h.p.reconcile_once().await;
+    h.p.reconcile_once().await;
+    let ev = events(&h, "jobs").await;
+    assert_eq!(
+        ev.iter().filter(|e| *e == "app.cron_wake_failed").count(),
+        1,
+        "{ev:?}"
+    );
+    assert!(ev.contains(&"app.start_failed".to_string()), "{ev:?}");
+    assert!(
+        rt.cooldown.lock().unwrap().remaining().is_some(),
+        "the D30 cooldown applies to kept-awake starts"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
+    // The retained gated branch: same start/log/cooldown path. The timed
+    // window is asserted at a fixed instant above; the reconcile trigger
+    // here is the fallback, which is wanted at every instant, so the test
+    // never depends on the wall-clock phase of a due minute.
+    let h = gated_harness().await;
+    let rt = seed_running(&h, "jobs").await;
+    rt.worker.lock().await.take();
+    rt.state.store(RT_STOPPED, Ordering::Release);
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery(
+            "1",
+            &[("nightly", "0 3 * * *")],
+            cron::Status::Fallback("registered later".into()),
+        ),
     )
     .await;
     // There is no launcher in this harness: the wake is attempted and fails.
@@ -289,8 +502,17 @@ async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
 
 #[tokio::test]
 async fn next_wake_is_reported_and_the_fallback_keeps_the_app_up() {
-    let h = Harness::new().await;
+    // The retained gated branch, explicitly on: only here is a wake planned.
+    let h = gated_harness().await;
     let rt = seed_running(&h, "jobs").await;
+    let (_, b) = h
+        .get(
+            "/api/v1/host/status",
+            "/api/v1/host/status",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["capabilities"]["cron_wake"]["mode"], "best-effort");
     let (_, b) = h
         .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
         .await;
@@ -308,6 +530,11 @@ async fn next_wake_is_reported_and_the_fallback_keeps_the_app_up() {
     let r = &b["resources"];
     assert_eq!(r["scheduled_jobs"]["status"], "scheduled");
     assert_eq!(r["scheduled_jobs"]["jobs"][0]["id"], "nightly");
+    assert_eq!(
+        r["scheduled_jobs"]["reason"],
+        Value::Null,
+        "no gate-off reason"
+    );
     let wake = r["next_wake_at"].as_str().expect("a planned wake");
     assert!(
         wake.ends_with("T02:59:30Z"),

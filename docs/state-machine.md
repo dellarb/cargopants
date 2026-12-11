@@ -65,7 +65,8 @@ that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
 in-flight request or SSE stream and has been quiet for at least 1 s is stopped
 (reason `evicted`) and its slot is reused. Always-on, `disabled`,
 transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps (D36:
-a discovered job due or running, or the always-on fallback) are never evicted
+with the gate off, kept awake for a known schedule or the always-on
+fallback; with it on, a job due or running) are never evicted
 or idle-stopped. Candidates are only `try_lock`ed and re-checked under their slot
 lock, so a request cannot be in flight on an evicted generation. With no
 candidate the answer is `503 capacity` and nothing is queued. Activation and

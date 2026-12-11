@@ -1066,11 +1066,15 @@ impl Platform {
                 }
                 continue;
             }
-            // D36: an on-demand app is woken shortly before a discovered job is due, kept up
-            // while one runs, and kept up entirely when its jobs cannot be planned (fallback).
-            let (window, fallback, running) =
+            // D36: with the internal scheduled-wake gate off (the default), an
+            // on-demand app with known registered jobs is kept awake so
+            // PocketBase can run them, and a fallback likewise; with the gate
+            // on, it is woken shortly before a due job instead. Either way a
+            // running job and the due window protect it from idle stop and
+            // eviction, and the ordinary cap/cooldown path starts it.
+            let (window, keep_awake, running) =
                 self.cron_plan(route, time::OffsetDateTime::now_utc());
-            let wanted = window.is_some() || fallback;
+            let wanted = window.is_some() || keep_awake;
             let scheduled = wanted || (running > 0 && slot.is_some());
             rt.scheduled.store(scheduled, Ordering::Release);
             if wanted && slot.is_none() {
@@ -1207,7 +1211,10 @@ impl Platform {
         self.record_cron(&rt.id, rt, found).await;
     }
 
-    /// D36: `(due minute if inside its wake window, fallback keep-awake, running jobs)`.
+    /// D36: `(due minute if inside the gated wake window, keep-awake, running jobs)`.
+    /// With the internal gate off, a known schedule (or the always-on fallback)
+    /// is keep-awake and no window is planned; with it on, the retained
+    /// wake-before-due window below applies. Unknown/none never keep awake.
     pub fn cron_plan(
         &self,
         route: &AppRoute,
@@ -1223,6 +1230,12 @@ impl Platform {
             c.due = None;
             return (None, false, running);
         };
+        if !self.cfg.scheduled_wake
+            && crate::cron::kept_awake_without_wake(Some(&d), route.active_version.as_deref())
+        {
+            c.due = None;
+            return (None, true, running);
+        }
         match d.status {
             crate::cron::Status::Fallback(_) => (None, true, running),
             crate::cron::Status::Scheduled => {
@@ -1238,13 +1251,16 @@ impl Platform {
         }
     }
 
-    /// D36: the planned wake time for status (`next_wake_at`), on-demand apps only.
+    /// D36: the planned wake time for status (`next_wake_at`), on-demand apps
+    /// only, and only in the retained gated branch. With the gate off there
+    /// is no planned wake: a known-scheduled app is kept awake instead.
     pub fn next_wake(&self, route: &AppRoute) -> Option<time::OffsetDateTime> {
-        if route.mode != Mode::OnDemand || route.lifecycle != "deployed" {
+        if !self.cfg.scheduled_wake || route.mode != Mode::OnDemand || route.lifecycle != "deployed"
+        {
             return None;
         }
-        let (_, fallback, _) = self.cron_plan(route, time::OffsetDateTime::now_utc());
-        if fallback {
+        let (_, keep_awake, _) = self.cron_plan(route, time::OffsetDateTime::now_utc());
+        if keep_awake {
             return None;
         }
         let lead = time::Duration::try_from(crate::cron::WAKE_LEAD).expect("lead");
@@ -1276,13 +1292,18 @@ impl Platform {
             c.wake_failure_logged = Some((window, Instant::now()));
         }
         let due = window.map(crate::db::fmt);
+        // Gate on: a timed wake failed. Gate off: the keep-awake start failed.
+        // Same event and once-per-window suppression either way (D36).
+        let what = if self.cfg.scheduled_wake {
+            "scheduled-job wake could not start the worker"
+        } else {
+            "scheduled-job keep-awake could not start the worker"
+        };
         self.log_event(
             &rt.id,
             Event::CronWakeFailed,
             Level::Warn,
-            format!(
-                "scheduled-job wake could not start the worker: {e:#}; a job due now may not run"
-            ),
+            format!("{what}: {e:#}; a job due now may not run"),
             json!({"due_at": due, "reason": format!("{e:#}")}),
         );
     }

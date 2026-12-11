@@ -52,7 +52,7 @@ Each must be backed by a test in the phase named.
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
 | I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. | 4 |
-| I19 | PocketBase runs app jobs. The platform attempts a best-effort wake and protects workers from idle stop and eviction during the configured window and observed execution (D36). | 4 |
+| I19 | PocketBase runs app jobs. By default (internal wake gate off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; the opt-in wake window (gate on) is retained only for future hardening and protects during the window and observed execution (D36). | 4 |
 
 ## Reserved management routes
 
@@ -107,5 +107,5 @@ prevents two gateways on one data directory.
 | --- | --- |
 | Landlock ABI ≥ 6, seccomp | worker start refused (exit 125, `app_unavailable`); never unrestricted |
 | Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
-| Cron wake | always-on fallback with clear status (D36) |
+| Cron wake | kept-awake default (gate off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

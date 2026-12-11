@@ -740,7 +740,8 @@ routing) depends on it.
   lock, has no in-flight request and no SSE stream, and was last active at
   least 1 s ago; the least recently used wins. Always-on, disabled,
   transitioning (starting/stopping/maintenance) and scheduled (D36: a job
-  due or running) apps are never candidates. Candidates are examined with `try_lock` only
+  due or running in the gated branch, or kept awake for a known schedule or
+  the fallback with the gate off) apps are never candidates. Candidates are examined with `try_lock` only
   (no lock-order wait), and the worker is stopped under its slot lock after
   re-checking idleness, so a request cannot be in flight on an evicted
   generation. The freed slot goes to the waker. No candidate → `503
@@ -873,8 +874,8 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 `app.output_dropped`, `app.storage_allowance_exceeded`,
 `host.storage_floor_crossed`, and from Phase 4 `app.resource_limit_exceeded`
 (D37; `fields.resource` is `memory` or `storage`), `app.cron_wake_failed`
-(D36), `app.egress_blocked` (D35, at most one entry a minute with a
-count) and `app.egress_broker_failed` (D39, once per broker exit, with a
+(D36; gated wakes and, with the gate off, kept-awake starts),
+`app.egress_blocked` (D35, at most one entry a minute with a count) and `app.egress_broker_failed` (D39, once per broker exit, with a
 non-secret `reason`). Emitting writes the lifecycle entry only;
 Phase 6 attaches delivery to the same call and must never block it (I16).
 
@@ -954,12 +955,20 @@ its agreed fallback; D38 is the capability matrix.
   unprivileged choke point a single ordinary container offers; no
   capability, namespace, sidecar, proxy or PocketBase change.
 
-### D36 — Scheduled-job wake (PocketBase-owned jobs)
+### D36 — Scheduled jobs: kept awake by default; wake behind an internal gate
 
 - **PocketBase owns every job.** The platform never runs, parses or
-  re-schedules app code. An `on-demand` app gets a best-effort wake and hold
-  for supported jobs. `always-on` runs independently of cron wake and is the
-  existing mode for critical jobs. `disabled` is never woken.
+  re-schedules app code. The wake-before-due branch sits behind a single
+  internal gate (`<ENV>_SCHEDULED_WAKE`, default off) that is not a
+  supported end-user feature and has no UI; it is retained only for future
+  hardening. With the gate off (the V1 behaviour), an `on-demand` app whose
+  active release has known registered jobs is **kept awake** instead of
+  sleeping between runs, so PocketBase can run them; its stored
+  `PLATFORM_MODE` does not change. An app with no discovered jobs
+  (`none`) sleeps normally. `always-on` runs independently and is the
+  existing mode for critical jobs; `disabled` is never started for a
+  schedule. Disable, the worker cap, eviction eligibility and the D30
+  cooldown all apply to kept-awake starts exactly as to request wakes.
 - **Discovery from the running worker.** Each start uses a platform-owned,
   worker-readable copy of the release's `pb_hooks` at `apps/<id>/tmp/hooks/`
   plus an image-owned hook (`_platform_cron.pb.js` and its module). On the
@@ -980,7 +989,7 @@ its agreed fallback; D38 is the capability matrix.
 - **Excluded:** PocketBase's internal jobs (`__pb…`: logs cleanup, DB
   optimise, MFA/OTP cleanup, auto backups) and the platform reporter never
   wake an app; they run whenever it is awake.
-- **Wake window.** For the next due minute *D* of any app job, the reconciler
+- **Wake window (gate on only).** For the next due minute *D* of any app job, the reconciler
   targets *D − 30 s* for startup (through the ordinary wake path: capacity,
   eviction, cooldown, maintenance all apply) and treats the app as
   *scheduled* until *D + 20 s*. PocketBase's ticker fires at second 0 of
@@ -989,19 +998,33 @@ its agreed fallback; D38 is the capability matrix.
   run leaves a `run-*` marker for as long as it executes; while any marker
   exists the app is *scheduled*. A scheduled app is never idle-stopped or
   evicted (D30). After that the normal idle timeout applies.
-- **Fallback to always-on.** If a later report shows an app job that the
+- **Fallback to always-on (both gate states).** If a later report shows an app job that the
   first report did not have (registered from a request, another job or a
   timer), or an expression cannot be evaluated, the app's status becomes
   `always-on-fallback` for that release: it is kept running and started
   like always-on, without changing `PLATFORM_MODE`. A new release resets it.
 - **Status:** `resources.scheduled_jobs` (`unknown` | `none` | `scheduled` |
   `always-on-fallback`, reason, jobs, running) and `resources.next_wake_at`.
+  The stored mode is never rewritten by discovery. With the gate off, a
+  `scheduled` on-demand app carries a reason saying it is kept awake and
+  `next_wake_at` is null (no wake is planned); `state.runtime` shows the
+  actual worker. With the gate on, `next_wake_at` is the planned wake.
+- **Unknown is not pinned.** `unknown` discovery (no report yet, or a
+  release whose own file blocks the reporting hook) never keeps an app
+  awake under either gate state, so ordinary apps are not held awake
+  indefinitely on an absent report. Schedules that cannot be reliably
+  detected — unknown discovery, a hook-name collision, or an unobservable
+  timezone/interval change — belong in explicit per-app `always-on`.
+  Changed schedules are still detected while the app is awake (a job
+  registered or changed after startup becomes the fallback above).
 - **Missed runs.** A worker started inside the due minute first ticks at the
-  next minute. A late wake, a failed start or an operator action that leaves
-  the worker down at the due boundary can miss a run. Failed wake attempts
-  in the window log `app.cron_wake_failed` once per due minute. A wake that
-  succeeds after the boundary can miss the job without that warning. There
-  is no catch-up. Late-wake changes are pending.
+  next minute. A late start, a failed start or an operator action that leaves
+  the worker down at the due boundary can miss a run. Failed starts in the
+  window (gate on) or for a kept-awake app (gate off) log
+  `app.cron_wake_failed` with the existing once-per-window suppression. A
+  start that succeeds after the boundary can miss the job without that
+  warning. There is no catch-up, no automatic replay and no late-wake
+  monitor; wake timing/monitoring is future hardening behind the gate.
 - **Bounds:** `$app.cron().setTimezone()` / `setInterval()` are not
   observable; such apps must be `always-on`. Jobs are discovered only by
   starting the release: apps deployed before this phase show `unknown`
@@ -1057,7 +1080,7 @@ Served as `capabilities` and `limits` in `GET /api/v1/host/status`.
 | --- | --- | --- | --- | --- |
 | Egress `off` (default) | hard | Landlock `connect` handled with no rule; seccomp TCP-only sockets | none | every connect `EACCES` |
 | Egress `on` | public-only (fallback) | seccomp user-notification broker in the gateway; gateway-made connects injected with `ADDFD` | kernel ≥ 5.14 (ADDFD send), 5.19 (wait-killable); Docker default seccomp allows `seccomp`/`ioctl`; gateway is the worker's parent (Yama ptrace scope ≤ 1) | setup failure → start fails (exit 125); broker ready signal required within the start deadline (D39); gateway gone → worker gone |
-| Cron wake | best effort | discovery from the running worker; reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic jobs → always-on fallback; wake failure logged; no catch-up |
+| Cron wake (internal gate, default off) | kept-awake (default) / best effort (gate on) | discovery from the running worker; gate off: known schedules kept awake; gate on: reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic/changed jobs → always-on fallback in both states; unknown discovery is not pinned (use explicit always-on); start failure logged; no catch-up, no late-wake monitor |
 | Memory limit | reactive | RSS sample target 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
 | OOM preference | kernel bias | `oom_score_adj` 800 | victim selection is kernel-controlled | favours killing a worker |
 | Storage allowance | hard at upload, reactive otherwise | sample target 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |

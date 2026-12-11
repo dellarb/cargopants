@@ -29,6 +29,11 @@ pub struct Config {
     pub trusted_proxies: Vec<Cidr>,
     /// Consumed by the Phase 7 session cookie.
     pub cookie_secure: bool,
+    /// Internal scheduled-wake gate (D36): `false` (the default and the only
+    /// supported V1 behaviour) keeps apps with discovered jobs awake instead
+    /// of sleeping between runs; `true` retains the opt-in wake-before-due
+    /// branch for future hardening. Not a supported end-user feature.
+    pub scheduled_wake: bool,
 }
 
 const KNOWN: &[&str] = &[
@@ -40,6 +45,7 @@ const KNOWN: &[&str] = &[
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
+    "SCHEDULED_WAKE",
 ];
 
 impl Config {
@@ -141,6 +147,11 @@ impl Config {
             Some("false") => false,
             Some(_) => bail!("{} must be `true` or `false`", env_name("COOKIE_SECURE")),
         };
+        let scheduled_wake = match get("SCHEDULED_WAKE").as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => bail!("{} must be `true` or `false`", env_name("SCHEDULED_WAKE")),
+        };
         Ok(Config {
             data_dir,
             listen,
@@ -150,6 +161,7 @@ impl Config {
             encryption_key,
             trusted_proxies,
             cookie_secure,
+            scheduled_wake,
         })
     }
 }
@@ -235,7 +247,23 @@ mod tests {
         assert_eq!(c.listen.port(), 8080);
         assert!(c.management_listen.is_none());
         assert!(c.cookie_secure);
+        assert!(!c.scheduled_wake, "the internal gate defaults off");
         assert!(c.bootstrap_key.is_none());
+    }
+
+    #[test]
+    fn scheduled_wake_gate_is_opt_in_only() {
+        let mut v = base();
+        v.push((env_name("SCHEDULED_WAKE"), "true".into()));
+        assert!(Config::from_pairs(&v).unwrap().scheduled_wake);
+        let mut v = base();
+        v.push((env_name("SCHEDULED_WAKE"), "false".into()));
+        assert!(!Config::from_pairs(&v).unwrap().scheduled_wake);
+        let mut v = base();
+        v.push((env_name("SCHEDULED_WAKE"), "on".into()));
+        let err = Config::from_pairs(&v).unwrap_err().to_string();
+        assert!(err.contains(&env_name("SCHEDULED_WAKE")), "{err}");
+        assert!(!err.contains("\"on\""), "{err}");
     }
 
     #[test]
@@ -309,6 +337,7 @@ mod tests {
         for (k, val) in [
             ("LISTEN", "nope"),
             ("COOKIE_SECURE", "maybe"),
+            ("SCHEDULED_WAKE", "maybe"),
             ("TRUSTED_PROXIES", "10.0.0.0/33"),
             ("TRUSTED_PROXIES", "0.0.0.0/0"),
             ("TRUSTED_PROXIES", "10.0.0.1, ::/0"),

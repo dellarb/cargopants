@@ -56,6 +56,7 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 | `<ENV>_ENCRYPTION_KEY` | unset = generated file | Operator-supplied 32-byte key, base64url (D12). |
 | `<ENV>_TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
 | `<ENV>_COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
+| `<ENV>_SCHEDULED_WAKE` | `false` | Internal gate only (D36): `true` enables the retained wake-before-due branch for future hardening. Not a supported end-user feature; the default kept-awake behaviour is the supported V1 behaviour. |
 
 Host-level settings that may change at runtime (base domain, worker cap,
 storage floor, log retention) live in the platform DB, not env vars.

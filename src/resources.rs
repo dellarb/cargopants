@@ -122,7 +122,10 @@ impl Platform {
             let ago = rt.last.lock().expect("last activity").elapsed();
             crate::db::fmt(crate::db::now() - ago)
         });
-        // D36: scheduled-job discovery and the next planned wake.
+        // D36: scheduled-job discovery and the next planned wake. With the
+        // internal wake gate off, a known-scheduled on-demand app is kept
+        // awake rather than woken, so its reason says so instead of implying
+        // a planned wake (`next_wake_at` is then null).
         let route = self.route_snapshot().values().find(|r| r.id == id).cloned();
         let next_wake = route.as_ref().and_then(|r| self.next_wake(r));
         let memory_limit = route.as_ref().and_then(|r| r.memory_limit);
@@ -134,12 +137,25 @@ impl Platform {
                 .as_ref()
                 .filter(|d| Some(&d.version) == active.as_ref())
             {
-                Some(d) => json!({
-                    "status": d.status.as_str(),
-                    "reason": d.status.reason(),
-                    "jobs": d.jobs,
-                    "running": c.running,
-                }),
+                Some(d) => {
+                    let reason = d.status.reason().map(str::to_owned).or_else(|| {
+                        (!self.cfg.scheduled_wake
+                            && d.status == crate::cron::Status::Scheduled
+                            && route
+                                .as_ref()
+                                .is_some_and(|r| r.mode == Mode::OnDemand))
+                        .then(|| {
+                            "scheduled-job wake is gated off; kept awake so PocketBase can run its jobs"
+                                .to_string()
+                        })
+                    });
+                    json!({
+                        "status": d.status.as_str(),
+                        "reason": reason,
+                        "jobs": d.jobs,
+                        "running": c.running,
+                    })
+                }
                 None => json!({
                     "status": "unknown",
                     "reason": "no worker of the active release has reported its jobs yet; they are discovered on the next start",
@@ -183,7 +199,7 @@ impl Platform {
             "max_active_workers": self.capacity.max.load(Ordering::Acquire),
             "apps": apps,
             "limits": limits_json(),
-            "capabilities": capabilities_json(self.resolvers.len()),
+            "capabilities": capabilities_json(self.resolvers.len(), self.cfg.scheduled_wake),
         })
     }
 
@@ -336,16 +352,24 @@ fn fs_total_bytes(path: &Path) -> std::io::Result<u64> {
 }
 
 /// D38: the capability matrix as served (`GET /host/status`).
-pub fn capabilities_json(resolvers: usize) -> Value {
+pub fn capabilities_json(resolvers: usize, scheduled_wake: bool) -> Value {
+    let cron_wake = if scheduled_wake {
+        json!({
+            "mode": "best-effort",
+            "reason": "PocketBase runs the jobs. Internal gate on (not a supported end-user feature): jobs registered by startup hook code are discovered from the worker, an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs, and jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release.",
+        })
+    } else {
+        json!({
+            "mode": "kept-awake",
+            "reason": "PocketBase runs the jobs. The scheduled-job wake is gated off by default (internal gate; wake timing is future hardening): an on-demand app with jobs discovered from its running worker is kept awake instead of sleeping, so PocketBase can run them, while an app with no discovered jobs sleeps normally. Schedules that cannot be reliably detected (unknown discovery, a hook-name collision, an unobservable timezone/interval change) are not pinned: set PLATFORM_MODE=always-on for those. Discovery happens on each start of a release; there is no catch-up for missed runs.",
+        })
+    };
     json!({
         "egress": {
             "mode": "public-only",
             "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by Landlock). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
         },
-        "cron_wake": {
-            "mode": "supported",
-            "reason": "PocketBase runs the jobs. Jobs registered by startup hook code are discovered from the worker and an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs; jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release.",
-        },
+        "cron_wake": cron_wake,
         "resource_limits": {
             "mode": "reactive",
             "reason": "no cgroup delegation in ordinary Docker: memory (PLATFORM_MEMORY_LIMIT) and storage allowance are sampled and the worker terminated behind the cooldown; memory also has a kernel RLIMIT_DATA backstop. CPU is observed only.",

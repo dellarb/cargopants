@@ -355,6 +355,25 @@ impl Discovery {
     }
 }
 
+/// Gate-off scheduled-sleep policy (D36): with the internal scheduled-wake
+/// gate off, an app whose active release has *known* registered jobs is kept
+/// awake so PocketBase can run them. That covers the existing
+/// always-on-fallback (jobs registered/changed after startup, or an
+/// expression that cannot be evaluated). Unknown discovery (no report yet,
+/// or the release blocks the reporting hook) and a reported `none` are not
+/// pinned: they keep normal on-demand sleep, and schedules that cannot be
+/// reliably detected belong in explicit `always-on` mode. A schedule stored
+/// for another release never counts.
+pub fn kept_awake_without_wake(
+    discovery: Option<&Discovery>,
+    active_version: Option<&str>,
+) -> bool {
+    discovery.is_some_and(|d| {
+        Some(d.version.as_str()) == active_version
+            && matches!(d.status, Status::Scheduled | Status::Fallback(_))
+    })
+}
+
 /// Copy the release's `pb_hooks` and the image-owned reporting hook into `dest` (a
 /// platform-owned directory the worker may only read). Returns `false` when the release
 /// already uses one of the hook file names, in which case nothing is injected and discovery is
@@ -565,6 +584,47 @@ mod tests {
             Discovery::from_reports("1.0.0", &first, Some(&first[..2])).status,
             Status::Scheduled
         );
+    }
+
+    #[test]
+    fn the_gated_off_policy_keeps_only_known_schedules_awake() {
+        let job = || Job {
+            id: "nightly".into(),
+            expression: "0 3 * * *".into(),
+        };
+        let disc = |status| Discovery {
+            version: "1.0.0".into(),
+            jobs: vec![job()],
+            status,
+        };
+        // Known schedules and the existing fallback stay awake...
+        assert!(kept_awake_without_wake(
+            Some(&disc(Status::Scheduled)),
+            Some("1.0.0")
+        ));
+        assert!(kept_awake_without_wake(
+            Some(&disc(Status::Fallback("late".into()))),
+            Some("1.0.0")
+        ));
+        // ...but nothing else is pinned, so ordinary apps are not held awake
+        // indefinitely on the strength of an absent or unusable report.
+        assert!(!kept_awake_without_wake(
+            Some(&disc(Status::None)),
+            Some("1.0.0")
+        ));
+        assert!(!kept_awake_without_wake(
+            Some(&disc(Status::Unknown("no report".into()))),
+            Some("1.0.0")
+        ));
+        assert!(!kept_awake_without_wake(None, Some("1.0.0")));
+        assert!(!kept_awake_without_wake(
+            Some(&disc(Status::Scheduled)),
+            Some("2.0.0")
+        ));
+        assert!(!kept_awake_without_wake(
+            Some(&disc(Status::Scheduled)),
+            None
+        ));
     }
 
     #[test]

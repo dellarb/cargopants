@@ -196,13 +196,19 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   is started. A restart, activation or variable change by you clears it.
 - **Scheduled jobs** (`cronAdd` in your hooks) are run by PocketBase. For an
   `on-demand` app the host learns them from the worker on each start of a
-  release (activation always starts one) and wakes the app 30 s before a job
-  is due (UTC) and keeps it up while the job runs; `resources.next_wake_at`
-  and `resources.scheduled_jobs` show the plan. Jobs registered later (from a
-  request or another job) switch the app to `always-on-fallback`: it is kept
-  awake. Changing the cron timezone or interval is not seen by the host: use
-  `always-on` then. A job due while the app cannot start (disabled, cooling
-  down, host full) does not run; PocketBase does not catch up missed runs.
+  release (activation always starts one). By default the scheduled wake is
+  gated off: an app with known registered jobs is kept awake instead of
+  sleeping between runs, so PocketBase can run them, while an app with no
+  discovered jobs sleeps normally; `resources.scheduled_jobs` shows the
+  status and the kept-awake reason, and `resources.next_wake_at` is null.
+  Jobs registered or changed later (from a request or another job) switch
+  the app to `always-on-fallback`: it is kept awake, as before, with
+  `PLATFORM_MODE` unchanged either way. Schedules the host cannot reliably
+  detect (unknown discovery, a hook-name collision, a changed cron timezone
+  or interval, which it cannot see) are not pinned: use `always-on` for
+  those and for critical jobs. A job due while the app cannot start
+  (disabled, cooling down, host full) does not run, and PocketBase does not
+  catch up missed runs; there is no replay and no late-wake monitor.
 
 ## 6. Errors
 

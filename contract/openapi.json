@@ -2071,11 +2071,11 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When an on-demand app will be woken for its next discovered scheduled job (D36); null when nothing is planned."
+            "description": "When an on-demand app will be woken for its next discovered scheduled job under the retained internal wake gate (D36); null by default (gate off: a known-scheduled app is kept awake instead) and whenever nothing is planned."
           },
           "scheduled_jobs": {
             "type": "object",
-            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them; the platform only wakes the app.",
+            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. With the internal scheduled-wake gate off by default, a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null), an unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.",
             "required": [
               "status",
               "reason",
@@ -2888,7 +2888,7 @@
           },
           "capabilities": {
             "type": "object",
-            "description": "The capability matrix (D38) for egress (`public-only`), cron_wake (`supported`) and resource_limits (`reactive`), each with `mode` and `reason`."
+            "description": "The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the internal scheduled-wake gate on) and resource_limits (`reactive`), each with `mode` and `reason`."
           }
         }
       },
