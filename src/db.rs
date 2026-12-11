@@ -610,7 +610,20 @@ pub fn insert_app(
     management_host: &str,
 ) -> Result<AppRow, CreateError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    check_available(&tx, id, hostname, management_host)?;
+    let row = insert_app_rows(&tx, id, template, hostname, mode, management_host)?;
+    tx.commit()?;
+    Ok(row)
+}
+
+pub(crate) fn insert_app_rows(
+    tx: &Transaction,
+    id: &str,
+    template: &str,
+    hostname: &str,
+    mode: &str,
+    management_host: &str,
+) -> Result<AppRow, CreateError> {
+    check_available(tx, id, hostname, management_host)?;
     let used: std::collections::HashSet<u16> = {
         let mut stmt = tx.prepare("SELECT port FROM apps")?;
         stmt.query_map([], |r| r.get(0))?
@@ -632,9 +645,7 @@ pub fn insert_app(
             params![id, name, value, at],
         )?;
     }
-    let row = get_app(&tx, id)?.expect("just inserted");
-    tx.commit()?;
-    Ok(row)
+    Ok(get_app(tx, id)?.expect("just inserted"))
 }
 
 /// D16 step 1. Returns false if the app does not exist.
@@ -802,7 +813,18 @@ pub fn apply_variables(
             .ok_or(PatchError::Key(KeyError::Invalid))?;
         key.check_active().map_err(PatchError::Key)?;
     }
-    let Some(app) = get_app(&tx, app_id)?.filter(|app| app.lifecycle != "deleting") else {
+    let result = apply_variables_in(&tx, app_id, changes, management_host)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn apply_variables_in(
+    tx: &Transaction,
+    app_id: &str,
+    changes: &[VarChange],
+    management_host: &str,
+) -> Result<PatchResult, PatchError> {
+    let Some(app) = get_app(tx, app_id)?.filter(|app| app.lifecycle != "deleting") else {
         return Err(PatchError::AppNotFound);
     };
     let at = now_string();
@@ -826,7 +848,7 @@ pub fn apply_variables(
             } => {
                 if ch.name == "PLATFORM_HOSTNAME" {
                     let template = value.as_deref().unwrap_or_default();
-                    let base = host_settings(&tx)?.base_domain;
+                    let base = host_settings(tx)?.base_domain;
                     let (template, host) = validate::resolve_hostname(template, base.as_deref())
                         .map_err(|e| match e {
                             HostnameError::Invalid(m) => PatchError::HostnameInvalid(m),
@@ -850,21 +872,21 @@ pub fn apply_variables(
                         )?;
                         result.hostname_changed = true;
                     }
-                    upsert_var(&tx, app_id, &ch.name, Some(&template), None, false, &at)?;
+                    upsert_var(tx, app_id, &ch.name, Some(&template), None, false, &at)?;
                     continue;
                 }
                 if ch.name == "PLATFORM_MODE" {
                     if matches!(app.lifecycle.as_str(), "maintenance" | "deleting") {
                         return Err(PatchError::Busy(app.lifecycle.clone()));
                     }
-                    let old = get_variable(&tx, app_id, &ch.name)?;
+                    let old = get_variable(tx, app_id, &ch.name)?;
                     if old.as_deref().unwrap_or("on-demand") != value.as_deref().unwrap_or_default()
                     {
                         result.mode_changed = true;
                     }
                 }
                 upsert_var(
-                    &tx,
+                    tx,
                     app_id,
                     &ch.name,
                     value.as_deref(),
@@ -885,7 +907,6 @@ pub fn apply_variables(
     if total as usize > validate::MAX_APP_VARIABLE_BYTES {
         return Err(PatchError::TooLarge(total as usize));
     }
-    tx.commit()?;
     Ok(result)
 }
 
@@ -1031,13 +1052,22 @@ pub fn insert_release(
     if let Some(outcome) = release_outcome(&tx, app_id, &row.version, &row.content_hash)? {
         return Ok(outcome);
     }
+    insert_release_row(&tx, app_id, row)?;
+    let out = get_release(&tx, app_id, &row.version)?.expect("just inserted");
+    tx.commit()?;
+    Ok(InsertRelease::Created(out))
+}
+
+pub(crate) fn insert_release_row(
+    tx: &Transaction,
+    app_id: &str,
+    row: &ReleaseRow,
+) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?1,?2,?3,?4,?5,?6)",
         params![app_id, row.version, row.content_hash, row.size_bytes, row.manifest, row.uploaded_at],
     )?;
-    let out = get_release(&tx, app_id, &row.version)?.expect("just inserted");
-    tx.commit()?;
-    Ok(InsertRelease::Created(out))
+    Ok(())
 }
 
 pub enum DeleteRelease {
@@ -1180,7 +1210,9 @@ pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>>
                 o.insert("finished_at".into(), at.clone().into());
                 o.insert("outcome".into(), "interrupted".into());
                 o.insert("recovery".into(), serde_json::Value::Null);
-                o.insert("data_may_have_changed".into(), true.into());
+                let data_may_have_changed =
+                    o.get("kind").and_then(|kind| kind.as_str()) != Some("export");
+                o.insert("data_may_have_changed".into(), data_may_have_changed.into());
             }
             record.to_string()
         });

@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 3. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs); export/import, sessions and notifications are `planned` and answer 404 until their phase.
+status: Phase 5. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import); sessions and notifications are `planned` and answer 404 until their phase.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -11,7 +11,7 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
-## 0. What works today (Phase 3)
+## 0. What works today (Phase 5)
 
 The platform provisions apps, manages keys, host settings and variables,
 stores immutable release ZIPs, activates them (with one code-only revert on
@@ -261,3 +261,21 @@ operation on the same app is running: wait and re-read state.
   backstop on allocations; a terminated worker cools down and is never
   disabled. CPU is observed, not limited. Nothing here is a quota unless the
   host status limits table says `hard`. A single file is capped at 2 GiB.
+
+
+## Portable app restore (host key)
+
+1. Send `POST /api/v1/apps/$APP/export` with a JSON `passphrase` of
+   16–1024 UTF-8 bytes and save the ZIP response. Use a secret input channel
+   for the passphrase. The source needs an active release and enters brief
+   maintenance for its native data copy.
+2. On the destination, send `POST /api/v1/imports` with the
+   `application/zip` archive part and the `application/json` options
+   part. Include the same `passphrase`. Set `id` and/or `hostname` when
+   the exported values collide or need to change. A hostname template is
+   expanded against the destination base domain.
+3. The response is an undeployed app with its active source release stored
+   as an inactive release. Use the ordinary activation endpoint. The
+   native users and data are preserved, egress and native admin access
+   default off, and scheduled jobs are rediscovered on activation. Issue
+   fresh app keys on the destination.

@@ -325,6 +325,9 @@ pub enum ProvisionError {
     /// PocketBase refused the credentials; the message never contains the password.
     Rejected(String),
     Failed(String),
+    Exists,
+    Required,
+    Storage(crate::error::ApiError),
 }
 /// The D6 mechanism sits behind this seam so API tests can run without PocketBase.
 pub trait Provision: Send + Sync {

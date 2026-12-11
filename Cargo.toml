@@ -20,6 +20,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 async-stream = "0.3"
+multer = "3"
+# D17 interoperable passphrase encryption.
+age = { version = "0.11", default-features = false }
+zeroize = "1"
 futures-util = "0.3"
 libc = "0.2"
 # Platform DB: one SQLite file with transactions and migrations (D12, spec §1).
@@ -33,9 +37,7 @@ getrandom = "0.3"
 # base64url for tokens and the encryption key.
 base64 = "0.22"
 # RFC 3339 timestamps for keys and apps.
-# Release archives (D7): read-only ZIP parsing, stored/deflate only, no write support.
-# `deflate` is the smallest feature that enables the pure-Rust inflate backend (it also
-# compiles the unused zopfli writer); no zlib, bzip2, zstd, lzma or AES.
+# Release and portability ZIP archives (D7, D17). Export writes stored entries.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # NFC normalisation of archive paths for duplicate detection and the content hash (D7, D8).
 unicode-normalization = "0.1"

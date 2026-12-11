@@ -47,8 +47,8 @@ Callers:
 | PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) |
-| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | contains all app data |
-| POST | /api/v1/imports | – | ✓ | – | 5 | |
+| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) |
+| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app (D18) |
 
 ## Field-level rules
 

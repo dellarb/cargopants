@@ -838,8 +838,14 @@ paths:
     post:
       tags: [portability]
       operationId: exportApp
-      summary: Export the whole app as a ZIP (D17). Host only.
-      x-status: planned
+      summary: Export a deployed app as a portable ZIP (D17). Host only.
+      description: >
+        Stops the worker under maintenance for a consistent snapshot, then
+        restores the source. An active release is required. Ordinary and
+        secret variables are encrypted together using age scrypt. Source
+        keys and host credentials are excluded. Copy and ZIP preparation
+        each have a 300 s bound.
+      x-status: implemented
       x-phase: 5
       x-scopes: [host]
       parameters:
@@ -855,10 +861,13 @@ paths:
           content:
             application/zip:
               schema: {type: string, contentMediaType: application/zip}
+        "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/imports:
@@ -866,7 +875,13 @@ paths:
       tags: [portability]
       operationId: importApp
       summary: Import an export archive as a new app (D18). Never overwrites.
-      x-status: planned
+      description: >
+        Supply the export passphrase in the options part. The ID and hostname
+        template default to the exported values. Publishes an undeployed app
+        with the preserved mode, egress and native admin access off, and no
+        keys or derived schedules. The destination floor and the imported
+        storage allowance are enforced before publication.
+      x-status: implemented
       x-phase: 5
       x-scopes: [host]
       parameters:
@@ -948,7 +963,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart without an active release)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart or export without an active release)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -1167,8 +1182,8 @@ components:
         attempt_id: {type: string}
         kind:
           type: string
-          enum: [activation, restart]
-          description: "`restart` for the variable restart (D11); only an interrupted restart is recorded as `last`."
+          enum: [activation, restart, mode, export]
+          description: "Only an interrupted non-activation operation is recorded as `last`."
         attempted_version: {$ref: "#/components/schemas/Version"}
         previous_version: {type: [string, "null"]}
         started_at: {type: string, format: date-time}
@@ -1342,7 +1357,7 @@ components:
       properties:
         base_domain: {type: [string, "null"]}
         max_active_workers: {type: integer, minimum: 1, maximum: 256}
-        storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads and activation must leave (D32); default 256 MiB, 0 disables."}
+        storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
         log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: "Per-app log age (D31); default 14."}
     HostSettingsPatch:
@@ -1410,14 +1425,14 @@ components:
       additionalProperties: false
       required: [passphrase]
       properties:
-        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true}
+        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: Length is measured in UTF-8 bytes.}
     ImportOptions:
       type: object
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/AppId"}
         hostname: {$ref: "#/components/schemas/HostnameInput"}
-        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true}
+        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: Required to open variables.age in a version 1 export. Length is measured in UTF-8 bytes.}
         superuser: {$ref: "#/components/schemas/Superuser"}
     NotificationSettings:
       type: object

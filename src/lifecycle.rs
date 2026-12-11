@@ -1537,7 +1537,16 @@ impl Provision for Sandboxed {
         p: &'a Platform,
         req: ProvisionRequest<'a>,
     ) -> BoxFuture<'a, Result<(), ProvisionError>> {
-        Box::pin(async move { provision_superuser(p, req).await })
+        Box::pin(async move {
+            provision_superuser(
+                p,
+                req.app_id,
+                &p.app_dir(req.app_id),
+                Some((req.email, req.password)),
+                false,
+            )
+            .await
+        })
     }
 }
 
@@ -1557,13 +1566,15 @@ fn fifo_open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-async fn provision_superuser(
+pub(crate) async fn provision_superuser(
     p: &Platform,
-    req: ProvisionRequest<'_>,
+    id: &str,
+    app_dir: &Path,
+    credentials: Option<(&str, &str)>,
+    importing: bool,
 ) -> Result<(), ProvisionError> {
     use std::io::Write;
     let fail = |m: &str| ProvisionError::Failed(m.to_string());
-    let app_dir = p.app_dir(req.app_id);
     let (data, tmp) = (app_dir.join("pb_data"), app_dir.join("tmp"));
     let fifo = tmp.join("provision.fifo");
     let result_file = tmp.join("provision.result");
@@ -1579,7 +1590,7 @@ async fn provision_superuser(
         if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
             eprintln!(
                 "provisioning {}: mkfifo: {}",
-                req.app_id,
+                id,
                 std::io::Error::last_os_error()
             );
             return Err(fail("could not create the provisioning channel"));
@@ -1602,14 +1613,21 @@ async fn provision_superuser(
         Ok(c) => c,
         Err(e) => {
             cleanup();
-            eprintln!("provisioning {}: spawn launcher: {e}", req.app_id);
+            eprintln!("provisioning {}: spawn launcher: {e}", id);
             return Err(fail("could not start the provisioning step"));
         }
     };
     let deadline = Instant::now() + PROVISION_DEADLINE;
     // The password travels through the kernel pipe buffer only: not argv, env, file or log.
-    let payload =
-        serde_json::to_vec(&json!({"email": req.email, "password": req.password})).expect("json");
+    let payload = zeroize::Zeroizing::new(
+        match credentials {
+            Some((email, password)) => serde_json::to_vec(
+                &json!({"email": email, "password": password, "importing": importing}),
+            ),
+            None => serde_json::to_vec(&json!({"importing": importing})),
+        }
+        .expect("json"),
+    );
     let mut writer = None;
     while Instant::now() < deadline {
         match fifo_open_nonblocking(&fifo) {
@@ -1624,7 +1642,7 @@ async fn provision_superuser(
                 sleep(Duration::from_millis(20)).await;
             }
             Err(e) => {
-                eprintln!("provisioning {}: open fifo: {e}", req.app_id);
+                eprintln!("provisioning {}: open fifo: {e}", id);
                 break;
             }
         }
@@ -1634,14 +1652,26 @@ async fn provision_superuser(
         written = w.write_all(&payload).is_ok();
         drop(w);
     }
+    let mut space_error = None;
     let status = if written {
-        match timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            child.wait(),
-        )
-        .await
-        {
-            Ok(Ok(s)) => Some(s),
+        let wait = async {
+            if !importing {
+                return Ok(child.wait().await);
+            }
+            loop {
+                p.check_space(0)?;
+                tokio::select! {
+                    result = child.wait() => return Ok(result),
+                    _ = sleep(Duration::from_millis(25)) => {}
+                }
+            }
+        };
+        match timeout(deadline.saturating_duration_since(Instant::now()), wait).await {
+            Ok(Ok(Ok(s))) => Some(s),
+            Ok(Err(e)) => {
+                space_error = Some(e);
+                None
+            }
             _ => None,
         }
     } else {
@@ -1658,14 +1688,32 @@ async fn provision_superuser(
         .and_then(|b| (b.len() <= 4096).then_some(b))
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     cleanup();
+    if let Some(e) = space_error {
+        return Err(ProvisionError::Storage(e));
+    }
     match (status, result) {
-        (Some(s), Some(r)) if s.success() && r["ok"] == true && r["count"] == 1 => Ok(()),
+        (Some(s), Some(r))
+            if s.success()
+                && r["ok"] == true
+                && r["count"]
+                    .as_u64()
+                    .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
+        {
+            Ok(())
+        }
+        (_, Some(r)) if importing && r["code"] == "superuser_exists" => Err(ProvisionError::Exists),
+        (_, Some(r)) if importing && r["code"] == "superuser_required" => {
+            Err(ProvisionError::Required)
+        }
         (_, Some(r)) if r["ok"] == false => {
             let mut message = r["message"]
                 .as_str()
                 .unwrap_or("superuser rejected")
                 .to_string();
-            if message.contains(req.password) || message.len() > 512 {
+            if importing
+                || credentials.is_some_and(|(_, password)| message.contains(password))
+                || message.len() > 512
+            {
                 message = "superuser rejected".into();
             }
             Err(ProvisionError::Rejected(message))
@@ -1673,7 +1721,7 @@ async fn provision_superuser(
         (s, _) => {
             eprintln!(
                 "provisioning {}: launcher status {:?}",
-                req.app_id,
+                id,
                 s.map(|s| s.to_string())
             );
             Err(fail("the provisioning step did not complete"))

@@ -39,7 +39,7 @@ pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(s.f_bavail.saturating_mul(s.f_frsize))
 }
 
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     crate::crypto::random::<8>()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -112,11 +112,11 @@ pub fn archive_error(e: ArchiveError) -> ApiError {
 }
 
 /// Fields of an operation intent (D13); `kind` and `prior_lifecycle` are internal additions.
-struct Attempt {
-    intent: Value,
+pub(crate) struct Attempt {
+    pub(crate) intent: Value,
 }
 impl Attempt {
-    fn new(
+    pub(crate) fn new(
         id: &str,
         kind: &str,
         target: &str,
@@ -212,7 +212,7 @@ impl Platform {
         Ok(())
     }
 
-    async fn app_row(&self, id: &str) -> Result<db::AppRow, ApiError> {
+    pub(crate) async fn app_row(&self, id: &str) -> Result<db::AppRow, ApiError> {
         let idc = id.to_string();
         self.db
             .run(move |c| db::get_app(c, &idc))
@@ -221,7 +221,7 @@ impl Platform {
             .ok_or_else(ApiError::app_not_found)
     }
 
-    async fn state_of(&self, id: &str) -> Option<Value> {
+    pub(crate) async fn state_of(&self, id: &str) -> Option<Value> {
         self.load_app_json(id)
             .await
             .ok()
@@ -229,7 +229,7 @@ impl Platform {
             .and_then(|v| v.get("state").cloned())
     }
 
-    async fn busy(&self, id: &str) -> ApiError {
+    pub(crate) async fn busy(&self, id: &str) -> ApiError {
         ApiError::busy(self.state_of(id).await)
     }
 
@@ -993,7 +993,17 @@ impl Platform {
         }
     }
 
-    async fn enter_maintenance(
+    pub(crate) async fn enter_maintenance(
+        &self,
+        id: &str,
+        attempt: &Attempt,
+        deadline: Option<TokioInstant>,
+    ) -> Result<(), ApiError> {
+        self.persist_maintenance(id, attempt, deadline).await?;
+        self.reload_routes().await
+    }
+
+    pub(crate) async fn persist_maintenance(
         &self,
         id: &str,
         attempt: &Attempt,
@@ -1015,10 +1025,10 @@ impl Platform {
         if !started {
             return Err(self.busy(id).await);
         }
-        self.reload_routes().await
+        Ok(())
     }
 
-    async fn drain(&self, rt: &AppRuntime) {
+    pub(crate) async fn drain(&self, rt: &AppRuntime) {
         let _ = tokio::time::timeout(DRAIN, async {
             while rt.ordinary_inflight.load(Ordering::Acquire) > 0 {
                 sleep(Duration::from_millis(25)).await;
@@ -1036,7 +1046,7 @@ impl Platform {
         }
     }
 
-    async fn finish(
+    pub(crate) async fn finish(
         &self,
         id: &str,
         active: Option<&str>,
@@ -1094,6 +1104,7 @@ impl Platform {
             .run(|c| Ok::<_, rusqlite::Error>((db::list_apps(c)?, db::all_release_versions(c)?)))
             .await?;
         let rows: HashSet<(String, String)> = rows.into_iter().collect();
+        crate::portability::sweep(self, &apps.iter().map(|a| a.id.as_str()).collect())?;
         for app in apps {
             let dir = self.app_dir(&app.id);
             if let Ok(entries) = std::fs::read_dir(dir.join("tmp")) {

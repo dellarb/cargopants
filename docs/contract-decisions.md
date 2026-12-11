@@ -462,7 +462,24 @@ On start, the platform resumes any `deleting` row and removes leftover
 - Consistency: the worker is stopped under maintenance only while `pb_data` is
   copied into `tmp/`; then the prior state is restored and the archive is
   streamed from the staged copy. Copy phase bound: 300 s, else the export
-  aborts and the prior mode is restored.
+  aborts and the prior mode is restored. An app needs an active release
+  (`409 app_undeployed`). The staged snapshot is independent of the running
+  app before ZIP preparation and streaming. A scheduled job due during
+  maintenance can miss its run (D36).
+- Version 1 is a single-disk ZIP with standard offsets. The limits are
+  4 GiB minus 2 bytes for the archive and extracted bytes, 1 GiB per file,
+  20,000 entries, 16 MiB of metadata and 4 MiB for `variables.age`. D7's path,
+  archive type and compression-ratio checks apply, including its stricter
+  release-file bounds under `release/`. Native data paths are preserved and
+  must be UTF-8 NFC. Export writes stored entries and reserves space for
+  the copy and then for the ZIP.
+- The metadata fields are `format_version` (1), `app_id`,
+  `hostname_template`, `platform_settings`, `manifest`, `pocketbase` and
+  `files` (path to lowercase hexadecimal SHA-256 for each file except
+  `export.json`). `variables.age` contains the JSON array of
+  `{name, value, secret}` entries. The scrypt work factor is 17 on export
+  and capped at 18 on import. The hashes detect damage, and age
+  authenticates the encrypted variables.
 
 ### D18 — Import collisions
 
@@ -477,7 +494,18 @@ active, and its exported mode preserved. The caller then runs the normal
 `PUT /apps/{id}/active`, so imported code is validated by the one activation
 path. Safety settings (`PLATFORM_EGRESS`, `PLATFORM_ADMIN_UI`) are reset to
 their defaults (off); host-specific settings are re-validated. New keys are
-issued separately.
+issued separately. Only native accounts are imported (D6). Schedules are
+discovered at first activation under the existing D36 policy. Version 1
+always has an encrypted variable payload, so missing or incorrect
+passphrases return `422 passphrase_invalid`. Manifest and file digest
+mismatches return `422 integrity_failed`.
+
+The host floor applies before and during archive staging and extraction
+(D32), with 4 KiB per entry or directory of headroom before extraction.
+The configured app allowance applies to the staged app tree before publish
+(`507 storage_allowance_exceeded`), excluding the temporary input ZIP.
+Import never inherits host policy beyond re-validating settings on the
+destination.
 
 ## Conventions
 
@@ -765,7 +793,7 @@ routing) depends on it.
   activation or variable restart, clears the cooldown. Cooldown starts and
   clears are lifecycle log entries (`app.cooldown_started`).
 - Worker stops always say why (`idle`, `evicted`, `mode_disabled`,
-  `restart`, `activation`, `deleted`, `shutdown`, `crashed`,
+  `restart`, `activation`, `export`, `deleted`, `shutdown`, `crashed`,
   `not_routable`) in the lifecycle log.
 
 ### D31 — Logs: what is retained and counted (I14)

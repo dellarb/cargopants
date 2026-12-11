@@ -24,9 +24,9 @@ class RealFilesPass(unittest.TestCase):
     def test_operations_well_formed(self):
         self.assertEqual(cc.check_operations(SPEC), [])
 
-    def test_operation_status_matches_phase_3(self):
+    def test_operation_status_matches_phase_5(self):
         for method, path, op, _ in cc.operations(SPEC):
-            status = "implemented" if op["x-phase"] <= 3 else "planned"
+            status = "implemented" if op["x-phase"] <= 5 else "planned"
             self.assertEqual(op["x-status"], status, (method, path))
 
     def test_spec_core_paths_present(self):

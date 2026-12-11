@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Instant,
@@ -65,7 +65,7 @@ pub enum ArchiveError {
     Timeout,
     Io(String),
 }
-fn invalid(message: impl Into<String>, path: Option<&str>) -> ArchiveError {
+pub(crate) fn invalid(message: impl Into<String>, path: Option<&str>) -> ArchiveError {
     ArchiveError::Invalid {
         message: message.into(),
         path: path.map(str::to_string),
@@ -150,10 +150,10 @@ pub fn parse_manifest(bytes: &[u8], bundled: &str) -> Result<Manifest, ArchiveEr
 
 /// One regular file of the normalised tree.
 #[derive(Debug, Clone)]
-struct Entry {
-    index: usize,
-    path: String,
-    size: u64,
+pub(crate) struct Entry {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
 }
 
 /// What `inspect` accepted: the files to extract, the manifest and the declared size.
@@ -171,7 +171,43 @@ impl Plan {
 }
 
 /// One path segment-level check of D7. Returns the NFC form.
-fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
+pub(crate) fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
+    let (body, is_dir) = portable_path(raw)?;
+    let top = body.split('/').next().unwrap_or_default();
+    let allowed = if !body.contains('/') {
+        (top == MANIFEST_FILE && !is_dir) || (NATIVE_DIRS.contains(&top) && is_dir)
+    } else {
+        NATIVE_DIRS.contains(&top)
+    };
+    if !allowed {
+        return Err(invalid(
+            "only manifest.json, pb_hooks/, pb_migrations/ and pb_public/ may be at the top level",
+            Some(&body),
+        ));
+    }
+    if body
+        .split('/')
+        .any(|s| s.eq_ignore_ascii_case("node_modules"))
+    {
+        return Err(invalid("node_modules is not allowed", Some(&body)));
+    }
+    if !is_dir {
+        let name = body
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if [".so", ".node", ".dll", ".dylib", ".exe"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+        {
+            return Err(invalid("native binaries are not allowed", Some(&body)));
+        }
+    }
+    Ok((body, is_dir))
+}
+
+pub(crate) fn portable_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
     let text =
         std::str::from_utf8(raw).map_err(|_| invalid("entry name is not valid UTF-8", None))?;
     let shown = Some(text);
@@ -212,36 +248,12 @@ fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
         if s.len() > MAX_SEGMENT {
             return Err(invalid("path segment longer than 255 bytes", shown));
         }
-        if s.eq_ignore_ascii_case("node_modules") {
-            return Err(invalid("node_modules is not allowed", shown));
-        }
-    }
-    let top = segments[0];
-    let allowed = if segments.len() == 1 {
-        (top == MANIFEST_FILE && !is_dir) || (NATIVE_DIRS.contains(&top) && is_dir)
-    } else {
-        NATIVE_DIRS.contains(&top)
-    };
-    if !allowed {
-        return Err(invalid(
-            "only manifest.json, pb_hooks/, pb_migrations/ and pb_public/ may be at the top level",
-            shown,
-        ));
-    }
-    if !is_dir {
-        let name = segments[segments.len() - 1].to_ascii_lowercase();
-        if [".so", ".node", ".dll", ".dylib", ".exe"]
-            .iter()
-            .any(|ext| name.ends_with(ext))
-        {
-            return Err(invalid("native binaries are not allowed", shown));
-        }
     }
     Ok((body.nfc().collect(), is_dir))
 }
 
 /// Refuse native executables by magic: ELF, Mach-O (incl. fat) and PE.
-fn is_binary(head: &[u8]) -> bool {
+pub(crate) fn is_binary(head: &[u8]) -> bool {
     const MAGICS: [&[u8]; 7] = [
         b"\x7fELF",
         b"\xfe\xed\xfa\xce",
@@ -254,15 +266,19 @@ fn is_binary(head: &[u8]) -> bool {
     MAGICS.iter().any(|m| head.starts_with(m))
 }
 
-fn local_header_agrees(bytes: &[u8], header: u64, central: &[u8], name: &[u8]) -> bool {
-    let Ok(h) = usize::try_from(header) else {
+fn local_header_agrees(
+    reader: &mut (impl Read + Seek),
+    header: u64,
+    central: &[u8],
+    name: &[u8],
+) -> bool {
+    let mut fixed = [0; 30];
+    if reader.seek(SeekFrom::Start(header)).is_err() || reader.read_exact(&mut fixed).is_err() {
         return false;
-    };
-    let Some(fixed) = bytes.get(h..h + 30) else {
-        return false;
-    };
+    }
     let flags = u16::from_le_bytes([fixed[6], fixed[7]]);
     let name_len = u16::from_le_bytes([fixed[26], fixed[27]]) as usize;
+    let mut local_name = vec![0; name.len()];
     fixed[..4] == [0x50, 0x4b, 0x03, 0x04]
         && flags & 1 == 0
         && fixed[6..10] == central[8..12]
@@ -270,7 +286,9 @@ fn local_header_agrees(bytes: &[u8], header: u64, central: &[u8], name: &[u8]) -
             || (fixed[14..18] == central[16..20]
                 && (fixed[18..22] == central[20..24] || fixed[18..22] == [0xff; 4])
                 && (fixed[22..26] == central[24..28] || fixed[22..26] == [0xff; 4])))
-        && bytes.get(h + 30..h + 30 + name_len) == Some(name)
+        && name_len == name.len()
+        && reader.read_exact(&mut local_name).is_ok()
+        && local_name == name
 }
 
 const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
@@ -284,6 +302,55 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
     }
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| invalid(format!("not a readable single-disk ZIP: {e}"), None))?;
+    let ZipEntries { files, total, .. } = inspect_entries(
+        &mut zip,
+        Cursor::new(bytes),
+        limits,
+        limits.entries.saturating_mul(MAX_DEPTH),
+        check_path,
+    )?;
+    let m = files
+        .iter()
+        .find(|f| f.path == MANIFEST_FILE)
+        .ok_or_else(|| {
+            ArchiveError::Manifest("manifest.json is missing at the archive root".into())
+        })?;
+    if m.size > MAX_MANIFEST_BYTES {
+        return Err(ArchiveError::Manifest(
+            "manifest.json exceeds 64 KiB".into(),
+        ));
+    }
+    let mut text = Vec::new();
+    zip.by_index(m.index)
+        .map_err(|e| invalid(format!("unreadable manifest: {e}"), Some(MANIFEST_FILE)))?
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut text)
+        .map_err(|e| invalid(format!("unreadable manifest: {e}"), Some(MANIFEST_FILE)))?;
+    let manifest = parse_manifest(&text, bundled)?;
+    validate_icon(&manifest, |icon| {
+        files.iter().find(|f| f.path == icon).map(|f| f.size)
+    })?;
+    Ok(Plan {
+        files,
+        manifest,
+        declared_bytes: total,
+    })
+}
+
+pub(crate) struct ZipEntries {
+    pub files: Vec<Entry>,
+    pub directories: Vec<String>,
+    pub nodes: usize,
+    pub total: u64,
+}
+
+pub(crate) fn inspect_entries<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    mut headers: impl Read + Seek,
+    limits: &Limits,
+    max_nodes: usize,
+    check_path: impl Fn(&[u8]) -> Result<(String, bool), ArchiveError>,
+) -> Result<ZipEntries, ArchiveError> {
     if zip.len() > limits.entries {
         return Err(ArchiveError::TooLarge(format!(
             "archive has more than {} entries",
@@ -291,36 +358,41 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
         )));
     }
     let mut files = Vec::new();
+    let mut directories = Vec::new();
     let mut entry_keys = HashSet::new();
     let mut paths = HashMap::new();
     let central_start = zip.central_directory_start();
-    let mut central = central_start as usize;
+    let mut central = central_start;
     let mut spans = Vec::new();
     let fold = CaseMapper::new();
     let mut total: u64 = 0;
-    let mut manifest_index = None;
     for index in 0..zip.len() {
         let f = zip
             .by_index_raw(index)
             .map_err(|e| invalid(format!("unreadable entry: {e}"), None))?;
         // The ZIP reader indexes by name and silently collapses exact duplicates.
-        let fixed = bytes
-            .get(central..central + 46)
-            .filter(|h| h.starts_with(CENTRAL_SIGNATURE))
-            .ok_or_else(|| invalid("unreadable central directory header", None))?;
+        let mut fixed = [0; 46];
+        headers
+            .seek(SeekFrom::Start(central))
+            .and_then(|_| headers.read_exact(&mut fixed))
+            .map_err(|_| invalid("unreadable central directory header", None))?;
+        if !fixed.starts_with(CENTRAL_SIGNATURE) {
+            return Err(invalid("unreadable central directory header", None));
+        }
         let field_len = |i: usize| u16::from_le_bytes([fixed[i], fixed[i + 1]]) as usize;
-        let raw = bytes
-            .get(central + 46..central + 46 + field_len(28))
-            .ok_or_else(|| invalid("unreadable central directory name", None))?;
-        let (path, is_dir) = check_path(raw)?;
+        let mut raw = vec![0; field_len(28)];
+        headers
+            .read_exact(&mut raw)
+            .map_err(|_| invalid("unreadable central directory name", None))?;
+        let (path, is_dir) = check_path(&raw)?;
         let shown = Some(path.as_str());
-        if f.central_header_start() != central as u64 || f.name_raw() != raw {
+        if f.central_header_start() != central || f.name_raw() != raw {
             return Err(invalid(
                 "duplicate or ambiguous central directory entry",
                 shown,
             ));
         }
-        central += 46 + field_len(28) + field_len(30) + field_len(32);
+        central += (46 + field_len(28) + field_len(30) + field_len(32)) as u64;
         if fixed[34..36] != [0, 0] {
             return Err(invalid("multi-disk entries are not allowed", shown));
         }
@@ -336,7 +408,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
                 shown,
             ));
         }
-        if !local_header_agrees(bytes, f.header_start(), fixed, raw) {
+        if !local_header_agrees(&mut headers, f.header_start(), &fixed, &raw) {
             return Err(invalid(
                 "local header does not match the central directory",
                 shown,
@@ -377,11 +449,17 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
             if prior.0 != name || prior.1 != dir {
                 return Err(invalid("duplicate or ambiguous path", shown));
             }
+            if paths.len() > max_nodes {
+                return Err(ArchiveError::TooLarge(
+                    "archive has too many files and directories".into(),
+                ));
+            }
         }
         if is_dir {
             if f.size() != 0 {
                 return Err(invalid("directory entries carry no content", shown));
             }
+            directories.push(path);
             continue;
         }
         let size = f.size();
@@ -402,14 +480,14 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
                 "uncompressed size exceeds the limit".into(),
             ));
         }
-        if path == MANIFEST_FILE {
-            manifest_index = Some(files.len());
-        }
         files.push(Entry { index, path, size });
     }
-    if bytes
-        .get(central..)
-        .is_some_and(|b| b.starts_with(CENTRAL_SIGNATURE))
+    let mut next = [0; 4];
+    if headers
+        .seek(SeekFrom::Start(central))
+        .and_then(|_| headers.read_exact(&mut next))
+        .is_ok()
+        && next == CENTRAL_SIGNATURE
     {
         return Err(invalid(
             "duplicate or unindexed central directory entry",
@@ -420,32 +498,25 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
     if spans.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err(invalid("local entries overlap", None));
     }
-    let Some(mi) = manifest_index else {
-        return Err(ArchiveError::Manifest(
-            "manifest.json is missing at the archive root".into(),
-        ));
-    };
-    let m = &files[mi];
-    if m.size > MAX_MANIFEST_BYTES {
-        return Err(ArchiveError::Manifest(
-            "manifest.json exceeds 64 KiB".into(),
-        ));
-    }
-    let mut text = Vec::new();
-    zip.by_index(m.index)
-        .map_err(|e| invalid(format!("unreadable manifest: {e}"), Some(MANIFEST_FILE)))?
-        .take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut text)
-        .map_err(|e| invalid(format!("unreadable manifest: {e}"), Some(MANIFEST_FILE)))?;
-    let manifest = parse_manifest(&text, bundled)?;
+    Ok(ZipEntries {
+        files,
+        directories,
+        nodes: paths.len(),
+        total,
+    })
+}
+
+pub(crate) fn validate_icon(
+    manifest: &Manifest,
+    size: impl FnOnce(&str) -> Option<u64>,
+) -> Result<(), ArchiveError> {
     if let Some(icon) = &manifest.icon {
         let lower = icon.to_ascii_lowercase();
-        let found = files.iter().find(|f| &f.path == icon);
         let ok = icon.starts_with("pb_public/")
             && [".png", ".jpg", ".jpeg", ".webp"]
                 .iter()
                 .any(|e| lower.ends_with(e))
-            && found.is_some_and(|f| f.size <= MAX_ICON_BYTES);
+            && size(icon).is_some_and(|n| n <= MAX_ICON_BYTES);
         if !ok {
             return Err(ArchiveError::Manifest(
                 "icon must name a PNG, JPEG or WebP file of at most 256 KiB inside pb_public/"
@@ -453,11 +524,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
             ));
         }
     }
-    Ok(Plan {
-        files,
-        manifest,
-        declared_bytes: total,
-    })
+    Ok(())
 }
 
 /// Result of a successful extraction into the staging directory.

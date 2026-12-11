@@ -8,8 +8,8 @@ onBootstrap((e) => {
     e.next();
     const tmp = $os.getenv("TMPDIR");
     const result = (obj) => $os.writeFile(tmp + "/provision.result", JSON.stringify(obj), 384);
-    const fail = (message) => {
-        result({ ok: false, message: message });
+    const fail = (message, code) => {
+        result({ ok: false, message: message, code: code });
         throw new Error("provisioning failed");
     };
     let request;
@@ -18,10 +18,22 @@ onBootstrap((e) => {
     } catch (_) {
         fail("invalid provisioning request");
     }
+    if (request && request.importing && request.email === undefined) {
+        const count = $app.countRecords("_superusers");
+        if (count === 0) {
+            fail("a superuser is required", "superuser_required");
+        }
+        result({ ok: true, count: count });
+        return;
+    }
     if (!request || typeof request.email !== "string" || typeof request.password !== "string") {
         fail("invalid provisioning request");
     }
-    if ($app.countRecords("_superusers") !== 0) {
+    if (request.importing) {
+        if ($app.countRecords("_superusers", $dbx.exp("[[email]] = {:email} COLLATE NOCASE", { email: request.email })) !== 0) {
+            fail("superuser already exists", "superuser_exists");
+        }
+    } else if ($app.countRecords("_superusers") !== 0) {
         fail("superuser already exists");
     }
     try {

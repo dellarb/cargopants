@@ -14,14 +14,19 @@ on the app host, and with an explicit trusted proxy an allow-list sees the ORIGI
 client IP while a spoofed header from an untrusted peer never is.
 """
 import http.client as httpc
+import io
 import json
 import os
+import pty
+import select
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, "/opt/tests/e2e")
@@ -31,6 +36,7 @@ from harness import (BOOTSTRAP, MGMT_HOST, NAMES, SUPERUSER_PASSWORD, Gateway,  
 BASE = "apps.example.test"
 APP = "notes"
 HOST = f"{APP}.{BASE}"
+RESTORED = f"portable.{BASE}"
 CADDY = os.environ.get("CADDY_BIN", "/tmp/tlsproxy/caddy")
 
 
@@ -43,7 +49,7 @@ def free_port():
 
 
 def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, timeout=20,
-        sni=None, source_address=None):
+        sni=None, source_address=None, raw_response=False):
     """One HTTPS request. Like a real client (browser, curl, NPM), SNI carries the hostname."""
     ctx = ssl.create_default_context(cafile=ca)
     if sni is not None:
@@ -58,7 +64,9 @@ def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, 
     if token:
         h["Authorization"] = f"Bearer {token}" if not token.lower().startswith("bearer ") else token
     data = None
-    if body is not None:
+    if isinstance(body, bytes):
+        data = body
+    elif body is not None:
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
     h.update(headers or {})
@@ -66,6 +74,8 @@ def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, 
     r = conn.getresponse()
     raw = r.read()
     conn.close()
+    if raw_response:
+        return r.status, dict(r.getheaders()), raw
     try:
         parsed = json.loads(raw) if raw else None
     except ValueError:
@@ -89,10 +99,97 @@ https://{HOST}:{port} {{
 	reverse_proxy 127.0.0.1:{http_port}
 }}
 
+https://{RESTORED}:{port} {{
+	reverse_proxy 127.0.0.1:{http_port}
+}}
+
 https://{MGMT_HOST}:{port} {{
 	reverse_proxy 127.0.0.1:{http_port}
 }}
 """
+
+
+def stock_age_decrypt(binary, source, passphrase):
+    """Give stock age a controlling TTY, keeping decrypted values in memory."""
+    reader, writer = os.pipe()
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.close(reader)
+        os.dup2(writer, 1)
+        os.close(writer)
+        os.execv(binary, [binary, "--decrypt", str(source)])
+    os.close(writer)
+    try:
+        prompt = b""
+        until = time.monotonic() + 10
+        while b"passphrase" not in prompt.lower():
+            assert select.select([terminal], [], [], max(0, until - time.monotonic()))[0], "age prompt timed out"
+            prompt += os.read(terminal, 1024)
+        os.write(terminal, passphrase.encode() + b"\n")
+        plain = b""
+        until = time.monotonic() + 15
+        while True:
+            assert select.select([reader], [], [], max(0, until - time.monotonic()))[0], "age decrypt timed out"
+            chunk = os.read(reader, 16384)
+            if not chunk:
+                break
+            plain += chunk
+        _, status = os.waitpid(pid, 0)
+        pid = None
+        assert status == 0, status
+        return json.loads(plain)
+    finally:
+        os.close(reader)
+        os.close(terminal)
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+
+
+def verify_portability(gw, port, ca, root, results):
+    from test_phase5 import EXPORT, FORWARDED, IMPORT, PASSPHRASE, RECORDS, SECRET, import_body
+    s, _, b = gw.set_vars(APP, {"NOTES_SECRET": {"value": SECRET, "secret": True}})
+    assert s == 200, (s, b)
+    def management(method, path, body=None, headers=None, **kw):
+        return tls(port, method, path, MGMT_HOST, ca=ca, sni=MGMT_HOST, token=BOOTSTRAP, body=body,
+                   headers={**FORWARDED, **(headers or {})}, **kw)
+    s, _, archive = management("POST", EXPORT, {"passphrase": PASSPHRASE}, raw_response=True)
+    assert s == 200 and archive.startswith(b"PK"), s
+    results["export_over_tls"] = (s, len(archive))
+    age = os.environ.get("AGE_BIN")
+    if age:
+        variables = root / "variables.age"
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            variables.write_bytes(z.read("variables.age"))
+        payload = stock_age_decrypt(age, variables, PASSPHRASE)
+        assert {"name": "NOTES_SECRET", "secret": True, "value": SECRET} in payload
+        results["stock_age_decrypt"] = True
+    body, media = import_body(archive, id="portable", hostname=RESTORED)
+    s, _, app = management("POST", IMPORT, body, headers={"Content-Type": media})
+    assert s == 201 and app["state"]["lifecycle"] == "undeployed", (s, app)
+    results["import_over_tls"] = s
+    s, _, b = management("PUT", "/api/v1/apps/portable/active", {"version": "1.0.0"})
+    assert s == 200, (s, b)
+    s, _, listing = tls(port, "GET", RECORDS, RESTORED, ca=ca, sni=RESTORED, headers=FORWARDED)
+    assert s == 200 and {r["title"] for r in listing["items"]} >= {"over real TLS"}, (s, listing)
+    s, _, b = tls(port, "POST", RECORDS, RESTORED, ca=ca, sni=RESTORED,
+                  body={"title": "restored over real TLS"}, headers=FORWARDED)
+    assert s == 200 and b["title"] == "restored over real TLS", (s, b)
+    s, _, _ = tls(port, "POST", "/api/collections/_superusers/auth-with-password", RESTORED,
+                  ca=ca, sni=RESTORED, body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+    assert s == 403, s
+    s, _, b = management("PATCH", "/api/v1/apps/portable/variables", {
+        "variables": {"PLATFORM_ADMIN_UI": {"value": "on"}},
+    })
+    assert s == 200, (s, b)
+    s, _, auth = tls(port, "POST", "/api/collections/_superusers/auth-with-password", RESTORED,
+                     ca=ca, sni=RESTORED, body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD},
+                     headers=FORWARDED)
+    assert s == 200 and auth.get("token"), s
+    results["restored_native_auth_and_crud_over_tls"] = s
 
 
 def main():
@@ -258,6 +355,8 @@ def main():
         s, _, b = http(http_port, "GET", "/api/health", HOST)
         results["plain_http_listener"] = s
         assert s == 200, (s, b)
+        if os.environ.get("VERIFY_PORTABILITY") == "1":
+            verify_portability(gw, tls_port, ca, root, results)
     finally:
         try:
             if caddy is not None:

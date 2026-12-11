@@ -17,6 +17,7 @@ pub mod lifecycle;
 pub mod logs;
 pub mod naming;
 pub mod platform;
+mod portability;
 pub mod proxy;
 pub mod release;
 pub mod resources;

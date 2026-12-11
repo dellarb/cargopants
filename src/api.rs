@@ -230,6 +230,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         put(activate).with_state(p.clone()),
     );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/export",
+        &[Host],
+        post(crate::portability::export).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/imports",
+        &[Host],
+        post(crate::portability::import).with_state(p),
+    );
     let router = r
         .router
         .fallback(|| async {
@@ -912,9 +924,9 @@ async fn get_app(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SuperuserReq {
-    email: String,
-    password: String,
+pub(crate) struct SuperuserReq {
+    pub email: String,
+    pub password: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -925,7 +937,7 @@ struct AppCreateReq {
     superuser: SuperuserReq,
 }
 
-fn hostname_error(e: HostnameError) -> ApiError {
+pub(crate) fn hostname_error(e: HostnameError) -> ApiError {
     match e {
         HostnameError::Invalid(m) => {
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname", m)
@@ -1013,6 +1025,10 @@ async fn create_app_inner(
             ProvisionError::Failed(m) => {
                 ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed", m)
             }
+            ProvisionError::Storage(e) => e,
+            ProvisionError::Exists | ProvisionError::Required => {
+                ApiError::internal("create app", "unexpected provisioning outcome")
+            }
         });
     }
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
@@ -1038,7 +1054,7 @@ async fn create_app_inner(
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
-fn create_error(e: db::CreateError) -> ApiError {
+pub(crate) fn create_error(e: db::CreateError) -> ApiError {
     match e {
         db::CreateError::AppExists => ApiError::new(
             StatusCode::CONFLICT,
@@ -1206,7 +1222,11 @@ fn reserved_err(name: &str, status: StatusCode, code: &'static str, msg: &str) -
 }
 
 /// Validate one `PLATFORM_*` entry and turn it into the stored operation.
-fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarChange, ApiError> {
+pub(crate) fn reserved_change(
+    app_id: &str,
+    name: &str,
+    entry: &Value,
+) -> Result<db::VarChange, ApiError> {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     if SETTINGS_LATER.contains(&name) {
         return Err(reserved_err(
@@ -1412,34 +1432,43 @@ async fn patch_variables(
             continue;
         }
         let w = parse_write(entry)?;
-        validate::variable_value(&w.value)
-            .map_err(|m| ApiError::validation(m).details(json!({"name": name})))?;
-        let plain_len = w.value.len();
-        let op = if w.secret {
-            let sealed = p.crypto.seal(w.value.as_bytes(), &crypto::aad(&id, name));
-            db::VarOp::Set {
-                value: None,
-                sealed: Some(sealed),
-                secret: true,
-                plain_len,
-            }
-        } else {
-            db::VarOp::Set {
-                value: Some(w.value),
-                sealed: None,
-                secret: false,
-                plain_len,
-            }
-        };
-        changes.push(db::VarChange {
-            name: name.clone(),
-            op,
-        });
+        changes.push(ordinary_change(&p, &id, name, w.value, w.secret)?);
     }
     // Keep the operation lock and finish the restart even if the client disconnects.
     tokio::spawn(apply_app_variables(p, id, changes, app_key_id))
         .await
         .map_err(|e| ApiError::internal("variable patch task", e))?
+}
+
+pub(crate) fn ordinary_change(
+    p: &Platform,
+    id: &str,
+    name: &str,
+    mut value: String,
+    secret: bool,
+) -> Result<db::VarChange, ApiError> {
+    use zeroize::Zeroize;
+    if let Err(m) = validate::variable_value(&value) {
+        value.zeroize();
+        return Err(ApiError::validation(m).details(json!({"name": name})));
+    }
+    let plain_len = value.len();
+    let (value, sealed) = if secret {
+        let sealed = p.crypto.seal(value.as_bytes(), &crypto::aad(id, name));
+        value.zeroize();
+        (None, Some(sealed))
+    } else {
+        (Some(value), None)
+    };
+    Ok(db::VarChange {
+        name: name.into(),
+        op: db::VarOp::Set {
+            value,
+            sealed,
+            secret,
+            plain_len,
+        },
+    })
 }
 
 async fn apply_app_variables(

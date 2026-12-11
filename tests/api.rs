@@ -46,11 +46,11 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phases 1 to 3 deliver exactly their own operations.
+    // Phases 1 through 5 deliver exactly their own operations.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
-                let status = if phase.as_i64().unwrap() <= 3 {
+                let status = if phase.as_i64().unwrap() <= 5 {
                     "implemented"
                 } else {
                     "planned"
@@ -1696,11 +1696,7 @@ async fn request_handling_errors_use_the_error_shape() {
     .await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found"));
     // Planned (later-phase) endpoints are not served yet.
-    for (m, p) in [
-        ("POST", "/api/v1/sessions"),
-        ("POST", "/api/v1/apps/x/export"),
-        ("POST", "/api/v1/imports"),
-    ] {
+    for (m, p) in [("POST", "/api/v1/sessions")] {
         let (s, _, b) = raw(&h.shared, m, MGMT, p, Some(BOOTSTRAP), None).await;
         assert!(
             s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED,

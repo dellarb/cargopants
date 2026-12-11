@@ -240,7 +240,7 @@ run_one() {
 
 # --- execution step start (offline harness replaces between these markers) ---
 # Canonical e2e group order; must match run.py's GROUPS (tests/e2e/run.py).
-E2E_GROUPS_ALL=(launcher gateway platform releases phase3 phase4)
+E2E_GROUPS_ALL=(launcher gateway platform releases phase3 phase4 phase5)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

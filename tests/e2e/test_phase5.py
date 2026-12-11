@@ -1,0 +1,421 @@
+"""Local, synthetic D17/D18 portability with stock PocketBase and isolated hosts."""
+import concurrent.futures
+import http.client as httpc
+import io
+import json
+import os
+import sqlite3
+import socket
+import subprocess
+import time
+import unittest
+import zipfile
+
+from harness import (BOOTSTRAP, MGMT_HOST, POCKETBASE, SUPERUSER_PASSWORD, Gateway, Workdir,
+                     code, free_port, http, note, tree_hash, wait_for, worker_pid, zip_release)
+from test_releases import multipart as file_upload
+
+BASE = "apps.example.test"
+HOST = f"notes.{BASE}"
+DEST_BASE = "restore.example.test"
+DEST = f"notes.{DEST_BASE}"
+DEST_KEY = "destination-host-key-for-tests-987654321"
+PASSPHRASE = "portable-synthetic-test-credential"
+SECRET = "ordinary-synthetic-secret-e00f6a"
+USER_PASSWORD = "synthetic-native-user-12345"
+USER = "user@example.test"
+EXPORT = "/api/v1/apps/notes/export"
+IMPORT = "/api/v1/imports"
+RECORDS = "/api/collections/notes/records"
+FORWARDED = {"X-Forwarded-Host": "foreign.example.test", "X-Forwarded-Proto": "https",
+             "Forwarded": "host=foreign.example.test;proto=https"}
+HOLD_HOOK = """
+routerAdd("GET", "/api/notes/hold", (e) => {
+    $os.writeFile($os.getenv("TMPDIR") + "/holding", "yes", 384)
+    const end = Date.now() + 1700
+    while (Date.now() < end) {}
+    return e.json(200, {ok: true})
+})
+"""
+CRON_HOOK = 'cronAdd("portable-schedule", "0 0 1 1 *", () => {})'
+
+
+def import_body(data, **options):
+    options.setdefault("passphrase", PASSPHRASE)
+    boundary = "local-phase5-boundary"
+    chunks = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
+        'Content-Type: application/zip\r\n\r\n'.encode(),
+        data,
+        f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="options"\r\n'
+        'Content-Type: application/json\r\n\r\n'.encode(),
+        json.dumps(options).encode(),
+        f"\r\n--{boundary}--\r\n".encode(),
+    ]
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def export(gw, key=BOOTSTRAP, host=MGMT_HOST):
+    return http(gw.port, "POST", EXPORT, host, {"passphrase": PASSPHRASE}, key, FORWARDED, timeout=30, raw=True)
+
+
+def import_app(gw, blob, key=DEST_KEY, **options):
+    body, media = import_body(blob, **options)
+    return http(gw.port, "POST", IMPORT, MGMT_HOST, body, key,
+                {**FORWARDED, "Content-Type": media}, timeout=30)
+
+
+def rebuild_zip(blob, files=None, meta_patch=None, repair_hashes=False):
+    from hashlib import sha256
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(blob)) as old, zipfile.ZipFile(buf, "w") as new:
+        metadata = json.loads(old.read("export.json"))
+        metadata.update(meta_patch or {})
+        files = dict(files or {})
+        for name in old.namelist():
+            if name == "export.json":
+                continue
+            data = files.pop(name, old.read(name))
+            if data is not None:
+                new.writestr(name, data)
+        for name, data in files.items():
+            if data is not None:
+                new.writestr(name, data)
+        if repair_hashes:
+            metadata["files"] = {name: sha256(new.read(name)).hexdigest()
+                                 for name in new.namelist() if not name.endswith("/")}
+        new.writestr("export.json", json.dumps(metadata))
+    return buf.getvalue()
+
+
+class Portability(unittest.TestCase):
+    def gateway(self, root, base=BASE, key=BOOTSTRAP):
+        gw = Gateway(root, bootstrap=key).start()
+        self.addCleanup(gw.stop)
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": base}, key=key)[0], 200)
+        return gw
+
+    def setup_notes(self, gw, schedule=False, hold=False, allow="unlimited"):
+        gw.create_app("notes")
+        additions = {"pb_hooks/schedule.pb.js": CRON_HOOK} if schedule else {}
+        if hold:
+            additions["pb_hooks/hold.pb.js"] = HOLD_HOOK
+        self.assertEqual(gw.upload("notes", zip_release("notes-v1", additions))[0], 201)
+        s, _, b = gw.set_vars("notes", {"NOTES_GREETING": {"value": "portable hello"},
+                                       "NOTES_SECRET": {"value": SECRET, "secret": True},
+                                       "PLATFORM_IDLE_TIMEOUT": {"value": "2"},
+                                       "PLATFORM_MEMORY_LIMIT": {"value": "268435456"},
+                                       "PLATFORM_STORAGE_ALLOWANCE": {"value": allow},
+                                       "PLATFORM_ADMIN_UI": {"value": "on"}})
+        self.assertEqual(s, 200, b)
+        s, _, b = gw.activate("notes", "1.0.0")
+        self.assertEqual(s, 200, b)
+        self.assertEqual(gw.host(HOST)[0], 200)
+        s, _, b = gw.api("POST", "/api/v1/keys", {"name": "source-only", "scope": {"type": "app", "app": "notes"}})
+        self.assertEqual(s, 201, b)
+        return b["token"]
+
+    def setup_sibling(self, gw):
+        key = gw.bootstrap
+        host = "sibling.example.test"
+        self.assertEqual(gw.api("POST", "/api/v1/apps", {
+            "id": "sibling", "hostname": host, "mode": "always-on",
+            "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD},
+        }, key=key)[0], 201)
+        self.assertEqual(gw.upload("sibling", zip_release("notes-v1"), key)[0], 201)
+        self.assertEqual(gw.set_vars("sibling", {"NOTES_GREETING": {"value": "sibling only"}}, key)[0], 200)
+        s, _, b = gw.activate("sibling", "1.0.0", key)
+        self.assertEqual(s, 200, b)
+        s, _, scoped = gw.api("POST", "/api/v1/keys", {"name": "sibling", "scope": {"type": "app", "app": "sibling"}}, key=key)
+        self.assertEqual(s, 201, scoped)
+        s, _, record = gw.host(host, "POST", RECORDS, body={"title": "sibling only"})
+        self.assertEqual(s, 200, record)
+        return worker_pid(gw.app_port("sibling")), scoped["token"], record["id"]
+
+    def assert_sibling(self, gw, sibling):
+        pid, key, record = sibling
+        s, _, b = gw.host("sibling.example.test", path=f"{RECORDS}/{record}")
+        self.assertEqual((s, b.get("title")), (200, "sibling only"), b)
+        self.assertEqual(gw.api("GET", "/api/v1/apps/sibling", key=key)[0], 200)
+        self.assertEqual(worker_pid(gw.app_port("sibling")), pid)
+
+    def content(self, port, hostname):
+        s, _, b = http(port, "POST", "/api/collections/users/records", hostname,
+                       {"email": USER, "password": USER_PASSWORD, "passwordConfirm": USER_PASSWORD})
+        self.assertEqual(s, 200, b)
+        body, media = file_upload({"title": "portable note"}, {"attachment": ("sample.txt", b"portable attachment")})
+        s, _, b = http(port, "POST", RECORDS, hostname, body, headers={"Content-Type": media})
+        self.assertEqual(s, 200, b)
+        return b["id"], b["attachment"]
+
+    def assert_content(self, port, host, record, admin=False):
+        rid, name = record
+        s, _, b = http(port, "POST", "/api/collections/users/auth-with-password", host,
+                       {"identity": USER, "password": USER_PASSWORD})
+        self.assertEqual((s, b.get("record", {}).get("email")), (200, USER), b)
+        s, _, b = http(port, "GET", f"{RECORDS}/{rid}", host)
+        self.assertEqual((s, b.get("title")), (200, "portable note"), b)
+        self.assertEqual(http(port, "GET", f"/api/files/notes/{rid}/{name}", host, raw=True)[2],
+                         b"portable attachment")
+        if admin:
+            self.assertEqual(http(port, "POST", "/api/collections/_superusers/auth-with-password", host,
+                                  {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})[0], 200)
+        s, _, b = http(port, "PATCH", f"{RECORDS}/{rid}", host, {"title": "changed separately"})
+        self.assertEqual((s, b.get("title")), (200, "changed separately"), b)
+
+    def clean(self, gw, ids):
+        self.assertEqual(set(p.name for p in (gw.data / "apps").iterdir()), set(ids))
+        with gw.db() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT id FROM apps")}, set(ids))
+
+    def test_two_hosts_and_vanilla_restore(self):
+        from hashlib import sha256
+        with Workdir() as root:
+            src = self.gateway(root / "source")
+            src_key = self.setup_notes(src, schedule=True)
+            self.assertEqual(src.upload("notes", zip_release("notes-v2"))[0], 201)
+            src_sibling = self.setup_sibling(src)
+            record = self.content(src.port, HOST)
+            before = worker_pid(src.app_port("notes"))
+            for method, path in [("POST", EXPORT), ("POST", IMPORT)]:
+                self.assertEqual(src.api(method, path, key=src_key)[0], 403)
+                self.assertEqual(src.api(method, path, key=None)[0], 401)
+                self.assertEqual(src.host(HOST, method, path, key=BOOTSTRAP, headers=FORWARDED)[0], 404)
+            started = time.monotonic()
+            s, h, blob = export(src)
+            note(self, f"export {len(blob)} bytes in {time.monotonic() - started:.3f} s")
+            self.assertEqual((s, h.get("content-type"), h.get("cache-control")), (200, "application/zip", "no-store"), blob[:300])
+            self.assertNotEqual(worker_pid(src.app_port("notes")), before)
+            self.assert_sibling(src, src_sibling)
+            vanilla = root / "vanilla"
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                meta = json.loads(z.read("export.json"))
+                self.assertEqual(meta["manifest"]["version"], "1.0.0")
+                self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
+                self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
+                                 {"export.json", *meta["files"]})
+                self.assertTrue(z.read("variables.age").startswith(b"age-encryption.org/v1\n"))
+                for name, digest in meta["files"].items():
+                    self.assertEqual(sha256(z.read(name)).hexdigest(), digest)
+                for name in z.namelist():
+                    self.assertIn(name.split("/")[0], {"export.json", "release", "pb_data", "variables.age"})
+                z.extractall(vanilla)
+            for sensitive in (SECRET, "portable hello", PASSPHRASE, src_key, BOOTSTRAP):
+                self.assertNotIn(sensitive.encode(), blob)
+                self.assertNotIn(sensitive, src.log_tail(10**6))
+            src.stop()
+            dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            self.assertNotEqual((src.data / "platform.key").read_bytes(), (dst.data / "platform.key").read_bytes())
+            sibling = self.setup_sibling(dst)
+            started = time.monotonic()
+            s, _, imported = import_app(dst, blob)
+            note(self, f"import in {time.monotonic() - started:.3f} s")
+            self.assertEqual(s, 201, imported)
+            self.assertEqual((imported["hostname"], imported["state"]["lifecycle"], imported["state"]["mode"],
+                              imported["resources"]["scheduled_jobs"]["status"]), (DEST, "undeployed", "on-demand", "unknown"))
+            self.assertEqual(dst.host(DEST)[0], 503)
+            with dst.db() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM cron_schedules WHERE app_id='notes'").fetchone())
+                self.assertIsNone(db.execute("SELECT 1 FROM keys WHERE app_id='notes'").fetchone())
+            self.assertEqual(dst.api("GET", "/api/v1/apps/notes", key=src_key)[0], 401)
+            variables = dst.api("GET", "/api/v1/apps/notes/variables", key=DEST_KEY)[2]
+            self.assertNotIn(SECRET, json.dumps(variables))
+            vars_by_name = {v["name"]: v for v in variables["variables"]}
+            for k, v in {"PLATFORM_ADMIN_UI": "off", "PLATFORM_EGRESS": "off",
+                         "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
+                         "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():
+                self.assertEqual(vars_by_name[k]["value"], v)
+            releases = dst.api("GET", "/api/v1/apps/notes/releases", key=DEST_KEY)[2]["releases"]
+            self.assertEqual([(r["version"], r["active"], r["content_hash"]) for r in releases],
+                             [("1.0.0", False, tree_hash(vanilla / "release"))])
+            s, _, b = dst.activate("notes", "1.0.0", DEST_KEY)
+            self.assertEqual(s, 200, b)
+            view = dst.api("GET", "/api/v1/apps/notes", key=DEST_KEY)[2]
+            self.assertEqual(view["resources"]["scheduled_jobs"]["status"], "scheduled")
+            self.assertIn("gated off", view["resources"]["scheduled_jobs"]["reason"])
+            self.assertIsNone(view["resources"]["next_wake_at"])
+            self.assertEqual(view["state"]["mode"], "on-demand")
+            info = dst.host(DEST, path="/api/notes/info")[2]
+            self.assertEqual((info["greeting"], info["secret_sha256"]),
+                             ("portable hello", sha256(SECRET.encode()).hexdigest()))
+            self.assertEqual(dst.host(DEST, path="/_/")[0], 403)
+            self.assert_content(dst.port, DEST, record)
+            self.assertEqual(dst.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
+            self.assertEqual(dst.host(DEST, "POST", "/api/collections/_superusers/auth-with-password",
+                                     body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})[0], 200)
+            self.assert_sibling(dst, sibling)
+            self.clean(dst, ["notes", "sibling"])
+            dst.stop()
+            src.start()
+            self.assertEqual(src.host(HOST, path=f"{RECORDS}/{record[0]}")[2]["title"], "portable note")
+            src.stop()
+
+            # An independent stock PocketBase process, using only extracted native data and release.
+            port = free_port()
+            release = vanilla / "release"
+            with subprocess.Popen([str(POCKETBASE), "serve", f"--http=127.0.0.1:{port}",
+                                   f"--dir={vanilla / 'pb_data'}", f"--hooksDir={release / 'pb_hooks'}",
+                                   f"--migrationsDir={release / 'pb_migrations'}",
+                                   f"--publicDir={release / 'pb_public'}"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env={**os.environ, "HOME": str(vanilla)}) as pb:
+                try:
+                    wait_for(lambda: http(port, "GET", "/api/health", "127.0.0.1")[0] == 200, 10, "vanilla readiness")
+                    self.assert_content(port, "127.0.0.1", record, admin=True)
+                finally:
+                    pb.terminate()
+                    pb.wait(5)
+
+    def test_rejected_restores_clean_staging_and_preserve_sibling(self):
+        with Workdir() as root:
+            src = self.gateway(root / "source")
+            src.create_app("empty")
+            self.assertEqual(code(src.api("POST", "/api/v1/apps/empty/export", {"passphrase": PASSPHRASE})[2]), "app_undeployed")
+            self.setup_notes(src)
+            s, _, blob = export(src)
+            self.assertEqual(s, 200, blob[:300])
+            src.stop()
+            dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            sibling = self.setup_sibling(dst)
+            bad_settings = json.loads(zipfile.ZipFile(io.BytesIO(blob)).read("export.json"))["platform_settings"]
+            bad_settings["PLATFORM_IDLE_TIMEOUT"] = "no"
+            small_allowance = {**bad_settings, "PLATFORM_IDLE_TIMEOUT": "2", "PLATFORM_STORAGE_ALLOWANCE": "1048576"}
+            too_much = rebuild_zip(blob, {"pb_data/synthetic.bin": b"x" * (1024 * 1024)},
+                                   {"platform_settings": small_allowance}, repair_hashes=True)
+            without_user = root / "without-user"
+            with zipfile.ZipFile(io.BytesIO(blob)) as data:
+                for name in data.namelist():
+                    if name.startswith("pb_data/data.db"):
+                        data.extract(name, without_user)
+            database = without_user / "pb_data" / "data.db"
+            with sqlite3.connect(database) as conn:
+                conn.execute("DELETE FROM _superusers")
+            with sqlite3.connect(database) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            no_superuser = rebuild_zip(blob, {
+                "pb_data/data.db": database.read_bytes(),
+                "pb_data/data.db-wal": None, "pb_data/data.db-shm": None,
+            }, repair_hashes=True)
+            cases = [
+                (b"ordinary truncated file", {}, 422, "archive_invalid"),
+                (rebuild_zip(blob, {"readme.txt": b"unexpected"}), {}, 422, "archive_invalid"),
+                (rebuild_zip(blob, {"release/pb_public/index.html": b"changed"}), {}, 422, "integrity_failed"),
+                (rebuild_zip(blob, meta_patch={"pocketbase": "0.0.1"}), {}, 422, "incompatible_runtime"),
+                (rebuild_zip(blob, meta_patch={"platform_settings": bad_settings}), {}, 422, "validation_failed"),
+                (blob, {"passphrase": "ordinary-incorrect-passphrase"}, 422, "passphrase_invalid"),
+                (blob, {"id": "sibling"}, 409, "app_exists"),
+                (blob, {"hostname": "sibling.example.test"}, 409, "hostname_taken"),
+                (blob, {"hostname": MGMT_HOST}, 409, "hostname_taken"),
+                (blob, {"superuser": {"email": "admin@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
+                (blob, {"superuser": {"email": "ADMIN@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
+                (no_superuser, {}, 422, "superuser_required"),
+                (too_much, {}, 507, "storage_allowance_exceeded"),
+            ]
+            for data, options, status, error in cases:
+                s, _, b = import_app(dst, data, **options)
+                self.assertEqual((s, code(b)), (status, error), b)
+                self.clean(dst, ["sibling"])
+                self.assert_sibling(dst, sibling)
+
+            # Reject before staging and then after an upload fits but its extracted tree does not.
+            free = dst.api("GET", "/api/v1/host/status", key=DEST_KEY)[2]["free_bytes"]
+            for floor in (2**32, free - (len(blob) + 96 * 1024)):
+                self.assertEqual(dst.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": floor}, key=DEST_KEY)[0], 200)
+                s, _, b = import_app(dst, blob)
+                self.assertEqual((s, code(b)), (507, "insufficient_storage"), b)
+                self.clean(dst, ["sibling"])
+                self.assert_sibling(dst, sibling)
+            self.assertEqual(dst.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 0}, key=DEST_KEY)[0], 200)
+            s, _, b = import_app(dst, blob, id="copy", hostname="copy.example.test",
+                                 superuser={"email": "added@example.test", "password": USER_PASSWORD})
+            self.assertEqual(s, 201, b)
+            self.assertEqual(dst.activate("copy", "1.0.0", DEST_KEY)[0], 200)
+            self.assertEqual(dst.set_vars("copy", {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
+            for email, password in [("added@example.test", USER_PASSWORD), ("admin@example.test", SUPERUSER_PASSWORD)]:
+                self.assertEqual(dst.host("copy.example.test", "POST", "/api/collections/_superusers/auth-with-password",
+                                         body={"identity": email, "password": password})[0], 200)
+            self.assert_sibling(dst, sibling)
+
+    def test_copy_failure_disconnect_and_crash_recovery(self):
+        with Workdir() as root, concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            gw = self.gateway(root / "source")
+            self.setup_notes(gw, hold=True)
+            sibling = self.setup_sibling(gw)
+            app = gw.data / "apps" / "notes"
+            intent = lambda: gw.api("GET", "/api/v1/apps/notes/active")[2]["in_progress"]
+
+            def start_export():
+                marker = app / "tmp" / "worker" / "holding"
+                marker.unlink(missing_ok=True)
+                held = pool.submit(gw.host, HOST, "GET", "/api/notes/hold")
+                wait_for(marker.exists, 5, "ordinary request draining")
+                result = pool.submit(export, gw)
+                wait_for(intent, 5, "export maintenance")
+                return held, result
+
+            held, result = start_export()
+            self.assert_sibling(gw, sibling)
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 2**32})[0], 200)
+            self.assertEqual(held.result(5)[0], 200)
+            s, _, blob = result.result(10)
+            self.assertEqual((s, code(json.loads(blob))), (507, "insufficient_storage"))
+            self.assertFalse(intent())
+            self.assertEqual(gw.host(HOST)[0], 200)
+            self.assertEqual(gw.api("GET", "/api/v1/apps/notes")[2]["state"]["mode"], "on-demand")
+            self.assertFalse(list((app / "tmp").glob("staging-*")))
+            self.assert_sibling(gw, sibling)
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 0})[0], 200)
+
+            # A complete export request can disconnect during maintenance.
+            marker = app / "tmp" / "worker" / "holding"
+            marker.unlink(missing_ok=True)
+            held = pool.submit(gw.host, HOST, "GET", "/api/notes/hold")
+            wait_for(marker.exists, 5, "ordinary request in flight")
+            data = json.dumps({"passphrase": PASSPHRASE}).encode()
+            with socket.create_connection(("127.0.0.1", gw.port)) as client:
+                client.sendall(f"POST {EXPORT} HTTP/1.1\r\nHost: {MGMT_HOST}\r\nAuthorization: Bearer {BOOTSTRAP}\r\n"
+                               f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+                wait_for(intent, 5, "export accepted before disconnect")
+            self.assertEqual(held.result(5)[0], 200)
+            wait_for(lambda: not intent() and not list((gw.data / "apps").glob(".portable-*")),
+                     10, "disconnected export restoration and cleanup")
+            self.assertEqual(gw.host(HOST)[0], 200)
+
+            # Interrupt an import upload before its final multipart boundary.
+            body, media = import_body(b"x" * (512 * 1024))
+            with socket.create_connection(("127.0.0.1", gw.port)) as client:
+                client.sendall(f"POST {IMPORT} HTTP/1.1\r\nHost: {MGMT_HOST}\r\nAuthorization: Bearer {BOOTSTRAP}\r\n"
+                               f"Content-Type: {media}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:32768])
+                wait_for(lambda: list((gw.data / "apps").glob(".portable-*")), 5, "import staging during upload")
+            wait_for(lambda: not list((gw.data / "apps").glob(".portable-*")), 5, "disconnected upload cleanup")
+            self.clean(gw, ["notes", "sibling"])
+
+            # Move the floor while an accepted upload is actively staging.
+            with socket.create_connection(("127.0.0.1", gw.port), timeout=10) as client:
+                client.sendall(f"POST {IMPORT} HTTP/1.1\r\nHost: {MGMT_HOST}\r\nAuthorization: Bearer {BOOTSTRAP}\r\n"
+                               f"Content-Type: {media}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:32768])
+                wait_for(lambda: list((gw.data / "apps").glob(".portable-*/in.zip")), 5, "archive spooling")
+                self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 2**32})[0], 200)
+                client.sendall(body[32768:65536])
+                response = httpc.HTTPResponse(client)
+                response.begin()
+                self.assertEqual((response.status, code(json.loads(response.read()))), (507, "insufficient_storage"))
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 0})[0], 200)
+            self.clean(gw, ["notes", "sibling"])
+            self.assert_sibling(gw, sibling)
+
+            held, result = start_export()
+            gw.kill()
+            for future in [held, result]:
+                with self.assertRaises((OSError, httpc.HTTPException)):
+                    future.result(8)
+            # Model leftovers from an interrupted import at the filesystem publication boundary.
+            (gw.data / "apps" / "interrupted-import").mkdir()
+            (gw.data / "apps" / ".portable-interrupted").mkdir()
+            gw.start()
+            view = gw.api("GET", "/api/v1/apps/notes/active")[2]
+            self.assertEqual((view["in_progress"], view["active_version"], view["last"]["kind"], view["last"]["outcome"]),
+                             (False, "1.0.0", "export", "interrupted"))
+            self.assertFalse(list((app / "tmp").glob("staging-*")))
+            self.clean(gw, ["notes", "sibling"])
+            self.assertEqual(gw.host(HOST)[0], 200)
+            self.assertEqual(gw.host("sibling.example.test", path=f"{RECORDS}/{sibling[2]}")[0], 200)

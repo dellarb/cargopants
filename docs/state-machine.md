@@ -96,7 +96,8 @@ deployed ── PATCH variables (running worker, runtime change) ──► maint
            (restart failed: health start_failed, settings stay committed, D11)
 deployed ── POST /restart (host) ──► maintenance ─► deployed (health per result)
 deployed ── PATCH mode=disabled (running worker) ──► maintenance ─► deployed (worker stopped)
-deployed/undeployed ── POST /export ──► maintenance (copy) ─► prior lifecycle
+deployed ── POST /export ──► maintenance (copy) ──► deployed
+absent ── POST /imports (validate + publish) ──► undeployed (inactive release)
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
 
@@ -160,6 +161,16 @@ wait, and any persisted intent remains pollable until the task finishes.
   record (`kind` names the operation, D27); on start the lifecycle returns to
   `deployed`, the outcome is `interrupted`, and committed settings stay
   committed.
+- **Export** requires an active release. The copy holds the app operation lock,
+  drains and stops the worker, then restores the prior running or stopped
+  state and stored mode before preparing the ZIP. A worker that cannot
+  restart is reported with its actual state. A disconnected client does not
+  interrupt restoration.
+- **Import interruption**: an incomplete upload is removed. After upload, the
+  accepted operation finishes independently of the connection. The directory
+  becomes routable only after the app, variables and release transaction
+  commits. Startup removes unpublished staging and app directories without
+  a committed row.
 - **Client disconnect during a variable patch**: an accepted patch and its
   restart continue under the operation lock. `GET /active` reads the intent,
   outcome, selection and persisted app state from the same database view.

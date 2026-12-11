@@ -1471,8 +1471,9 @@
           "portability"
         ],
         "operationId": "exportApp",
-        "summary": "Export the whole app as a ZIP (D17). Host only.",
-        "x-status": "planned",
+        "summary": "Export a deployed app as a portable ZIP (D17). Host only.",
+        "description": "Stops the worker under maintenance for a consistent snapshot, then restores the source. An active release is required. Ordinary and secret variables are encrypted together using age scrypt. Source keys and host credentials are excluded. Copy and ZIP preparation each have a 300 s bound.\n",
+        "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
           "host"
@@ -1504,6 +1505,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1515,6 +1519,12 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -1532,7 +1542,8 @@
         ],
         "operationId": "importApp",
         "summary": "Import an export archive as a new app (D18). Never overwrites.",
-        "x-status": "planned",
+        "description": "Supply the export passphrase in the options part. The ID and hostname template default to the exported values. Publishes an undeployed app with the preserved mode, egress and native admin access off, and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication.\n",
+        "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
           "host"
@@ -1705,7 +1716,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart without an active release).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart or export without an active release).",
         "content": {
           "application/json": {
             "schema": {
@@ -2266,9 +2277,11 @@
             "type": "string",
             "enum": [
               "activation",
-              "restart"
+              "restart",
+              "mode",
+              "export"
             ],
-            "description": "`restart` for the variable restart (D11); only an interrupted restart is recorded as `last`."
+            "description": "Only an interrupted non-activation operation is recorded as `last`."
           },
           "attempted_version": {
             "$ref": "#/components/schemas/Version"
@@ -2776,7 +2789,7 @@
           "storage_floor_bytes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Free bytes uploads and activation must leave (D32); default 256 MiB, 0 disables."
+            "description": "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."
           },
           "log_max_bytes": {
             "type": "integer",
@@ -2973,7 +2986,8 @@
             "type": "string",
             "minLength": 16,
             "maxLength": 1024,
-            "writeOnly": true
+            "writeOnly": true,
+            "description": "Length is measured in UTF-8 bytes."
           }
         }
       },
@@ -2991,7 +3005,8 @@
             "type": "string",
             "minLength": 16,
             "maxLength": 1024,
-            "writeOnly": true
+            "writeOnly": true,
+            "description": "Required to open variables.age in a version 1 export. Length is measured in UTF-8 bytes."
           },
           "superuser": {
             "$ref": "#/components/schemas/Superuser"
