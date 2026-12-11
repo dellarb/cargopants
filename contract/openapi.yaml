@@ -25,10 +25,13 @@ info:
     dashboard can see the real client address.
 
     **App hostnames (not management API).** `/_/` and PocketBase's
-    superuser routes answer `403 admin_ui_blocked` unless the app's
+    superuser routes (including native SQL and collection metadata actions)
+    answer `403 admin_ui_blocked` unless the app's
     `PLATFORM_ADMIN_UI` policy allows the client address (D29, I13). A start
     that is cooling down after failures answers `503 app_unavailable` with
-    `Retry-After` (D30).
+    `Retry-After` (D30). One early worker exit by signal permits an immediate
+    respawn. Further early exits count toward cooldown until the worker
+    has run for 60 seconds or an explicit operation clears the cooldown.
 
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
@@ -737,7 +740,10 @@ paths:
         1 MiB or `unlimited`, default; D32). An IP/CIDR `PLATFORM_ADMIN_UI`
         sees the client address as D28 defines it: without a trusted
         proxy that is the proxy's own address, so it cannot tell clients
-        apart. Changing the mode to `disabled` drains ordinary requests
+        apart. Mapped IPv4 addresses use their effective IPv4 prefix.
+        With `on`, native superuser authentication governs access from
+        every client that can reach the hostname. Changing the mode to
+        `disabled` drains ordinary requests
         for up to 5 s inside `maintenance` and stops the worker
         (`restart.outcome: stopped`). `PLATFORM_EGRESS`, `PLATFORM_NOTIFY` and
         `PLATFORM_MEMORY_LIMIT` answer `422 unsupported_setting` until their

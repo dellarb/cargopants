@@ -173,6 +173,18 @@ pub fn parse_cidrs(list: &str) -> Result<Vec<Cidr>> {
                 .filter(|p| *p <= max)
                 .ok_or_else(|| anyhow::anyhow!("invalid prefix in {item:?}"))?,
         };
+        let (addr, prefix) = match addr {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => (
+                    IpAddr::V4(v4),
+                    prefix.checked_sub(96).ok_or_else(|| {
+                        anyhow::anyhow!("a mapped IPv4 address needs a prefix of at least /96")
+                    })?,
+                ),
+                None => (addr, prefix),
+            },
+            IpAddr::V4(_) => (addr, prefix),
+        };
         out.push(Cidr { addr, prefix });
     }
     Ok(out)

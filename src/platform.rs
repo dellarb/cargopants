@@ -82,6 +82,7 @@ pub struct Worker {
 pub struct Cooldown {
     pub failures: u32,
     pub until: Option<Instant>,
+    signal_retry_used: bool,
 }
 pub fn cooldown_delay(failures: u32) -> Duration {
     let exp = failures.saturating_sub(1).min(16);
@@ -103,11 +104,9 @@ impl Cooldown {
         *self = Cooldown::default();
     }
 
-    /// True when an exit must count against the cooldown *now* (`note_exit`), rather than
-    /// being left to the respawn it is owed: an unstable worker that died by a signal is
-    /// re-tried once before the app cools down; anything else counts immediately (D30).
-    pub fn counts_on_exit(uptime: Duration, by_signal: bool) -> bool {
-        uptime >= STABLE_UPTIME || !by_signal
+    /// D30 allows one immediate respawn per unstable period after a signal death.
+    pub fn take_signal_retry(&mut self) -> bool {
+        !std::mem::replace(&mut self.signal_retry_used, true)
     }
 }
 
@@ -459,21 +458,14 @@ mod tests {
     fn an_unstable_signal_death_is_re_tried_before_it_cools_the_app_down() {
         // An unstable worker killed by a signal is owed its respawn: no cooldown yet, so a
         // kill -9 in traffic recovers instead of answering 503 for five seconds.
-        assert!(!Cooldown::counts_on_exit(Duration::from_secs(0), true));
-        assert!(!Cooldown::counts_on_exit(
-            STABLE_UPTIME - Duration::from_secs(1),
-            true
-        ));
-        // A clean exit is a failed start (PocketBase refused or crashed on its own).
-        assert!(Cooldown::counts_on_exit(Duration::from_secs(0), false));
-        // Once stable, a death clears the cooldown whatever the status.
-        assert!(Cooldown::counts_on_exit(STABLE_UPTIME, true));
-        assert!(Cooldown::counts_on_exit(Duration::from_secs(3600), false));
-        // An unrecoverable signal crash loop still ends in a cooldown: the respawn is the one
-        // start that gets counted, by the normal start-failure path.
         let mut c = Cooldown::default();
+        assert!(c.take_signal_retry());
+        assert!(!c.take_signal_retry());
         c.record_failure();
         assert!(c.remaining().is_some());
+        assert!(!c.take_signal_retry());
+        c.clear();
+        assert!(c.take_signal_retry());
     }
 
     #[test]

@@ -648,6 +648,10 @@ routing) depends on it.
   trusted the leftmost is the client. If the header is absent the client is
   the peer. An entry that is not a plain IP address makes the client
   *unknown*, and unknown never matches an allow-list (fail closed).
+- Configured mapped IPv4 addresses use the corresponding IPv4 prefix.
+  An IPv6 `/120` on a mapped address becomes IPv4 `/24`.
+  Prefixes shorter than `/96` are invalid on a mapped address, and `/96`
+  maps to the forbidden IPv4 `/0`. This applies to D29 allow-lists too.
 - Privilege and scope of a trusted entry: a host inside it can assert any
   client address for the dashboard allow-list of any app, and nothing else.
   It cannot affect authentication, routing, management access or any other
@@ -665,6 +669,9 @@ routing) depends on it.
   The list is the allow-list; prefix length 0 is refused (use `on`). Host-only,
   applies without restart, durable in the platform DB. Deleting the setting
   resets it to `off`.
+- With `on`, anyone who can reach the app hostname can reach the native
+  administration surface. PocketBase enforces its own superuser
+  authentication.
 - The policy is evaluated on **app hostnames only**, after host routing and
   before any worker wake, for every method. A blocked request answers
   `403 admin_ui_blocked` and never reaches PocketBase or wakes it. The
@@ -676,11 +683,12 @@ routing) depends on it.
   1. `/_` and everything under it (the dashboard and `/_/#/pbinstall`).
   2. `/api/settings` and everything under it (settings, test e-mail/S3, Apple
      client secret).
-  3. `/api/logs`, `/api/backups`, `/api/crons` and everything under each.
+  3. `/api/logs`, `/api/backups`, `/api/crons`, `/api/sql` and everything under each.
   4. `/api/collections` itself, `/api/collections/{x}` (exactly one segment:
      collection view/update/delete, `import`, and the `meta` prefix),
      `/api/collections/{x}/truncate`, `/api/collections/{x}/scaffolds` and
-     `/api/collections/meta/scaffolds`.
+     `/api/collections/meta/scaffolds`, `/api/collections/meta/oauth2-providers`
+     and `/api/collections/meta/dry-run-view`.
   5. `/api/collections/{x}/impersonate/…` for any collection.
   6. Everything under `/api/collections/_superusers/` and under its fixed ID
      `/api/collections/pbc_3142635823/` (superuser auth, refresh, password
@@ -737,8 +745,8 @@ routing) depends on it.
   always-on reconciler waits. A worker killed by a *signal* (SIGKILL, an OOM
   kill, the sandbox) before it was stable was never observed to fail a start,
   and the request it died under is owed a respawn, so it is re-tried once
-  without cooling down; the respawn's own failure (or any later death) then
-  counts, so an unrecoverable crash loop still ends in a cooldown. The
+  without cooling down. If the respawn fails to start or another worker
+  dies before becoming stable, that failure counts toward the cooldown. The
   `app.crashed` entry carries `signal` and `uptime_seconds` so this is
   auditable. A worker that stays up ≥ 60 s, or any explicit restart,
   activation or variable restart, clears the cooldown. Cooldown starts and
@@ -777,20 +785,15 @@ routing) depends on it.
   platform key tokens. Secrets set after a line was written are not
   retroactively removed (clear the logs).
 - **A slow reader or slow disk never blocks a worker.** Pipe readers push
-  to a bounded queue with `try_send` and a per-app token bucket (1 MiB/s,
-  2 MiB burst); overflow is dropped and summarised as one `output_dropped`
-  `warn` entry (`lines`, `bytes`) at most once per second. The first dropped
-  line of a run is reported immediately, so a flood leaves its summary even
-  when the pipe never goes quiet, and the run is written as **one** entry
-  once it stops growing (the writer coalesces per app) — summaries never
-  crowd out the app output they describe. A flood whose queue is full keeps
-  its summary out of band and writes it when the queue drains, so the
-  summary is never lost. A single writer thread owns the files; a log query
-  waits for a settled run (≈250 ms) only when the queue has drained, so a
-  reader right after a flood sees the summary while a reader during a flood
-  never waits. Admitted lines are retained as the worker wrote them
-  (PocketBase prefixes its console lines with its own timestamp); overflow is
-  counted in the summary, never silently discarded.
+  to a bounded queue with `try_send` and a per-worker token bucket (1 MiB/s,
+  2 MiB burst). The first rate-limit drop is reported immediately, further
+  drops are reported at most once per second during ongoing output, and a
+  closing pipe reports any remainder. The writer coalesces pending reports
+  per app and writes `output_dropped` warning entries with line and byte
+  counts. If the main queue is full, up to 256 reports can wait out of band.
+  A stalled writer can exhaust both bounds. A single writer thread owns the
+  files. A query can wait briefly for a report to settle (≈250 ms) once the
+  queue drains. Retained lines include PocketBase's own console timestamps.
 - **Query:** `GET /logs` newest first, `since` (inclusive), `until`
   (exclusive), `level`, `source`, `limit` (1–1000, default 200), `cursor`
   (opaque; `next_cursor` is null at the end). **Clear:** `DELETE /logs`

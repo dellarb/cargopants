@@ -124,6 +124,9 @@ class GatewayLifecycle(unittest.TestCase):
                 self.assertEqual(authed(gw, host_of(0), "GET", "/api/collections/tasks/records", token=tokens[0])["items"][0]["title"], "updated")
                 immediate = 0
                 for _ in range(5):
+                    # Each race models the first crash after a fresh start.
+                    self.assertEqual(gw.api("POST", "/api/v1/apps/app-0/restart")[0], 200)
+                    authed(gw, host_of(0), "GET", "/api/collections/tasks/records", token=tokens[0])
                     old = worker_pid(ports[0])
                     os.kill(old, 9)
                     s, _, b = gw.host(host_of(0), path="/api/collections/tasks/records", headers={"Authorization": tokens[0]})

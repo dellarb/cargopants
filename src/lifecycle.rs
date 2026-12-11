@@ -348,18 +348,12 @@ impl Platform {
             format!("worker exited on its own ({status}) after {} s", uptime.as_secs()),
             serde_json::json!({"status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
         );
-        // A worker killed by a signal while it was serving (kill -9, an OOM kill, the sandbox)
-        // was never observed to fail a start, and its request is owed a respawn: one restart is
-        // attempted before the app is cooled down, so an unrecoverable crash loop still ends in a
-        // cooldown. A worker that exits by itself with a status code is a failed start and counts
-        // against the cooldown immediately (D30).
-        if !Cooldown::counts_on_exit(uptime, status.signal().is_some()) {
-            return;
-        }
-        if uptime < STABLE_UPTIME {
-            self.note_start_failure(rt);
-        } else {
+        if uptime >= STABLE_UPTIME {
             rt.cooldown.lock().expect("cooldown").clear();
+        } else if status.signal().is_none()
+            || !rt.cooldown.lock().expect("cooldown").take_signal_retry()
+        {
+            self.note_start_failure(rt);
         }
     }
 
@@ -783,10 +777,7 @@ impl Platform {
                     Ok(None) => {
                         // A worker that stayed up long enough has earned a clean slate.
                         if w.started.elapsed() >= STABLE_UPTIME {
-                            let mut c = rt.cooldown.lock().expect("cooldown");
-                            if c.failures > 0 {
-                                c.clear();
-                            }
+                            rt.cooldown.lock().expect("cooldown").clear();
                         }
                     }
                     Err(_) => continue,

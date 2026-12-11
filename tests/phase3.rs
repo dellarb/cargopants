@@ -431,7 +431,12 @@ async fn standard_https_proxy_traffic_needs_no_settings() {
 #[tokio::test]
 async fn trusting_every_peer_is_refused_at_startup() {
     use platform_gateway::config::Config;
-    for bad in ["0.0.0.0/0", "::/0", "10.0.0.1, 0.0.0.0/0"] {
+    for bad in [
+        "0.0.0.0/0",
+        "::/0",
+        "::ffff:0.0.0.0/96",
+        "10.0.0.1, 0.0.0.0/0",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::from_pairs(&env(dir.path(), &[("TRUSTED_PROXIES", bad.into())]));
         assert!(cfg.is_err(), "{bad} must be refused");

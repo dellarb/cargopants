@@ -33,7 +33,7 @@ fn mask_v6(prefix: u8) -> u128 {
 }
 
 pub fn cidr_contains(c: &Cidr, ip: IpAddr) -> bool {
-    match (normalise_ip(c.addr), normalise_ip(ip)) {
+    match (c.addr, normalise_ip(ip)) {
         (IpAddr::V4(a), IpAddr::V4(b)) => {
             let m = mask_v4(c.prefix);
             u32::from(a) & m == u32::from(b) & m
@@ -164,10 +164,11 @@ pub fn is_admin_surface(path: &str) -> bool {
     let s: Vec<&str> = segs.iter().map(String::as_str).collect();
     match s.as_slice() {
         ["_", ..] => true,
-        ["api", "settings" | "logs" | "backups" | "crons", ..] => true,
+        ["api", "settings" | "logs" | "backups" | "crons" | "sql", ..] => true,
         ["api", "collections", rest @ ..] => match rest {
             [] | [_] => true,
             [c, ..] if SUPERUSERS.contains(c) => true,
+            ["meta", "oauth2-providers" | "dry-run-view", ..] => true,
             [_, "truncate" | "scaffolds", ..] => true,
             [_, "impersonate", ..] => true,
             _ => false,
@@ -190,13 +191,16 @@ mod tests {
 
     #[test]
     fn cidr_matching_across_families_and_prefixes() {
-        let c = &trusted("10.0.0.0/8, 2001:db8::/32, 192.0.2.7")[..];
+        let c =
+            &trusted("10.0.0.0/8, 2001:db8::/32, ::ffff:192.0.2.7, ::ffff:198.51.100.0/120")[..];
         assert!(in_any(c, ip("10.200.1.1")));
         assert!(!in_any(c, ip("11.0.0.1")));
         assert!(in_any(c, ip("2001:db8:1::1")));
         assert!(!in_any(c, ip("2001:db9::1")));
         assert!(in_any(c, ip("192.0.2.7")));
         assert!(!in_any(c, ip("192.0.2.8")));
+        assert!(in_any(c, ip("198.51.100.5")));
+        assert!(!in_any(c, ip("198.51.101.5")));
         // IPv4-mapped IPv6 is the IPv4 host.
         assert!(in_any(c, ip("::ffff:10.1.2.3")));
         assert!(!in_any(c, ip("::ffff:11.1.2.3")));
@@ -260,6 +264,7 @@ mod tests {
             "_hidden",
             "198.51.100.9, ",
             "for=198.51.100.9",
+            "fe80::1%eth0",
             "198.51.100.9;x",
         ] {
             assert_eq!(client_ip(peer, &t, &[bad]), None, "{bad:?}");
@@ -285,6 +290,8 @@ mod tests {
             "ON",
             "0.0.0.0/0",
             "::/0",
+            "::ffff:0.0.0.0/96",
+            "::ffff:192.0.2.0/95",
             "10.0.0.0/33",
             "example.com",
             &(0..33)
@@ -315,11 +322,14 @@ mod tests {
             "/api/backups/x/restore",
             "/api/crons",
             "/api/crons/job",
+            "/api/sql",
             "/api/collections",
             "/api/collections/",
             "/api/collections/users",
             "/api/collections/import",
             "/api/collections/meta/scaffolds",
+            "/api/collections/meta/oauth2-providers",
+            "/api/collections/meta/dry-run-view",
             "/api/collections/users/truncate",
             "/api/collections/users/scaffolds",
             "/api/collections/users/impersonate/abc",
@@ -364,6 +374,7 @@ mod tests {
             "/api/collections/users/request-password-reset",
             "/api/collections/users/confirm-verification",
             "/api/collections/users/auth-methods",
+            "/api/collections/meta/records",
             "/api/oauth2-redirect",
             "/hello",
             "/_other",

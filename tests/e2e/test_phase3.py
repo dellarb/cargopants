@@ -90,9 +90,12 @@ class DashboardPolicy(unittest.TestCase):
                 surface = ["/_/", "/_", "/api/settings", "/api/logs", "/api/backups", "/api/crons",
                            "/api/collections", "/api/collections/tasks",
                            "/api/collections/_superusers/auth-with-password",
-                           "/api/collections/pbc_3142635823/records", "/API/Settings", "/%5F/"]
-                for path in surface:
-                    s, _, b = gw.host(host, path=path)
+                           "/api/collections/pbc_3142635823/records", "/API/Settings", "/%5F/",
+                           "/api/collections/meta/oauth2-providers"]
+                for method, path in [("GET", path) for path in surface] + [
+                    ("POST", "/api/sql"), ("POST", "/api/collections/meta/dry-run-view")
+                ]:
+                    s, _, b = gw.host(host, method, path)
                     self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
                 self.assertIsNone(worker_pid(port), "blocked requests never wake the app")
                 # Ordinary app authentication and data keep working through the same proxy.
@@ -212,14 +215,16 @@ class Logs(unittest.TestCase):
                 s, _, b = gw.host(host, path="/api/test/flood?n=12000")
                 self.assertEqual((s, b["printed"]), (200, 12000), b)
                 self.assertLess(time.monotonic() - started, 25, "worker output is never blocked by logging")
-                # The summary is written as the first line is dropped, not when the pipe goes quiet.
-                wait_for(lambda: any(e["fields"].get("event") == "app.output_dropped"
-                                     for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]),
+                # The first report can arrive before the pipe flushes the rest of the drops.
+                def drop_reports():
+                    return [e for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]
+                            if e["fields"].get("event") == "app.output_dropped"]
+
+                wait_for(lambda: sum(e["fields"]["lines"] for e in drop_reports()) > 1000,
                          5, "the flood's drop summary is reported")
                 self.assertLessEqual(dir_bytes(logdir), 1048576)
                 self.assertGreater(dir_bytes(logdir), 100 * 1024)
-                dropped = [e for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]
-                           if e["fields"].get("event") == "app.output_dropped"]
+                dropped = drop_reports()
                 self.assertGreater(sum(e["fields"]["lines"] for e in dropped), 1000, dropped)
                 # The flood's admitted lines are retained as content, not only summarised. PocketBase
                 # prefixes console output with its own timestamp, so match the line, not its start.

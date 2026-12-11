@@ -46,9 +46,11 @@ A worker start failure on wake returns `503 app_unavailable`, sets `health:
 start_failed`, and does not change `mode`. Consecutive failures (and a worker
 that dies within 60 s of starting) begin a **cooldown** (D30): `min(5 s ·
 2^(n−1), 300 s)` during which no start is attempted, wakes answer `503
-app_unavailable` with `Retry-After`, and the always-on reconciler waits. A
-worker that stays up for 60 s, or any explicit restart, activation or variable
-restart, clears it. On app hostnames, `/_/` and the superuser routes answer
+app_unavailable` with `Retry-After`, and the always-on reconciler waits.
+The first early exit by signal permits an immediate respawn. Further early
+exits count toward cooldown until a worker stays up for 60 s or an explicit
+restart, activation or variable restart clears it.
+On app hostnames, `/_/` and the superuser routes answer
 `403 admin_ui_blocked` before any state-dependent answer and before any wake
 (D29).
 

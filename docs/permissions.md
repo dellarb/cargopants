@@ -55,6 +55,7 @@ Callers:
 | Rule | Who |
 | --- | --- |
 | Write `PLATFORM_*` (hostname, mode, timeouts, egress, native dashboard, notify, limits) | host |
+| Choose which client addresses may access native administration on an app hostname, including the SQL and collection metadata routes (D29) | host, via `PLATFORM_ADMIN_UI` |
 | Read and clear one app's logs | host, app (own app only, D24) |
 | Restart an app, read host status, change the free-space floor and log bounds | host |
 | Write ordinary variables and secrets | host, app |

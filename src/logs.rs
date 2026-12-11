@@ -180,7 +180,7 @@ impl LogStore {
                     if msg.is_counted() {
                         backlog.fetch_sub(1, Ordering::AcqRel);
                     }
-                    writer.handle(msg);
+                    let flush = writer.handle(msg);
                     // A wake with nothing queued behind it ends any drop run: write its summary,
                     // and the summaries held back while the queue was full.
                     if backlog.load(Ordering::Acquire) == 0 {
@@ -188,6 +188,9 @@ impl LogStore {
                         for (app, lines, bytes) in writer.take_queued_drops() {
                             writer.write_drop(&app, lines, bytes);
                         }
+                    }
+                    if let Some(done) = flush {
+                        let _ = done.send(backlog.load(Ordering::Acquire));
                     }
                 }
                 // The writer is going away: keep the last run's summary.
@@ -420,7 +423,7 @@ fn seg_limit(max_bytes: u64) -> u64 {
 }
 
 impl Writer {
-    fn handle(&mut self, msg: Msg) {
+    fn handle(&mut self, msg: Msg) -> Option<SyncSender<u64>> {
         match msg {
             Msg::Entry(app, e) => self.write(&app, e),
             Msg::Drop(app, lines, bytes) => self.coalesce_drop(&app, lines, bytes),
@@ -428,12 +431,10 @@ impl Writer {
                 self.clear(&app, key.as_deref());
                 let _ = done.send(());
             }
-            Msg::Flush(done) => {
-                // Anything counted still queued behind the barrier is a flood in progress.
-                let _ = done.send(self.backlog.load(Ordering::Acquire));
-            }
+            Msg::Flush(done) => return Some(done),
             Msg::Sweep => self.sweep(),
         }
+        None
     }
 
     fn take_pending(&self) -> Vec<(String, u64, u64)> {
@@ -793,7 +794,7 @@ impl LineSink {
             b.tokens = (b.tokens + refill).min(BURST_BYTES);
             b.last = now;
             if b.tokens < cost {
-                let first = b.dropped_lines == 0;
+                let first = b.reported.is_none();
                 b.dropped_lines += 1;
                 b.dropped_bytes = b.dropped_bytes.saturating_add(accounted);
                 // The first dropped line of a run is reported as it happens, so a flood is
@@ -824,11 +825,7 @@ impl LineSink {
         );
     }
 
-    /// Take a pending report. `force` bypasses the once-a-second pacing (the first dropped line
-    /// of a run, or the pipe closing); ordinary calls at least a second apart are allowed.
-    /// Take a pending report. `force` bypasses the pacing (the first dropped line of a run, and
-    /// the pipe closing). Otherwise a run is summarised at most once a second: the writer then
-    /// sees one report per run and writes one `app.output_dropped` line for all of it.
+    /// Take a pending report. `force` bypasses the pacing for the first drop or pipe closure.
     fn take_report(&self, b: &mut Bucket, force: bool) -> Option<(u64, u64)> {
         if b.dropped_lines == 0 {
             return None;
@@ -855,7 +852,11 @@ impl LineSink {
     pub fn tick(&self) {
         let report = {
             let mut b = self.bucket.lock().expect("log bucket");
-            self.take_report(&mut b, false)
+            let report = self.take_report(&mut b, false);
+            if b.last.elapsed() >= Duration::from_secs(1) {
+                b.reported = None;
+            }
+            report
         };
         if let Some(r) = report {
             self.emit_drop(r);
@@ -1188,10 +1189,18 @@ mod tests {
         let (_d, s) = store(DEFAULT_MAX_BYTES);
         let sink = LineSink::new(s.clone(), "a1", &[]);
         let line = vec![b'f'; 1000];
-        // No `tick`, no `finish`: the pipe keeps producing, exactly as during a real flood.
+        // The first drop is reported immediately. Simulate the next report interval
+        // without quieting or closing the pipe.
         for _ in 0..20_000 {
             sink.line(&line, false);
         }
+        {
+            let mut bucket = sink.bucket.lock().unwrap();
+            assert!(bucket.reported.is_some());
+            assert!(bucket.dropped_lines > 0);
+            bucket.reported = Some(Instant::now() - Duration::from_secs(1));
+        }
+        sink.line(&line, false);
         s.flush_blocking();
         let mut life = q(100);
         life.source = Some(Source::Lifecycle);

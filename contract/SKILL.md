@@ -210,7 +210,9 @@ operation on the same app is running: wait and re-read state.
   outbound connection). A per-app egress setting arrives in Phase 4.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
   hostname (`403 admin_ui_blocked`). The host key can set
-  `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. Behind a TLS proxy
+  `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
+  client that can reach the hostname can reach the admin interface, and
+  PocketBase enforces its own superuser authentication. Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
   in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
   clients apart. Ordinary app sign-in (your users) is never affected. A

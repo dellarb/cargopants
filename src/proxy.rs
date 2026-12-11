@@ -70,7 +70,7 @@ pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
         output.remove(n);
     }
     if request {
-        // Forwarding headers are not trusted until Phase 3's trusted-proxy handling (I12).
+        // The gateway consumes trusted client addresses for its own policy (I12).
         let names: Vec<_> = output
             .keys()
             .filter(|n| {

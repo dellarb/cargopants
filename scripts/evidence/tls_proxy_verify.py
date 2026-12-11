@@ -8,15 +8,14 @@ Vanilla Caddy in front of the gateway's ordinary HTTP listener:
   * No proxy-specific app URL, no forced HTTPS, no trusted-proxy setting for the
     ordinary flow. Trusted proxies are configured only to prove the original-IP case.
 
-Checks: ordinary HTTPS works, ordinary PocketBase auth and authenticated app traffic
-work, the management host keeps its separation, the native dashboard is off by default
+Checks: ordinary HTTPS and app traffic work, the management host keeps its
+separation, the native dashboard is off by default
 on the app host, and with an explicit trusted proxy an allow-list sees the ORIGINAL
 client IP while a spoofed header from an untrusted peer never is.
 """
 import http.client as httpc
 import json
 import os
-import shutil
 import socket
 import ssl
 import subprocess
@@ -26,8 +25,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, "/opt/tests/e2e")
-from harness import (BOOTSTRAP, FIXTURES, GATEWAY, MGMT_HOST, NAMES, PASSWORD, POCKETBASE,  # noqa: E402
-                     SUPERUSER_PASSWORD, Gateway, http, seed_release, wait_for)
+from harness import (BOOTSTRAP, MGMT_HOST, NAMES, SUPERUSER_PASSWORD, Gateway,  # noqa: E402
+                     http, wait_for)
 
 BASE = "apps.example.test"
 APP = "notes"
@@ -43,7 +42,8 @@ def free_port():
     return p
 
 
-def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, timeout=20, sni=None):
+def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, timeout=20,
+        sni=None, source_address=None):
     """One HTTPS request. Like a real client (browser, curl, NPM), SNI carries the hostname."""
     ctx = ssl.create_default_context(cafile=ca)
     if sni is not None:
@@ -52,7 +52,8 @@ def tls(port, method, path, host, body=None, token=None, headers=None, ca=None, 
             kw["server_hostname"] = sni
             return orig(sock, **kw)
         ctx.wrap_socket = wrap
-    conn = httpc.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=timeout)
+    conn = httpc.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=timeout,
+                                 source_address=source_address)
     h = {"Host": host}
     if token:
         h["Authorization"] = f"Bearer {token}" if not token.lower().startswith("bearer ") else token
@@ -99,8 +100,8 @@ def main():
     data = root / "data"
     http_port = free_port()
     tls_port = free_port()
-    # Trusted proxy: the Caddy instance itself, by its loopback source address.
-    gw = Gateway(data, port=http_port, env={f"{NAMES['ENV_PREFIX']}_TRUSTED_PROXIES": "127.0.0.1/32"})
+    gw = Gateway(data, port=http_port)
+    caddy = None
     gw.start()
     results = {}
     try:
@@ -120,18 +121,15 @@ def main():
         cfg.write_text(caddyfile(tls_port, http_port))
         caddy_env = dict(os.environ, XDG_DATA_HOME=str(root / "caddy-data"),
                          XDG_CONFIG_HOME=str(root / "caddy-config"))
-        caddy = subprocess.Popen([CADDY, "run", "--config", str(cfg), "--adapter", "caddyfile"],
-                                 env=caddy_env, stdout=open(root / "caddy.log", "wb"),
-                                 stderr=subprocess.STDOUT)
+        with open(root / "caddy.log", "wb") as log:
+            caddy = subprocess.Popen([CADDY, "run", "--config", str(cfg), "--adapter", "caddyfile"],
+                                     env=caddy_env, stdout=log, stderr=subprocess.STDOUT)
         gw.start()
         ca = root / "caddy-data" / "caddy" / "pki" / "authorities" / "local" / "root.crt"
 
         def tls_ready():
-            try:
-                return ca.exists() and tls(tls_port, "GET", "/api/v1/info", MGMT_HOST, ca=ca, sni=MGMT_HOST)[0] == 200
-            except Exception as e:  # noqa: BLE001
-                print("handshake not ready:", repr(e), flush=True)
-            raise
+            return ca.exists() and tls(tls_port, "GET", "/api/v1/info", MGMT_HOST,
+                                       ca=ca, sni=MGMT_HOST)[0] == 200
 
         wait_for(tls_ready, 30, "caddy serving TLS")
 
@@ -140,10 +138,7 @@ def main():
         results["app_root_https"] = (s, "notes v1" in page)
         assert s == 200 and "notes v1" in page, (s, page)  # the fixture's static frontend
 
-        # 2. Authenticated app traffic over real TLS through the proxy: the fixture's public
-        #    `notes` collection accepts an authenticated create and read back. (Ordinary user
-        #    authentication itself is exercised by the native-auth flow below and by the
-        #    dashboard-policy suite; here the point is that proxied app traffic is intact.)
+        # 2. The fixture's public notes collection accepts a create and read back over TLS.
         s, _, rec = tls(tls_port, "POST", "/api/collections/notes/records", HOST, ca=ca, sni=HOST,
                         body={"title": "over real TLS"})
         assert s == 200, (s, rec)
@@ -206,10 +201,16 @@ def main():
         results["native_routes_not_on_management"] = (s, (b or {}).get("error", {}).get("code") if isinstance(b, dict) else str(b)[:60])
         assert s == 404, (s, b)
 
-        # 5. Explicit trust, original IP only: Caddy appends the real client address to
-        #    X-Forwarded-For; the management decision uses it while the app is allow-listed.
-        gw.set_vars(APP, {"PLATFORM_ADMIN_UI": {"value": "127.0.0.1/32"}})
-        s, _, b = tls(tls_port, "GET", "/_/", HOST, ca=ca, sni=HOST)
+        # 5. Use distinct local addresses for the browser and Caddy's gateway connection.
+        browser = ("127.0.0.2", 0)
+        gw.set_vars(APP, {"PLATFORM_ADMIN_UI": {"value": "127.0.0.2/32"}})
+        s, _, b = tls(tls_port, "GET", "/_/", HOST, ca=ca, sni=HOST, source_address=browser)
+        results["original_client_without_proxy_trust"] = s
+        assert s == 403, (s, b)
+        gw.stop()
+        gw.extra_env = {f"{NAMES['ENV_PREFIX']}_TRUSTED_PROXIES": "127.0.0.1/32"}
+        gw.start()
+        s, _, b = tls(tls_port, "GET", "/_/", HOST, ca=ca, sni=HOST, source_address=browser)
         results["allow_list_via_trusted_proxy"] = s
         assert s == 200, (s, b)
         gw.set_vars(APP, {"PLATFORM_ADMIN_UI": {"value": "203.0.113.0/24"}})
@@ -243,10 +244,13 @@ def main():
         s, _, b = http(http_port, "GET", "/api/health", HOST)
         results["plain_http_listener"] = s
         assert s == 200, (s, b)
-        caddy.terminate()
-        caddy.wait(timeout=10)
     finally:
-        gw.stop()
+        try:
+            if caddy is not None:
+                caddy.terminate()
+                caddy.wait(timeout=10)
+        finally:
+            gw.stop()
     print(json.dumps(results, indent=2, default=str))
     print("TLS PROXY VERIFICATION: PASS")
     print("RUN DIR:", root)
