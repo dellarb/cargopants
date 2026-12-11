@@ -17,6 +17,7 @@ pub mod keys;
 pub mod lifecycle;
 pub mod logs;
 pub mod naming;
+pub mod notify;
 pub mod platform;
 mod portability;
 pub mod proxy;

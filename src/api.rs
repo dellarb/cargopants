@@ -146,6 +146,24 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "GET",
+        "/api/v1/host/notifications",
+        &[Host],
+        get(get_notifications).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/host/notifications",
+        &[Host],
+        patch(patch_notifications).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/host/notifications/test",
+        &[Host],
+        post(test_notification).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
         "/api/v1/host/status",
         &[Host],
         get(host_status).with_state(p.clone()),
@@ -729,6 +747,44 @@ async fn patch_host_settings(
 }
 
 // ---------------------------------------------------------------- status, restart, logs
+
+// ---------------------------------------------------------------- notifications (D41)
+
+async fn get_notifications(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    Ok(ok(p.notifications_json().await?))
+}
+
+async fn patch_notifications(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    // Like the host-settings patch, the work runs as a detached task so a
+    // client disconnect cannot cancel a half-applied change; the merge,
+    // validation and seal all happen inside one DB transaction (D41).
+    tokio::spawn(async move { p.update_notification_settings(Value::Object(body)).await })
+        .await
+        .map_err(|e| ApiError::internal("notification settings task", e))?
+        .map(ok)
+}
+
+async fn test_notification(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    if body.len() != 1 {
+        return Err(ApiError::bad_request(
+            "expected {\"channel\": \"webhook\" | \"telegram\" | \"smtp\"} and nothing else",
+        ));
+    }
+    let channel = body
+        .get("channel")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("channel must be a string"))?;
+    let channel = crate::notify::Channel::parse(channel).ok_or_else(|| {
+        ApiError::validation("unknown notification channel").details(json!({"field": "channel"}))
+    })?;
+    Ok(ok(p.test_notification(channel).await?))
+}
 
 async fn host_status(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     let apps =
@@ -1338,6 +1394,7 @@ const SETTINGS_NOW: &[&str] = &[
     "PLATFORM_STORAGE_ALLOWANCE",
     "PLATFORM_EGRESS",
     "PLATFORM_MEMORY_LIMIT",
+    "PLATFORM_NOTIFY",
 ];
 /// D11/D35/D37: settings that change how a worker is started, so a running worker restarts.
 const RUNTIME_SETTINGS: &[&str] = &["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"];
@@ -1358,8 +1415,6 @@ fn valid_allowance(v: &str) -> bool {
             && v.parse::<u64>()
                 .is_ok_and(|n| (MIN_ALLOWANCE..=(1u64 << 50)).contains(&n)))
 }
-const SETTINGS_LATER: &[&str] = &["PLATFORM_NOTIFY"];
-
 fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Value> {
     let _ = p;
     let by_name: HashMap<&str, &db::VarRow> = rows.iter().map(|r| (r.name.as_str(), r)).collect();
@@ -1375,6 +1430,7 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                     "PLATFORM_ADMIN_UI" => "off".into(),
                     "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".into(),
                     "PLATFORM_EGRESS" => "off".into(),
+                    "PLATFORM_NOTIFY" => "on".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
                 app.created_at.clone(),
@@ -1427,14 +1483,6 @@ pub(crate) fn reserved_change(
     entry: &Value,
 ) -> Result<db::VarChange, ApiError> {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
-    if SETTINGS_LATER.contains(&name) {
-        return Err(reserved_err(
-            name,
-            unprocessable,
-            "unsupported_setting",
-            "this platform setting is implemented in a later phase",
-        ));
-    }
     if !SETTINGS_NOW.contains(&name) {
         return Err(reserved_err(
             name,
@@ -1458,6 +1506,7 @@ pub(crate) fn reserved_change(
             "PLATFORM_HOSTNAME" => set(validate::default_hostname_template(app_id)),
             "PLATFORM_MODE" => set("on-demand".into()),
             "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => set("off".into()),
+            "PLATFORM_NOTIFY" => set("on".into()),
             _ => db::VarChange {
                 name: name.into(),
                 op: db::VarOp::Delete,
@@ -1522,6 +1571,12 @@ pub(crate) fn reserved_change(
             unprocessable,
             "validation_failed",
             "PLATFORM_EGRESS must be off or on",
+        )),
+        "PLATFORM_NOTIFY" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_NOTIFY must be on or off",
         )),
         "PLATFORM_MEMORY_LIMIT" if !valid_memory_limit(&w.value) => Err(reserved_err(
             name,

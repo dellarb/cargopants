@@ -5,8 +5,9 @@
  * sign-in (D10), cookie flags, reload resume, CSRF, app-key refusal, key
  * revocation, idle and absolute expiry, logout, provisioning, staged
  * variables with a masked secret, ZIP upload, activation, logs, key
- * creation/revocation, host settings, export/import, the deletion danger
- * zone and a mobile-viewport pass.
+ * creation/revocation, host settings, notification settings (masked,
+ * test reports failure honestly against a loopback discard port),
+ * export/import, the deletion danger zone and a mobile-viewport pass.
  *
  * The same spec runs in two lanes (scripts/browser-test.sh):
  *   http   plain HTTP loopback, session cookie not Secure (local testing mode)
@@ -21,7 +22,8 @@
  *
  * What this does NOT cover, honestly:
  *  - A wall-clock 30-minute / 8-hour wait (timestamps are moved instead).
- *  - Notifications UI/browser checks: Phase 6 is parked; omitted by design.
+ *  - Live notification delivery (the browser case uses a loopback discard
+ *    port; real delivery is covered by the Rust and Python mock tests).
  *
  * Exit codes: 0 = every case passed, 1 = a failure, 2 = the harness itself is
  * unavailable (no Chromium / playwright-core) — never a fake pass.
@@ -445,6 +447,27 @@ async function main() {
     assert.match(text, /hard|reactive/, "limits table must label enforcement kinds");
   });
 
+  await step("notification settings save masked and test fails honestly", async () => {
+    await page.goto(baseUrl + "/#/host");
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    await page.getByLabel(/Worker crash/).check();
+    const tgRow = page.locator("div.row").filter({ has: page.getByRole("heading", { name: "Telegram" }) });
+    await tgRow.locator("input[type=checkbox]").check();
+    await page.getByLabel(/Telegram bot token/).fill("123456789:AAbrowserSyntheticToken1234567890");
+    await page.getByLabel(/Telegram chat ID/).fill("-42");
+    await page.getByLabel(/Telegram API base/).fill("http://127.0.0.1:9");
+    await page.getByRole("button", { name: "Save notification settings" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
+    // The re-rendered form never shows the stored token back.
+    assert.equal(await page.getByLabel(/Telegram bot token/).inputValue(), "");
+    assert.equal(await page.getByLabel(/Telegram chat ID/).inputValue(), "-42");
+    const text = await page.locator("body").innerText();
+    assert.ok(!text.includes("AAbrowserSyntheticToken1234567890"), "bot token must never render");
+    // Loopback discard port: the test attempt reports failure, honestly.
+    await page.getByRole("button", { name: "Test telegram" }).click();
+    await page.locator(".toast.error").filter({ hasText: "Test telegram failed" }).waitFor();
+  });
+
   let exportedPath;
   await step("export downloads a portable ZIP from the UI", async () => {
     await page.goto(baseUrl + "/#/apps/notes");
@@ -588,8 +611,6 @@ async function main() {
     }
     await assertNoPersistentCredentials();
   });
-
-  console.log("NOTE notification controls/browser cases OMITTED: Phase 6 is parked.");
 
   if (consoleErrors.length) {
     console.error("Console errors observed:\n" + consoleErrors.join("\n"));

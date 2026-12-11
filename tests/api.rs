@@ -46,12 +46,12 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phases 1 through 5 deliver exactly their own operations, plus the Phase 7 session
-    // endpoints (D10). Nothing else from phase 6 or later is served.
+    // Phases 1 through 6 deliver exactly their own operations, plus the Phase 7 session
+    // endpoints (D10). Nothing else from phase 7 or later is served.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
-                let status = if phase.as_i64().unwrap() <= 5 || path.starts_with("/api/v1/sessions")
+                let status = if phase.as_i64().unwrap() <= 6 || path.starts_with("/api/v1/sessions")
                 {
                     "implemented"
                 } else {
@@ -1120,6 +1120,7 @@ async fn variables_secrets_and_reserved_settings() {
             "PLATFORM_IDLE_TIMEOUT",
             "PLATFORM_MEMORY_LIMIT",
             "PLATFORM_MODE",
+            "PLATFORM_NOTIFY",
             "PLATFORM_STORAGE_ALLOWANCE"
         ]
     );
@@ -1351,7 +1352,7 @@ async fn variables_secrets_and_reserved_settings() {
     for (name, want) in [
         ("PLATFORM_EGRESS", "validation_failed"),
         ("PLATFORM_MEMORY_LIMIT", "validation_failed"),
-        ("PLATFORM_NOTIFY", "unsupported_setting"),
+        ("PLATFORM_NOTIFY", "validation_failed"),
         ("PLATFORM_NOPE", "reserved_variable"),
     ] {
         let (s, b) = h
@@ -1706,14 +1707,6 @@ async fn request_handling_errors_use_the_error_shape() {
     )
     .await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found"));
-    // Planned (later-phase) endpoints are not served yet.
-    for (m, p) in [("GET", "/api/v1/host/notifications")] {
-        let (s, _, b) = raw(&h.shared, m, MGMT, p, Some(BOOTSTRAP), None).await;
-        assert!(
-            s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED,
-            "{m} {p} -> {s} {b}"
-        );
-    }
 }
 
 #[tokio::test]

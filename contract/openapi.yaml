@@ -239,7 +239,7 @@ paths:
       tags: [notifications]
       operationId: getNotificationSettings
       summary: Read notification channels and event selection (credentials masked).
-      x-status: planned
+      x-status: implemented
       x-phase: 6
       x-scopes: [host]
       responses:
@@ -254,7 +254,7 @@ paths:
       tags: [notifications]
       operationId: updateNotificationSettings
       summary: Atomically update notification settings.
-      x-status: planned
+      x-status: implemented
       x-phase: 6
       x-scopes: [host]
       parameters:
@@ -279,7 +279,7 @@ paths:
       tags: [notifications]
       operationId: testNotification
       summary: Send one test message on one channel (bounded timeout).
-      x-status: planned
+      x-status: implemented
       x-phase: 6
       x-scopes: [host]
       parameters:
@@ -1465,31 +1465,50 @@ components:
         superuser: {$ref: "#/components/schemas/Superuser"}
     NotificationSettings:
       type: object
-      description: Phase 6 refines fields; credentials are write-only and masked on read.
+      additionalProperties: false
+      description: |
+        Host notification channels, event selection and per-channel settings
+        (D41). Credentials (`webhook.headers`, `telegram.bot_token`,
+        `smtp.password`) are write-only and masked as null on read when set.
+        PATCH merges with the stored settings: an absent top-level key or
+        channel field keeps its value; a null channel deletes that channel;
+        an absent or null credential keeps the stored credential (so a read
+        body can be patched back unchanged); an empty credential string is
+        rejected. Whole settings are stored sealed (D41) and validated as
+        one unit before commit.
       properties:
         events:
           type: array
           uniqueItems: true
+          maxItems: 5
+          description: Subscribed event kinds (D41 mapping from the internal D34 events). Empty subscribes to nothing.
           items: {type: string, enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage]}
         webhook:
           type: [object, "null"]
+          additionalProperties: false
+          required: [url]
           properties:
-            url: {type: string, format: uri}
-            headers: {type: object, additionalProperties: {type: string}, writeOnly: true}
-            body_template: {type: string}
-            preset: {type: string, enum: [custom, ntfy]}
+            url: {type: string, format: uri, maxLength: 2048, description: "http is accepted only for loopback hosts; otherwise https. Userinfo and fragments are rejected."}
+            headers: {type: [object, "null"], additionalProperties: {type: string}, writeOnly: true, maxProperties: 32, description: "Custom headers (may carry auth; treated as a credential). Null/absent on PATCH keeps them; an empty object clears them."}
+            body_template: {type: string, maxLength: 8192, description: "Custom-preset body with {{event}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values. Empty uses a structured JSON payload. Must be empty for the ntfy preset."}
+            preset: {type: string, enum: [custom, ntfy], default: custom}
         telegram:
           type: [object, "null"]
+          additionalProperties: false
+          required: [chat_id]
           properties:
-            bot_token: {type: string, writeOnly: true}
-            chat_id: {type: string}
+            bot_token: {type: [string, "null"], writeOnly: true, maxLength: 256}
+            chat_id: {type: string, maxLength: 64}
+            api_base: {type: string, format: uri, maxLength: 512, description: "Bot API base; defaults to https://api.telegram.org. http is accepted only for loopback hosts (local Bot API server or test mock)."}
         smtp:
           type: [object, "null"]
+          additionalProperties: false
+          required: [host, from, to]
           properties:
-            host: {type: string}
-            port: {type: integer}
-            username: {type: string}
-            password: {type: string, writeOnly: true}
-            from: {type: string}
-            to: {type: array, items: {type: string}}
-            tls: {type: string, enum: [starttls, tls]}
+            host: {type: string, maxLength: 253}
+            port: {type: integer, minimum: 1, maximum: 65535, default: 587}
+            username: {type: string, maxLength: 254}
+            password: {type: [string, "null"], writeOnly: true, maxLength: 512}
+            from: {type: string, maxLength: 254}
+            to: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 254}}
+            tls: {type: string, enum: [starttls, tls, none], default: starttls, description: "starttls/tls encrypt and (for starttls) fail closed when not advertised. none sends in cleartext - LAN relays only."}

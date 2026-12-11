@@ -347,7 +347,7 @@ pub trait Provision: Send + Sync {
 pub struct Platform {
     pub cfg: Config,
     pub db: Db,
-    pub crypto: Crypto,
+    pub crypto: Arc<Crypto>,
     pub paths: Paths,
     pub routes: RwLock<Arc<Routes>>,
     pub runtimes: StdMutex<HashMap<String, Arc<AppRuntime>>>,
@@ -366,6 +366,10 @@ pub struct Platform {
     pub logs: Arc<crate::logs::LogStore>,
     /// Edge detector for the host free-space floor event.
     pub below_floor: AtomicBool,
+    /// D41: non-blocking enqueue point for notification delivery. The
+    /// consumer loop is spawned from `main` (`start_notifications`); the
+    /// handle exists from startup so producers never wait on it.
+    pub notify: Arc<crate::notify::NotifyHandle>,
     /// D35: the container's DNS resolvers (the only non-public egress destinations).
     pub resolvers: Arc<Vec<std::net::IpAddr>>,
     pub openapi: String,

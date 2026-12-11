@@ -70,6 +70,9 @@ async fn main() -> Result<()> {
     let reconcile = tokio::spawn(p.clone().reconcile_loop());
     // D40: report-only wake monitor alongside the reconciler; aborted with it below.
     let cron_monitor = tokio::spawn(p.clone().cron_monitor_loop());
+    // D41: notification delivery consumer; queued items are dropped on
+    // shutdown (no persistent queue). Aborted with the loops below.
+    let notify_consumer = p.start_notifications();
     let signal_p = p.clone();
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -102,6 +105,9 @@ async fn main() -> Result<()> {
     }
     reconcile.abort();
     cron_monitor.abort();
+    if let Some(task) = notify_consumer {
+        task.abort();
+    }
     let _: Arc<_> = p;
     Ok(())
 }

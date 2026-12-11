@@ -92,6 +92,15 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX sessions_key ON sessions(key_id);
     ",
+    // 5: Phase 6 host notification settings (D41). The whole settings object
+    // (channels incl. credentials, event selection) is one sealed blob.
+    "
+    CREATE TABLE notification_settings (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        sealed BLOB NOT NULL,
+        updated_at TEXT NOT NULL
+    ) STRICT;
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -184,7 +193,8 @@ pub fn secrets_exist(c: &Connection) -> rusqlite::Result<bool> {
         return Ok(true);
     }
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_variables WHERE secret = 1)",
+        "SELECT EXISTS(SELECT 1 FROM app_variables WHERE secret = 1)
+         OR EXISTS(SELECT 1 FROM notification_settings)",
         [],
         |r| r.get(0),
     )
@@ -574,6 +584,26 @@ pub fn update_host_settings(
     let out = host_settings(&tx)?;
     tx.commit()?;
     Ok(out)
+}
+
+/// D41: the sealed host notification settings blob, if any has been stored.
+pub fn notification_sealed(c: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
+    c.query_row(
+        "SELECT sealed FROM notification_settings WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// D41: replace the sealed host notification settings (one row, upsert).
+pub fn put_notification_sealed(c: &Connection, sealed: &[u8]) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO notification_settings(singleton,sealed,updated_at) VALUES(1,?1,?2)
+         ON CONFLICT(singleton) DO UPDATE SET sealed=excluded.sealed, updated_at=excluded.updated_at",
+        params![sealed, now_string()],
+    )?;
+    Ok(())
 }
 
 fn apps_with_templates(tx: &Transaction) -> rusqlite::Result<Vec<(String, String)>> {
@@ -1821,5 +1851,17 @@ mod tests {
         app(&mut c, "alpha", "alpha.#", "alpha.example.test");
         c.execute("INSERT INTO app_variables(app_id,name,sealed,secret,updated_at) VALUES('alpha','S',x'00',1,'t')", []).unwrap();
         assert!(secrets_exist(&c).unwrap());
+    }
+
+    #[test]
+    fn secrets_exist_reflects_notification_settings() {
+        let c = mem();
+        assert!(!secrets_exist(&c).unwrap());
+        assert!(notification_sealed(&c).unwrap().is_none());
+        put_notification_sealed(&c, b"sealed").unwrap();
+        assert_eq!(notification_sealed(&c).unwrap().unwrap(), b"sealed");
+        assert!(secrets_exist(&c).unwrap());
+        put_notification_sealed(&c, b"resealed").unwrap();
+        assert_eq!(notification_sealed(&c).unwrap().unwrap(), b"resealed");
     }
 }

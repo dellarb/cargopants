@@ -493,7 +493,14 @@ impl Platform {
         mut fields: serde_json::Value,
     ) {
         fields["event"] = event.as_str().into();
+        // D41/I16: offer the event to notification delivery after logging.
+        // The handle only `try_send`s, so this never blocks the caller and
+        // unsubscribed kinds are dropped before they reach the queue.
+        let notification = crate::notify::Notification::from_event(app, event, &message, &fields);
         self.logs.lifecycle(app, level, message, fields);
+        if let Some(n) = notification {
+            self.notify.enqueue(n);
+        }
     }
 
     /// Start `version` of an app under the launcher and wait for readiness (D13: ≤ 20 s).

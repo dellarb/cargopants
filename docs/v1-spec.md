@@ -339,8 +339,7 @@ GET    /api/v1/apps/{id}/logs
     sampling and termination** (D37). The sampling intervals are targets.
     The memory allocation backstop covers only data-segment and relevant
     writable private allocations. CPU is observed only.
-  - On a breach: log, notify (only if Phase 6 notifications have shipped),
-    terminate, then allow a wake after a bounded
+  - On a breach: log, notify, terminate, then allow a wake after a bounded
     cooldown, with no permanent disable. Always-on cannot defeat the
     cooldown. Avoid log floods and restart storms.
   - The PB1 64 MiB per-file limit was diagnostic only. Revisit realistic
@@ -373,8 +372,7 @@ GET    /api/v1/apps/{id}/logs
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.
     No cloning, full host backup or scheduled backups.
-- **Notifications (parked Phase 6 — scope retained, not on the mandatory
-  path to testable V1):** host-level, through three channels:
+- **Notifications:** host-level, through three channels (Phase 6, D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
   - Telegram (bot token and chat ID)
@@ -388,15 +386,11 @@ GET    /api/v1/apps/{id}/logs
   - No persistent queue or provider framework.
   - Credentials are protected and templating is safe (no shell). There are no
     recursive failure notifications, and delivery concurrency is bounded.
-  - Parked by operator decision (see [`v1-phases.md`](v1-phases.md) §2 and
-    its Phase 6 card): this scope is preserved in full and applies only
-    if and when Phase 6 ships under a separate authorisation. Parking
-    built no delivery stub or feature flag and deletes no scope.
 - **Dashboard** runs on the same management API: host login; app list,
   status and resources; create; scoped keys; variables with secrets masked;
   platform settings; release upload/list/activate/delete;
-  logs/filter/clear; export/import; notification settings/test (only if
-  parked Phase 6 notifications have shipped); host settings.
+  logs/filter/clear; export/import; notification settings/test; host
+  settings.
   - No code or DB editing, and no duplicated app auth. The native PocketBase
     dashboard is reachable only per policy.
   - **Permanent deletion** (host only):

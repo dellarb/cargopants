@@ -14,8 +14,14 @@ path = "src/main.rs"
 # HTTP server, management router and streaming reverse proxy (ported from the PB2 spike).
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "io-util", "fs"] }
-# Upstream client for the proxy; no TLS, no system proxy (workers are loopback-only).
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+# Upstream client for the proxy (loopback HTTP, no system proxy) and, since
+# Phase 6, host-level notification delivery over HTTPS (D41).
+reqwest = { version = "0.12", default-features = false, features = ["stream", "json", "rustls-tls-webpki-roots"] }
+# SMTP delivery (D41): TLS for STARTTLS / implicit-TLS SMTP, sharing the
+# reqwest rustls stack and bundled WebPKI roots.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = "0.26"
+webpki-roots = "0.26"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -48,6 +54,8 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# Test-only certificate generation for loopback TLS SMTP mocks (D41 tests).
+rcgen = { version = "0.13", features = ["ring"] }
 # Validates real responses against the OpenAPI schemas (contract tests).
 jsonschema = { version = "0.33", default-features = false }
 tempfile = "3"

@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10). Notifications are parked Phase 6 and answer 404.
+status: Phases 6-7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -286,6 +286,56 @@ operation on the same app is running: wait and re-read state.
    default off, and scheduled jobs are rediscovered on activation. Issue
    fresh app keys on the destination.
 
+## Notifications (host settings, D41)
+
+Host-level event notifications go to three channels you configure once;
+the gateway delivers in the background (timeouts, bounded concurrency, a
+per-channel/kind/app cooldown, no retries, no persistent queue), so a dead
+destination never blocks deploys or API calls. Failures are logged in the
+affected app's lifecycle log as `notification.delivery_failed`.
+
+```sh
+curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"events":["crash","activation_failed","recovery_failed","resource_breach","low_storage"],
+       "webhook":{"url":"https://ntfy.sh/my-topic","preset":"ntfy"},
+       "telegram":{"bot_token":"…","chat_id":"-1001234567890"},
+       "smtp":{"host":"mail.example.test","port":587,"username":"…","password":"…","from":"platform@example.test","to":["ops@example.test"],"tls":"starttls"}}' \
+  "$API/api/v1/host/notifications"
+# One synthetic test message on one saved channel:
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"channel":"telegram"}' "$API/api/v1/host/notifications/test"
+```
+
+- **Channels:** `webhook` (custom `url`, `headers`, `body_template` with
+  `{{event}}`, `{{category}}`, `{{app}}`, `{{message}}`, `{{time}}`
+  placeholders, or `preset: "ntfy"` which ends the URL at the topic),
+  `telegram` (`bot_token`, `chat_id`, optional `api_base`), and `smtp`
+  (`host`, `port`, optional `username`/`password`, `from`, `to`, `tls`:
+  `starttls` default, `tls`, or `none` for cleartext LAN relays).
+  `http://` targets are accepted only for loopback hosts; everything else
+  must be `https`.
+- **Credentials are write-only and sealed.** Reads mask them as `null`.
+  PATCH merges: absent keys keep their values, a `null` channel deletes
+  it, and an absent or `null` credential keeps the stored one (so you can
+  patch a read body back unchanged); `""` credentials are rejected.
+  Invalid merged settings are `422 validation_failed` with `details.field`.
+- **Event kinds** map from the platform's internal events: `crash` =
+  worker crash or failed start, `activation_failed` = an activation that
+  failed, `recovery_failed` = the revert also failed (app now disabled),
+  `resource_breach` = memory/storage limit enforcement, `low_storage` =
+  host free space crossed the floor (host-wide; no app).
+- **Per-app opt-out:** `PLATFORM_NOTIFY` is `on` (default) or `off` per app
+  (host keys only, via the variables PATCH); `off` suppresses that app's
+  notifications. It never reaches the worker and causes no restart.
+- **Test endpoint** sends one synthetic message on the saved channel
+  (bypassing subscriptions, cooldowns and toggles): `200` with
+  `{delivered: true|false, error}` for provider outcomes, `422` when the
+  channel is not configured. Errors are sanitized (no URLs or secrets).
+- Delivery drops queued items on gateway restart and tells you nowhere
+  else: watch the app lifecycle log for `notification.delivery_failed`.
+  Provider limits: Telegram text is capped at 4096 chars, webhook bodies
+  at 16 KiB, SMTP DATA at 32 KiB (D41).
+
 ## Dashboard (browser UI)
 
 Open the management URL root `/` in a browser and sign in with a **host
@@ -316,8 +366,8 @@ inactive), variables and `PLATFORM_*` settings (secrets masked and
 write-only), logs (filter, page, clear), export/import, host settings and
 status (with each limit's true enforcement kind), and keys (token shown
 once at creation). Permanent app deletion lives in a danger zone that
-requires typing the exact app ID and confirming again. There are no
-notification controls: Phase 6 is parked.
+requires typing the exact app ID and confirming again. Notification
+settings and per-channel test buttons are on the Host page.
 
 An ordinary TLS reverse proxy that forwards the original `Host` needs no
 extra configuration for the dashboard, exactly as for the API (D28): the

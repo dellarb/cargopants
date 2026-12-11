@@ -1,0 +1,2117 @@
+//! Host notifications (D41, Phase 6): sealed host settings, event mapping,
+//! and bounded, non-blocking delivery to webhook/ntfy, Telegram and SMTP.
+//!
+//! Producers (`Platform::log_event`, the host-floor edge) only ever
+//! `try_send` into a bounded queue. A single consumer task filters by the
+//! subscribed kinds and the per-app `PLATFORM_NOTIFY` toggle, applies a
+//! per-(channel, kind, app) cooldown, and delivers under a small semaphore
+//! with one attempt per channel: no retries, no persistent queue, and no
+//! error path that logs through `log_event` (recursion, I16). Failures are
+//! logged to stderr with sanitized reasons and, for app events, as a
+//! `notification.delivery_failed` lifecycle entry.
+
+use crate::{
+    crypto::Crypto,
+    db::{self, Db},
+    error::ApiError,
+    events::Event,
+    logs::{Level, LogStore},
+    platform::Platform,
+};
+use anyhow::Result;
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+    sync::{
+        Arc, RwLock as StdRwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    sync::{Mutex, Semaphore, mpsc},
+};
+
+pub const QUEUE: usize = 256;
+const CONCURRENCY: usize = 4;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(15);
+const COOLDOWN: Duration = Duration::from_secs(600);
+const MAX_MESSAGE_CHARS: usize = 2000;
+const MAX_WEBHOOK_BODY: usize = 16 * 1024;
+const MAX_SMTP_DATA: usize = 32 * 1024;
+const MAX_CONFIG_BYTES: usize = 64 * 1024;
+pub const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
+const AAD: &[u8] = b"host-notifications-v1";
+
+// ------------------------------------------------------------------ kinds
+
+/// The five subscribable kinds (the contract's `events` enum, spec §6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    ResourceBreach,
+    ActivationFailed,
+    Crash,
+    RecoveryFailed,
+    LowStorage,
+}
+
+impl Category {
+    pub const ALL: [Category; 5] = [
+        Category::ResourceBreach,
+        Category::ActivationFailed,
+        Category::Crash,
+        Category::RecoveryFailed,
+        Category::LowStorage,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::ResourceBreach => "resource_breach",
+            Category::ActivationFailed => "activation_failed",
+            Category::Crash => "crash",
+            Category::RecoveryFailed => "recovery_failed",
+            Category::LowStorage => "low_storage",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Category> {
+        Category::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+/// D41 mapping from the internal D34 events to a subscribable kind.
+/// Anything not listed here is logged only and never delivered.
+pub fn category_of(event: Event, fields: &Value) -> Option<Category> {
+    match event {
+        Event::ResourceLimitExceeded | Event::StorageAllowanceExceeded => {
+            Some(Category::ResourceBreach)
+        }
+        Event::ActivationFailed => Some(
+            if fields.get("outcome").and_then(Value::as_str) == Some("revert_failed") {
+                Category::RecoveryFailed
+            } else {
+                Category::ActivationFailed
+            },
+        ),
+        Event::Crashed | Event::StartFailed => Some(Category::Crash),
+        Event::StorageFloorCrossed => Some(Category::LowStorage),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ config
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    #[default]
+    Custom,
+    Ntfy,
+}
+impl Preset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Preset::Custom => "custom",
+            Preset::Ntfy => "ntfy",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Preset> {
+        match s {
+            "custom" => Some(Preset::Custom),
+            "ntfy" => Some(Preset::Ntfy),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TlsMode {
+    #[default]
+    StartTls,
+    Tls,
+    None,
+}
+impl TlsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TlsMode::StartTls => "starttls",
+            TlsMode::Tls => "tls",
+            TlsMode::None => "none",
+        }
+    }
+    pub fn parse(s: &str) -> Option<TlsMode> {
+        match s {
+            "starttls" => Some(TlsMode::StartTls),
+            "tls" => Some(TlsMode::Tls),
+            "none" => Some(TlsMode::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WebhookCfg {
+    pub url: String,
+    #[serde(default)]
+    pub preset: Preset,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_template: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TelegramCfg {
+    #[serde(default)]
+    pub bot_token: String,
+    pub chat_id: String,
+    #[serde(default)]
+    pub api_base: String,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpCfg {
+    pub host: String,
+    #[serde(default = "default_smtp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    pub from: String,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub tls: TlsMode,
+}
+impl Default for SmtpCfg {
+    fn default() -> SmtpCfg {
+        SmtpCfg {
+            host: String::new(),
+            port: default_smtp_port(),
+            username: String::new(),
+            password: String::new(),
+            from: String::new(),
+            to: Vec::new(),
+            tls: TlsMode::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    #[serde(default)]
+    pub events: Vec<Category>,
+    #[serde(default)]
+    pub webhook: Option<WebhookCfg>,
+    #[serde(default)]
+    pub telegram: Option<TelegramCfg>,
+    #[serde(default)]
+    pub smtp: Option<SmtpCfg>,
+}
+
+/// Decrypt the stored settings (or defaults) for a DB connection.
+pub fn load_config(
+    c: &rusqlite::Connection,
+    crypto: &Crypto,
+) -> Result<NotificationConfig, String> {
+    match db::notification_sealed(c).map_err(|e| e.to_string())? {
+        None => Ok(NotificationConfig::default()),
+        Some(sealed) => {
+            let plain = crypto
+                .open(&sealed, AAD)
+                .map_err(|_| "stored notification settings could not be decrypted".to_string())?;
+            serde_json::from_slice(&plain)
+                .map_err(|_| "stored notification settings are invalid".to_string())
+        }
+    }
+}
+
+/// The masked read shape (D41): credentials become `null` when set, so a
+/// read body patched back unchanged keeps every stored credential.
+pub fn masked_json(cfg: &NotificationConfig) -> Value {
+    let webhook = cfg.webhook.as_ref().map(|w| {
+        json!({
+            "url": w.url,
+            "preset": w.preset.as_str(),
+            "headers": if w.headers.is_empty() { json!({}) } else { Value::Null },
+            "body_template": w.body_template,
+        })
+    });
+    let telegram = cfg.telegram.as_ref().map(|t| {
+        json!({
+            "bot_token": Value::Null,
+            "chat_id": t.chat_id,
+            "api_base": t.api_base,
+        })
+    });
+    let smtp = cfg.smtp.as_ref().map(|s| {
+        let mut m = json!({
+            "host": s.host,
+            "port": s.port,
+            "username": s.username,
+            "from": s.from,
+            "to": s.to,
+            "tls": s.tls.as_str(),
+        });
+        if !s.password.is_empty() {
+            m["password"] = Value::Null;
+        }
+        m
+    });
+    json!({
+        "events": cfg.events.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        "webhook": webhook,
+        "telegram": telegram,
+        "smtp": smtp,
+    })
+}
+
+// ------------------------------------------------------------------ errors
+
+/// A delivery failure with a message safe to log and return: built only from
+/// our own strings and numeric provider codes, never from transport error
+/// text (which can embed request URLs — including the Telegram bot token).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeliveryError {
+    Timeout,
+    Connect,
+    Tls,
+    Http(u16),
+    Rejected(String),
+    NotConfigured,
+}
+impl DeliveryError {
+    fn rejected(msg: &str) -> DeliveryError {
+        DeliveryError::Rejected(truncate(msg, 120))
+    }
+}
+impl std::fmt::Display for DeliveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeliveryError::Timeout => write!(f, "timed out"),
+            DeliveryError::Connect => write!(f, "connection failed"),
+            DeliveryError::Tls => write!(f, "tls handshake failed"),
+            DeliveryError::Http(code) => write!(f, "provider replied http {code}"),
+            DeliveryError::Rejected(msg) => write!(f, "provider rejected: {msg}"),
+            DeliveryError::NotConfigured => write!(f, "channel not configured"),
+        }
+    }
+}
+impl std::error::Error for DeliveryError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    Webhook,
+    Telegram,
+    Smtp,
+}
+impl Channel {
+    pub const ALL: [Channel; 3] = [Channel::Webhook, Channel::Telegram, Channel::Smtp];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Webhook => "webhook",
+            Channel::Telegram => "telegram",
+            Channel::Smtp => "smtp",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Channel> {
+        Channel::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+fn configured_channels(cfg: &NotificationConfig) -> Vec<Channel> {
+    let mut out = Vec::new();
+    if cfg.webhook.is_some() {
+        out.push(Channel::Webhook);
+    }
+    if cfg.telegram.is_some() {
+        out.push(Channel::Telegram);
+    }
+    if cfg.smtp.is_some() {
+        out.push(Channel::Smtp);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ message
+
+#[derive(Clone, Debug)]
+pub struct Notification {
+    pub event: Event,
+    pub category: Category,
+    pub app: Option<String>,
+    pub message: String,
+    pub fields: Value,
+    pub at: String,
+}
+
+impl Notification {
+    fn build(
+        event: Event,
+        app: Option<String>,
+        message: &str,
+        fields: Value,
+    ) -> Option<Notification> {
+        let category = category_of(event, &fields)?;
+        Some(Notification {
+            event,
+            category,
+            app,
+            message: truncate(message, MAX_MESSAGE_CHARS),
+            fields,
+            at: db::now_string(),
+        })
+    }
+
+    /// From a lifecycle event for one app (the `log_event` hook).
+    pub fn from_event(
+        app: &str,
+        event: Event,
+        message: &str,
+        fields: &Value,
+    ) -> Option<Notification> {
+        Notification::build(event, Some(app.to_string()), message, fields.clone())
+    }
+
+    /// A host-level event (no app; the per-app toggle does not apply).
+    pub fn host(event: Event, message: &str, fields: Value) -> Option<Notification> {
+        Notification::build(event, None, message, fields)
+    }
+
+    /// The synthetic message behind the test endpoint (never a real event).
+    pub fn test_message() -> Notification {
+        Notification {
+            event: Event::WorkerStarted,
+            category: Category::Crash,
+            app: None,
+            message: "test notification sent from notification settings".to_string(),
+            fields: json!({"event": Event::WorkerStarted.as_str(), "test": true}),
+            at: db::now_string(),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        format!(
+            "notification: {} ({})",
+            self.category.as_str(),
+            self.app.as_deref().unwrap_or("host")
+        )
+    }
+
+    /// Plain-text body shared by Telegram, ntfy and SMTP.
+    pub fn body_text(&self) -> String {
+        let mut s = format!(
+            "{}\nevent: {}\ncategory: {}\napp: {}\ntime: {}\n\n{}",
+            self.title(),
+            self.event.as_str(),
+            self.category.as_str(),
+            self.app.as_deref().unwrap_or("host"),
+            self.at,
+            self.message,
+        );
+        if let Some(extra) = self.fields.as_object().filter(|o| o.len() > 1) {
+            let rest: Map<String, Value> = extra
+                .iter()
+                .filter(|(k, _)| *k != "event")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !rest.is_empty() {
+                let text = truncate(&Value::Object(rest).to_string(), 1000);
+                s.push_str(&format!("\nfields: {text}"));
+            }
+        }
+        s
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+/// Escape a string for substitution inside a JSON string literal in an
+/// operator template (the surrounding quotes are the template author's).
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Substitute the five documented placeholders with JSON-escaped values.
+/// Unknown placeholders are left untouched. No template engine, no shell.
+fn render_template(tpl: &str, n: &Notification) -> String {
+    let subs: [(&str, &str); 5] = [
+        ("{{event}}", n.event.as_str()),
+        ("{{category}}", n.category.as_str()),
+        ("{{app}}", n.app.as_deref().unwrap_or("host")),
+        ("{{message}}", &n.message),
+        ("{{time}}", &n.at),
+    ];
+    let mut out = tpl.to_string();
+    for (key, val) in subs {
+        out = out.replace(key, &json_escape(val));
+    }
+    out
+}
+
+// ------------------------------------------------------------------ merge + validate (D41)
+
+fn bad(msg: &str) -> ApiError {
+    ApiError::bad_request(msg.to_string())
+}
+fn invalid(field: &str, msg: &str) -> ApiError {
+    ApiError::validation(msg.to_string()).details(json!({"field": field}))
+}
+fn cred_invalid(field: &str) -> ApiError {
+    invalid(
+        field,
+        "credential must not be empty; omit it to keep the stored value, or send the channel as null to remove it",
+    )
+}
+
+fn check_known(obj: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), ApiError> {
+    if let Some(k) = obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(bad(&format!("unknown field {k:?} in {what}")));
+    }
+    Ok(())
+}
+
+/// A required string field: absent is the caller's concern, null is a
+/// validation error, a non-string is a bad request.
+fn req_string(v: &Value, field: &str) -> Result<String, ApiError> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Null => Err(invalid(field, "must not be null")),
+        _ => Err(bad(&format!("{field} must be a string"))),
+    }
+}
+
+fn opt_string(v: &Value, field: &str) -> Result<String, ApiError> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Null => Ok(String::new()),
+        _ => Err(bad(&format!("{field} must be a string"))),
+    }
+}
+
+/// Merge a PATCH body into the stored settings (D41 semantics). Shape
+/// errors are 400; semantic validation of the merged result is `validate`.
+pub fn merge(cur: &mut NotificationConfig, patch: &Value) -> Result<(), ApiError> {
+    let obj = patch
+        .as_object()
+        .ok_or_else(|| bad("notification settings must be an object"))?;
+    check_known(
+        obj,
+        &["events", "webhook", "telegram", "smtp"],
+        "notification settings",
+    )?;
+    if let Some(v) = obj.get("events") {
+        match v {
+            Value::Null => cur.events.clear(),
+            Value::Array(items) => {
+                let mut wanted: Vec<Category> = Vec::new();
+                for item in items {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| bad("events entries must be strings"))?;
+                    let cat = Category::parse(s)
+                        .ok_or_else(|| invalid("events", "unknown event kind"))?;
+                    if !wanted.contains(&cat) {
+                        wanted.push(cat);
+                    }
+                }
+                cur.events = Category::ALL
+                    .into_iter()
+                    .filter(|c| wanted.contains(c))
+                    .collect();
+            }
+            _ => return Err(bad("events must be an array")),
+        }
+    }
+    if let Some(v) = obj.get("webhook") {
+        match v {
+            Value::Null => cur.webhook = None,
+            Value::Object(m) => {
+                check_known(m, &["url", "headers", "body_template", "preset"], "webhook")?;
+                let mut w = cur.webhook.clone().unwrap_or_default();
+                if let Some(v) = m.get("url") {
+                    w.url = req_string(v, "webhook.url")?;
+                }
+                if let Some(v) = m.get("headers") {
+                    match v {
+                        Value::Null => {}
+                        Value::Object(h) => {
+                            let mut map = BTreeMap::new();
+                            for (name, val) in h {
+                                let val = val
+                                    .as_str()
+                                    .ok_or_else(|| bad("webhook header values must be strings"))?;
+                                map.insert(name.clone(), val.to_string());
+                            }
+                            w.headers = map;
+                        }
+                        _ => return Err(bad("webhook.headers must be an object")),
+                    }
+                }
+                if let Some(v) = m.get("body_template") {
+                    w.body_template = opt_string(v, "webhook.body_template")?;
+                }
+                if let Some(v) = m.get("preset") {
+                    w.preset = match v {
+                        Value::Null => Preset::Custom,
+                        Value::String(s) => Preset::parse(s)
+                            .ok_or_else(|| invalid("webhook.preset", "unknown preset"))?,
+                        _ => return Err(bad("webhook.preset must be a string")),
+                    };
+                }
+                cur.webhook = Some(w);
+            }
+            _ => return Err(bad("webhook must be an object or null")),
+        }
+    }
+    if let Some(v) = obj.get("telegram") {
+        match v {
+            Value::Null => cur.telegram = None,
+            Value::Object(m) => {
+                check_known(m, &["bot_token", "chat_id", "api_base"], "telegram")?;
+                let mut t = cur.telegram.clone().unwrap_or_default();
+                if let Some(v) = m.get("bot_token") {
+                    match v {
+                        Value::Null => {}
+                        Value::String(s) => {
+                            if s.is_empty() {
+                                return Err(cred_invalid("telegram.bot_token"));
+                            }
+                            t.bot_token = s.clone();
+                        }
+                        _ => return Err(bad("telegram.bot_token must be a string")),
+                    }
+                }
+                if let Some(v) = m.get("chat_id") {
+                    t.chat_id = req_string(v, "telegram.chat_id")?;
+                }
+                if let Some(v) = m.get("api_base") {
+                    t.api_base = opt_string(v, "telegram.api_base")?;
+                }
+                cur.telegram = Some(t);
+            }
+            _ => return Err(bad("telegram must be an object or null")),
+        }
+    }
+    if let Some(v) = obj.get("smtp") {
+        match v {
+            Value::Null => cur.smtp = None,
+            Value::Object(m) => {
+                check_known(
+                    m,
+                    &["host", "port", "username", "password", "from", "to", "tls"],
+                    "smtp",
+                )?;
+                let mut s = cur.smtp.clone().unwrap_or_default();
+                if let Some(v) = m.get("host") {
+                    s.host = req_string(v, "smtp.host")?;
+                }
+                if let Some(v) = m.get("port") {
+                    s.port = match v {
+                        Value::Null => default_smtp_port(),
+                        _ => {
+                            let n = v
+                                .as_u64()
+                                .ok_or_else(|| bad("smtp.port must be an integer"))?;
+                            if !(1..=65535).contains(&n) {
+                                return Err(invalid("smtp.port", "must be between 1 and 65535"));
+                            }
+                            n as u16
+                        }
+                    };
+                }
+                if let Some(v) = m.get("username") {
+                    s.username = opt_string(v, "smtp.username")?;
+                }
+                if let Some(v) = m.get("password") {
+                    match v {
+                        Value::Null => {}
+                        Value::String(p) => {
+                            if p.is_empty() {
+                                return Err(cred_invalid("smtp.password"));
+                            }
+                            s.password = p.clone();
+                        }
+                        _ => return Err(bad("smtp.password must be a string")),
+                    }
+                }
+                if let Some(v) = m.get("from") {
+                    s.from = req_string(v, "smtp.from")?;
+                }
+                if let Some(v) = m.get("to") {
+                    match v {
+                        Value::Null => return Err(invalid("smtp.to", "must not be null")),
+                        Value::Array(items) => {
+                            let mut to = Vec::new();
+                            for item in items {
+                                let a = item
+                                    .as_str()
+                                    .ok_or_else(|| bad("smtp.to entries must be strings"))?;
+                                to.push(a.to_string());
+                            }
+                            s.to = to;
+                        }
+                        _ => return Err(bad("smtp.to must be an array")),
+                    }
+                }
+                if let Some(v) = m.get("tls") {
+                    s.tls = match v {
+                        Value::Null => TlsMode::StartTls,
+                        Value::String(t) => TlsMode::parse(t)
+                            .ok_or_else(|| invalid("smtp.tls", "unknown tls mode"))?,
+                        _ => return Err(bad("smtp.tls must be a string")),
+                    };
+                }
+                cur.smtp = Some(s);
+            }
+            _ => return Err(bad("smtp must be an object or null")),
+        }
+    }
+    Ok(())
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn valid_addr(a: &str) -> bool {
+    if a.len() > 254
+        || a.bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return false;
+    }
+    match a.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && local.len() <= 64
+                && !a[local.len() + 1..].contains('@')
+                && valid_host(domain)
+        }
+        None => false,
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Validate a delivery URL and return it parsed: http(s) only, host
+/// present, no userinfo/fragment, http only to loopback (D41).
+fn validate_url(raw: &str, field: &str) -> Result<reqwest::Url, ApiError> {
+    if raw.len() > 2048 {
+        return Err(invalid(field, "url is too long"));
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid(field, "not a valid url"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(invalid(field, "url scheme must be http or https"));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| invalid(field, "url must have a host"))?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(invalid(
+            field,
+            "url must not contain credentials or a fragment",
+        ));
+    }
+    if url.scheme() == "http" && !is_loopback_host(host) {
+        return Err(invalid(
+            field,
+            "http targets are only allowed for loopback hosts",
+        ));
+    }
+    Ok(url)
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Validate (and normalize) the merged settings as one unit (D41).
+pub fn validate(cfg: &mut NotificationConfig) -> Result<(), ApiError> {
+    if let Some(w) = &cfg.webhook {
+        let url = validate_url(&w.url, "webhook.url")?;
+        if w.headers.len() > 32 {
+            return Err(invalid("webhook.headers", "at most 32 headers"));
+        }
+        let mut total = 0usize;
+        for (name, val) in &w.headers {
+            if !valid_header_name(name) {
+                return Err(invalid("webhook.headers", "invalid header name"));
+            }
+            if val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) || val.len() > 2048 {
+                return Err(invalid("webhook.headers", "invalid header value"));
+            }
+            total += name.len() + val.len();
+        }
+        if total > 8192 {
+            return Err(invalid("webhook.headers", "headers are too large"));
+        }
+        if w.body_template.len() > 8192 {
+            return Err(invalid(
+                "webhook.body_template",
+                "body template is too large",
+            ));
+        }
+        if w.preset == Preset::Ntfy {
+            if !w.body_template.is_empty() {
+                return Err(invalid(
+                    "webhook.body_template",
+                    "must be empty for the ntfy preset",
+                ));
+            }
+            if ntfy_topic(&url).is_none() {
+                return Err(invalid(
+                    "webhook.url",
+                    "ntfy url must end with a topic path segment",
+                ));
+            }
+        }
+    }
+    if let Some(t) = &mut cfg.telegram {
+        let token_ok = t.bot_token.split_once(':').is_some_and(|(id, rest)| {
+            !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && rest.len() >= 20
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+        if !token_ok {
+            return Err(invalid("telegram.bot_token", "not a bot token shape"));
+        }
+        let chat_ok = !t.chat_id.is_empty()
+            && t.chat_id.len() <= 64
+            && t.chat_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@'));
+        if !chat_ok {
+            return Err(invalid("telegram.chat_id", "invalid chat id"));
+        }
+        if t.api_base.is_empty() {
+            t.api_base = DEFAULT_TELEGRAM_API_BASE.to_string();
+        }
+        let base = validate_url(&t.api_base, "telegram.api_base")?;
+        if base.query().is_some() {
+            return Err(invalid("telegram.api_base", "must not contain a query"));
+        }
+        while t.api_base.ends_with('/') {
+            t.api_base.pop();
+        }
+    }
+    if let Some(s) = &cfg.smtp {
+        if !valid_host(&s.host) {
+            return Err(invalid("smtp.host", "invalid host"));
+        }
+        if !(1..=65535).contains(&s.port) {
+            return Err(invalid("smtp.port", "must be between 1 and 65535"));
+        }
+        if !valid_addr(&s.from) {
+            return Err(invalid("smtp.from", "invalid sender address"));
+        }
+        if s.to.is_empty() || s.to.len() > 10 || !s.to.iter().all(|a| valid_addr(a)) {
+            return Err(invalid(
+                "smtp.to",
+                "recipients must be 1 to 10 valid addresses",
+            ));
+        }
+        if s.username.bytes().any(|b| b.is_ascii_control()) || s.username.len() > 254 {
+            return Err(invalid("smtp.username", "invalid username"));
+        }
+        if s.password.bytes().any(|b| b.is_ascii_control()) || s.password.len() > 512 {
+            return Err(invalid("smtp.password", "invalid password"));
+        }
+    }
+    Ok(())
+}
+
+fn ntfy_topic(url: &reqwest::Url) -> Option<String> {
+    url.path_segments()?
+        .filter_map(|seg| {
+            let seg = seg.trim_end_matches('/');
+            (!seg.is_empty()).then(|| seg.to_string())
+        })
+        .next_back()
+}
+
+// ------------------------------------------------------------------ transport
+
+/// The delivery seam (mirrors `Provision`): the real transport in
+/// production, recording fakes in tests. Built-in providers only —
+/// this is not a plugin framework (spec §6).
+pub trait Transport: Send + Sync {
+    fn send_webhook<'a>(
+        &'a self,
+        cfg: &'a WebhookCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>>;
+    fn send_telegram<'a>(
+        &'a self,
+        cfg: &'a TelegramCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>>;
+    fn send_smtp<'a>(
+        &'a self,
+        cfg: &'a SmtpCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>>;
+}
+
+fn send_on<'a>(
+    t: &'a dyn Transport,
+    cfg: &'a NotificationConfig,
+    channel: Channel,
+    msg: &'a Notification,
+) -> BoxFuture<'a, Result<(), DeliveryError>> {
+    match channel {
+        Channel::Webhook => match &cfg.webhook {
+            Some(w) => t.send_webhook(w, msg),
+            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
+        },
+        Channel::Telegram => match &cfg.telegram {
+            Some(tg) => t.send_telegram(tg, msg),
+            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
+        },
+        Channel::Smtp => match &cfg.smtp {
+            Some(s) => t.send_smtp(s, msg),
+            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
+        },
+    }
+}
+
+fn http_err(e: &reqwest::Error) -> DeliveryError {
+    if e.is_timeout() {
+        DeliveryError::Timeout
+    } else if e.is_connect() {
+        DeliveryError::Connect
+    } else {
+        DeliveryError::Rejected("http request failed".to_string())
+    }
+}
+
+pub struct RealTransport {
+    http: reqwest::Client,
+    extra_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+}
+
+impl RealTransport {
+    pub fn new() -> Result<RealTransport> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(ATTEMPT_TIMEOUT)
+            .pool_max_idle_per_host(0)
+            .retry(reqwest::retry::never())
+            .build()?;
+        Ok(RealTransport {
+            http,
+            extra_roots: Vec::new(),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_extra_roots(
+        mut self,
+        roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+    ) -> RealTransport {
+        self.extra_roots = roots;
+        self
+    }
+
+    fn smtp_config(&self) -> Result<Arc<rustls::ClientConfig>, DeliveryError> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        for der in &self.extra_roots {
+            let _ = roots.add(der.clone());
+        }
+        let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| DeliveryError::Tls)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Arc::new(cfg))
+    }
+
+    async fn post_json(
+        &self,
+        url: &str,
+        payload: &Value,
+    ) -> Result<reqwest::Response, DeliveryError> {
+        self.http
+            .post(url)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| http_err(&e))
+    }
+}
+
+impl Transport for RealTransport {
+    fn send_webhook<'a>(
+        &'a self,
+        cfg: &'a WebhookCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(async move {
+            let (url, body, content_type) = if cfg.preset == Preset::Ntfy {
+                let u = reqwest::Url::parse(&cfg.url)
+                    .map_err(|_| DeliveryError::rejected("invalid url"))?;
+                let topic =
+                    ntfy_topic(&u).ok_or_else(|| DeliveryError::rejected("ntfy topic missing"))?;
+                let payload = json!({
+                    "topic": topic,
+                    "title": msg.title(),
+                    "message": msg.body_text(),
+                    "priority": 3,
+                });
+                (
+                    u.origin().ascii_serialization(),
+                    payload.to_string(),
+                    "application/json",
+                )
+            } else if cfg.body_template.trim().is_empty() {
+                let payload = json!({
+                    "event": msg.event.as_str(),
+                    "category": msg.category.as_str(),
+                    "app": msg.app,
+                    "message": msg.message,
+                    "time": msg.at,
+                    "fields": msg.fields,
+                });
+                (cfg.url.clone(), payload.to_string(), "application/json")
+            } else {
+                let body = render_template(&cfg.body_template, msg);
+                let ct = if serde_json::from_str::<Value>(&body).is_ok() {
+                    "application/json"
+                } else {
+                    "text/plain; charset=utf-8"
+                };
+                (cfg.url.clone(), body, ct)
+            };
+            if body.len() > MAX_WEBHOOK_BODY {
+                return Err(DeliveryError::rejected("payload too large"));
+            }
+            let mut req = self
+                .http
+                .post(&url)
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body);
+            for (name, value) in &cfg.headers {
+                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| DeliveryError::rejected("invalid header name"))?;
+                let value = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| DeliveryError::rejected("invalid header value"))?;
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.map_err(|e| http_err(&e))?;
+            let status = resp.status();
+            if status.is_success() {
+                Ok(())
+            } else {
+                Err(DeliveryError::Http(status.as_u16()))
+            }
+        })
+    }
+
+    fn send_telegram<'a>(
+        &'a self,
+        cfg: &'a TelegramCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(async move {
+            if cfg.bot_token.is_empty() {
+                return Err(DeliveryError::NotConfigured);
+            }
+            let base = if cfg.api_base.is_empty() {
+                DEFAULT_TELEGRAM_API_BASE
+            } else {
+                cfg.api_base.as_str()
+            };
+            let url = format!(
+                "{}/bot{}/sendMessage",
+                base.trim_end_matches('/'),
+                cfg.bot_token
+            );
+            let payload = json!({
+                "chat_id": cfg.chat_id,
+                "text": truncate(&msg.body_text(), 4096),
+                "disable_web_page_preview": true,
+            });
+            let resp = self.post_json(&url, &payload).await?;
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || body.get("ok").and_then(Value::as_bool) != Some(true) {
+                let code = body
+                    .get("error_code")
+                    .and_then(Value::as_i64)
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| status.as_u16().to_string());
+                return Err(DeliveryError::rejected(&format!("telegram error {code}")));
+            }
+            Ok(())
+        })
+    }
+
+    fn send_smtp<'a>(
+        &'a self,
+        cfg: &'a SmtpCfg,
+        msg: &'a Notification,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(async move { self.smtp_send(cfg, &msg.title(), &msg.body_text()).await })
+    }
+}
+
+// ------------------------------------------------------------------ SMTP
+
+trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
+
+struct SmtpConn {
+    // `None` only momentarily inside the STARTTLS upgrade.
+    stream: Option<Box<dyn IoStream>>,
+}
+
+impl SmtpConn {
+    async fn write_all(&mut self, bytes: &[u8]) -> Result<(), DeliveryError> {
+        match self.stream.as_mut() {
+            Some(s) => s.write_all(bytes).await.map_err(|_| DeliveryError::Connect),
+            None => Err(DeliveryError::Connect),
+        }
+    }
+
+    async fn read_line(&mut self) -> Result<String, DeliveryError> {
+        let mut buf = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            let n = match self.stream.as_mut() {
+                Some(s) => s
+                    .read(&mut byte)
+                    .await
+                    .map_err(|_| DeliveryError::Connect)?,
+                None => return Err(DeliveryError::Connect),
+            };
+            if n == 0 {
+                return Err(DeliveryError::Connect);
+            }
+            buf.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+            if buf.len() > 8192 {
+                return Err(DeliveryError::rejected("oversize server reply"));
+            }
+        }
+        Ok(String::from_utf8_lossy(&buf)
+            .trim_end_matches(['\r', '\n'])
+            .to_string())
+    }
+
+    async fn read_reply(&mut self) -> Result<(u16, Vec<String>), DeliveryError> {
+        let mut lines = Vec::new();
+        loop {
+            let line = self.read_line().await?;
+            if line.len() < 3 || !line.as_bytes()[..3].iter().all(|b| b.is_ascii_digit()) {
+                return Err(DeliveryError::rejected("malformed server reply"));
+            }
+            let code: u16 = line[..3]
+                .parse()
+                .map_err(|_| DeliveryError::rejected("malformed server reply"))?;
+            let last = line.len() == 3 || line.as_bytes()[3] == b' ';
+            let cont = line.len() > 3 && line.as_bytes()[3] == b'-';
+            lines.push(line);
+            if last {
+                return Ok((code, lines));
+            }
+            if !cont || lines.len() > 100 {
+                return Err(DeliveryError::rejected("malformed server reply"));
+            }
+        }
+    }
+
+    async fn expect(&mut self, want: &[u16]) -> Result<Vec<String>, DeliveryError> {
+        let (code, lines) = self.read_reply().await?;
+        if want.contains(&code) {
+            Ok(lines)
+        } else {
+            Err(DeliveryError::rejected(&format!("server replied {code}")))
+        }
+    }
+
+    async fn cmd(&mut self, line: &str, want: &[u16]) -> Result<Vec<String>, DeliveryError> {
+        self.write_all(format!("{line}\r\n").as_bytes()).await?;
+        self.expect(want).await
+    }
+
+    async fn ehlo(&mut self) -> Result<Vec<String>, DeliveryError> {
+        self.cmd("EHLO platform.local", &[250]).await
+    }
+
+    async fn upgrade(
+        &mut self,
+        transport: &RealTransport,
+        server_name: rustls::pki_types::ServerName<'static>,
+    ) -> Result<(), DeliveryError> {
+        let connector = tokio_rustls::TlsConnector::from(transport.smtp_config()?);
+        let stream = self.stream.take().ok_or(DeliveryError::Connect)?;
+        let tls = connector
+            .connect(server_name, stream)
+            .await
+            .map_err(|_| DeliveryError::Tls)?;
+        self.stream = Some(Box::new(tls));
+        Ok(())
+    }
+}
+
+fn smtp_server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, DeliveryError> {
+    use rustls::pki_types::{DnsName, IpAddr as PkiIp, ServerName};
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(ServerName::IpAddress(match ip {
+            IpAddr::V4(v4) => PkiIp::V4(v4.into()),
+            IpAddr::V6(v6) => PkiIp::V6(v6.into()),
+        }));
+    }
+    DnsName::try_from(host.to_string())
+        .map(ServerName::from)
+        .map_err(|_| DeliveryError::rejected("invalid smtp host"))
+}
+
+fn auth_mechanisms(ehlo_lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in ehlo_lines {
+        let text = line.get(4..).unwrap_or(line).trim_start_matches('-');
+        let upper = text.to_ascii_uppercase();
+        if let Some(rest) = upper.strip_prefix("AUTH") {
+            let rest = rest.trim_start_matches(['=', ' ']);
+            out.extend(rest.split_whitespace().map(str::to_string));
+        }
+    }
+    out
+}
+
+impl RealTransport {
+    async fn smtp_send(
+        &self,
+        cfg: &SmtpCfg,
+        subject: &str,
+        body: &str,
+    ) -> Result<(), DeliveryError> {
+        if cfg.from.is_empty() || cfg.to.is_empty() {
+            return Err(DeliveryError::NotConfigured);
+        }
+        let mut headerish = [&cfg.from, subject]
+            .into_iter()
+            .chain(cfg.to.iter().map(String::as_str))
+            .chain(std::iter::once(cfg.username.as_str()));
+        if headerish.any(|s| s.contains(['\r', '\n'])) {
+            return Err(DeliveryError::rejected("header injection refused"));
+        }
+        let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+        let stuffed: Vec<String> = normalized
+            .split('\n')
+            .map(|line| {
+                if line.starts_with('.') {
+                    format!(".{line}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        let data_body = stuffed.join("\r\n");
+        let data = format!(
+            "From: {}\r\nTo: {}\r\nSubject: {subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{data_body}\r\n.\r\n",
+            cfg.from,
+            cfg.to.join(", ")
+        );
+        if data.len() > MAX_SMTP_DATA {
+            return Err(DeliveryError::rejected("payload too large"));
+        }
+        let server_name = smtp_server_name(&cfg.host)?;
+        let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port))
+            .await
+            .map_err(|_| DeliveryError::Connect)?;
+        let mut conn = SmtpConn {
+            stream: Some(Box::new(tcp)),
+        };
+        // Implicit TLS wraps before any SMTP bytes; the other modes speak
+        // plaintext first and expect the server greeting.
+        let mut ehlo = if cfg.tls == TlsMode::Tls {
+            conn.upgrade(self, server_name.clone()).await?;
+            conn.expect(&[220]).await?;
+            conn.ehlo().await?
+        } else {
+            conn.expect(&[220]).await?;
+            conn.ehlo().await?
+        };
+        match cfg.tls {
+            TlsMode::Tls => {}
+            TlsMode::None => {}
+            TlsMode::StartTls => {
+                if !ehlo
+                    .iter()
+                    .any(|l| l.to_ascii_uppercase().contains("STARTTLS"))
+                {
+                    return Err(DeliveryError::rejected(
+                        "server does not advertise STARTTLS",
+                    ));
+                }
+                conn.cmd("STARTTLS", &[220]).await?;
+                conn.upgrade(self, server_name).await?;
+                ehlo = conn.ehlo().await?;
+            }
+        }
+        if !cfg.username.is_empty() {
+            let mechs = auth_mechanisms(&ehlo);
+            if mechs.iter().any(|m| m == "LOGIN") {
+                conn.cmd("AUTH LOGIN", &[334]).await?;
+                conn.cmd(&B64.encode(cfg.username.as_bytes()), &[334])
+                    .await?;
+                conn.cmd(&B64.encode(cfg.password.as_bytes()), &[235])
+                    .await?;
+            } else if mechs.iter().any(|m| m == "PLAIN") {
+                let token = B64.encode(format!("\0{}\0{}", cfg.username, cfg.password));
+                conn.cmd(&format!("AUTH PLAIN {token}"), &[235]).await?;
+            } else {
+                return Err(DeliveryError::rejected(
+                    "server does not offer AUTH LOGIN or PLAIN",
+                ));
+            }
+        }
+        conn.cmd(&format!("MAIL FROM:<{}>", cfg.from), &[250])
+            .await?;
+        for rcpt in &cfg.to {
+            conn.cmd(&format!("RCPT TO:<{rcpt}>"), &[250, 251]).await?;
+        }
+        conn.cmd("DATA", &[354]).await?;
+        conn.write_all(data.as_bytes()).await?;
+        conn.expect(&[250]).await?;
+        let _ = conn.write_all(b"QUIT\r\n").await;
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ handle + service
+
+/// The producer-side handle stored on `Platform`. `enqueue` never blocks
+/// and never recurses: a full queue drops the notification and counts it.
+pub struct NotifyHandle {
+    tx: mpsc::Sender<Notification>,
+    rx: std::sync::Mutex<Option<mpsc::Receiver<Notification>>>,
+    transport: StdRwLock<Arc<dyn Transport>>,
+    dropped: AtomicU64,
+    failed: AtomicU64,
+}
+
+impl NotifyHandle {
+    pub fn new(transport: Arc<dyn Transport>) -> Arc<NotifyHandle> {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        Arc::new(NotifyHandle {
+            tx,
+            rx: std::sync::Mutex::new(Some(rx)),
+            transport: StdRwLock::new(transport),
+            dropped: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+        })
+    }
+
+    pub fn enqueue(&self, n: Notification) {
+        if self.tx.try_send(n).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn transport(&self) -> Arc<dyn Transport> {
+        self.transport.read().expect("transport lock").clone()
+    }
+
+    pub fn set_transport(&self, t: Arc<dyn Transport>) {
+        *self.transport.write().expect("transport lock") = t;
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    fn take_receiver(&self) -> Option<mpsc::Receiver<Notification>> {
+        self.rx.lock().expect("receiver lock").take()
+    }
+}
+
+/// The consumer side. One loop receives; each notification is handled in
+/// its own task so a slow destination never stalls filtering of the next.
+pub struct NotifyService {
+    handle: Arc<NotifyHandle>,
+    db: Db,
+    crypto: Arc<Crypto>,
+    logs: Arc<LogStore>,
+    semaphore: Arc<Semaphore>,
+    cooldown: Mutex<HashMap<(Channel, Category, String), Instant>>,
+}
+
+impl NotifyService {
+    pub fn new(
+        handle: Arc<NotifyHandle>,
+        db: Db,
+        crypto: Arc<Crypto>,
+        logs: Arc<LogStore>,
+    ) -> Arc<NotifyService> {
+        Arc::new(NotifyService {
+            handle,
+            db,
+            crypto,
+            logs,
+            semaphore: Arc::new(Semaphore::new(CONCURRENCY)),
+            cooldown: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub async fn run(self: Arc<Self>, mut rx: mpsc::Receiver<Notification>) {
+        while let Some(n) = rx.recv().await {
+            let svc = self.clone();
+            tokio::spawn(async move { svc.handle_notification(n).await });
+        }
+    }
+
+    async fn load_for(&self, n: &Notification) -> Option<(NotificationConfig, bool)> {
+        let crypto = self.crypto.clone();
+        let app = n.app.clone();
+        let res = self
+            .db
+            .run(
+                move |c| -> std::result::Result<Option<(NotificationConfig, bool)>, String> {
+                    let cfg = load_config(c, &crypto)?;
+                    let allow = match &app {
+                        None => true,
+                        Some(id) => {
+                            let exists = db::get_app(c, id)
+                                .map_err(|e| e.to_string())?
+                                .is_some_and(|a| a.lifecycle != "deleting");
+                            exists
+                                && db::get_variable(c, id, "PLATFORM_NOTIFY")
+                                    .map_err(|e| e.to_string())?
+                                    .as_deref()
+                                    != Some("off")
+                        }
+                    };
+                    Ok(Some((cfg, allow)))
+                },
+            )
+            .await;
+        match res {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("notification settings could not be loaded: {e}");
+                None
+            }
+        }
+    }
+
+    async fn cooldown_blocks(&self, channel: Channel, n: &Notification) -> bool {
+        let mut map = self.cooldown.lock().await;
+        let now = Instant::now();
+        if map.len() > 512 {
+            map.retain(|_, t| now.duration_since(*t) < COOLDOWN);
+        }
+        let key = (channel, n.category, n.app.clone().unwrap_or_default());
+        match map.get(&key) {
+            Some(t) if now.duration_since(*t) < COOLDOWN => true,
+            _ => {
+                map.insert(key, now);
+                false
+            }
+        }
+    }
+
+    fn fail(&self, n: &Notification, channel: Channel, err: &DeliveryError) {
+        self.handle.failed.fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "notification delivery failed: channel={} category={} event={} app={}: {err}",
+            channel.as_str(),
+            n.category.as_str(),
+            n.event.as_str(),
+            n.app.as_deref().unwrap_or("host"),
+        );
+        if let Some(app) = &n.app {
+            self.logs.lifecycle(
+                app,
+                Level::Warn,
+                format!(
+                    "notification delivery to {} failed ({err})",
+                    channel.as_str()
+                ),
+                json!({
+                    "event": "notification.delivery_failed",
+                    "channel": channel.as_str(),
+                    "category": n.category.as_str(),
+                }),
+            );
+        }
+    }
+
+    async fn deliver(&self, cfg: &NotificationConfig, channel: Channel, n: &Notification) {
+        let transport = self.handle.transport();
+        let fut = send_on(transport.as_ref(), cfg, channel, n);
+        match tokio::time::timeout(ATTEMPT_TIMEOUT, fut).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => self.fail(n, channel, &e),
+            Err(_) => self.fail(n, channel, &DeliveryError::Timeout),
+        }
+    }
+
+    async fn handle_notification(self: Arc<Self>, n: Notification) {
+        let Some((cfg, allowed)) = self.load_for(&n).await else {
+            return;
+        };
+        if !allowed || !cfg.events.contains(&n.category) {
+            return;
+        }
+        for channel in configured_channels(&cfg) {
+            if self.cooldown_blocks(channel, &n).await {
+                continue;
+            }
+            match self.semaphore.clone().try_acquire_owned() {
+                Ok(permit) => {
+                    let svc = self.clone();
+                    let cfg = cfg.clone();
+                    let n = n.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        svc.deliver(&cfg, channel, &n).await;
+                    });
+                }
+                Err(_) => {
+                    self.handle.dropped.fetch_add(1, Ordering::Relaxed);
+                    self.fail(
+                        &n,
+                        channel,
+                        &DeliveryError::rejected("local concurrency limit"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Platform API
+
+impl Platform {
+    /// Spawn the consumer loop (called once from `main`; tests may call it
+    /// after installing a fake transport). Returns `None` if already started.
+    pub fn start_notifications(self: &Arc<Platform>) -> Option<tokio::task::JoinHandle<()>> {
+        let rx = self.notify.take_receiver()?;
+        let svc = NotifyService::new(
+            self.notify.clone(),
+            self.db.clone(),
+            self.crypto.clone(),
+            self.logs.clone(),
+        );
+        Some(tokio::spawn(async move { svc.run(rx).await }))
+    }
+
+    pub async fn notification_config(&self) -> Result<NotificationConfig, ApiError> {
+        let crypto = self.crypto.clone();
+        self.db
+            .run(move |c| load_config(c, &crypto))
+            .await
+            .map_err(|e| ApiError::internal("notification settings", e))
+    }
+
+    pub async fn notifications_json(&self) -> Result<Value, ApiError> {
+        Ok(masked_json(&self.notification_config().await?))
+    }
+
+    /// Merge one PATCH body into the stored settings and persist atomically
+    /// (D41): load, merge, validate and seal inside one DB transaction.
+    pub async fn update_notification_settings(&self, patch: Value) -> Result<Value, ApiError> {
+        let crypto = self.crypto.clone();
+        let cfg = self
+            .db
+            .run(
+                move |c| -> std::result::Result<NotificationConfig, ApiError> {
+                    let mut cur = load_config(c, &crypto)
+                        .map_err(|e| ApiError::internal("notification settings", e))?;
+                    merge(&mut cur, &patch)?;
+                    validate(&mut cur)?;
+                    let bytes = serde_json::to_vec(&cur)
+                        .map_err(|e| ApiError::internal("notification settings", e))?;
+                    if bytes.len() > MAX_CONFIG_BYTES {
+                        return Err(ApiError::validation("notification settings are too large"));
+                    }
+                    let sealed = crypto.seal(&bytes, AAD);
+                    db::put_notification_sealed(c, &sealed)?;
+                    Ok(cur)
+                },
+            )
+            .await?;
+        Ok(masked_json(&cfg))
+    }
+
+    /// One operator-triggered test message (D41): bypasses queue, cooldown
+    /// and toggle; unconfigured channels are a 422, provider failures are
+    /// reported in-band with a sanitized error.
+    pub async fn test_notification(&self, channel: Channel) -> Result<Value, ApiError> {
+        let cfg = self.notification_config().await?;
+        if !configured_channels(&cfg).contains(&channel) {
+            return Err(invalid("channel", "notification channel is not configured"));
+        }
+        let msg = Notification::test_message();
+        let transport = self.notify.transport();
+        let fut = send_on(transport.as_ref(), &cfg, channel, &msg);
+        let (delivered, error) = match tokio::time::timeout(TEST_TIMEOUT, fut).await {
+            Ok(Ok(())) => (true, None),
+            Ok(Err(e)) => (false, Some(e.to_string())),
+            Err(_) => (false, Some(DeliveryError::Timeout.to_string())),
+        };
+        Ok(json!({
+            "channel": channel.as_str(),
+            "delivered": delivered,
+            "error": error,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MARKER_TOKEN: &str = "123456789:AAmarkerTokenForUnitTestsOnly123456";
+    const MARKER_PASS: &str = "marker-smtp-password-1";
+    const MARKER_HEADER: &str = "marker-header-secret-1";
+
+    fn full_patch() -> Value {
+        json!({
+            "events": ["crash", "low_storage", "activation_failed"],
+            "webhook": {
+                "url": "https://hooks.example.test/ntfy42",
+                "preset": "custom",
+                "headers": {"Authorization": MARKER_HEADER},
+                "body_template": "{\"text\": \"{{message}}\"}"
+            },
+            "telegram": {"bot_token": MARKER_TOKEN, "chat_id": "-10012345"},
+            "smtp": {
+                "host": "mail.example.test", "port": 587,
+                "username": "platform@example.test", "password": MARKER_PASS,
+                "from": "platform@example.test", "to": ["ops@example.test"],
+                "tls": "starttls"
+            }
+        })
+    }
+
+    fn stored() -> NotificationConfig {
+        let mut cfg = NotificationConfig::default();
+        merge(&mut cfg, &full_patch()).unwrap();
+        validate(&mut cfg).unwrap();
+        cfg
+    }
+
+    #[test]
+    fn mapping_is_exhaustive_and_matches_d41() {
+        for e in Event::ALL {
+            let plain = category_of(e, &json!({}));
+            let want = match e {
+                Event::ResourceLimitExceeded | Event::StorageAllowanceExceeded => {
+                    Some(Category::ResourceBreach)
+                }
+                Event::ActivationFailed => Some(Category::ActivationFailed),
+                Event::Crashed | Event::StartFailed => Some(Category::Crash),
+                Event::StorageFloorCrossed => Some(Category::LowStorage),
+                _ => None,
+            };
+            assert_eq!(plain, want, "{e:?}");
+        }
+        assert_eq!(
+            category_of(
+                Event::ActivationFailed,
+                &json!({"outcome": "revert_failed"})
+            ),
+            Some(Category::RecoveryFailed)
+        );
+        assert_eq!(
+            category_of(Event::ActivationFailed, &json!({"outcome": "reverted"})),
+            Some(Category::ActivationFailed)
+        );
+    }
+
+    #[test]
+    fn masked_read_never_contains_credentials_and_round_trips() {
+        let cfg = stored();
+        let masked = masked_json(&cfg);
+        let text = masked.to_string();
+        for marker in [MARKER_TOKEN, MARKER_PASS, MARKER_HEADER] {
+            assert!(!text.contains(marker), "masked read leaked a credential");
+        }
+        assert_eq!(masked["telegram"]["bot_token"], Value::Null);
+        assert_eq!(masked["smtp"]["password"], Value::Null);
+        assert_eq!(masked["webhook"]["headers"], Value::Null);
+        // Patching the masked body back changes nothing (D41 merge rules).
+        let mut again = cfg.clone();
+        merge(&mut again, &masked).unwrap();
+        validate(&mut again).unwrap();
+        assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn merge_semantics_keep_delete_and_reject_empty_credentials() {
+        let mut cfg = stored();
+        // Absent keys keep everything.
+        merge(&mut cfg, &json!({})).unwrap();
+        assert_eq!(cfg, stored());
+        // Null channel deletes only that channel.
+        merge(&mut cfg, &json!({"telegram": null})).unwrap();
+        assert!(cfg.telegram.is_none() && cfg.smtp.is_some());
+        // Empty credential strings are rejected.
+        let mut cfg = stored();
+        assert!(merge(&mut cfg, &json!({"smtp": {"password": ""}})).is_err());
+        assert!(merge(&mut cfg, &json!({"telegram": {"bot_token": ""}})).is_err());
+        // Unknown events, fields and kinds are rejected.
+        assert!(merge(&mut cfg, &json!({"events": ["nope"]})).is_err());
+        assert!(merge(&mut cfg, &json!({"bogus": 1})).is_err());
+        assert!(merge(&mut cfg, &json!({"smtp": {"bogus": 1}})).is_err());
+        // Events null clears; ordering canonicalises to ALL order.
+        merge(&mut cfg, &json!({"events": null})).unwrap();
+        assert!(cfg.events.is_empty());
+        merge(
+            &mut cfg,
+            &json!({"events": ["crash", "resource_breach", "crash"]}),
+        )
+        .unwrap();
+        assert_eq!(cfg.events, vec![Category::ResourceBreach, Category::Crash]);
+    }
+
+    #[test]
+    fn validation_rejects_bad_urls_tokens_and_addresses() {
+        let mut cfg = stored();
+        cfg.webhook.as_mut().unwrap().url = "https://user:pass@hooks.example.test/x".into();
+        assert!(validate(&mut cfg).is_err(), "userinfo url");
+        let mut cfg = stored();
+        cfg.webhook.as_mut().unwrap().url = "http://hooks.example.test/x".into();
+        assert!(validate(&mut cfg).is_err(), "cleartext non-loopback");
+        let mut cfg = stored();
+        cfg.webhook.as_mut().unwrap().url = "http://127.0.0.1:8080/x".into();
+        assert!(validate(&mut cfg).is_ok(), "loopback http allowed");
+        let mut cfg = stored();
+        cfg.webhook
+            .as_mut()
+            .unwrap()
+            .headers
+            .insert("X-Test".into(), "a\r\nb".into());
+        assert!(validate(&mut cfg).is_err(), "header crlf");
+        let mut cfg = stored();
+        cfg.telegram.as_mut().unwrap().bot_token = "not-a-token".into();
+        assert!(validate(&mut cfg).is_err(), "token shape");
+        let mut cfg = stored();
+        cfg.smtp.as_mut().unwrap().from = "not an address".into();
+        assert!(validate(&mut cfg).is_err(), "from address");
+        let mut cfg = stored();
+        cfg.smtp.as_mut().unwrap().to.clear();
+        assert!(validate(&mut cfg).is_err(), "empty recipients");
+        let mut cfg = NotificationConfig::default();
+        assert!(
+            merge(&mut cfg, &json!({"smtp": {"port": 70000}})).is_err(),
+            "port range"
+        );
+    }
+
+    #[test]
+    fn template_substitution_is_json_safe() {
+        let n = Notification::from_event(
+            "notes",
+            Event::ActivationFailed,
+            "bad \"quote\" and\nnewline",
+            &json!({"version": "1"}),
+        )
+        .unwrap();
+        let rendered = render_template("{\"m\": \"{{message}}\", \"a\": \"{{app}}\"}", &n);
+        let v: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(v["m"], "bad \"quote\" and\nnewline");
+        assert_eq!(v["a"], "notes");
+        assert_eq!(truncate("12345678", 5), "12...");
+    }
+
+    // ------------------------------------------------------------ loopback mocks
+
+    /// Read one HTTP request: headers plus exactly Content-Length body.
+    async fn read_http_request<S>(stream: &mut S) -> Vec<u8>
+    where
+        S: AsyncRead + Unpin,
+    {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let want = buf
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|hdr_end| {
+                    let head = String::from_utf8_lossy(&buf[..hdr_end]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    hdr_end + 4 + len
+                });
+            if let Some(want) = want
+                && buf.len() >= want
+            {
+                break;
+            }
+            match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                _ => break,
+            }
+        }
+        buf
+    }
+
+    #[tokio::test]
+    async fn webhook_and_ntfy_deliver_to_loopback_mock() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let transport = RealTransport::new().unwrap();
+        let msg = Notification::from_event(
+            "notes",
+            Event::Crashed,
+            "worker exited",
+            &json!({"status": "signal"}),
+        )
+        .unwrap();
+        // Custom preset first.
+        let cfg = WebhookCfg {
+            url: format!("http://127.0.0.1:{port}/hook"),
+            preset: Preset::Custom,
+            headers: BTreeMap::from([("Authorization".into(), MARKER_HEADER.into())]),
+            body_template: "plain {{category}} for {{app}}: {{message}}".into(),
+        };
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            req
+        });
+        transport.send_webhook(&cfg, &msg).await.unwrap();
+        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
+        assert!(req.starts_with("POST /hook"), "{req}");
+        assert!(req.contains(MARKER_HEADER), "{req}");
+        assert!(
+            req.contains("plain crash for notes: worker exited"),
+            "{req}"
+        );
+        // ntfy preset: JSON to the origin with topic from the path.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = WebhookCfg {
+            url: format!("http://127.0.0.1:{port}/alerts42"),
+            preset: Preset::Ntfy,
+            headers: BTreeMap::new(),
+            body_template: String::new(),
+        };
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+            req
+        });
+        transport.send_webhook(&cfg, &msg).await.unwrap();
+        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
+        assert!(
+            req.starts_with("POST / HTTP"),
+            "ntfy posts to origin: {req}"
+        );
+        assert!(req.contains("\"topic\":\"alerts42\""), "{req}");
+    }
+
+    async fn smtp_line<S>(s: &mut S) -> String
+    where
+        S: AsyncRead + Unpin,
+    {
+        let mut buf = Vec::new();
+        loop {
+            let mut b = [0u8; 1];
+            match s.read(&mut b).await {
+                Ok(1) => {
+                    buf.push(b[0]);
+                    if b[0] == b'\n' {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).trim_end().to_string()
+    }
+
+    /// One SMTP conversation from the greeting on; returns the captured
+    /// envelope+data lines. `greet=false` for the post-STARTTLS phase,
+    /// where the client speaks first.
+    async fn smtp_dialogue<S>(mut stream: S, advertised: &[&str], greet: bool) -> Vec<String>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut seen = Vec::new();
+        if greet {
+            stream.write_all(b"220 mock ESMTP\r\n").await.unwrap();
+        }
+        loop {
+            let line = smtp_line(&mut stream).await;
+            seen.push(line.clone());
+            let upper = line.to_ascii_uppercase();
+            if upper.contains("DATA") && !upper.contains("DATABASE") {
+                stream.write_all(b"354 go\r\n").await.unwrap();
+                loop {
+                    let data_line = smtp_line(&mut stream).await;
+                    seen.push(data_line.clone());
+                    if data_line == "." {
+                        break;
+                    }
+                }
+                stream.write_all(b"250 queued\r\n").await.unwrap();
+            } else if upper.starts_with("EHLO") {
+                let mut reply = String::from("250-mock\r\n");
+                for (i, ext) in advertised.iter().enumerate() {
+                    let sep = if i + 1 == advertised.len() { ' ' } else { '-' };
+                    reply.push_str(&format!("250{sep}{ext}\r\n"));
+                }
+                if advertised.is_empty() {
+                    reply.push_str("250 OK\r\n");
+                }
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            } else if upper.starts_with("AUTH LOGIN") && line.trim() == "AUTH LOGIN" {
+                stream.write_all(b"334 VXNlcm5hbWU6\r\n").await.unwrap();
+                let _user = smtp_line(&mut stream).await;
+                stream.write_all(b"334 UGFzc3dvcmQ6\r\n").await.unwrap();
+                let _pass = smtp_line(&mut stream).await;
+                stream.write_all(b"235 ok\r\n").await.unwrap();
+            } else if upper.starts_with("QUIT") {
+                stream.write_all(b"221 bye\r\n").await.unwrap();
+                break;
+            } else {
+                stream.write_all(b"250 ok\r\n").await.unwrap();
+            }
+        }
+        seen
+    }
+
+    fn smtp_cfg(port: u16, tls: TlsMode) -> SmtpCfg {
+        SmtpCfg {
+            host: "127.0.0.1".into(),
+            port,
+            username: "platform@example.test".into(),
+            password: MARKER_PASS.into(),
+            from: "platform@example.test".into(),
+            to: vec!["ops@example.test".into()],
+            tls,
+        }
+    }
+
+    #[tokio::test]
+    async fn smtp_plaintext_mock_authenticates_and_sends() {
+        let msg = Notification::from_event("notes", Event::Crashed, "boom\n.dotline", &json!({}))
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            smtp_dialogue(sock, &["AUTH LOGIN PLAIN"], true).await
+        });
+        let transport = RealTransport::new().unwrap();
+        transport
+            .send_smtp(&smtp_cfg(port, TlsMode::None), &msg)
+            .await
+            .unwrap();
+        let seen = server.await.unwrap();
+        let text = seen.join("\n");
+        assert!(text.contains("AUTH LOGIN"), "{text}");
+        assert!(text.contains("MAIL FROM:<platform@example.test>"), "{text}");
+        assert!(text.contains("RCPT TO:<ops@example.test>"), "{text}");
+        assert!(
+            text.contains("Subject: notification: crash (notes)"),
+            "{text}"
+        );
+        assert!(text.contains("..dotline"), "dot-stuffed: {text}");
+    }
+
+    #[tokio::test]
+    async fn smtp_starttls_refused_when_not_advertised() {
+        let msg = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let _ = smtp_dialogue(sock, &["AUTH LOGIN"], true).await;
+        });
+        let transport = RealTransport::new().unwrap();
+        let err = transport
+            .send_smtp(&smtp_cfg(port, TlsMode::StartTls), &msg)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("STARTTLS"), "{err}");
+        let _ = server.await;
+    }
+
+    // ------------------------------------------------------------ TLS SMTP mocks
+
+    fn test_pki() -> (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        Arc<rustls::ServerConfig>,
+    ) {
+        use rcgen::{CertificateParams, IsCa, KeyPair, PKCS_ED25519};
+        let ca_key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+        let mut ca_params = CertificateParams::new(vec![]).unwrap();
+        ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let srv_key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+        let srv_params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+        let srv = srv_params.signed_by(&srv_key, &ca, &ca_key).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(srv_key.serialize_der()),
+        );
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![srv.der().clone()], key)
+            .unwrap();
+        (vec![ca.der().clone()], Arc::new(cfg))
+    }
+
+    #[tokio::test]
+    async fn smtp_implicit_tls_mock() {
+        let (roots, server_cfg) = test_pki();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let tls = acceptor.accept(sock).await.unwrap();
+            smtp_dialogue(tls, &["AUTH LOGIN"], true).await
+        });
+        let msg =
+            Notification::from_event("notes", Event::Crashed, "tls boom", &json!({})).unwrap();
+        let transport = RealTransport::new().unwrap().with_extra_roots(roots);
+        transport
+            .send_smtp(&smtp_cfg(port, TlsMode::Tls), &msg)
+            .await
+            .unwrap();
+        let seen = server.await.unwrap();
+        assert!(seen.join("\n").contains("MAIL FROM"));
+    }
+
+    #[tokio::test]
+    async fn smtp_starttls_upgrade_mock() {
+        let (roots, server_cfg) = test_pki();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(b"220 mock ESMTP\r\n").await.unwrap();
+            let mut seen = Vec::new();
+            loop {
+                let line = smtp_line(&mut sock).await;
+                seen.push(line.clone());
+                if line.eq_ignore_ascii_case("STARTTLS") {
+                    sock.write_all(b"220 go ahead\r\n").await.unwrap();
+                    break;
+                }
+                sock.write_all(b"250-mock\r\n250 STARTTLS\r\n")
+                    .await
+                    .unwrap();
+            }
+            let tls = acceptor.accept(sock).await.unwrap();
+            let mut rest = smtp_dialogue(tls, &["AUTH LOGIN"], false).await;
+            seen.append(&mut rest);
+            seen
+        });
+        let msg =
+            Notification::from_event("notes", Event::Crashed, "upgrade boom", &json!({})).unwrap();
+        let transport = RealTransport::new().unwrap().with_extra_roots(roots);
+        transport
+            .send_smtp(&smtp_cfg(port, TlsMode::StartTls), &msg)
+            .await
+            .unwrap();
+        let seen = server.await.unwrap();
+        let text = seen.join("\n");
+        assert!(text.contains("STARTTLS"), "{text}");
+        assert!(text.contains("MAIL FROM"), "{text}");
+    }
+}

@@ -90,7 +90,7 @@ pub async fn build(
         &data.join(naming::ENCRYPTION_KEY_FILE),
         exist,
     )?;
-    let crypto = Crypto::new(&key);
+    let crypto = Arc::new(Crypto::new(&key));
     let stored = db.with(|c| db::meta_get(c, "key_check"))?;
     match stored {
         Some(check) => ensure!(
@@ -155,6 +155,8 @@ pub async fn build(
         .pool_max_idle_per_host(0)
         .retry(reqwest::retry::never())
         .build()?;
+    let notify_transport: Arc<dyn crate::notify::Transport> =
+        Arc::new(crate::notify::RealTransport::new()?);
     let p = Arc::new(Platform {
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
         skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
@@ -182,6 +184,7 @@ pub async fn build(
             host.log_max_age_days,
         )),
         below_floor: AtomicBool::new(false),
+        notify: crate::notify::NotifyHandle::new(notify_transport),
         resolvers: Arc::new(crate::egress::system_resolvers()),
         _lock: lock,
     });

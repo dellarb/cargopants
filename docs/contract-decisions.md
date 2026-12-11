@@ -1232,3 +1232,88 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
   still owns execution, and an app that repeatedly misses its due minute
   belongs in explicit `always-on`.
 
+### D41 — Notifications (Phase 6): sealed host settings, event mapping, bounded delivery
+
+- **Channels and settings.** Three host-level channels — webhook (custom
+  headers/body plus an `ntfy` preset), Telegram, SMTP — configured as one
+  typed resource at `/api/v1/host/notifications` (D21: separate from host
+  settings), host-scope only, with a per-channel test endpoint. The whole
+  settings object (event selection and all channel fields) is stored as a
+  single sealed row (`notification_settings`, schema v5) under the platform
+  encryption key (D12) with AAD `host-notifications-v1`; the row counts in
+  `secrets_exist`, so the key is never regenerated over it. Reads mask
+  credentials as `null` (`webhook.headers`, `telegram.bot_token`,
+  `smtp.password`). PATCH merges into the stored settings in one
+  transaction: absent keys keep their value, a `null` channel deletes it,
+  an absent/`null` credential keeps the stored one (a read body can be
+  patched back unchanged), an empty credential string is rejected, and
+  `webhook.headers` is replaced wholesale (`{}` clears). The merged result
+  is validated as a unit (URLs, header names/values, Telegram token and
+  chat shapes, SMTP addresses/ports) before commit.
+- **Delivery connectivity is the gateway's own**, separate from app egress
+  (spec §5): a dedicated HTTPS-capable client (no proxy from the
+  environment, redirects never followed, 2xx only counts as delivered).
+  `http://` webhook/Telegram targets are accepted only for loopback hosts
+  (custom headers may carry auth; all other targets must be `https`);
+  URL userinfo and fragments are rejected. No destination-IP filtering is
+  applied (the caller is already a host admin who can configure any
+  destination; this differs from the sandboxed-worker egress broker, D35).
+  SMTP `tls` is `starttls` (default; fails closed when not advertised),
+  `tls` (implicit) or `none` (cleartext, LAN relays only). Telegram
+  `api_base` defaults to `https://api.telegram.org` and may point at a
+  local Bot API server or a test mock.
+- **Event mapping.** Subscriptions are the five contract kinds; internal
+  D34 events map as: `app.resource_limit_exceeded` and
+  `app.storage_allowance_exceeded` → `resource_breach`;
+  `app.activation_failed` → `activation_failed`, except
+  `fields.outcome == "revert_failed"` → `recovery_failed`;
+  `app.crashed` and `app.start_failed` → `crash`;
+  `host.storage_floor_crossed` → `low_storage` (host event: no app, the
+  per-app toggle does not apply). Every other D34 event is logged only and
+  never delivered. Delivery attaches at `Platform::log_event` (the one
+  call all lifecycle events pass through) plus the host-floor edge in
+  `check_host_floor`; events synthesised inside the log writer or the
+  egress-broker callback bypass it and are unsubscribed by this mapping.
+- **Per-app toggle.** `PLATFORM_NOTIFY` is `on` (default) or `off`, host
+  keys only (D11); it is a platform-only change (no worker restart, never
+  in the worker environment). `off` suppresses that app's notifications;
+  host events still deliver. It exports/imports like other non-credential
+  platform settings (D17/D18); the host notification settings and their
+  credentials are never exported.
+- **Bounds (I16).** Delivery never blocks lifecycle or API work: producers
+  `try_send` into a 256-deep in-memory queue (full ⇒ drop and count), a
+  single consumer filters by subscription and toggle, then delivers under
+  a semaphore of 4 concurrent attempts. One attempt per channel per event:
+  5 s connect, 10 s total, **no retries, no persistent queue** (a restart
+  drops queued items). Dedup/cooldown is 600 s per (channel, kind, app),
+  recorded at attempt time even on failure. The test endpoint bypasses
+  queue, cooldown and toggle (operator-triggered, one attempt, 15 s bound)
+  and reports `{delivered, error}` with a sanitized error string.
+- **Failure logging, never recursion.** Failures are logged to the gateway
+  stderr with a sanitized reason (channel, event, kind and HTTP/reply code
+  only — never URLs, bodies or provider error text, and never via
+  `format!("{e:#}")` on transport errors, whose messages can embed the
+  Telegram bot token in the request path), and, for app events, as a
+  lifecycle entry with `fields.event = "notification.delivery_failed"`
+  (not a D34 event, so it cannot re-enqueue). Successes are not logged.
+- **Payloads are built, not templated by a shell/engine.** The custom
+  webhook `body_template` substitutes only `{{event}}`, `{{category}}`,
+  `{{app}}`, `{{message}}` and `{{time}}` with JSON-escaped values (authors
+  quote placeholders); an empty template sends a structured JSON payload.
+  The ntfy preset posts `{topic (last URL path segment), title, message,
+  priority}` JSON to the URL origin. Telegram posts `sendMessage` JSON;
+  SMTP sends a plain-text message with a generated subject. Message,
+  fields and body sizes are truncated/bounded (Telegram text 4096 chars;
+  webhook body 16 KiB; SMTP DATA 32 KiB) and CR/LF in header/address
+  fields is rejected at validation.
+- **Provider limits.** No delivery depends on a provider account beyond
+  operator-supplied credentials in the sealed settings. Practical limits:
+  Telegram message text is capped at 4096 characters and the Bot API
+  rate-limits bots (our 4-way concurrency and 600 s cooldowns keep volume
+  far below public limits); ntfy/server payload limits are the receiving
+  server's; webhook receivers define their own limits (bodies over 16 KiB
+  fail the attempt and are logged); SMTP servers define size/recipient
+  limits (10 recipients, 32 KiB DATA here). All CI delivery tests use
+  loopback mocks; no real message is sent without operator configuration
+  and an explicit test or subscribed event.
+

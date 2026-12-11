@@ -9,15 +9,16 @@ keys, app variables and host settings, accepts immutable release ZIPs,
 activates them with a single code-only revert on failure, serves bounded
 logs and lifecycle controls, and exports/imports portable app archives.
 A responsive management dashboard is served on the management hostname
-(see below) with browser-session sign-in. Notifications (Phase 6) are
-parked and not built.
+(see below) with browser-session sign-in. Host notifications (webhook/
+ntfy, Telegram, SMTP; D41) are delivered in the background from sealed
+host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 
 | What | Where |
 | --- | --- |
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
 | Phase plan | [`docs/v1-phases.md`](docs/v1-phases.md) |
-| Latest gate handoff | [`docs/handoffs/phase-7-frontend-slice.md`](docs/handoffs/phase-7-frontend-slice.md) |
+| Latest gate handoff | [`docs/handoffs/phase-6.md`](docs/handoffs/phase-6.md) |
 | Runnable examples | [`examples/`](examples/README.md) (curl workflow, sample release) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
 | Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
@@ -77,8 +78,9 @@ can still use the API directly for their app).
 - **Host & Keys pages:** base domain, worker cap, storage floor and log
   bounds; live status with each limit's true enforcement kind; key
   create (token shown once) and revoke.
-- **Notifications are not included** — Phase 6 is parked, so there are no
-  notification controls to misconfigure yet.
+- **Notifications:** event subscriptions plus webhook/ntfy, Telegram and
+  SMTP settings (credentials masked and write-only, stored sealed) with
+  per-channel test buttons.
 
 For local Compose testing the management hostname must resolve to the
 listener (for example a `127.0.0.1 manage.example.test` hosts entry); in

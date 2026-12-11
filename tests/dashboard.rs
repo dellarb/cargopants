@@ -133,6 +133,9 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "platform_egress",
         "platform_storage_allowance",
         "platform_memory_limit",
+        "platform_notify",
+        "/api/v1/host/notifications",
+        "notification settings",
         "/export",
         "/api/v1/imports",
         "load older entries",
@@ -145,12 +148,13 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
             "dashboard is missing flow hook: {needle}"
         );
     }
-    // Notifications are parked Phase 6: no controls are shipped in this slice.
+    // Notifications shipped with Phase 6 (D41): the card and its endpoints
+    // are wired, and it never echoes a stored credential back into a field
+    // (the masked-keep behaviour is covered by tests/notifications.rs).
     assert!(
-        !lower.contains("notification settings"),
-        "parked UI shipped"
+        lower.contains("/api/v1/host/notifications/test"),
+        "test endpoint wired"
     );
-    assert!(!lower.contains("/notifications"), "parked endpoints wired");
     // Credentials: no persistent browser storage APIs, no key in a URL.
     for forbidden in [
         "localstorage",

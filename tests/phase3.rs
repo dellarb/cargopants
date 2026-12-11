@@ -483,11 +483,11 @@ async fn phase_3_settings_validate_apply_and_survive_a_restart() {
         )
         .await;
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
-    // Notifications are still a later phase; egress and memory validate (Phase 4).
+    // PLATFORM_NOTIFY validates on/off since Phase 6 (D41), like egress (Phase 4).
     let (s, b) = set_var(&h, "notes", "PLATFORM_NOTIFY", json!({"value": "1"})).await;
     assert_eq!(
         (s, code(&b)),
-        (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_setting")
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
     );
     for name in ["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"] {
         let (s, b) = set_var(&h, "notes", name, json!({"value": "1"})).await;
