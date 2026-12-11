@@ -1,0 +1,792 @@
+//! D42. A fixed management API over a private, app-specific PocketBase identity.
+use crate::{
+    api::{Caller, JsonBody, key_error},
+    crypto, db,
+    error::ApiError,
+    lifecycle::provision_managed,
+    logs::Level,
+    platform::{AppRoute, Mode, Platform, Worker},
+};
+use axum::{
+    Extension, Json,
+    extract::FromRequest,
+    extract::{Path, Request, State},
+    http::{Method, StatusCode},
+    response::{IntoResponse, Response},
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+pub const SETTINGS_ENV: &str = "PLATFORM_INTERNAL_PB_SETTINGS_KEY";
+const MAX_NATIVE_BODY: usize = 512 * 1024;
+const NATIVE_TIMEOUT: Duration = Duration::from_secs(4);
+const USERS: &str = "_pb_users_auth_";
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct Identity {
+    id: String,
+    email: String,
+    password: String,
+    next: Option<String>,
+    settings_key: String,
+}
+
+fn random_hex<const N: usize>() -> String {
+    crypto::random::<N>()
+        .iter()
+        .map(|n| format!("{n:02x}"))
+        .collect()
+}
+
+impl Identity {
+    fn new() -> Self {
+        let mut id = random_hex::<8>();
+        id.truncate(15);
+        Self {
+            email: format!("managed-{}@platform.invalid", random_hex::<16>()),
+            id,
+            password: random_hex::<24>(),
+            next: None,
+            settings_key: random_hex::<16>(),
+        }
+    }
+
+    fn request(&self, operation: &str) -> Value {
+        json!({"managed": operation, "id": self.id, "email": self.email,
+            "password": self.password, "next": self.next})
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    collections: BTreeMap<String, BTreeSet<String>>,
+}
+
+struct Enrollment {
+    identity: Identity,
+    policy: Option<Policy>,
+}
+
+fn failed() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "pocketbase_unavailable",
+        "the configured PocketBase worker or identity is unavailable",
+    )
+}
+
+fn conflict() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "managed_identity_conflict",
+        "PocketBase could not verify or change its managed identity",
+    )
+}
+
+async fn enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiError> {
+    let id = app.to_owned();
+    let row =
+        p.db.run(move |c| {
+            c.query_row(
+                "SELECT identity,policy FROM delegated_admin WHERE app_id=?1",
+                [&id],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+        })
+        .await?;
+    row.map(|(sealed, policy)| {
+        let bytes = Zeroizing::new(
+            p.crypto
+                .open(&sealed, &crypto::aad(app, "delegated.identity"))
+                .map_err(|_| failed())?,
+        );
+        Ok(Enrollment {
+            identity: serde_json::from_slice(&bytes).map_err(|_| failed())?,
+            policy: policy
+                .map(|s| serde_json::from_str(&s))
+                .transpose()
+                .map_err(|_| failed())?,
+        })
+    })
+    .transpose()
+}
+
+async fn store(p: &Platform, app: &str, enrolled: &Enrollment) -> Result<(), ApiError> {
+    let bytes = Zeroizing::new(serde_json::to_vec(&enrolled.identity).expect("managed identity"));
+    let sealed = p
+        .crypto
+        .seal(&bytes, &crypto::aad(app, "delegated.identity"));
+    let policy = enrolled
+        .policy
+        .as_ref()
+        .map(|policy| serde_json::to_string(policy).expect("policy"));
+    let id = app.to_owned();
+    p.db.run(move |c| {
+        c.execute(
+            "INSERT INTO delegated_admin(app_id,identity,policy) VALUES(?1,?2,?3)
+            ON CONFLICT(app_id) DO UPDATE SET identity=excluded.identity,policy=excluded.policy",
+            params![id, sealed, policy],
+        )
+    })
+    .await?;
+    Ok(())
+}
+
+pub async fn settings_key(p: &Platform, app: &str) -> Result<Option<Zeroizing<String>>, ApiError> {
+    Ok(enrollment(p, app)
+        .await?
+        .map(|e| Zeroizing::new(e.identity.settings_key.clone())))
+}
+
+pub async fn sanitize_snapshot(
+    p: &Platform,
+    app: &str,
+    stage: &std::path::Path,
+) -> Result<(), ApiError> {
+    let Some(enrolled) = enrollment(p, app).await? else {
+        return Ok(());
+    };
+    let tmp = stage.join("tmp");
+    std::fs::create_dir(&tmp).map_err(|_| failed())?;
+    // Native backups can themselves contain a data.db with the managed account.
+    match std::fs::symlink_metadata(stage.join("pb_data/backups")) {
+        Ok(m) if m.is_dir() => {
+            std::fs::remove_dir_all(stage.join("pb_data/backups")).map_err(|_| failed())?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(failed()),
+    }
+    provision_managed(
+        p,
+        app,
+        stage,
+        enrolled.identity.request("export"),
+        Some(&enrolled.identity.settings_key),
+    )
+    .await
+    .map_err(|_| conflict())?;
+    provision_managed(p, app, stage, json!({"managed": "export_finish"}), None)
+        .await
+        .map_err(|_| conflict())?;
+    std::fs::remove_dir(tmp).map_err(|_| failed())?;
+    Ok(())
+}
+
+fn route(p: &Platform, app: &db::AppRow) -> Result<Arc<AppRoute>, ApiError> {
+    let route = p
+        .route_snapshot()
+        .get(&app.hostname)
+        .cloned()
+        .ok_or_else(failed)?;
+    if route.lifecycle == "maintenance" {
+        return Err(ApiError::busy(None));
+    }
+    if route.lifecycle != "deployed"
+        || route.mode == Mode::Disabled
+        || route.active_version != app.active_version
+        || route.runtime.port != app.port
+    {
+        return Err(failed());
+    }
+    Ok(route)
+}
+
+fn audit(p: &Platform, id: &str, caller: &Caller, operation: &str, status: StatusCode) {
+    if crate::validate::app_id(id).is_err() || p.existing_runtime(id).is_none() {
+        return;
+    }
+    let actor = match caller {
+        Caller::Host { key_id, .. } | Caller::App { key_id, .. } => key_id.as_str(),
+        Caller::Anonymous => return,
+    };
+    p.logs.lifecycle(
+        id,
+        Level::Info,
+        "PocketBase delegation request".into(),
+        json!({"event":"app.pocketbase_delegation","actor_key_id":actor,
+            "operation":operation,"status":status.as_u16()}),
+    );
+}
+
+pub async fn configure(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(policy): JsonBody<Policy>,
+) -> Result<StatusCode, ApiError> {
+    if policy.collections.len() > 32
+        || policy.collections.iter().any(|(id, fields)| {
+            !identifier(id)
+                || fields.is_empty()
+                || fields.len() > 32
+                || fields.iter().any(|name| !field_name(name))
+        })
+    {
+        return Err(ApiError::validation(
+            "invalid PocketBase collection or field policy",
+        ));
+    }
+    host_change(p, id, caller, Some(policy)).await
+}
+
+pub async fn rotate(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<StatusCode, ApiError> {
+    host_change(p, id, caller, None).await
+}
+
+async fn host_change(
+    p: Arc<Platform>,
+    id: String,
+    caller: Caller,
+    policy: Option<Policy>,
+) -> Result<StatusCode, ApiError> {
+    // Once the operation starts, keep its worker and lifecycle locks through
+    // the native commit and reaping even if the HTTP caller disconnects.
+    tokio::spawn(async move {
+        let operation = if policy.is_some() {
+            "configure"
+        } else {
+            "rotate"
+        };
+        let result = change_identity(&p, &id, policy).await;
+        audit(
+            &p,
+            &id,
+            &caller,
+            operation,
+            result
+                .as_ref()
+                .err()
+                .map_or(StatusCode::NO_CONTENT, |e| e.status),
+        );
+        result.map(|()| StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(|_| failed())?
+}
+
+async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Result<(), ApiError> {
+    let before = p.app_row(id).await?;
+    let rt = p.runtime_for(id, before.port);
+    let Ok(_op) = rt.op_lock.try_lock() else {
+        return Err(p.busy(id).await);
+    };
+    let app = p.app_row(id).await?;
+    let route = route(p, &app)?;
+    if app.created_at != before.created_at || !Arc::ptr_eq(&route.runtime, &rt) {
+        return Err(ApiError::app_not_found());
+    }
+    let mut worker = rt.worker.lock().await;
+    let rotate = policy.is_none();
+    let mut current = match enrollment(p, id).await? {
+        Some(current) => current,
+        None if rotate => return Err(failed()),
+        None => Enrollment {
+            identity: Identity::new(),
+            policy: None,
+        },
+    };
+    if rotate && current.identity.next.is_none() {
+        current.identity.next = Some(random_hex::<24>());
+    }
+    // Store both candidate credentials before modifying native data. A retry can
+    // finish a rotation interrupted on either side of the native commit.
+    store(p, id, &current).await?;
+    p.drain(&rt).await;
+    if let Some(w) = worker.take() {
+        drop(p.stop_worker(&rt, w, "pocketbase_identity").await);
+    }
+    provision_managed(
+        p,
+        id,
+        &p.app_dir(id),
+        current
+            .identity
+            .request(if rotate { "rotate" } else { "ensure" }),
+        Some(&current.identity.settings_key),
+    )
+    .await
+    .map_err(|_| conflict())?;
+    if let Some(next) = current.identity.next.take() {
+        current.identity.password.zeroize();
+        current.identity.password = next;
+    }
+    if policy.is_some() {
+        current.policy = policy;
+    }
+    store(p, id, &current).await
+}
+
+fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+fn field_name(text: &str) -> bool {
+    text.len() <= 64
+        && text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !matches!(
+            text.to_ascii_lowercase().as_str(),
+            "id" | "collectionid"
+                | "collectionname"
+                | "expand"
+                | "password"
+                | "passwordconfirm"
+                | "oldpassword"
+                | "passwordhash"
+                | "token"
+                | "tokenkey"
+                | "secret"
+        )
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Records,
+    Users,
+    Settings,
+}
+
+pub async fn handle(
+    State(p): State<Arc<Platform>>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(caller): Extension<Caller>,
+    Extension(target): Extension<Target>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let id = params.get("id").ok_or_else(ApiError::app_not_found)?;
+    let method = req.method().clone();
+    let operation = match (target, &method) {
+        (Target::Records, &Method::GET) => "records.read",
+        (Target::Records, _) => "records.write",
+        (Target::Users, &Method::GET) => "users.read",
+        (Target::Users, _) => "users.write",
+        (Target::Settings, &Method::GET) => "settings.read",
+        (Target::Settings, _) => "settings.write",
+    };
+    let result = execute(&p, id, &caller, target, &params, req).await;
+    audit(
+        &p,
+        id,
+        &caller,
+        operation,
+        match &result {
+            Ok(response) => response.status(),
+            Err(error) => error.status,
+        },
+    );
+    result
+}
+
+fn page(query: Option<&str>, list: bool) -> Result<u32, ApiError> {
+    match query {
+        None => Ok(1),
+        Some(query) if list => query
+            .strip_prefix("page=")
+            .and_then(|value| value.parse().ok())
+            .filter(|page| (1..=10000).contains(page))
+            .ok_or_else(|| ApiError::bad_request("use a page from 1 to 10000")),
+        _ => Err(ApiError::bad_request(
+            "query parameters are unavailable for this operation",
+        )),
+    }
+}
+
+async fn execute(
+    p: &Platform,
+    id: &str,
+    caller: &Caller,
+    target: Target,
+    params: &HashMap<String, String>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let method = req.method().clone();
+    if method == Method::HEAD {
+        return Err(ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "method is unavailable for this operation",
+        ));
+    }
+    let record = params.get("record");
+    if record.is_some_and(|id| id.len() != 15 || !identifier(id)) {
+        return Err(ApiError::bad_request("invalid PocketBase record ID"));
+    }
+    let list = method == Method::GET && record.is_none() && !matches!(target, Target::Settings);
+    let page = page(req.uri().query(), list)?;
+    let mut input = if matches!(method, Method::POST | Method::PATCH) {
+        Some(
+            JsonBody::<Map<String, Value>>::from_request(req, &())
+                .await?
+                .0,
+        )
+    } else {
+        None
+    };
+    let app = p.app_row(id).await?;
+    let rt = p.runtime_for(id, app.port);
+    let Ok(_op) = rt.op_lock.try_lock() else {
+        return Err(p.busy(id).await);
+    };
+    let current = p.app_row(id).await?;
+    let route = route(p, &current)?;
+    if current.created_at != app.created_at || !Arc::ptr_eq(&route.runtime, &rt) {
+        return Err(ApiError::app_not_found());
+    }
+    let enrolled = enrollment(p, id)
+        .await?
+        .ok_or_else(ApiError::forbidden_scope)?;
+    let policy = enrolled.policy.ok_or_else(ApiError::forbidden_scope)?;
+    if enrolled.identity.next.is_some() {
+        return Err(failed());
+    }
+    let collection = match target {
+        Target::Records => {
+            let name = params
+                .get("collection")
+                .filter(|name| identifier(name))
+                .ok_or_else(ApiError::forbidden_scope)?;
+            let fields = policy
+                .collections
+                .get(name)
+                .ok_or_else(ApiError::forbidden_scope)?;
+            Some((name.as_str(), Some(fields)))
+        }
+        Target::Users => Some((USERS, None)),
+        Target::Settings => None,
+    };
+    let mut slot = rt.worker.lock().await;
+    let worker = slot.as_mut().ok_or_else(failed)?;
+    let version = current.active_version.as_deref();
+    if Some(worker.version.as_str()) != version
+        || worker.child.try_wait().map_err(|_| failed())?.is_some()
+    {
+        return Err(failed());
+    }
+    let native = Native {
+        p,
+        port: app.port,
+        caller,
+        app: id,
+        worker,
+    };
+    let identity = &enrolled.identity;
+    let auth = native
+        .call(
+            Method::POST,
+            "/api/collections/_superusers/auth-with-password",
+            None,
+            Some(json!({"identity":identity.email,"password":identity.password})),
+        )
+        .await?;
+    if auth["record"]["id"] != identity.id {
+        return Err(failed());
+    }
+    let token = Zeroizing::new(
+        auth.get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(failed)?
+            .to_owned(),
+    );
+    drop(auth);
+    if let Some((collection, fields)) = collection {
+        let schema = native
+            .call(
+                Method::GET,
+                &format!("/api/collections/{collection}"),
+                Some(&token),
+                None,
+            )
+            .await?;
+        let projection = collection_fields(collection, fields, &schema)?;
+        if let Some(input) = &mut input {
+            validate_record(input, &projection, fields.is_none(), method == Method::POST)?;
+        }
+        let mut path = format!("/api/collections/{collection}/records");
+        if let Some(record) = record {
+            path.push('/');
+            path.push_str(record);
+        } else if list {
+            path.push_str(&format!("?page={page}&perPage=25&skipTotal=1"));
+        }
+        let value = native
+            .call(
+                method.clone(),
+                &path,
+                Some(&token),
+                input.map(Value::Object),
+            )
+            .await?;
+        if method != Method::GET {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let value = if list {
+            let items = value["items"]
+                .as_array()
+                .filter(|items| items.len() <= 25)
+                .ok_or_else(failed)?;
+            json!({"page":page,"items":items.iter().map(|item| project_record(item, &projection)).collect::<Vec<_>>()})
+        } else {
+            project_record(&value, &projection)
+        };
+        return Ok(Json(value).into_response());
+    }
+    let input = input.map(validate_settings).transpose()?;
+    let settings = native
+        .call(method, "/api/settings", Some(&token), input)
+        .await?;
+    Ok(Json(project_settings(&settings)).into_response())
+}
+
+struct Native<'a> {
+    p: &'a Platform,
+    port: u16,
+    caller: &'a Caller,
+    app: &'a str,
+    worker: &'a Worker,
+}
+
+impl Native<'_> {
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        if let Caller::App { key_id, .. } = self.caller {
+            let key_id = key_id.clone();
+            let key = self
+                .p
+                .db
+                .run(move |c| db::key_by_id(c, &key_id))
+                .await?
+                .filter(|key| key.app_id.as_deref() == Some(self.app))
+                .ok_or_else(|| key_error(db::KeyError::Invalid))?;
+            key.check_active().map_err(key_error)?;
+        }
+        if self.p.existing_runtime(self.app).is_none_or(|rt| {
+            rt.generation.load(std::sync::atomic::Ordering::Acquire) != self.worker.generation
+        }) {
+            return Err(failed());
+        }
+        let mut request = self
+            .p
+            .client
+            .request(method, format!("http://127.0.0.1:{}{path}", self.port))
+            .timeout(NATIVE_TIMEOUT);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let mut response = request.send().await.map_err(|_| failed())?;
+        match response.status() {
+            StatusCode::NO_CONTENT => return Ok(Value::Null),
+            StatusCode::OK | StatusCode::CREATED => {}
+            _ if token.is_none() => return Err(failed()),
+            StatusCode::NOT_FOUND => {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "the PocketBase resource was not found",
+                ));
+            }
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                return Err(ApiError::validation(
+                    "PocketBase rejected the requested operation",
+                ));
+            }
+            _ => return Err(failed()),
+        }
+        let mut data = Zeroizing::new(Vec::new());
+        while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+            if data.len() + chunk.len() > MAX_NATIVE_BODY {
+                return Err(failed());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&data).map_err(|_| failed())
+    }
+}
+
+fn collection_fields(
+    collection: &str,
+    allowed: Option<&BTreeSet<String>>,
+    schema: &Value,
+) -> Result<BTreeSet<String>, ApiError> {
+    let expected_type = if allowed.is_some() { "base" } else { "auth" };
+    if schema["id"] != collection || schema["type"] != expected_type || schema["system"] != false {
+        return Err(ApiError::forbidden_scope());
+    }
+    let Some(allowed) = allowed else {
+        return Ok(["email", "name", "verified"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect());
+    };
+    let fields = schema["fields"].as_array().ok_or_else(failed)?;
+    let valid = allowed.iter().all(|name| {
+        fields.iter().any(|field| {
+            field["name"] == name.as_str()
+                && field["hidden"] == false
+                && field["system"] == false
+                && match field["type"].as_str() {
+                    Some("text" | "number" | "bool" | "date" | "email" | "url") => true,
+                    Some("select") => field["maxSelect"] == 1,
+                    _ => false,
+                }
+        })
+    });
+    if !valid {
+        return Err(ApiError::forbidden_scope());
+    }
+    Ok(allowed.clone())
+}
+
+fn scalar(value: &Value) -> bool {
+    matches!(value, Value::Bool(_) | Value::Number(_) | Value::Null)
+        || value.as_str().is_some_and(|text| text.len() <= 4096)
+}
+
+fn validate_record(
+    input: &mut Map<String, Value>,
+    fields: &BTreeSet<String>,
+    users: bool,
+    create: bool,
+) -> Result<(), ApiError> {
+    if input.is_empty()
+        || input.iter().any(|(field, value)| {
+            !(fields.contains(field) || users && field == "password") || !scalar(value)
+        })
+    {
+        return Err(ApiError::validation(
+            "record body contains fields outside the operation allowlist",
+        ));
+    }
+    if users {
+        for (field, value) in input.iter() {
+            let valid = match field.as_str() {
+                "email" => value
+                    .as_str()
+                    .is_some_and(|v| crate::validate::email(v).is_ok()),
+                "password" => value
+                    .as_str()
+                    .is_some_and(|v| crate::validate::superuser_password(v).is_ok()),
+                "name" => value.as_str().is_some_and(|v| v.len() <= 255),
+                "verified" => value.is_boolean(),
+                _ => false,
+            };
+            if !valid {
+                return Err(ApiError::validation("invalid ordinary user field"));
+            }
+        }
+        if create && !(input.contains_key("email") && input.contains_key("password")) {
+            return Err(ApiError::validation(
+                "user creation requires email and password",
+            ));
+        }
+        if let Some(password) = input.get("password").cloned() {
+            input.insert("passwordConfirm".into(), password);
+        }
+    }
+    Ok(())
+}
+
+fn project_record(record: &Value, fields: &BTreeSet<String>) -> Value {
+    Value::Object(
+        record
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| (key.as_str() == "id" || fields.contains(*key)) && scalar(value))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+const SMTP_FIELDS: &[&str] = &[
+    "enabled",
+    "host",
+    "port",
+    "username",
+    "authMethod",
+    "tls",
+    "localName",
+];
+
+fn validate_settings(mut input: Map<String, Value>) -> Result<Value, ApiError> {
+    let invalid = || ApiError::validation("invalid or unsupported PocketBase settings");
+    let mut result = Map::new();
+    if let Some(name) = input.remove("appName") {
+        if name
+            .as_str()
+            .is_none_or(|name| name.trim().is_empty() || name.len() > 100)
+        {
+            return Err(invalid());
+        }
+        result.insert("meta".into(), json!({"appName":name}));
+    }
+    if let Some(smtp) = input.remove("smtp") {
+        let smtp = smtp
+            .as_object()
+            .filter(|map| !map.is_empty())
+            .ok_or_else(invalid)?;
+        for (name, value) in smtp {
+            let valid = match name.as_str() {
+                "enabled" | "tls" => value.is_boolean(),
+                "port" => value.as_u64().is_some_and(|p| (1..=65535).contains(&p)),
+                "authMethod" => matches!(value.as_str(), Some("PLAIN" | "LOGIN")),
+                "host" | "username" | "localName" | "password" => value
+                    .as_str()
+                    .is_some_and(|s| s.len() <= 256 && !s.contains(char::is_control)),
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid());
+            }
+        }
+        if ["host", "port", "username", "authMethod", "tls", "localName"]
+            .iter()
+            .any(|field| smtp.contains_key(*field))
+            && !smtp.contains_key("password")
+        {
+            return Err(ApiError::validation(
+                "changing SMTP connection settings requires an explicit password value",
+            ));
+        }
+        result.insert("smtp".into(), Value::Object(smtp.clone()));
+    }
+    if !input.is_empty() || result.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Value::Object(result))
+}
+
+fn project_settings(settings: &Value) -> Value {
+    let smtp: Map<_, _> = SMTP_FIELDS
+        .iter()
+        .filter_map(|field| {
+            let value = settings["smtp"].get(field)?;
+            scalar(value).then(|| ((*field).into(), value.clone()))
+        })
+        .collect();
+    json!({"appName":settings["meta"]["appName"].as_str().unwrap_or(""),"smtp":smtp})
+}

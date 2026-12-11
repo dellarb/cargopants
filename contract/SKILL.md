@@ -374,3 +374,22 @@ extra configuration for the dashboard, exactly as for the API (D28): the
 `Secure` cookie is the default because browsers see HTTPS, and no
 forwarding header or trusted-proxy setting is read for sessions. Never
 expose the plain-HTTP listener directly.
+
+## Delegated PocketBase administration (D42)
+
+A host enrolls an enabled deployed app with
+`PUT /api/v1/apps/{id}/pocketbase/policy` and a JSON
+`{"collections":{"pbc_123":["title"]}}` body. Use exact native base
+collection IDs and visible scalar fields. An empty collection map still
+permits the separate users and settings interfaces. Host-only
+`POST /api/v1/apps/{id}/pocketbase/identity/rotate` rotates the private
+identity. Neither route returns credentials.
+
+When issuing an app key, supply `scope.permissions` with the minimum
+required switches. The explicit object defaults every switch off.
+Omitting it preserves the legacy Deploy bundle. Use the `/pocketbase`
+management paths in OpenAPI for records, ordinary users and app settings.
+List requests accept `page` only. Record writes return 204. SMTP passwords
+and ordinary user passwords are write-only. An enabled but dormant app
+must receive an ordinary request before delegated access. The native
+dashboard retains its configured access policy.

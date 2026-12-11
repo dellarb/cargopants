@@ -366,24 +366,28 @@ async fn export_app(
                 None
             };
             let deadline = Instant::now() + WORK_TIMEOUT;
-            let copied = tokio::task::spawn_blocking({
-                let p = p.clone();
-                move || {
-                    let mut stage = stage;
-                    archive::snapshot(&p, &stage, &data, &release_dir, deadline)?;
-                    // The app may be removed once the operation lock is released.
-                    let detached = p
-                        .paths
-                        .apps
-                        .join(format!("{HOST_STAGE_PREFIX}export-{}", random_hex()));
-                    fs::rename(stage.path(), &detached).map_err(io_error)?;
-                    stage.path = detached;
-                    Ok::<_, ApiError>(stage)
-                }
-            })
-            .await
-            .map_err(|e| ApiError::internal("export copy", e))
-            .and_then(|r| r);
+            let copied = async {
+                let stage = tokio::task::spawn_blocking({
+                    let p = p.clone();
+                    move || {
+                        archive::snapshot(&p, &stage, &data, &release_dir, deadline)?;
+                        Ok::<_, ApiError>(stage)
+                    }
+                })
+                .await
+                .map_err(|e| ApiError::internal("export copy", e))??;
+                crate::delegated::sanitize_snapshot(&p, &id, stage.path()).await?;
+                // The app may be removed once the operation lock is released.
+                let mut stage = stage;
+                let detached = p
+                    .paths
+                    .apps
+                    .join(format!("{HOST_STAGE_PREFIX}export-{}", random_hex()));
+                fs::rename(stage.path(), &detached).map_err(io_error)?;
+                stage.path = detached;
+                Ok::<_, ApiError>(stage)
+            }
+            .await;
             (copied, capacity)
         }
         Err(error) => (Err(error), None),

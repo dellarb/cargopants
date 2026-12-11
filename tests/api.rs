@@ -5,7 +5,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{api, naming};
+use platform_gateway::{api, keys::AppPermission, naming};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -26,7 +26,14 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
             .iter()
             .map(|s| format!("{s:?}").to_lowercase())
             .collect();
-        served.insert((r.method.to_string(), r.path.to_string(), scopes));
+        let permission = r.app_permission.map(|permission| match permission {
+            AppPermission::Deploy => "deploy",
+            AppPermission::ReadRecords => "read_records",
+            AppPermission::EditRecords => "edit_records",
+            AppPermission::ManageUsers => "manage_users",
+            AppPermission::AdministerApp => "administer_app",
+        });
+        served.insert((r.method.to_string(), r.path.to_string(), scopes, permission));
     }
     let mut implemented = BTreeSet::new();
     for (path, item) in h.spec["paths"].as_object().unwrap() {
@@ -38,7 +45,12 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
                     .iter()
                     .map(|s| s.as_str().unwrap().to_string())
                     .collect();
-                implemented.insert((method.to_uppercase(), path.clone(), scopes));
+                implemented.insert((
+                    method.to_uppercase(),
+                    path.clone(),
+                    scopes,
+                    op["x-app-permission"].as_str(),
+                ));
             }
         }
     }
@@ -46,12 +58,13 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phases 1 through 6 deliver exactly their own operations, plus the Phase 7 session
-    // endpoints (D10). Nothing else from phase 7 or later is served.
+    // Phase 10 is an optional API alongside the V1 operations.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
-                let status = if phase.as_i64().unwrap() <= 6 || path.starts_with("/api/v1/sessions")
+                let status = if phase.as_i64().unwrap() <= 6
+                    || path.starts_with("/api/v1/sessions")
+                    || phase == 10
                 {
                     "implemented"
                 } else {
@@ -338,14 +351,20 @@ async fn scopes_are_enforced_centrally_for_every_route() {
         let host_ok = r.scopes.contains(&api::Scope::Host);
         let app_ok = r.scopes.contains(&api::Scope::App);
         let anon_ok = r.scopes.contains(&api::Scope::Anonymous);
+        let legacy_app_ok =
+            app_ok && matches!(r.app_permission, None | Some(AppPermission::Deploy));
         let path = r
             .path
             .replace("{id}", "alpha")
-            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa");
+            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa")
+            .replace("{collection}", "pbc_123")
+            .replace("{record}", "abcdefghijklmno");
         let other = r
             .path
             .replace("{id}", "beta")
-            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa");
+            .replace("{key_id}", "k_aaaaaaaaaaaaaaaa")
+            .replace("{collection}", "pbc_123")
+            .replace("{record}", "abcdefghijklmno");
         // Malformed bodies still hit the scope check first, so use an empty JSON object.
         let call = |p: String, key: Option<String>| {
             let router = h.shared.clone();
@@ -380,7 +399,7 @@ async fn scopes_are_enforced_centrally_for_every_route() {
             );
         }
         let (s, _, b) = call(path.clone(), Some(alpha.clone())).await;
-        if app_ok || anon_ok && r.scopes == vec![api::Scope::Anonymous] {
+        if legacy_app_ok || anon_ok && r.scopes == vec![api::Scope::Anonymous] {
             assert!(
                 s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
                 "{} {} app key -> {s} {b}",

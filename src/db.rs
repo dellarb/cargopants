@@ -101,6 +101,16 @@ const MIGRATIONS: &[&str] = &[
         updated_at TEXT NOT NULL
     ) STRICT;
     ",
+    // 6: D42, legacy app keys retain the deployment bundle.
+    "
+    ALTER TABLE keys ADD COLUMN app_permissions INTEGER NOT NULL DEFAULT 0 CHECK (app_permissions BETWEEN 0 AND 63);
+    UPDATE keys SET app_permissions=1 WHERE app_id IS NOT NULL;
+    CREATE TABLE delegated_admin (
+        app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        identity BLOB NOT NULL,
+        policy TEXT
+    ) STRICT;
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -213,6 +223,7 @@ pub struct KeyRow {
     pub expires_at: Option<String>,
     pub revoked_at: Option<String>,
     pub last_used_at: Option<String>,
+    pub app_permissions: u8,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -236,8 +247,7 @@ impl KeyRow {
     }
 }
 
-const KEY_COLS: &str =
-    "id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at";
+const KEY_COLS: &str = "id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions";
 
 fn key_row(r: &rusqlite::Row) -> rusqlite::Result<KeyRow> {
     Ok(KeyRow {
@@ -250,6 +260,7 @@ fn key_row(r: &rusqlite::Row) -> rusqlite::Result<KeyRow> {
         expires_at: r.get(6)?,
         revoked_at: r.get(7)?,
         last_used_at: r.get(8)?,
+        app_permissions: r.get(9)?,
     })
 }
 
@@ -274,8 +285,8 @@ pub fn bootstrap(c: &mut Connection, token_hash: &str, key_id: &str) -> rusqlite
 
 pub fn insert_key(c: &mut Connection, k: &KeyRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO keys(id,name,token_hash,scope_type,app_id,created_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![k.id, k.name, k.token_hash, k.scope_type, k.app_id, k.created_at, k.expires_at],
+        "INSERT INTO keys(id,name,token_hash,scope_type,app_id,created_at,expires_at,app_permissions) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![k.id, k.name, k.token_hash, k.scope_type, k.app_id, k.created_at, k.expires_at, k.app_permissions],
     )?;
     Ok(())
 }
@@ -1420,6 +1431,7 @@ mod tests {
                 expires_at: None,
                 revoked_at: None,
                 last_used_at: None,
+                app_permissions: 0,
             },
         )
         .unwrap();
@@ -1445,6 +1457,7 @@ mod tests {
             expires_at: expires.map(String::from),
             revoked_at: None,
             last_used_at: None,
+            app_permissions: 0,
         }
     }
 
@@ -1700,6 +1713,7 @@ mod tests {
             expires_at: Some("2000-01-01T00:00:00Z".into()),
             revoked_at: None,
             last_used_at: None,
+            app_permissions: 0,
         };
         insert_key(&mut c, &key).unwrap();
         let patch = [VarChange {

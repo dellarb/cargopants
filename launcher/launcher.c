@@ -119,6 +119,7 @@ static void filter(int egress) {
 #define REQUIRED_ABI 6
 #endif
 #define MAX_ARG 4096
+#define PB_SETTINGS_KEY "PLATFORM_INTERNAL_PB_SETTINGS_KEY"
 
 static int absolute(const char *p) { return p && p[0] == '/' && strlen(p) < MAX_ARG - 64; }
 static int fmt(char *out, size_t n, const char *f, const char *a) {
@@ -178,8 +179,16 @@ static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned ke
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
     if (chdir(cwd) < 0) die("chdir");
+    char settings_key[33] = {0};
+    const char *key = getenv(PB_SETTINGS_KEY);
+    if (key) {
+        if (strlen(key) != 32) { fprintf(stderr, "invalid settings key\n"); exit(125); }
+        memcpy(settings_key, key, 32);
+    }
     if (clearenv()) die("environment");
     apply_env(env_len);
+    if (settings_key[0] && setenv(PB_SETTINGS_KEY, settings_key, 1)) die("environment");
+    explicit_bzero(settings_key, sizeof settings_key);
     if (setenv("HOME", tmp, 1) || setenv("TMPDIR", tmp, 1) ||
         setenv("TZ", "UTC", 1) || setenv("GOMAXPROCS", "2", 1)) die("environment");
     if (syscall(SYS_close_range, keep_fd3 ? 4U : 3U, ~0U, 0) < 0) die("close_range");
@@ -299,7 +308,7 @@ int main(int argc, char **argv) {
         if (egress) broker_connect();
         filter(egress);
         char *args[] = {binary, "serve", http, dataarg, hooksarg, migarg, pubarg,
-                        "--hooksWatch=false", "--automigrate=false", NULL};
+                        "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
         execv(binary, args);
         die("exec PocketBase");
     }
@@ -323,7 +332,7 @@ int main(int argc, char **argv) {
         landlock_enforce(fd);
         filter(0);
         char *args[] = {binary, "migrate", "up", dataarg, hooksarg, migarg,
-                        "--hooksWatch=false", "--automigrate=false", NULL};
+                        "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
         execv(binary, args);
         die("exec PocketBase");
     }

@@ -80,12 +80,19 @@ def check_operations(spec):
         ids.add(oid)
         if op.get("x-status") not in ("planned", "implemented"):
             problems.append(f"{where}: x-status must be planned|implemented")
-        if not isinstance(op.get("x-phase"), int) or not 1 <= op["x-phase"] <= 8:
-            problems.append(f"{where}: x-phase must be an integer 1..8")
+        if not isinstance(op.get("x-phase"), int) or not 1 <= op["x-phase"] <= 10:
+            problems.append(f"{where}: x-phase must be an integer 1..10")
         scopes = op.get("x-scopes")
         if not scopes or not set(scopes) <= SCOPES:
             problems.append(f"{where}: x-scopes must be a non-empty subset of {sorted(SCOPES)}")
             scopes = []
+        permission = op.get("x-app-permission")
+        if "app" in scopes and path != "/api/v1/info":
+            allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy"}
+            if permission not in allowed:
+                problems.append(f"{where}: missing or invalid app permission")
+        elif permission is not None:
+            problems.append(f"{where}: app permission requires app scope")
         anon = "anonymous" in scopes
         if anon != ({} in op.get("security", [None])):
             problems.append(f"{where}: anonymous scope and empty security requirement must agree")
@@ -130,7 +137,7 @@ def parse_matrix(text):
             if key in rows:
                 rows[key] = None  # duplicate marker
             else:
-                rows[key] = (scopes, int(cells[5]))
+                rows[key] = (scopes, int(cells[5]), cells[7] or None if len(cells) > 7 else None)
     return rows
 
 
@@ -144,7 +151,9 @@ def check_permission_matrix(spec, matrix_text):
         elif row is None:
             problems.append(f"permission matrix duplicates {key[0]} {key[1]}")
         else:
-            scopes, phase = row
+            scopes, phase, permission = row
+            if permission != op.get("x-app-permission"):
+                problems.append(f"{key[0]} {key[1]}: matrix app permission differs from contract")
             if scopes != set(op.get("x-scopes", [])):
                 problems.append(f"{key[0]} {key[1]}: matrix {sorted(scopes)} != contract {sorted(op['x-scopes'])}")
             if phase != op.get("x-phase"):

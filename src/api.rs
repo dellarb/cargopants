@@ -5,7 +5,7 @@
 use crate::{
     crypto, db,
     error::ApiError,
-    keys,
+    keys::{self, AppPermission, AppPermissions},
     naming::{CSRF_HEADER, INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
     platform::*,
     sessions,
@@ -44,6 +44,7 @@ pub enum Caller {
     App {
         key_id: String,
         app: String,
+        permissions: u8,
         expires_at: Option<String>,
     },
 }
@@ -60,12 +61,14 @@ pub struct RouteInfo {
     pub method: &'static str,
     pub path: &'static str,
     pub scopes: Vec<Scope>,
+    pub app_permission: Option<AppPermission>,
 }
 
 #[derive(Clone)]
 struct AuthState {
     p: Arc<Platform>,
     scopes: &'static [Scope],
+    app_permission: Option<AppPermission>,
 }
 
 struct Routes {
@@ -81,9 +84,23 @@ impl Routes {
         scopes: &'static [Scope],
         handler: MethodRouter,
     ) {
+        let permission =
+            (scopes.contains(&App) && path != INFO_PATH).then_some(AppPermission::Deploy);
+        self.add_permission(method, path, scopes, permission, handler);
+    }
+
+    fn add_permission(
+        &mut self,
+        method: &'static str,
+        path: &'static str,
+        scopes: &'static [Scope],
+        app_permission: Option<AppPermission>,
+        handler: MethodRouter,
+    ) {
         let st = AuthState {
             p: self.p.clone(),
             scopes,
+            app_permission,
         };
         let guarded = handler.layer(middleware::from_fn_with_state(st, auth));
         self.router = std::mem::take(&mut self.router).route(path, guarded);
@@ -91,6 +108,7 @@ impl Routes {
             method,
             path,
             scopes: scopes.to_vec(),
+            app_permission,
         });
     }
 }
@@ -282,6 +300,115 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(crate::portability::import).with_state(p),
     );
+    use crate::delegated;
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/pocketbase/policy",
+        &[Host],
+        put(delegated::configure).with_state(r.p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/pocketbase/identity/rotate",
+        &[Host],
+        post(delegated::rotate).with_state(r.p.clone()),
+    );
+    for (method, path, permission, filter, target) in [
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}",
+            AppPermission::ReadRecords,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Records,
+        ),
+        (
+            "POST",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}",
+            AppPermission::EditRecords,
+            axum::routing::MethodFilter::POST,
+            delegated::Target::Records,
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
+            AppPermission::ReadRecords,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Records,
+        ),
+        (
+            "PATCH",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
+            AppPermission::EditRecords,
+            axum::routing::MethodFilter::PATCH,
+            delegated::Target::Records,
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
+            AppPermission::EditRecords,
+            axum::routing::MethodFilter::DELETE,
+            delegated::Target::Records,
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/users",
+            AppPermission::ManageUsers,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Users,
+        ),
+        (
+            "POST",
+            "/api/v1/apps/{id}/pocketbase/users",
+            AppPermission::ManageUsers,
+            axum::routing::MethodFilter::POST,
+            delegated::Target::Users,
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/users/{record}",
+            AppPermission::ManageUsers,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Users,
+        ),
+        (
+            "PATCH",
+            "/api/v1/apps/{id}/pocketbase/users/{record}",
+            AppPermission::ManageUsers,
+            axum::routing::MethodFilter::PATCH,
+            delegated::Target::Users,
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/{id}/pocketbase/users/{record}",
+            AppPermission::ManageUsers,
+            axum::routing::MethodFilter::DELETE,
+            delegated::Target::Users,
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/settings",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Settings,
+        ),
+        (
+            "PATCH",
+            "/api/v1/apps/{id}/pocketbase/settings",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::PATCH,
+            delegated::Target::Settings,
+        ),
+    ] {
+        r.add_permission(
+            method,
+            path,
+            &[Host, App],
+            Some(permission),
+            axum::routing::on(filter, delegated::handle)
+                .layer(Extension(target))
+                .with_state(r.p.clone()),
+        );
+    }
     // Static dashboard documents (not API operations, so not in the route table):
     // attached here so the management router's JSON fallback still applies to
     // everything else, and app hostnames never reach them (host dispatch).
@@ -366,12 +493,20 @@ async fn authorize(
     match &caller {
         Caller::Host { .. } if !allows(Host) => return Err(ApiError::forbidden_scope()),
         Caller::App { .. } if !allows(App) => return Err(ApiError::forbidden_scope()),
-        Caller::App { app, .. } => {
+        Caller::App {
+            app, permissions, ..
+        } => {
             // Another app's ID is indistinguishable from a missing one (no inventory disclosure).
             if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id")
                 && id != app
             {
                 return Err(ApiError::app_not_found());
+            }
+            if st
+                .app_permission
+                .is_some_and(|permission| permissions & permission as u8 == 0)
+            {
+                return Err(ApiError::forbidden_scope());
             }
         }
         _ => {}
@@ -422,6 +557,7 @@ async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, Ap
         Some(app) => Caller::App {
             key_id: row.id,
             app,
+            permissions: row.app_permissions,
             expires_at: row.expires_at,
         },
         None => Caller::Host {
@@ -614,9 +750,10 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         Caller::App {
             key_id,
             app,
+            permissions,
             expires_at,
         } => {
-            v["caller"] = json!({"key_id": key_id, "scope": {"type": "app", "app": app}, "expires_at": expires_at, "via": "bearer"});
+            v["caller"] = json!({"key_id": key_id, "scope": app_key_scope(&app, permissions), "expires_at": expires_at, "via": "bearer"});
         }
     }
     ok(v)
@@ -996,9 +1133,17 @@ async fn delete_session(
 
 // ---------------------------------------------------------------- keys
 
+fn app_key_scope(app: &str, permissions: u8) -> Value {
+    let mut scope = json!({"type": "app", "app": app});
+    if permissions & AppPermissions::GRANULAR != 0 {
+        scope["permissions"] = json!(AppPermissions::from_bits(permissions));
+    }
+    scope
+}
+
 fn key_json(k: &db::KeyRow) -> Value {
     let scope = match &k.app_id {
-        Some(a) => json!({"type": "app", "app": a}),
+        Some(a) => app_key_scope(a, k.app_permissions),
         None => json!({"type": "host"}),
     };
     json!({
@@ -1033,7 +1178,15 @@ struct KeyScopeReq {
     #[serde(rename = "type")]
     kind: String,
     app: Option<String>,
+    #[serde(default, deserialize_with = "app_permissions_object")]
+    permissions: Option<AppPermissions>,
 }
+fn app_permissions_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AppPermissions>, D::Error> {
+    <AppPermissions as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyCreateReq {
@@ -1069,6 +1222,12 @@ async fn create_key(
                 .details(json!({"field": "scope.type"})));
         }
     };
+    let app_permissions = match (app_id.is_some(), req.scope.permissions) {
+        (true, Some(permissions)) => permissions.bits() | AppPermissions::GRANULAR,
+        (true, None) => AppPermission::Deploy as u8,
+        (false, None) => 0,
+        (false, Some(_)) => return Err(ApiError::validation("permissions require an app key")),
+    };
     let expires_at = match req.expires_at {
         None => None,
         Some(text) => {
@@ -1095,6 +1254,7 @@ async fn create_key(
         expires_at,
         revoked_at: None,
         last_used_at: None,
+        app_permissions,
     };
     let r = row.clone();
     let inserted =

@@ -24,10 +24,10 @@ class RealFilesPass(unittest.TestCase):
     def test_operations_well_formed(self):
         self.assertEqual(cc.check_operations(SPEC), [])
 
-    def test_operation_status_matches_phase_6(self):
+    def test_operation_status_matches_served_phases(self):
         for method, path, op, _ in cc.operations(SPEC):
-            # Phases 1-6, plus the Phase 7 session endpoints (D10), are served.
-            served = op["x-phase"] <= 6 or path.startswith("/api/v1/sessions")
+            # V1 operations and the optional D42 surface are served.
+            served = op["x-phase"] <= 6 or path.startswith("/api/v1/sessions") or op["x-phase"] == 10
             status = "implemented" if served else "planned"
             self.assertEqual(op["x-status"], status, (method, path))
 

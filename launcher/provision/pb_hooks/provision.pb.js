@@ -5,7 +5,6 @@
 // The password is never logged, echoed or written anywhere except PocketBase's own
 // bcrypt hash. Errors reported back never include request text.
 onBootstrap((e) => {
-    e.next();
     const tmp = $os.getenv("TMPDIR");
     const result = (obj) => $os.writeFile(tmp + "/provision.result", JSON.stringify(obj), 384);
     const fail = (message, code) => {
@@ -17,6 +16,85 @@ onBootstrap((e) => {
         request = JSON.parse(toString($os.readFile(tmp + "/provision.fifo")));
     } catch (_) {
         fail("invalid provisioning request");
+    }
+    const restoringSettings = request && request.managed === "export_finish";
+    if (restoringSettings) {
+        // Start with defaults until the staged, sanitized settings can replace
+        // the ciphertext. On subsequent reloads PocketBase reads the new row.
+        let firstReload = true;
+        e.app.onSettingsReload().bindFunc((event) => {
+            if (firstReload) {
+                firstReload = false;
+                return;
+            }
+            return event.next();
+        });
+    }
+    e.next();
+    if (restoringSettings) {
+        try {
+            const settings = $app.settings();
+            const portable = JSON.parse(toString($os.readFile(tmp + "/portable-settings.json")));
+            for (const key of Object.keys(portable)) {
+                settings[key] = portable[key];
+            }
+            settings.markAsNotNew();
+            $app.save(settings);
+            // Compact the staged data with PocketBase's native model API so
+            // removed password hashes and old settings pages do not travel.
+            $app.vacuum();
+            $os.remove(tmp + "/portable-settings.json");
+            result({ ok: true, count: $app.countRecords("_superusers") });
+        } catch (_) {
+            fail("portable settings could not be saved");
+        }
+        return;
+    }
+    if (request && request.managed) {
+        try {
+            const collection = $app.findCollectionByNameOrId("_superusers");
+            const records = $app.findAllRecords(collection);
+            let record = records.find((item) => item.id === request.id);
+            if (records.some((item) => item.id !== request.id &&
+                item.email().toLowerCase() === request.email.toLowerCase())) {
+                fail("managed identity collision", "superuser_exists");
+            }
+            if (record && (record.email() !== request.email ||
+                (!record.validatePassword(request.password) &&
+                    !(request.next && record.validatePassword(request.next))))) {
+                fail("managed identity collision", "superuser_exists");
+            }
+            if (request.managed === "export") {
+                if (record) {
+                    $app.delete(record);
+                }
+                // The source is already stopped. Only the staged copy is changed.
+                const settings = $app.settings();
+                const portable = JSON.parse(toString(settings.marshalJSON()));
+                delete portable.smtp.password;
+                // Preserve existing native file and backup settings. Neither
+                // contains the delegated SMTP or managed identity credentials.
+                portable.s3.secret = settings.s3.secret;
+                portable.backups.s3.secret = settings.backups.s3.secret;
+                $os.writeFile(tmp + "/portable-settings.json", JSON.stringify(portable), 384);
+            } else if (!record) {
+                if (request.managed === "rotate" || request.next) {
+                    fail("managed identity is missing");
+                }
+                record = new Record(collection);
+                record.id = request.id;
+                record.set("email", request.email);
+                record.set("password", request.password);
+                $app.save(record);
+            } else if (request.next && !record.validatePassword(request.next)) {
+                record.set("password", request.next);
+                $app.save(record);
+            }
+            result({ ok: true, count: $app.countRecords("_superusers") });
+        } catch (_) {
+            fail("managed identity operation failed", "superuser_exists");
+        }
+        return;
     }
     if (request && request.importing && request.email === undefined) {
         const count = $app.countRecords("_superusers");

@@ -1317,3 +1317,60 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
   loopback mocks; no real message is sent without operator configuration
   and an explicit test or subscribed event.
 
+
+### D42 — Delegated PocketBase administration
+
+Optional per-app opt-in on the management hostname. A host configures the
+policy with PUT and rotates the managed identity with POST. The policy maps
+PocketBase base collection IDs to explicitly approved scalar field names.
+The gateway checks exact collection ID, type, system status and field
+metadata on the pinned worker. Only visible text, number, bool, date, email,
+URL and scalar select fields qualify. Record IDs are read-only. Files,
+relations, JSON, views, auth collections and system collections are outside
+the record interface. Lists take only a numbered page of 25. Writes return
+204 so Edit does not imply Read. The built-in ordinary users collection
+has a separate allowlist for email, name, verified and write-only password.
+No expand, filter, arbitrary payload modifiers, multipart, collection schema
+mutation, backups, batch, realtime or arbitrary native API forwarding.
+
+An explicitly supplied app-key permissions object starts with all switches
+off. Omitting it preserves the legacy deploy-only issuance request.
+Previously issued app keys retain Deploy only. Discovery remains available
+with an empty switch set. Host and app callers use the same constrained
+backend interface. Only hosts can configure a policy, rotate the identity,
+issue/revoke keys and perform existing host operations. Revocation and
+expiry are checked at authentication and before delegated backend calls.
+
+The platform owns one random distinct managed superuser per enrolled app,
+created through the image-owned private provisioning path using the stock
+PocketBase record API. A collision fails closed. Passwords are sealed in
+the platform database. Rotation is resumable and changes only the matching
+managed account. Backend auth tokens stay request-local. Export sanitizes
+a stopped staged snapshot through the stock PocketBase model API. One
+sandboxed step removes the managed account and collects the sanitized
+settings. A second sandboxed step writes the portable settings without
+the source host's encryption key and compacts the staged native database.
+Local native backups are excluded from
+enrolled exports. Imports have no delegation policy, and enrollment
+provisions a fresh identity. Existing native accounts are preserved.
+
+App settings expose only display name and approved SMTP fields. SMTP
+passwords are write-only. Changing the SMTP destination or login parameters
+requires a replacement password or explicit empty password in that request.
+PocketBase encrypts its settings at rest for enrolled workers. Exports
+write portable native settings with the SMTP password removed. The delegated
+API exposes no email test or send route. Normal app mail follows existing
+app egress policy.
+
+Delegated calls require an enrolled, deployed, enabled app and an already
+running worker. Dormant and down workers return 503 without a wake; busy
+or maintenance returns 409. Requests hold the app operation and worker
+locks through the bounded native request and never retry a write. The host
+policy and rotation endpoints may stop a live worker for private
+provisioning. The next ordinary request or always-on reconcile can restart
+it. Audit events contain only app ID, actor key ID, fixed operation and
+status in the existing bounded app lifecycle log. Native errors are
+translated without copying response text. The existing trusted-release
+boundary still applies to code running inside the PocketBase worker.
+Vanilla reverse proxy and native dashboard policy are unchanged. Native
+dashboard handoff is unsupported on PocketBase 0.40.6.

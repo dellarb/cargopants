@@ -15,40 +15,55 @@ Callers:
   app gets `404 app_not_found`; any `host`-only route gets
   `403 forbidden_scope` (D5).
 
-`✓` allowed, `–` refused. Phase = implementing phase.
+`✓` allowed, `–` refused. Phase = implementing phase. The app permission column names the independent
+required key switch. App-key discovery is independent of switches.
 
-| Method | Path | anon | host | app | Phase | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| GET | /api/v1/info | ✓ | ✓ | ✓ | 1 | anon gets no config/inventory; authenticated adds `caller` |
-| GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored |
-| GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored |
-| POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused |
-| DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) |
-| GET | /api/v1/host/settings | – | ✓ | – | 1 | |
-| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | base-domain move per D2 |
-| GET | /api/v1/host/status | – | ✓ | – | 3 | |
-| GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked |
-| PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | |
-| POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | |
-| GET | /api/v1/keys | – | ✓ | – | 1 | |
-| POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4) |
-| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3) |
-| GET | /api/v1/apps | – | ✓ | ✓ | 1 | app key sees only its app |
-| POST | /api/v1/apps | – | ✓ | – | 1 | |
-| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | |
-| DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) |
-| POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only |
-| GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | |
-| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses |
-| DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only |
-| GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | |
-| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys; either caller can poll GET /active after a timeout |
-| GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone |
-| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) |
-| GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | |
-| DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) |
-| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) |
-| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app (D18) |
+| Method | Path | anon | host | app | Phase | Notes | App permission |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GET | /api/v1/info | ✓ | ✓ | ✓ | 1 | anon gets no config/inventory; authenticated adds `caller` | |
+| GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored | |
+| GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored | |
+| POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused | |
+| DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
+| GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
+| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | base-domain move per D2 | |
+| GET | /api/v1/host/status | – | ✓ | – | 3 | | |
+| GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked | |
+| PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
+| POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | | |
+| GET | /api/v1/keys | – | ✓ | – | 1 | | |
+| POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4) | |
+| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3) | |
+| GET | /api/v1/apps | – | ✓ | ✓ | 1 | app key sees only its app | deploy |
+| POST | /api/v1/apps | – | ✓ | – | 1 | | |
+| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
+| DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) | |
+| POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only | |
+| GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
+| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
+| DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only | deploy |
+| GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy |
+| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |
+| GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone | deploy |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) | deploy |
+| GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
+| DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
+| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) | |
+| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app (D18) | |
+| PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
+| POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
+| GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |
+| POST | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | edit_records |
+| GET | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | read_records |
+| PATCH | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | edit_records |
+| DELETE | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | edit_records |
+| GET | /api/v1/apps/{id}/pocketbase/users | – | ✓ | ✓ | 10 | D42 | manage_users |
+| POST | /api/v1/apps/{id}/pocketbase/users | – | ✓ | ✓ | 10 | D42 | manage_users |
+| GET | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
+| PATCH | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
+| DELETE | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
+| GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
+| PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 
 ## Field-level rules
 
@@ -56,9 +71,10 @@ Callers:
 | --- | --- |
 | Write `PLATFORM_*` (hostname, mode, timeouts, egress, native dashboard, notify, limits) | host |
 | Choose which client addresses may access native administration and batches carrying superuser or unclassifiable credentials on an app hostname (D29) | host, via `PLATFORM_ADMIN_UI` |
-| Read and clear one app's logs | host, app (own app only, D24) |
+| Read and clear one app's logs | host, app with Deploy (own app only, D24) |
 | Restart an app, read host status, change the free-space floor and log bounds | host |
-| Write ordinary variables and secrets | host, app |
+| Write ordinary variables and secrets | host, app with Deploy |
 | Read secret values | nobody (write-only) |
 | Change hostname / base domain | host |
 | See key tokens | only the creator, once, in the create response |
+| Enroll a PocketBase app, select native record fields or rotate the managed identity (D42) | host |

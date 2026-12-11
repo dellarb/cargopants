@@ -382,6 +382,38 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "app-detail.png") });
   });
 
+  await step("delegated settings work through the management origin", async () => {
+    const settings = await page.evaluate(async ({ csrfHeader }) => {
+      const discovery = await (await fetch("/api/v1/info")).json();
+      const headers = { "Content-Type": "application/json", [csrfHeader]: discovery.caller.csrf_token };
+      const app = "/api/v1/apps/notes";
+      const delegated = app + "/pocketbase";
+      const configure = await fetch(delegated + "/policy", {
+        method: "PUT", headers, body: JSON.stringify({ collections: {} }),
+      });
+      if (configure.status !== 204) return { provision: configure.status };
+      const start = await fetch(app + "/variables", {
+        method: "PATCH", headers, body: JSON.stringify({
+          variables: { PLATFORM_MODE: { value: "always-on" } },
+        }),
+      });
+      if (!start.ok) return { mode: start.status };
+      const restart = await fetch(app + "/restart", { method: "POST", headers });
+      if (!restart.ok) return { restart: restart.status };
+      const update = await fetch(delegated + "/settings", {
+        method: "PATCH", headers, body: JSON.stringify({ appName: "Browser delegated fixture" }),
+      });
+      if (!update.ok) return { update: update.status };
+      const read = await fetch(delegated + "/settings");
+      return { status: read.status, body: await read.json() };
+    }, { csrfHeader });
+    assert.equal(settings.status, 200, JSON.stringify(settings));
+    assert.equal(settings.body.appName, "Browser delegated fixture");
+    assert.equal(Object.hasOwn(settings.body.smtp, "password"), false);
+    assert.equal(await page.getByRole("button", { name: "Open PocketBase Admin" }).count(), 0);
+    await assertNoPersistentCredentials();
+  });
+
   await step("logs tab renders retained entries", async () => {
     await page.locator('.tabs a[href*="tab=logs"]').click();
     await page.getByRole("button", { name: "Fetch logs" }).waitFor();

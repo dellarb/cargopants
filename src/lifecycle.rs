@@ -695,6 +695,13 @@ impl Platform {
                 Ok(())
             });
         }
+        let settings_key = crate::delegated::settings_key(self, id)
+            .await
+            .map_err(|_| failed("start", "cannot open the app settings key".into(), false))?;
+        command.env_clear();
+        if let Some(key) = &settings_key {
+            command.env(crate::delegated::SETTINGS_ENV, key.as_str());
+        }
         let mut child = command
             .arg("serve")
             .arg(&self.paths.pocketbase)
@@ -705,7 +712,6 @@ impl Platform {
             .arg(&opts.hooks)
             .arg(if opts.egress { "on" } else { "off" })
             .arg(opts.memory_limit.unwrap_or(0).to_string())
-            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -790,6 +796,11 @@ impl Platform {
         }
         let output = Arc::new(std::sync::Mutex::new(Output::default()));
         let errors = Arc::new(std::sync::Mutex::new(Output::default()));
+        let mut redactions = secrets.to_vec();
+        if let Some(key) = &settings_key {
+            redactions.push(key.to_string());
+        }
+        let secrets = redactions.as_slice();
         let sink = LineSink::new(self.logs.clone(), id, secrets);
         if let Some(out) = child.stdout.take() {
             output_reader(out, output.clone(), sink.clone());
@@ -1726,6 +1737,43 @@ pub(crate) async fn provision_superuser(
     credentials: Option<(&str, &str)>,
     importing: bool,
 ) -> Result<(), ProvisionError> {
+    let payload = match credentials {
+        Some((email, password)) => {
+            json!({"email": email, "password": password, "importing": importing})
+        }
+        None => json!({"importing": importing}),
+    };
+    run_provision(
+        p,
+        id,
+        app_dir,
+        payload,
+        importing,
+        credentials.map(|(_, password)| password),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn provision_managed(
+    p: &Platform,
+    id: &str,
+    app_dir: &Path,
+    payload: serde_json::Value,
+    settings_key: Option<&str>,
+) -> Result<(), ProvisionError> {
+    run_provision(p, id, app_dir, payload, true, None, settings_key).await
+}
+
+async fn run_provision(
+    p: &Platform,
+    id: &str,
+    app_dir: &Path,
+    request: serde_json::Value,
+    importing: bool,
+    password: Option<&str>,
+    settings_key: Option<&str>,
+) -> Result<(), ProvisionError> {
     use std::io::Write;
     let fail = |m: &str| ProvisionError::Failed(m.to_string());
     let (data, tmp) = (app_dir.join("pb_data"), app_dir.join("tmp"));
@@ -1749,14 +1797,18 @@ pub(crate) async fn provision_superuser(
             return Err(fail("could not create the provisioning channel"));
         }
     }
-    let mut child = match Command::new(&p.paths.launcher)
+    let mut command = Command::new(&p.paths.launcher);
+    command.env_clear();
+    if let Some(key) = settings_key {
+        command.env(crate::delegated::SETTINGS_ENV, key);
+    }
+    let mut child = match command
         .arg("provision")
         .arg(&p.paths.pocketbase)
         .arg(&data)
         .arg(&tmp)
         .arg(&p.paths.provision_hooks)
         .arg(&p.paths.provision_migrations)
-        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1771,16 +1823,8 @@ pub(crate) async fn provision_superuser(
         }
     };
     let deadline = Instant::now() + PROVISION_DEADLINE;
-    // The password travels through the kernel pipe buffer only: not argv, env, file or log.
-    let payload = zeroize::Zeroizing::new(
-        match credentials {
-            Some((email, password)) => serde_json::to_vec(
-                &json!({"email": email, "password": password, "importing": importing}),
-            ),
-            None => serde_json::to_vec(&json!({"importing": importing})),
-        }
-        .expect("json"),
-    );
+    let payload = zeroize::Zeroizing::new(serde_json::to_vec(&request).expect("json"));
+    drop(request);
     let mut writer = None;
     while Instant::now() < deadline {
         match fifo_open_nonblocking(&fifo) {
@@ -1864,7 +1908,7 @@ pub(crate) async fn provision_superuser(
                 .unwrap_or("superuser rejected")
                 .to_string();
             if importing
-                || credentials.is_some_and(|(_, password)| message.contains(password))
+                || password.is_some_and(|password| message.contains(password))
                 || message.len() > 512
             {
                 message = "superuser rejected".into();

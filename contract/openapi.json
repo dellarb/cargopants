@@ -706,6 +706,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "responses": {
           "200": {
             "description": "Apps visible to the caller.",
@@ -813,6 +814,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "responses": {
           "200": {
             "description": "App.",
@@ -963,6 +965,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "responses": {
           "200": {
             "description": "Releases, newest upload first.",
@@ -1006,6 +1009,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1092,6 +1096,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1131,6 +1136,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "responses": {
           "200": {
             "description": "Activation view. Poll after a timed-out or lost PUT response.",
@@ -1163,6 +1169,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1251,6 +1258,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "responses": {
           "200": {
             "description": "Variables.",
@@ -1283,6 +1291,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1349,6 +1358,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "name": "since",
@@ -1442,6 +1452,7 @@
           "host",
           "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1621,6 +1632,902 @@
           }
         }
       }
+    },
+    "/api/v1/apps/{id}/pocketbase/policy": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "put": {
+        "operationId": "configurePocketBaseDelegation",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegationPolicy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/identity/rotate": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "operationId": "rotatePocketBaseIdentity",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/records/{collection}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "collection",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listDelegatedRecords",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "read_records",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDelegatedRecord",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "edit_records",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedFields"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "collection",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}$"
+          }
+        },
+        {
+          "name": "record",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{15}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDelegatedRecord",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "read_records",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedFields"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editDelegatedRecord",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "edit_records",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedFields"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDelegatedRecord",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "edit_records",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/users": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "operationId": "listDelegatedUsers",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "manage_users",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDelegatedUser",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "manage_users",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedUser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/users/{record}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "record",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{15}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDelegatedUser",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "manage_users",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedFields"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editDelegatedUser",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "manage_users",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedUser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDelegatedUser",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "manage_users",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/settings": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "operationId": "getDelegatedSettings",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editDelegatedSettings",
+        "description": "Bounded PocketBase administration on the management hostname (D42).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1716,7 +2623,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart or export without an active release).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
         "content": {
           "application/json": {
             "schema": {
@@ -1766,7 +2673,7 @@
         }
       },
       "Unavailable": {
-        "description": "`capacity` (no worker slot is free and no idle worker can be evicted), `app_unavailable` (the platform is stopping), `not_bootstrapped`.",
+        "description": "`capacity` (no worker slot is free and no idle worker can be evicted), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable).",
         "content": {
           "application/json": {
             "schema": {
@@ -2626,6 +3533,153 @@
           },
           "app": {
             "$ref": "#/components/schemas/AppId"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/AppKeyPermissions"
+          }
+        }
+      },
+      "AppKeyPermissions": {
+        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "deploy": {
+            "type": "boolean",
+            "default": false
+          },
+          "read_records": {
+            "type": "boolean",
+            "default": false
+          },
+          "edit_records": {
+            "type": "boolean",
+            "default": false
+          },
+          "manage_users": {
+            "type": "boolean",
+            "default": false
+          },
+          "administer_app": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "DelegationPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "collections"
+        ],
+        "properties": {
+          "collections": {
+            "type": "object",
+            "maxProperties": 32,
+            "description": "PocketBase base collection IDs mapped to explicitly approved scalar field names.",
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
+              }
+            }
+          }
+        }
+      },
+      "DelegatedFields": {
+        "type": "object",
+        "additionalProperties": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "DelegatedPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 25,
+            "items": {
+              "$ref": "#/components/schemas/DelegatedFields"
+            }
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "DelegatedUser": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DelegatedSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "appName": {
+            "type": "string"
+          },
+          "smtp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "username": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "authMethod": {
+                "type": "string",
+                "enum": [
+                  "PLAIN",
+                  "LOGIN"
+                ]
+              },
+              "tls": {
+                "type": "boolean"
+              },
+              "localName": {
+                "type": "string"
+              }
+            }
           }
         }
       },

@@ -80,3 +80,47 @@ mod tests {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AppPermission {
+    Deploy = 1,
+    ReadRecords = 2,
+    EditRecords = 4,
+    ManageUsers = 8,
+    AdministerApp = 16,
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppPermissions {
+    deploy: bool,
+    read_records: bool,
+    edit_records: bool,
+    manage_users: bool,
+    administer_app: bool,
+}
+
+impl AppPermissions {
+    // An explicit empty object must survive storage as a granular key.
+    pub const GRANULAR: u8 = 1 << 5;
+
+    pub fn bits(self) -> u8 {
+        u8::from(self.deploy)
+            | u8::from(self.read_records) << 1
+            | u8::from(self.edit_records) << 2
+            | u8::from(self.manage_users) << 3
+            | u8::from(self.administer_app) << 4
+    }
+
+    pub fn from_bits(bits: u8) -> Self {
+        use AppPermission::*;
+        Self {
+            deploy: bits & Deploy as u8 != 0,
+            read_records: bits & ReadRecords as u8 != 0,
+            edit_records: bits & EditRecords as u8 != 0,
+            manage_users: bits & ManageUsers as u8 != 0,
+            administer_app: bits & AdministerApp as u8 != 0,
+        }
+    }
+}

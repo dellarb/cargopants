@@ -9,6 +9,7 @@ pub mod cron;
 pub mod crypto;
 pub mod dashboard;
 pub mod db;
+pub mod delegated;
 pub mod docs;
 pub mod egress;
 pub mod error;

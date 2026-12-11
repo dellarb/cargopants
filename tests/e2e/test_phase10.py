@@ -1,0 +1,209 @@
+"""D42 positive and permission regressions using only synthetic local fixtures."""
+
+import io
+import json
+import subprocess
+import unittest
+import zipfile
+
+from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, free_port, http, wait_for
+from test_phase5 import BASE, DEST, DEST_BASE, DEST_KEY, HOST, USER, USER_PASSWORD
+import test_phase5
+from test_phase5 import export, import_app
+
+
+class DelegatedAdministration(unittest.TestCase):
+    # Reuse the same synthetic native users, files and restore fixture as Phase 5.
+    gateway = test_phase5.Portability.gateway
+    setup_notes = test_phase5.Portability.setup_notes
+    assert_content = test_phase5.Portability.assert_content
+    content = test_phase5.Portability.content
+
+    def request(self, gw, method, path, status, body=None, key=BOOTSTRAP, app="notes"):
+        prefix = f"/api/v1/apps/{app}/pocketbase"
+        actual, _, result = gw.api(method, prefix + path, body, key=key)
+        self.assertEqual(actual, status, (method, path, result.get("error") if isinstance(result, dict) else None))
+        return result
+
+    def key(self, gw, label, **permissions):
+        status, _, result = gw.api("POST", "/api/v1/keys", {
+            "name": label, "scope": {"type": "app", "app": "notes", "permissions": permissions},
+        })
+        self.assertEqual(status, 201)
+        return result
+
+    def native_superusers(self, port, hostname):
+        status, _, auth = http(port, "POST", "/api/collections/_superusers/auth-with-password",
+                               hostname, {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+        self.assertEqual(status, 200)
+        status, _, result = http(port, "GET", "/api/collections/_superusers/records", hostname,
+                                 headers={"Authorization": auth["token"]})
+        self.assertEqual(status, 200)
+        return {record["id"] for record in result["items"]}
+
+    def exercise(self, source, legacy, record, collection, policy):
+        route = f"/records/{collection}"
+        rid, _ = record
+        read = self.key(source, "read", read_records=True)["token"]
+        edit = self.key(source, "edit", edit_records=True)["token"]
+        users = self.key(source, "users", manage_users=True)["token"]
+        admin = self.key(source, "admin", administer_app=True)["token"]
+        deploy = self.key(source, "deploy", deploy=True)["token"]
+        empty = self.key(source, "empty")["token"]
+
+        for key in (legacy, read, edit, users, admin, deploy, empty):
+            self.request(source, "PUT", "/policy", 403, policy, key=key)
+            self.request(source, "POST", "/identity/rotate", 403, key=key)
+        for key in (legacy, edit, users, admin, deploy, empty):
+            self.request(source, "GET", route, 403, key=key)
+        for key in (legacy, read, users, admin, deploy, empty):
+            self.request(source, "PATCH", f"{route}/{rid}", 403, {"title": "denied"}, key=key)
+        for key in (legacy, read, edit, admin, deploy, empty):
+            self.request(source, "GET", "/users", 403, key=key)
+        for key in (legacy, read, edit, users, deploy, empty):
+            self.request(source, "GET", "/settings", 403, key=key)
+        for key in (read, edit, users, admin, empty):
+            self.assertEqual(source.api("GET", "/api/v1/apps/notes/releases", key=key)[0], 403)
+        for key in (deploy, legacy):
+            self.assertEqual(source.api("GET", "/api/v1/apps/notes/releases", key=key)[0], 200)
+        self.request(source, "GET", route, 404, key=read, app="sibling")
+        self.request(source, "GET", "/records/pbc_3142635823", 403, key=read)
+        self.request(source, "GET", route + "?page=1&expand=attachment", 400, key=read)
+        self.request(source, "PATCH", f"{route}/{rid}", 422, {"attachment": "denied"}, key=edit)
+        self.assertEqual(self.request(source, "GET", route + "?page=1", 200, key=read)["items"],
+                         [{"id": rid, "title": "portable note"}])
+        self.request(source, "POST", route, 204, {"title": "new note"}, key=edit)
+        listed = self.request(source, "GET", route, 200, key=read)["items"]
+        created = next(row["id"] for row in listed if row["title"] == "new note")
+        self.request(source, "PATCH", f"{route}/{created}", 204, {"title": "updated"}, key=edit)
+        self.assertEqual(self.request(source, "GET", f"{route}/{created}", 200, key=read)["title"], "updated")
+        self.request(source, "DELETE", f"{route}/{created}", 204, key=edit)
+        self.request(source, "GET", f"{route}/{created}", 404, key=read)
+
+        delegated_password = "phase10-synthetic-user-234"
+        delegated = "delegated@example.test"
+        self.request(source, "POST", "/users", 204,
+                     {"email": delegated, "name": "Test account", "password": delegated_password}, key=users)
+        accounts = self.request(source, "GET", "/users", 200, key=users)
+        row = next(row for row in accounts["items"] if row["email"] == delegated)
+        self.assertNotIn("password", json.dumps(accounts).lower())
+        self.request(source, "PATCH", f"/users/{row['id']}", 204, {"name": "Updated"}, key=users)
+        self.assertEqual(self.request(source, "GET", f"/users/{row['id']}", 200, key=users)["name"], "Updated")
+        self.assertEqual(source.host(HOST, "POST", "/api/collections/users/auth-with-password",
+                                     body={"identity": delegated, "password": delegated_password})[0], 200)
+        self.request(source, "DELETE", f"/users/{row['id']}", 204, key=users)
+
+        for password in ("fixture-smtp-original-abcdef", "fixture-smtp-replacement-fedcba"):
+            settings = self.request(source, "PATCH", "/settings", 200, {
+                "appName": "Synthetic display name",
+                "smtp": {"host": "localhost", "username": "test", "password": password},
+            }, key=admin)
+            self.assertEqual(settings["appName"], "Synthetic display name")
+            self.assertEqual(settings["smtp"]["host"], "localhost")
+            self.assertNotIn("password", settings["smtp"])
+            self.assertNotIn(password, json.dumps(settings))
+        self.request(source, "PATCH", "/settings", 422, {"smtp": {"host": "other.test"}}, key=admin)
+        self.request(source, "PATCH", "/settings", 422, {"backups": {"cron": "* * * * *"}}, key=admin)
+
+    def test_scoped_api_identity_and_portability(self):
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            legacy = self.setup_notes(source)
+            source.create_app("sibling", hostname=f"sibling.{BASE}")
+            # Keep the app awake during the permission matrix.
+            self.assertEqual(source.set_vars("notes", {"PLATFORM_IDLE_TIMEOUT": {"value": "30"}})[0], 200)
+            record = self.content(source.port, HOST)
+            original = self.native_superusers(source.port, HOST)
+            status, _, existing = source.host(HOST, path=f"/api/collections/notes/records/{record[0]}")
+            self.assertEqual(status, 200)
+            collection = existing["collectionId"]
+            policy = {"collections": {collection: ["title"]}}
+            self.request(source, "GET", "/settings", 403)
+            self.request(source, "PUT", "/policy", 204, policy)
+            self.request(source, "GET", "/settings", 503)
+            self.assertEqual(source.host(HOST)[0], 200)
+            enrolled = self.native_superusers(source.port, HOST)
+            self.assertEqual(len(enrolled - original), 1)
+            self.assertEqual(len(enrolled), len(original) + 1)
+            self.exercise(source, legacy, record, collection, policy)
+            self.request(source, "PUT", "/policy", 204, policy)
+            self.request(source, "POST", "/identity/rotate", 204)
+            self.assertEqual(source.host(HOST)[0], 200)
+            self.assertEqual(self.native_superusers(source.port, HOST), enrolled)
+            loaded = self.request(source, "GET", "/settings", 200)
+            self.assertEqual(loaded["appName"], "Synthetic display name")
+            self.assertNotIn("password", loaded["smtp"])
+            self.assertEqual(source.host(HOST, "POST", "/api/collections/users/auth-with-password",
+                                         body={"identity": USER, "password": USER_PASSWORD})[0], 200)
+            self.assertEqual(source.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "off"}})[0], 200)
+            self.assertEqual(source.host(HOST, path="/_/")[0], 403)
+            _, headers, body = source.host(HOST, path="/api/v1/apps/notes/pocketbase/settings", key=BOOTSTRAP)
+            self.assertTrue(headers.get("content-type", "").startswith("text/html"))
+            self.assertNotIn("Synthetic display name", body)
+            status, _, blob = export(source)
+            self.assertEqual(status, 200, blob[:300] if status != 200 else None)
+            vanilla = root / "vanilla"
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                managed_id = next(iter(enrolled - original)).encode()
+                for name in archive.namelist():
+                    if name.startswith("pb_data/data.db"):
+                        self.assertNotIn(managed_id, archive.read(name))
+                for secret in (b"fixture-smtp-original-abcdef", b"fixture-smtp-replacement-fedcba"):
+                    for name in archive.namelist():
+                        self.assertNotIn(secret, archive.read(name))
+                    self.assertNotIn(secret.decode(), source.log_tail(10**6))
+                archive.extractall(vanilla)
+
+            # Both logical hosts run in this container's network namespace.
+            source.stop()
+            destination = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            self.assertEqual(import_app(destination, blob)[0], 201)
+            status, _, activation = destination.activate("notes", "1.0.0", DEST_KEY)
+            self.assertEqual(status, 200, activation)
+            self.assert_content(destination.port, DEST, record)
+            self.assertEqual(destination.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, key=DEST_KEY)[0], 200)
+            self.assertEqual(self.native_superusers(destination.port, DEST), original)
+            self.request(destination, "PUT", "/policy", 204, policy, key=DEST_KEY)
+            self.assertEqual(destination.host(DEST)[0], 200)
+            fresh = self.native_superusers(destination.port, DEST)
+            self.assertEqual(len(fresh - original), 1)
+            self.assertEqual(fresh & enrolled, original)
+            imported_settings = self.request(destination, "GET", "/settings", 200, key=DEST_KEY)
+            self.assertEqual(imported_settings["appName"], "Synthetic display name")
+            self.assertEqual(imported_settings["smtp"]["host"], "localhost")
+
+            port = free_port()
+            with subprocess.Popen([str(POCKETBASE), "serve", f"--http=127.0.0.1:{port}",
+                                   f"--dir={vanilla / 'pb_data'}", "--automigrate=false"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+                try:
+                    wait_for(lambda: http(port, "GET", "/api/health", "127.0.0.1")[0] == 200,
+                             10, "vanilla PocketBase readiness")
+                    self.assert_content(port, "127.0.0.1", record, admin=True)
+                    self.assertEqual(self.native_superusers(port, "127.0.0.1"), original)
+                finally:
+                    process.terminate()
+
+    def test_revoked_expired_and_disabled_dispatch(self):
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            self.request(source, "PUT", "/policy", 204, {"collections": {}})
+            self.assertEqual(source.host(HOST)[0], 200)
+            admin = self.key(source, "admin", administer_app=True)
+            self.assertEqual(source.api("DELETE", f"/api/v1/keys/{admin['id']}")[0], 200)
+            self.request(source, "GET", "/settings", 401, key=admin["token"])
+            from datetime import datetime, timedelta, timezone
+            expires = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+            status, _, key = source.api("POST", "/api/v1/keys", {
+                "name": "brief", "expires_at": expires, "scope": {
+                    "type": "app", "app": "notes", "permissions": {"administer_app": True},
+                },
+            })
+            self.assertEqual(status, 201)
+            wait_for(lambda: source.api(
+                "GET", "/api/v1/apps/notes/pocketbase/settings", key=key["token"])[0] == 401,
+                10, "delegated key expiry")
+            self.request(source, "GET", "/settings", 401, key=key["token"])
+            self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
+            self.request(source, "GET", "/settings", 503)

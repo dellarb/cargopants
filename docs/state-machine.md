@@ -195,3 +195,14 @@ wait, and any persisted intent remains pollable until the task finishes.
    inside the per-app lock.
 5. Each worker has a generation number; a stale generation can never be
    killed, routed to, or reported as current.
+
+## D42 delegated requests
+
+Delegated reads and writes run only against the already-running worker for
+the current active version. Undeployed, disabled, dormant, exited and wrong
+generation workers return `503 pocketbase_unavailable`. Maintenance or a
+concurrent app operation returns `409 operation_in_progress`. No delegated
+call wakes a worker or retries a write. Host-only enrollment and rotation
+serialize with lifecycle changes and may stop a worker to run the private
+provisioning step. Key permissions, collection policy and the managed
+identity are outside the release generation and survive activations.
