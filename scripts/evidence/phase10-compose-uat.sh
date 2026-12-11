@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Bounded disposable Phase 8/10 Compose UAT on native AMD64.
+# Synthetic data only; the bootstrap value stays in a temp env file and is
+# never printed. Follows the documented flows in examples/curl-workflow.sh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T=$(mktemp -d /tmp/p10-uat.XXXXXX)
+PORT=18099
+MH="manage.example.test"
+API="http://127.0.0.1:$PORT"
+compose() { PLATFORM_DATA_PATH="$T/data" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
+  docker compose -p p10uat "$@"; }
+cleanup() {
+  compose down >/dev/null 2>&1 || true
+  docker run --rm --user root -v "$T:/t" --entrypoint /bin/sh caddy:2-alpine -c 'rm -rf /t' >/dev/null 2>&1 || true
+  rm -rf "$T" 2>/dev/null || true
+}
+trap cleanup EXIT
+die() { echo "FAIL: $*"; compose logs --tail 30 >&2 || true; exit 1; }
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+api() { # api METHOD PATH [BODY]
+  local m=$1 p=$2 b=${3:-}
+  if [ -n "$b" ]; then
+    curl -s -o /dev/null -w '%{http_code}' -X "$m" -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+      -H "Content-Type: application/json" -d "$b" "$API$p"
+  else
+    curl -s -o /dev/null -w '%{http_code}' -X "$m" -H "Authorization: Bearer $BOOT" -H "Host: $MH" "$API$p"
+  fi
+}
+wait_mgmt() {
+  for _ in $(seq 1 60); do [ "$(code -H "Host: $MH" "$API/api/v1/info")" = 200 ] && return 0; sleep 1; done
+  return 1
+}
+
+mkdir -p "$T/data"
+docker run --rm --user root -v "$T/data:/data" --entrypoint /bin/sh caddy:2-alpine \
+  -c 'chown 10001:10001 /data && chmod 0700 /data' >/dev/null
+compose build >/dev/null 2>&1
+prefix=$(compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
+  | sed -n 's/^ENV_PREFIX=//p')
+[ -n "$prefix" ] || die "no ENV_PREFIX from gateway names"
+BOOT=$(openssl rand -hex 32)
+(umask 077; printf '%s_MANAGEMENT_HOST=%s\n%s_BOOTSTRAP_KEY=%s\n' \
+  "$prefix" "$MH" "$prefix" "$BOOT" > "$T/platform.env")
+compose up -d >/dev/null
+wait_mgmt || die "gateway not ready"
+echo "PASS up: /api/v1/info 200 on plain HTTP normal port, no proxy/trusted-proxy settings"
+
+# 1. Documented agent flow: app -> variables -> release -> activation.
+[ "$(api PATCH /api/v1/host/settings '{"base_domain":"apps.example.test"}')" = 200 ] || die "host settings"
+[ "$(api POST /api/v1/apps '{"id":"uat","hostname":"uat.example.test","superuser":{"email":"admin@example.test","password":"uat-synthetic-password-123"}}')" = 201 ] || die "create app"
+[ "$(api PATCH /api/v1/apps/uat/variables '{"variables":{"EXAMPLE_GREETING":{"value":"uat-hello"},"UAT_SECRET":{"value":"uat-secret-marker-xyz","secret":true}}}')" = 200 ] || die "variables"
+examples/package-release.sh "$T/release.zip" >/dev/null
+up=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: application/zip" --data-binary "@$T/release.zip" "$API/api/v1/apps/uat/releases")
+[ "$up" = 201 ] || die "upload release ($up)"
+act=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: application/json" -d '{"version":"1.0.0"}' "$API/api/v1/apps/uat/active")
+[ "$act" = 200 ] || die "activate release ($act)"
+echo "PASS flow: app, write-only secret, release upload and activation via documented API"
+
+# 2. App hostname through the gateway serves the active release.
+ok=0
+for _ in $(seq 1 30); do
+  body=$(curl -s -H "Host: uat.example.test" "$API/api/hello") && \
+    printf '%s' "$body" | grep -q 'uat-hello' && { ok=1; break; }
+  sleep 1
+done
+[ "$ok" = 1 ] || die "app hostname did not serve /api/hello"
+echo "PASS app hostname: /api/hello served the release through the gateway"
+
+# 3. Persistence across container recreation.
+compose up -d --force-recreate >/dev/null
+wait_mgmt || die "gateway not ready after recreate"
+[ "$(api GET /api/v1/apps/uat)" = 200 ] || die "app missing after recreate"
+curl -s -H "Host: uat.example.test" "$API/api/hello" | grep -q 'uat-hello' || die "app not serving after recreate"
+echo "PASS recreate: app, release and data persist across container recreation"
+
+# 4. Export, then import into a second app on the same host (synthetic).
+exp=$(curl -s -o "$T/uat.zip" -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: application/json" -d '{"passphrase":"uat-passphrase-long-enough-123"}' "$API/api/v1/apps/uat/export")
+[ "$exp" = 200 ] || die "export ($exp)"
+python3 - "$T/uat.zip" "$T/body.multipart" <<'PY'
+# POST /api/v1/imports (D18): multipart archive + options (passphrase, new id/hostname).
+import json, sys
+blob = open(sys.argv[1], "rb").read()
+b = "local-uat-boundary"
+opts = {"passphrase": "uat-passphrase-long-enough-123", "id": "uat2",
+        "hostname": "uat2.example.test",
+        "superuser": {"email": "admin2@example.test", "password": "uat-synthetic-password-456"}}
+parts = [f'--{b}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
+         'Content-Type: application/zip\r\n\r\n'.encode(), blob,
+         f'\r\n--{b}\r\nContent-Disposition: form-data; name="options"\r\n'
+         'Content-Type: application/json\r\n\r\n'.encode(), json.dumps(opts).encode(),
+         f"\r\n--{b}--\r\n".encode()]
+open(sys.argv[2], "wb").write(b"".join(parts))
+PY
+imp=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: multipart/form-data; boundary=local-uat-boundary" \
+  --data-binary "@$T/body.multipart" "$API/api/v1/imports")
+[ "$imp" = 201 ] || die "import ($imp)"
+[ "$(api PUT /api/v1/apps/uat2/active '{"version":"1.0.0"}')" = 200 ] || die "activate imported app"
+ok=0
+for _ in $(seq 1 30); do
+  curl -s -H "Host: uat2.example.test" "$API/api/hello" | grep -q 'uat-hello' && { ok=1; break; }
+  sleep 1
+done
+[ "$ok" = 1 ] || die "imported app did not serve"
+echo "PASS export/import: portable ZIP restored to a second app that serves on its own hostname"
+
+# 5. Failed activation reverts (negative path) on the imported app.
+before=$(curl -s -H "Host: uat2.example.test" "$API/api/hello")
+mkdir -p "$T/bad"
+printf '{"version":"2.0.0","pocketbase":"0.40.6"}\n' > "$T/bad/manifest.json"
+printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js" 2>/dev/null || { mkdir -p "$T/bad/pb_hooks"; printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js"; }
+(cd "$T/bad" && python3 -c '
+import zipfile, pathlib
+with zipfile.ZipFile(pathlib.Path("..")/"bad.zip","w") as z:
+    for p in pathlib.Path(".").rglob("*"):
+        if p.is_file(): z.write(p, p.as_posix())')
+curl -s -o /dev/null -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" -H "Content-Type: application/zip" \
+  --data-binary "@$T/bad.zip" "$API/api/v1/apps/uat2/releases"
+bad=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  -H "Content-Type: application/json" -d '{"version":"2.0.0"}' "$API/api/v1/apps/uat2/active")
+after=$(curl -s -H "Host: uat2.example.test" "$API/api/hello")
+[ "$before" = "$after" ] && [ -n "$after" ] || die "failed activation did not revert (http=$bad)"
+echo "PASS negative path: failed activation (http=$bad) reverted; prior release still served"
+
+# 6. Native secrets absent from the platform DB rows that are text-scannable.
+for marker in uat-secret-marker-xyz uat-synthetic-password-123; do
+  hits=$(grep -c -- "$marker" "$T/data/platform.db" 2>/dev/null || true)
+  [ "${hits:-0}" = 0 ] || die "secret marker found in platform.db"
+done
+echo "PASS secrets: synthetic secret and superuser password absent from platform.db"
+echo "COMPOSE UAT PASS"

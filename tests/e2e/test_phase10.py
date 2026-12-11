@@ -2,11 +2,14 @@
 
 import io
 import json
+import os
+import signal
 import subprocess
+import time
 import unittest
 import zipfile
 
-from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, free_port, http, wait_for
+from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, children, free_port, http, wait_for, worker_pid
 from test_phase5 import BASE, DEST, DEST_BASE, DEST_KEY, HOST, USER, USER_PASSWORD
 import test_phase5
 from test_phase5 import export, import_app
@@ -205,5 +208,37 @@ class DelegatedAdministration(unittest.TestCase):
                 "GET", "/api/v1/apps/notes/pocketbase/settings", key=key["token"])[0] == 401,
                 10, "delegated key expiry")
             self.request(source, "GET", "/settings", 401, key=key["token"])
+            self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
+            self.request(source, "GET", "/settings", 503)
+
+    def test_worker_down_dispatch_and_recovery(self):
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            self.assertEqual(source.host(HOST)[0], 200)
+            self.request(source, "PUT", "/policy", 204, {"collections": {}})
+            # D42: enrollment may stop the live worker; the next ordinary request
+            # restarts it, and only then are delegated calls dispatched.
+            self.assertEqual(source.host(HOST)[0], 200)
+            wait_for(lambda: children(source.proc.pid), 20, "worker after ordinary request")
+            self.request(source, "GET", "/settings", 200)
+            worker = children(source.proc.pid)
+            self.assertEqual(len(worker), 1, worker)
+            pid = worker.pop()
+            # D42: a down worker is refused with 503 and a delegated call never
+            # wakes it — measured: no worker reappears across repeated refusal.
+            os.kill(pid, signal.SIGKILL)
+            self.request(source, "GET", "/settings", 503)
+            self.request(source, "POST", "/users", 503, {"email": "down@example.test", "password": "down-synthetic-user-1"})
+            time.sleep(0.5)
+            self.assertEqual(children(source.proc.pid), [], "delegated calls must not wake the app")
+            self.request(source, "GET", "/settings", 503)
+            # The ordinary path still wakes it, and delegated dispatch resumes
+            # against the restarted worker with the same managed identity.
+            self.assertEqual(source.host(HOST)[0], 200)
+            wait_for(lambda: children(source.proc.pid), 20, "worker after ordinary request")
+            self.assertNotIn(pid, children(source.proc.pid))
+            self.request(source, "GET", "/settings", 200)
+            # Disabled mode refuses delegated dispatch with 503.
             self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
             self.request(source, "GET", "/settings", 503)
