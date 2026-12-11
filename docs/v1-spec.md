@@ -358,8 +358,11 @@ GET    /api/v1/apps/{id}/logs
   - Export stops the worker for the copy, respects maintenance and state, and
     restores the prior mode afterwards.
   - Excluded: API keys and host credentials.
-  - Secrets are encrypted with a portable password/key mechanism, never solely
-    with the host key.
+  - Only app variables (`variables.age`) are passphrase-encrypted, with a
+    portable password/key mechanism — never solely with the host key. The ZIP
+    is not fully encrypted: native `pb_data` travels unencrypted in it,
+    including account records and password hashes, so an export file must be
+    handled as sensitive data.
   - Import verifies integrity, compatibility, paths and limits, and stages
     before publishing. A collision is rejected unless an explicit new ID or
     hostname is supplied.
