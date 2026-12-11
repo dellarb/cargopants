@@ -63,9 +63,16 @@ Each run lands in `build/test-logs/run-<id>/` (gitignored, newest linked as
 `failures.txt` (every failure with `file:line`), `detail/<suite>/<test>.log`
 per test, `raw.log` (complete engine output), `tests.txt`, `meta.txt` and
 an append-only `history.tsv`. Never re-run to see more — read
-`failures.txt` first. Suites run sequentially, each bounded by
-`TEST_TIMEOUT` seconds (default 1800); e2e also inherits `e2e.sh`'s
-container limits. The individual wrappers remain the entry points CI calls:
+`failures.txt` first. A full run goes in two phases: the cargo lane
+(fmt, clippy, rust) runs alone first — the Rust suite has wall-clock-
+sensitive tests that must not compete with container CPU — then contract
+and the e2e groups run concurrently (each e2e group in its own container,
+concurrency detected from the host or set with `TEST_E2E_JOBS`; see
+[`docs/handoffs/test-performance.md`](docs/handoffs/test-performance.md)).
+Set `TEST_PARALLEL=0` for the previous fully-sequential behaviour. Each
+suite is bounded by `TEST_TIMEOUT` seconds (default 1800); e2e also
+inherits `e2e.sh`'s container limits. The individual wrappers remain the
+entry points CI calls:
 
 ```sh
 scripts/check.sh

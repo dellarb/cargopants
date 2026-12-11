@@ -27,17 +27,34 @@
 #   scripts/test.sh --prune --keep N         delete all but newest N runs
 #
 # Filters require --suite so a filter is never reinterpreted for the wrong
-# engine. Bounds: suites run sequentially (never concurrently) and each is
-# wrapped in timeout(1); e2e additionally inherits e2e.sh's container limits
-# (--memory 2g --pids-limit 512 --read-only --cap-drop ALL --network none).
-# Environment: TEST_LOG_DIR (default build/test-logs, gitignored),
-#              TEST_TIMEOUT (per-suite seconds, default 1800).
+# engine. Bounds: each suite (fmt/clippy/rust lane, contract, and each e2e
+# group) is wrapped in timeout(1); e2e additionally inherits e2e.sh's
+# container limits (--memory 2g --pids-limit 512 --read-only --cap-drop ALL
+# --network none).
+#
+# Parallelism (full runs and --suite e2e): a full run goes in two phases.
+# Phase 1 is the cargo lane alone (fmt, clippy, rust in that order: they
+# share the cargo target dir, so they stay serial inside the lane, and the
+# phase runs alone because the Rust suite has wall-clock-sensitive tests
+# that must not compete with container CPU; see run_parallel_phases).
+# Phase 2 runs contract (light, static checks) concurrently with the e2e
+# fan-out. The e2e lane builds the test image once, then runs each group
+# in its own container concurrently (own PID/network/data namespaces,
+# dynamically allocated ports, fresh temp dirs — the isolation the groups
+# already had as separate run.py invocations, now also across containers).
+# Each suite writes a fragment that is appended to raw.log in canonical
+# suite order afterwards, so the parser sees exactly the serial byte
+# layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
+# count, capped by detected RAM (each e2e container is capped at 2 GiB, and
+# the caps may sum to at most half of RAM), at least 1; override with
+# TEST_E2E_JOBS=N. Environment: TEST_LOG_DIR (default build/test-logs,
+# gitignored), TEST_TIMEOUT (per-suite seconds, default 1800).
 # Exit: 0 all pass, 1 any failure/error/count mismatch, 2 usage errors.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-  sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^set -euo pipefail/ { exit } { sub(/^# ?/, ""); print }' "$0"
 }
 
 MODE=run
@@ -133,6 +150,41 @@ TIMEOUT_S=${TEST_TIMEOUT:-1800}
 case "$TIMEOUT_S" in *[!0-9]*|'') fail_usage "TEST_TIMEOUT must be a positive integer" ;; esac
 [ "$TIMEOUT_S" -ge 1 ] || fail_usage "TEST_TIMEOUT must be at least 1"
 
+PARALLEL=${TEST_PARALLEL:-1}
+case "$PARALLEL" in 0|1) ;; *) fail_usage "TEST_PARALLEL must be 0 or 1" ;; esac
+
+# Host-aware e2e concurrency: detected CPUs, capped so the e2e containers'
+# 2 GiB memory caps sum to at most half of physical RAM. Detection is
+# best-effort and non-fatal (unknown CPU -> 2, unknown RAM -> 1 job);
+# TEST_E2E_JOBS overrides the detected degree outright.
+detect_cpu_jobs() {
+  local n=""
+  if command -v nproc >/dev/null 2>&1; then n=$(nproc 2>/dev/null || true); fi
+  case "$n" in *[!0-9]*|'') n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || true) ;; esac
+  case "$n" in *[!0-9]*|'') n=2 ;; esac
+  [ "$n" -ge 1 ] || n=1
+  printf '%s' "$n"
+}
+detect_mem_jobs() {
+  local kb=""
+  [ -r /proc/meminfo ] && kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)
+  case "$kb" in *[!0-9]*|'') printf '1'; return ;; esac
+  local jobs=$((kb / 2 / 1048576 / 2))
+  [ "$jobs" -ge 1 ] || jobs=1
+  printf '%s' "$jobs"
+}
+if [ -n "${TEST_E2E_JOBS:-}" ]; then
+  case "$TEST_E2E_JOBS" in *[!0-9]*|'') fail_usage "TEST_E2E_JOBS must be a positive integer" ;; esac
+  [ "$TEST_E2E_JOBS" -ge 1 ] || fail_usage "TEST_E2E_JOBS must be at least 1"
+  E2E_JOBS=$TEST_E2E_JOBS
+  E2E_JOBS_SOURCE=env
+else
+  E2E_JOBS=$(detect_cpu_jobs)
+  mem_jobs=$(detect_mem_jobs)
+  [ "$mem_jobs" -lt "$E2E_JOBS" ] && E2E_JOBS=$mem_jobs
+  E2E_JOBS_SOURCE=detected
+fi
+
 RUN_ID="$(date -u +%Y%m%dT%H%M%S)-$$"
 RUN_DIR="$LOG_ROOT/run-$RUN_ID"
 RAW_LOG="$RUN_DIR/raw.log"
@@ -156,25 +208,128 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY=yes; fi
   echo "command=scripts/test.sh suite=$SUITE exact=$EXACT filters=${FILTER[*]:-}"
   echo "suites=${SUITE}"
   echo "timeout_per_suite_s=$TIMEOUT_S"
+  echo "parallel=$PARALLEL"
+  echo "e2e_jobs=$E2E_JOBS"
+  echo "e2e_jobs_source=$E2E_JOBS_SOURCE"
 } > "$RUN_DIR/meta.txt"
+
+wall_s() { awk -v s="$1" -v e="$2" 'BEGIN{printf "%.2f", e-s}'; }
+
+run_one_to() {
+  # run_one_to <suite-name> <outfile> <command...>: run one suite bounded by
+  # TEST_TIMEOUT, bracketing its output in the @@ markers in <outfile>.
+  # Always returns 0: the suite's rc lives in the END marker, so a failing
+  # suite never aborts a lane under `set -e` before its marker is written.
+  local name=$1 out=$2; shift 2
+  printf '@@SUITE-BEGIN@@ %s\n' "$name" >> "$out"
+  local start=$EPOCHREALTIME rc=0
+  timeout -k 30s "${TIMEOUT_S}s" "$@" >> "$out" 2>&1 || rc=$?
+  local wall; wall=$(wall_s "$start" "$EPOCHREALTIME")
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    printf '@@TIMEOUT@@ %s killed after %ss; check for leftover containers (docker ps)\n' \
+      "$name" "$TIMEOUT_S" >> "$out"
+  fi
+  printf '@@SUITE-END@@ %s rc=%s wall=%s\n' "$name" "$rc" "$wall" >> "$out"
+}
 
 run_one() {
   # run_one <suite-name> <command...>
   local name=$1; shift
-  printf '@@SUITE-BEGIN@@ %s\n' "$name" >> "$RAW_LOG"
-  local start=$EPOCHREALTIME rc=0
-  timeout -k 30s "${TIMEOUT_S}s" "$@" >> "$RAW_LOG" 2>&1 || rc=$?
-  local end=$EPOCHREALTIME wall
-  wall=$(awk -v s="$start" -v e="$end" 'BEGIN{printf "%.2f", e-s}')
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-    printf '@@TIMEOUT@@ %s killed after %ss; check for leftover containers (docker ps)\n' \
-      "$name" "$TIMEOUT_S" >> "$RAW_LOG"
-  fi
-  printf '@@SUITE-END@@ %s rc=%s wall=%s\n' "$name" "$rc" "$wall" >> "$RAW_LOG"
+  run_one_to "$name" "$RAW_LOG" "$@"
 }
 
 # --- execution step start (offline harness replaces between these markers) ---
+# Canonical e2e group order; must match run.py's GROUPS (tests/e2e/run.py).
+E2E_GROUPS_ALL=(launcher gateway platform releases phase3)
+
+run_e2e_to() {
+  # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.
+  # The test image is built once (E2E_BUILD_ONLY), then each group runs in
+  # its own container (E2E_SKIP_BUILD) with at most E2E_JOBS concurrently.
+  # Groups are isolated by container (PID/network namespaces, a fresh tmpfs
+  # /data, dynamically allocated loopback ports), so the /proc scans and
+  # per-group temp dirs inside the tests cannot see each other — the same
+  # isolation the serial single-container run relied on between groups.
+  # Group outputs are concatenated in canonical order into <outfile>.
+  local out=$1; shift
+  local groups=("$@")
+  [ "${#groups[@]}" -gt 0 ] || groups=("${E2E_GROUPS_ALL[@]}")
+  local jobs=$E2E_JOBS
+  [ "$jobs" -le "${#groups[@]}" ] || jobs=${#groups[@]}
+  printf '@@SUITE-BEGIN@@ e2e\n' >> "$out"
+  local start=$EPOCHREALTIME build_rc=0
+  E2E_BUILD_ONLY=1 timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh >> "$out" 2>&1 || build_rc=$?
+  if [ "$build_rc" -ne 0 ]; then
+    printf '@@SUITE-END@@ e2e rc=%s wall=%s\n' "$build_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
+    return 0
+  fi
+  local fragdir; fragdir=$(mktemp -d "$RUN_DIR/e2e-frag.XXXXXX")
+  local running=0 g
+  for g in "${groups[@]}"; do
+    ( E2E_SKIP_BUILD=1 timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh "$g" \
+        > "$fragdir/$g.log" 2>&1; echo $? > "$fragdir/$g.rc" ) &
+    running=$((running + 1))
+    if [ "$running" -ge "$jobs" ]; then wait -n || true; running=$((running - 1)); fi
+  done
+  wait
+  local agg_rc=0 timed_out=0
+  for g in "${groups[@]}"; do
+    [ -f "$fragdir/$g.log" ] && cat "$fragdir/$g.log" >> "$out"
+    local grc=1
+    [ -f "$fragdir/$g.rc" ] && grc=$(cat "$fragdir/$g.rc")
+    case "$grc" in *[!0-9]*|'') grc=1 ;; esac
+    if [ "$grc" -eq 124 ] || [ "$grc" -eq 137 ]; then timed_out=1; fi
+    [ "$agg_rc" -eq 0 ] && agg_rc=$grc
+  done
+  if [ "$timed_out" -eq 1 ]; then
+    printf '@@TIMEOUT@@ e2e killed after %ss; check for leftover containers (docker ps)\n' "$TIMEOUT_S" >> "$out"
+  fi
+  printf '@@SUITE-END@@ e2e rc=%s wall=%s\n' "$agg_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
+  rm -rf -- "$fragdir"
+}
+
+run_parallel_phases() {
+  # Full run in two phases (the cargo phase overlaps nothing):
+  #   phase 1 (cargo, alone): fmt -> clippy -> rust, serial inside the phase
+  #     (shared cargo target dir / lock). The Rust suite contains
+  #     wall-clock-sensitive tests — e.g. the log-flood rate-limiter test in
+  #     src/logs.rs, whose admitted count grows with the loop's elapsed
+  #     time — so it must never compete for CPU with the e2e containers.
+  #     Measured 2026-12-11: running it against 4 concurrently booting e2e
+  #     containers made that test admit 4,412,905 bytes instead of the burst
+  #     and fail; run alone it passes every time, as in the serial runner.
+  #   phase 2: contract (a light, static-check container) ∥ the e2e fan-out.
+  # Fragments are appended to raw.log in canonical suite order afterwards,
+  # so the parser input is identical in layout to the sequential run.
+  local fragdir; fragdir=$(mktemp -d "$RUN_DIR/frag.XXXXXX")
+  local pid_cargo pid_contract pid_e2e
+  ( run_one_to fmt "$fragdir/fmt.log" scripts/cargo.sh fmt --all --check
+    run_one_to clippy "$fragdir/clippy.log" scripts/cargo.sh clippy --locked --all-targets -- -D warnings
+    run_one_to rust "$fragdir/rust.log" scripts/cargo.sh test --locked ) &
+  pid_cargo=$!
+  # Best-effort: on interrupt, stop the phase shells (their timeout/docker
+  # children share the terminal's process group and receive the signal
+  # directly; check `docker ps` for leftovers afterwards, as before).
+  trap "kill $pid_cargo 2>/dev/null || true" INT TERM
+  wait "$pid_cargo" || true
+  run_one_to contract "$fragdir/contract.log" scripts/check.sh &
+  pid_contract=$!
+  run_e2e_to "$fragdir/e2e.log" &
+  pid_e2e=$!
+  trap "kill $pid_contract $pid_e2e 2>/dev/null || true" INT TERM
+  wait "$pid_contract" || true
+  wait "$pid_e2e" || true
+  trap - INT TERM
+  cat "$fragdir/fmt.log" "$fragdir/clippy.log" "$fragdir/rust.log" \
+      "$fragdir/contract.log" "$fragdir/e2e.log" >> "$RAW_LOG"
+  rm -rf -- "$fragdir"
+}
+
 run_suites() {
+  if [ "$SUITE" = all ] && [ "$PARALLEL" -eq 1 ]; then
+    run_parallel_phases
+    return 0
+  fi
   if [ "$SUITE" = all ]; then
     run_one fmt scripts/cargo.sh fmt --all --check
     run_one clippy scripts/cargo.sh clippy --locked --all-targets -- -D warnings
@@ -199,7 +354,11 @@ run_suites() {
   esac
   case "$SUITE" in
     all|e2e)
-      if [ "${#FILTER[@]}" -gt 0 ] && [ "$SUITE" = e2e ]; then
+      local n_groups=${#FILTER[@]}
+      [ "$n_groups" -gt 0 ] || n_groups=${#E2E_GROUPS_ALL[@]}
+      if [ "$PARALLEL" -eq 1 ] && [ "$E2E_JOBS" -gt 1 ] && [ "$n_groups" -gt 1 ]; then
+        run_e2e_to "$RAW_LOG" "${FILTER[@]}"
+      elif [ "${#FILTER[@]}" -gt 0 ] && [ "$SUITE" = e2e ]; then
         run_one e2e scripts/e2e.sh "${FILTER[@]}"
       else
         run_one e2e scripts/e2e.sh
@@ -209,7 +368,9 @@ run_suites() {
 # --- execution step end ---
 
 : > "$RAW_LOG"
+RUN_START=$EPOCHREALTIME
 run_suites
+printf 'runner_wall_s=%s\n' "$(wall_s "$RUN_START" "$EPOCHREALTIME")" >> "$RUN_DIR/meta.txt"
 
 parser_rc=0
 python3 "$(dirname "$0")/test_report.py" "$RUN_DIR" || parser_rc=$?

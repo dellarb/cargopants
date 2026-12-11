@@ -156,6 +156,7 @@ def parse_rust(seg):
     # Per-binary walk.
     binaries = []  # dicts: label, expected, parsed [(name,status)], result tuple
     cur = None
+    pending = None
     finished_total = 0.0
     for idx, (lineno, text) in enumerate(lines):
         if RUST_BINARY.match(text) or text.startswith("   Doc-tests"):
@@ -164,10 +165,23 @@ def parse_rust(seg):
             m = re.search(r"\(([^)]+)\)\s*$", label)
             target = m.group(1) if m else label
             src = re.search(r"(src/\S+|tests/\S+)", label)
-            cur = {"label": src.group(1) if src else target.rsplit("/", 1)[-1],
+            b = {"label": src.group(1) if src else target.rsplit("/", 1)[-1],
                    "expected": None, "parsed": {}, "result": None,
                    "lineno": lineno, "order": []}
-            binaries.append(cur)
+            binaries.append(b)
+            if cur is not None and cur["result"] is None and cur["expected"] is not None:
+                # Cargo can print the next binary's "Running" line before the
+                # previous binary's buffered tail (last test lines + result)
+                # lands in the log. Queue the new binary instead of switching:
+                # the in-flight lines still belong to `cur`, and its result
+                # line activates the queued binary. If the previous binary
+                # truly crashed (no result ever arrives), the following
+                # binary's result closes it here and the count guard below
+                # reports the mismatch — a loud failure, never a silent pass.
+                pending = b
+            else:
+                cur = b
+                pending = None
             continue
         m = RUST_RUNNING.match(text)
         if m and cur is not None:
@@ -187,11 +201,14 @@ def parse_rust(seg):
             seg.records.append(rec)
             continue
         m = RUST_RESULT.match(text)
-        if m and cur is not None:
+        if m and cur is not None and cur["result"] is None:
             cur["result"] = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
             fm = RUST_FINISHED.search(text)
             if fm:
                 finished_total += float(fm.group(1))
+            if pending is not None:
+                cur = pending
+                pending = None
             continue
     seg.engine_s = finished_total
 
@@ -459,8 +476,13 @@ def parse_python(seg):
             order.append(rec)
 
     # E2E JSON report cross-check (groups present only in the e2e suite).
+    # The serial runner prints one report object for all groups; the parallel
+    # e2e lane prints one report per group container. Sum every report
+    # object (identified by run.py's full shape, so payloads that merely
+    # contain a "groups" key are not mistaken for reports).
     joined = "\n".join(texts)
     groups_total = None
+    reports = 0
     for idx, ch in enumerate(joined):
         if ch != "{":
             continue
@@ -468,9 +490,13 @@ def parse_python(seg):
             obj, _ = json.JSONDecoder().raw_decode(joined[idx:])
         except Exception:
             continue
-        if isinstance(obj, dict) and "groups" in obj:
-            groups_total = sum(g.get("tests", 0) for g in obj["groups"].values())
-            break
+        if isinstance(obj, dict) and "groups" in obj and "passed" in obj \
+                and "architecture" in obj and isinstance(obj["groups"], dict):
+            if groups_total is None:
+                groups_total = 0
+            groups_total += sum(g.get("tests", 0) for g in obj["groups"].values()
+                                 if isinstance(g, dict))
+            reports += 1
     if groups_total is not None and groups_total != len(
             [r for r in seg.records if not r.test_id.startswith("CRASH")]):
         seg.mismatch.append(
@@ -627,6 +653,16 @@ def main():
     wall_total = 0.0
     for seg in segments:
         wall_total += seg.wall
+    # Parallel lanes overlap in time, so the sum of suite walls overstates
+    # the run. When the runner recorded its own elapsed time, that is the
+    # total (per-suite walls above remain each suite's own elapsed time).
+    try:
+        runner_wall = float(meta.get("runner_wall_s", ""))
+    except ValueError:
+        runner_wall = None
+    if runner_wall is not None and runner_wall > 0:
+        wall_total = runner_wall
+    for seg in segments:
         c = {"PASS": 0, "FAIL": 0, "ERROR": 0, "SKIPPED": 0}
         for r in seg.records:
             c[r.status] = c.get(r.status, 0) + 1

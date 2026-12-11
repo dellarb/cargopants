@@ -3,14 +3,28 @@
 # Usage: scripts/check.sh [linux/amd64|linux/arm64]   (default: host arch)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image="python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 platform=()
 [ $# -ge 1 ] && platform=(--platform "$1")
+# The image tag carries a short content hash of the Dockerfile and the pinned
+# requirements, so an unchanged gate is a presence check (sub-second) while
+# any pin or Dockerfile change selects a new tag and rebuilds exactly once.
+# Cold, the build costs the same one pip install the gate previously paid
+# inside every run. Without sha256sum on the host, fall back to always
+# building (still a layer-cache hit when inputs are unchanged).
+tag="py313"
+build_needed=0
+if command -v sha256sum >/dev/null 2>&1; then
+  digest=$(cat scripts/contract.Dockerfile scripts/requirements-contract.txt | sha256sum | cut -c1-16)
+  tag="py313-$digest"
+else
+  build_needed=1
+fi
+image="platform-contract-ci:$tag"
+if [ "$build_needed" = 1 ] || [ -z "$(docker images -q "$image")" ]; then
+  docker build -q "${platform[@]}" -t "$image" -f scripts/contract.Dockerfile scripts >/dev/null
+fi
 docker run --rm "${platform[@]}" --network bridge -v "$PWD:/src:ro" -w /src "$image" sh -ec '
   uname -m
-  python -m pip install -q --disable-pip-version-check --root-user-action=ignore \
-    --require-hashes --only-binary=:all: -r scripts/requirements-contract.txt
-  export PYTHONDONTWRITEBYTECODE=1
   python -m unittest discover -s tests -v 2>&1
   python scripts/contract_checks.py check
 '
