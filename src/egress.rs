@@ -836,8 +836,12 @@ mod tests {
             BrokerHandle::synthetic(BrokerState::Failed, Some("synthetic broker failure".into()));
         let err = failed.wait_ready(Duration::from_secs(1)).unwrap_err();
         assert_eq!(err, "synthetic broker failure");
-        // A listener that is not a seccomp listener fails the thread before it can
-        // signal: readiness must be refused, with the reason, not timed out silently.
+        // A listener that is not a seccomp listener fails the thread when it first
+        // polls it. The thread signals Ready before that first poll (D39: running
+        // and about to poll), so a wait_ready racing the thread can legitimately
+        // observe the transient Ready before the failure is recorded. Synchronise
+        // on the recorded failure instead: from that terminal state the broker
+        // must never look ready and wait_ready must refuse with the reason.
         let handle = spawn_broker(
             "synthetic".into(),
             std::fs::File::open("/dev/null").unwrap().into(),
@@ -845,6 +849,8 @@ mod tests {
             Box::new(|_, _| {}),
         )
         .unwrap();
+        let reason = wait_failure(&handle);
+        assert!(!reason.is_empty(), "exit carries a reason: {reason}");
         let err = handle.wait_ready(Duration::from_secs(2)).unwrap_err();
         assert!(!err.is_empty(), "{err}");
         assert!(!handle.is_ready());
