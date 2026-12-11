@@ -4,17 +4,21 @@ Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
 container, one `./data` bind mount, a Rust gateway that routes by hostname
 and supervises one sandboxed native PocketBase worker per active app.
 
-**Status: Phase 2.** The management API provisions apps, manages keys,
-app variables and host settings, accepts immutable release ZIPs and
-activates them with a single code-only revert on failure. Logs, lifecycle
-controls and the dashboard arrive in later phases.
+**Status: Phase 7 (first slice).** The management API provisions apps, manages
+keys, app variables and host settings, accepts immutable release ZIPs,
+activates them with a single code-only revert on failure, serves bounded
+logs and lifecycle controls, and exports/imports portable app archives.
+A responsive management dashboard is served on the management hostname
+(see below); browser-session sign-in is the remaining Phase 7 integration
+slice. Notifications (Phase 6) are parked and not built.
 
 | What | Where |
 | --- | --- |
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
 | Phase plan | [`docs/v1-phases.md`](docs/v1-phases.md) |
-| Latest gate handoff | [`docs/handoffs/phase-2.md`](docs/handoffs/phase-2.md) |
+| Latest gate handoff | [`docs/handoffs/phase-7-frontend-slice.md`](docs/handoffs/phase-7-frontend-slice.md) |
+| Runnable examples | [`examples/`](examples/README.md) (curl workflow, sample release) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
 | Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
 | Agent rules | [`AGENTS.md`](AGENTS.md) |
@@ -41,7 +45,47 @@ curl -fsS -H 'Host: manage.example.test' http://127.0.0.1:8080/api/v1/info
 Save the bootstrap key in your credential store. After first boot, remove
 its entry from `.env` and recreate the container. Compose publishes the
 listener to loopback for local testing. Use a TLS-terminating reverse proxy
-when exposing it to other machines.
+when exposing it to other machines; an ordinary proxy that forwards the
+original `Host` to the normal HTTP listener needs no platform setting, for
+the API or the dashboard.
+
+## Management dashboard
+
+Open the management URL root (`/`) in a browser — the same dedicated
+management hostname/port that serves the API, never an app hostname — and
+sign in with a **host key**. App keys are refused by the dashboard (they
+can still use the API directly for their app).
+
+- **Sign-in today:** the key is validated against the API and kept only in
+  the tab's memory. Nothing credential-like is saved in the browser, sent
+  in a URL, or logged; closing the tab signs out. Short-lived browser
+  sessions (cookie + CSRF, D10) are the next integration slice: the client
+  already implements that transport behind one config switch, and the
+  dashboard says so honestly until the session endpoints are served.
+- **Apps:** live status and resources; provision an empty app with its
+  initial superuser; upload release ZIPs, activate (with the 58 s timeout
+  polled via `GET /active`), delete inactive releases; restart.
+- **Variables & settings:** atomic bulk edits with secrets masked
+  (write-only — a secret is shown as bullets and must be re-entered to
+  change), plus the `PLATFORM_*` settings with reset-to-default.
+- **Logs:** filtered, paged browsing and clearing.
+- **Export/import:** passphrase-protected portable ZIP download, and
+  import with optional new ID/hostname/superuser.
+- **Danger zone:** permanent deletion requires typing the exact app ID
+  and confirming in a separate dialog.
+- **Host & Keys pages:** base domain, worker cap, storage floor and log
+  bounds; live status with each limit's true enforcement kind; key
+  create (token shown once) and revoke.
+- **Notifications are not included** — Phase 6 is parked, so there are no
+  notification controls to misconfigure yet.
+
+For local Compose testing the management hostname must resolve to the
+listener (for example a `127.0.0.1 manage.example.test` hosts entry); in
+real deployments your proxy/DNS already does this. Do not expose the
+plain-HTTP listener directly: the dashboard sends the host key as a
+bearer header, so it needs the same TLS termination as the API. The
+`<ENV>_COOKIE_SECURE=false` escape hatch remains for plain-HTTP local
+testing and is logged as a warning when set.
 
 ## Checks
 
@@ -52,9 +96,10 @@ detail to a per-run folder and prints only a short summary:
 scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
-scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard
 scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
+scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)
 scripts/test.sh --prune --keep N      # keep only the newest N runs
 ```
 
@@ -81,7 +126,12 @@ scripts/cargo.sh clippy --locked --all-targets -- -D warnings
 scripts/cargo.sh test --locked
 scripts/e2e.sh
 python3 scripts/contract_checks.py render   # after editing openapi.yaml
+scripts/browser-test.sh               # real-Chromium dashboard run vs a local gateway container (needs node + Docker; screenshots to build/browser-evidence/)
 ```
+
+The browser lane is local evidence, not part of `scripts/test.sh`: it
+refuses to fake a pass when Chromium or playwright-core is unavailable,
+and its session-mode cases stay skipped until the session backend lands.
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
 Native AMD64 is the supported V1 target. [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)

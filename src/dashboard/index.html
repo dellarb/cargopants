@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Management dashboard</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<header class="topbar" id="topbar" hidden>
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span id="product-name">Management dashboard</span>
+    </div>
+    <nav class="topnav" aria-label="Primary">
+      <a href="#/apps" data-nav="apps">Apps</a>
+      <a href="#/host" data-nav="host">Host</a>
+      <a href="#/keys" data-nav="keys">Keys</a>
+    </nav>
+    <div class="session-box">
+      <span id="caller-summary" class="muted small"></span>
+      <button type="button" id="logout-button" class="button ghost small">Sign out</button>
+    </div>
+  </div>
+</header>
+
+<main id="app" class="page" tabindex="-1">
+  <p class="muted">Loading&hellip;</p>
+</main>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+<div id="modal-root"></div>
+
+<noscript>
+  <p class="page">This dashboard needs JavaScript. The management API at
+  <a href="/api/v1/info">/api/v1/info</a> and the agent guide at
+  <a href="/SKILL.md">/SKILL.md</a> work without it.</p>
+</noscript>
+
+<!--
+  Auth seam (Phase 7, slice one): "bearer" is the mode that works against the
+  implemented API today — the host key is kept in tab memory only. The second
+  slice flips this to "session" once the session endpoints (D10) are served;
+  api.js already implements that client against the contract. Do not flip it
+  before then: session login would fail honestly with a "not available yet" error.
+-->
+<script src="/assets/config.js"></script>
+<script src="/assets/api.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>

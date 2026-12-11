@@ -77,6 +77,17 @@ class RealFilesPass(unittest.TestCase):
                     self.assertNotRegex(param["name"].lower(), "^key$|token|password|passphrase|secret",
                                         f"{m} {p} puts {param['name']} in the URL")
 
+    def test_example_release_matches_the_bundled_pocketbase(self):
+        import json as _json
+        lock = _json.loads((cc.ROOT / "pocketbase.lock").read_text())
+        manifest = _json.loads((cc.ROOT / "examples/example-app/manifest.json").read_text())
+        self.assertEqual(manifest["pocketbase"], lock["version"])
+        self.assertRegex(manifest["version"], r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+        for required in manifest["required_variables"]:
+            self.assertRegex(required, r"^[A-Z_][A-Z0-9_]*$")
+        self.assertTrue((cc.ROOT / "examples/curl-workflow.sh").is_file())
+        self.assertTrue((cc.ROOT / "examples/package-release.sh").is_file())
+
     def test_deletion_requires_confirmation(self):
         op = SPEC["paths"]["/api/v1/apps/{id}"]["delete"]
         confirm = [p for p in op["parameters"] if p.get("name") == "confirm"]

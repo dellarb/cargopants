@@ -2,7 +2,7 @@
 # Build the test image and run the container e2e groups under ordinary Docker restrictions:
 # read-only rootfs, no capabilities, no-new-privileges, default seccomp, no network. The resolver
 # config points at a loopback mock the phase4 group serves (D35 DNS tests).
-# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5)
+# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
 #   E2E_SKIP_BUILD=1   skip fetch+build when the image already exists (the
 #                      runner builds once, then fans groups out to containers)

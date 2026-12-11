@@ -1,0 +1,198 @@
+/* Unit tests for the dashboard API client transports (src/dashboard/api.js).
+ *
+ * These are MOCK-fetch tests: they prove the bearer/session client logic
+ * against the D10 contract shapes, with no server and no browser. They are
+ * not browser evidence and not signoff for the session backend — the session
+ * endpoints are the second slice's work. Real-browser coverage is the
+ * Playwright spec in tests/browser/, run separately against a real gateway.
+ *
+ * Run: scripts/test-ui.sh   (or: node --test tests/ui/)
+ */
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const api = require("../../src/dashboard/api.js");
+
+function jsonResponse(status, body) {
+  const text = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => text,
+    json: async () => body,
+    headers: { get: () => null },
+  };
+}
+
+function errorResponse(status, code, message = "boom") {
+  return jsonResponse(status, { error: { code, message } });
+}
+
+function hostInfo() {
+  return {
+    product: "Example",
+    api_version: "1",
+    platform_version: "0",
+    pocketbase_version: "0.40.6",
+    links: { openapi: "/openapi.json", skill: "/SKILL.md" },
+    caller: { key_id: "k_aaaaaaaaaaaaaaaa", scope: { type: "host" }, expires_at: null, via: "bearer" },
+  };
+}
+
+function appInfo() {
+  const info = hostInfo();
+  info.caller = {
+    key_id: "k_bbbbbbbbbbbbbbbb",
+    scope: { type: "app", app: "notes" },
+    expires_at: null,
+    via: "bearer",
+  };
+  return info;
+}
+
+/** A fetch stub recording every call; `handler(path, init)` returns a response. */
+function stubFetch(handler) {
+  const calls = [];
+  const fetchImpl = async (path, init) => {
+    calls.push({ path, init: init || {} });
+    return handler(path, init || {});
+  };
+  fetchImpl.calls = calls;
+  return fetchImpl;
+}
+
+test("bearer login validates a host key via /info and sends it as a header", async () => {
+  const fetchImpl = stubFetch(async (path) => {
+    if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
+    return jsonResponse(200, { apps: [] });
+  });
+  const transport = new api.BearerTransport(fetchImpl);
+  const info = await transport.login("host-token");
+  assert.equal(api.isHostCaller(info), true);
+  assert.equal(transport.isAuthenticated(), true);
+  await transport.request("/api/v1/apps");
+  const authed = fetchImpl.calls.at(-1);
+  assert.equal(authed.init.headers.Authorization, "Bearer host-token");
+  assert.equal(authed.path.includes("host-token"), false, "key must never be in a URL");
+});
+
+test("bearer login rejects a bad key and stays signed out", async () => {
+  const fetchImpl = stubFetch(async () => errorResponse(401, "invalid_key", "the key is not valid"));
+  const transport = new api.BearerTransport(fetchImpl);
+  await assert.rejects(transport.login("wrong"), (err) => {
+    assert.equal(err.code, "invalid_key");
+    assert.equal(err.status, 401);
+    return true;
+  });
+  assert.equal(transport.isAuthenticated(), false);
+});
+
+test("bearer login refuses an app-scoped key for the host dashboard", async () => {
+  const fetchImpl = stubFetch(async () => jsonResponse(200, appInfo()));
+  const transport = new api.BearerTransport(fetchImpl);
+  await assert.rejects(transport.login("app-token"), (err) => {
+    assert.equal(err.code, "forbidden_scope");
+    return true;
+  });
+  assert.equal(transport.isAuthenticated(), false);
+});
+
+test("a mid-session 401 clears credentials and notifies the shell once", async () => {
+  let hits = 0;
+  const fetchImpl = stubFetch(async (path) => {
+    if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
+    return errorResponse(401, "key_revoked", "the key has been revoked");
+  });
+  const transport = new api.BearerTransport(fetchImpl);
+  transport.onUnauthorized = () => {
+    hits++;
+  };
+  await transport.login("host-token");
+  await assert.rejects(transport.request("/api/v1/apps"), (err) => err.code === "key_revoked");
+  assert.equal(hits, 1);
+  assert.equal(transport.isAuthenticated(), false);
+});
+
+test("session login against an unimplemented backend fails honestly (slice-two seam)", async () => {
+  const fetchImpl = stubFetch(async () => errorResponse(404, "not_found", "no such endpoint"));
+  const transport = new api.SessionTransport(fetchImpl);
+  await assert.rejects(transport.login("host-token"), (err) => {
+    assert.equal(err.code, "sessions_unavailable");
+    assert.match(err.message, /not available on this platform build yet/);
+    return true;
+  });
+  assert.equal(transport.isAuthenticated(), false);
+  const posted = fetchImpl.calls[0];
+  assert.equal(posted.path, "/api/v1/sessions");
+  assert.deepEqual(JSON.parse(posted.init.body), { key: "host-token" });
+});
+
+test("session transport sends CSRF on writes only and logs out via DELETE", async () => {
+  const fetchImpl = stubFetch(async (path, init) => {
+    if (path === "/api/v1/sessions" && init.method === "POST") {
+      return jsonResponse(201, { csrf_token: "csrf-1", expires_at: "2999-01-01T00:00:00Z", idle_timeout_seconds: 1800 });
+    }
+    if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
+    return jsonResponse(200, {});
+  });
+  const transport = new api.SessionTransport(fetchImpl);
+  await transport.login("host-token");
+  assert.equal(transport.isAuthenticated(), true);
+
+  await transport.request("/api/v1/apps");
+  assert.equal(fetchImpl.calls.at(-1).init.headers["X-CSRF-Token"], undefined, "GET needs no CSRF");
+
+  await transport.request("/api/v1/apps", { method: "POST", body: { id: "notes" } });
+  const write = fetchImpl.calls.at(-1);
+  assert.equal(write.init.headers["X-CSRF-Token"], "csrf-1");
+  assert.equal(write.init.credentials, "same-origin");
+
+  await transport.logout();
+  const out = fetchImpl.calls.at(-1);
+  assert.equal(out.path, "/api/v1/sessions/current");
+  assert.equal(out.init.method, "DELETE");
+  assert.equal(out.init.headers["X-CSRF-Token"], "csrf-1");
+  assert.equal(transport.isAuthenticated(), false);
+});
+
+test("error bodies keep the stable code, details and state", async () => {
+  const fetchImpl = stubFetch(async (path) => {
+    if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
+    return jsonResponse(422, {
+      error: {
+        code: "activation_failed",
+        message: "nope",
+        details: { outcome: "failed", data_may_have_changed: true },
+        state: { lifecycle: "deployed" },
+      },
+    });
+  });
+  const transport = new api.BearerTransport(fetchImpl);
+  await transport.login("host-token");
+  await assert.rejects(transport.request("/api/v1/apps/x/active", { method: "PUT", body: { version: "1" } }), (err) => {
+    assert.equal(err.code, "activation_failed");
+    assert.equal(err.details.outcome, "failed");
+    assert.equal(err.state.lifecycle, "deployed");
+    return true;
+  });
+});
+
+test("pure helpers: bytes, dates, routes and caller checks", () => {
+  assert.equal(api.formatBytes(512), "512 B");
+  assert.equal(api.formatBytes(1536), "1.5 KiB");
+  assert.equal(api.formatBytes(null), "—");
+  assert.equal(api.utf8ByteLength("abc"), 3);
+  assert.equal(api.utf8ByteLength("éé"), 4, "UTF-8 bytes, not characters");
+  assert.deepEqual(api.parseRoute("#/apps"), { view: "apps", query: {} });
+  assert.deepEqual(api.parseRoute("#/apps/notes?tab=logs"), { view: "app", id: "notes", tab: "logs", query: { tab: "logs" } });
+  assert.equal(api.parseRoute("#/host").view, "host");
+  assert.equal(api.parseRoute("#/keys").view, "keys");
+  assert.equal(api.parseRoute("").view, "apps");
+  assert.equal(api.isHostCaller(hostInfo()), true);
+  assert.equal(api.isHostCaller(appInfo()), false);
+  assert.equal(api.isAppCaller(appInfo()), true);
+  assert.match(api.formatDateTime("2999-01-01T00:00:00Z"), /2999/);
+  assert.equal(api.formatDateTime(null), "—");
+});

@@ -27,6 +27,12 @@ pub const INFO_PATH: &str = "/api/v1/info";
 pub const OPENAPI_PATH: &str = "/openapi.json";
 pub const SKILL_PATH: &str = "/SKILL.md";
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
+/// Dashboard document and its static assets, served on the management host only (Phase 7).
+pub const DASHBOARD_PATH: &str = "/";
+pub const DASHBOARD_CONFIG_SCRIPT_PATH: &str = "/assets/config.js";
+pub const DASHBOARD_SCRIPT_PATH: &str = "/assets/app.js";
+pub const DASHBOARD_API_SCRIPT_PATH: &str = "/assets/api.js";
+pub const DASHBOARD_STYLE_PATH: &str = "/assets/app.css";
 pub const CONTAINER_UID: u32 = 10001;
 
 /// `<ENV_PREFIX>_<suffix>`.

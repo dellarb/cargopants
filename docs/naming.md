@@ -40,6 +40,8 @@ symbolic names below, never the literal values.
 | `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
 | `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | Phase 0 |
 | `CONTAINER_UID` | `10001` | Non-root runtime UID/GID | Phase 0 (from spike) |
+| `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | Phase 7 |
+| `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | Phase 7 |
 
 ## Operator environment variables
 

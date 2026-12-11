@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# End-to-end agent workflow against the management API using only a URL and
+# a key. Mirrors the dashboard flows and contract/SKILL.md.
+#
+# Required environment:
+#   API                 management base URL, e.g. https://manage.example.com
+#   KEY                 a host key (never put a key in a URL or echo it)
+# Optional environment:
+#   APP_ID              app to create            (default: example)
+#   SUPERUSER_EMAIL     initial PocketBase superuser email
+#   SUPERUSER_PASSWORD  its password (8-71 characters, sent once, never stored)
+#   BASE_DOMAIN         host base domain for {id}.# hostnames (skipped if unset)
+#   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
+#   EXAMPLE_SECRET      secret variable value (only sent if set)
+#   RELEASE_ZIP         release ZIP to upload    (default: examples/release.zip)
+# Prerequisites: curl, python3 (for packaging and JSON summaries).
+#
+# The same result is available in the browser: open $API and sign in with
+# the host key — see the Dashboard section of the repo README.
+set -euo pipefail
+
+: "${API:?set API to the management base URL}"
+: "${KEY:?set KEY to a host key}"
+APP_ID="${APP_ID:-example}"
+RELEASE_ZIP="${RELEASE_ZIP:-examples/release.zip}"
+SUPERUSER_EMAIL="${SUPERUSER_EMAIL:-admin@example.com}"
+SUPERUSER_PASSWORD="${SUPERUSER_PASSWORD:?set SUPERUSER_PASSWORD (8-71 characters)}"
+
+api() { # api METHOD PATH [JSON_BODY]
+  local method="$1" path="$2" body="${3:-}"
+  if [ -n "$body" ]; then
+    curl -fsS -X "$method" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+      -d "$body" "$API$path"
+  else
+    curl -fsS -X "$method" -H "Authorization: Bearer $KEY" "$API$path"
+  fi
+}
+
+echo "== who am I (must be a host key) =="
+api GET /api/v1/info | python3 -m json.tool
+
+if [ -n "${BASE_DOMAIN:-}" ]; then
+  echo "== set the host base domain =="
+  api PATCH /api/v1/host/settings "{\"base_domain\":\"$BASE_DOMAIN\"}" | python3 -m json.tool
+fi
+
+echo "== provision the app (undeployed; no worker runs yet) =="
+api POST /api/v1/apps "$(APP_ID="$APP_ID" SUPERUSER_EMAIL="$SUPERUSER_EMAIL" SUPERUSER_PASSWORD="$SUPERUSER_PASSWORD" python3 -c '
+import json, os
+print(json.dumps({
+    "id": os.environ["APP_ID"],
+    "superuser": {"email": os.environ["SUPERUSER_EMAIL"], "password": os.environ["SUPERUSER_PASSWORD"]},
+}))')" | python3 -m json.tool
+
+echo "== variables (one atomic patch; the secret is write-only) =="
+VARS=$(EXAMPLE_GREETING="${EXAMPLE_GREETING:-hello}" EXAMPLE_SECRET="${EXAMPLE_SECRET:-}" python3 -c '
+import json, os
+variables = {"EXAMPLE_GREETING": {"value": os.environ["EXAMPLE_GREETING"]}}
+if os.environ.get("EXAMPLE_SECRET"):
+    variables["EXAMPLE_SECRET"] = {"value": os.environ["EXAMPLE_SECRET"], "secret": True}
+print(json.dumps({"variables": variables}))')
+api PATCH "/api/v1/apps/$APP_ID/variables" "$VARS" | python3 -m json.tool
+
+echo "== upload the release ZIP (stored, not activated) =="
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
+  --data-binary "@$RELEASE_ZIP" "$API/api/v1/apps/$APP_ID/releases" | python3 -m json.tool
+
+echo "== activate version 1.0.0 (can take up to ~58 s) =="
+# On a 504 activation_timeout, poll GET /api/v1/apps/$APP_ID/active and match
+# details.attempt_id instead of retrying blindly (contract/SKILL.md section 3).
+api PUT "/api/v1/apps/$APP_ID/active" '{"version":"1.0.0"}' | python3 -m json.tool
+
+echo "== status and recent logs =="
+api GET "/api/v1/apps/$APP_ID" | python3 -m json.tool
+api GET "/api/v1/apps/$APP_ID/logs?limit=20" | python3 -m json.tool
+
+cat <<EOF
+
+Done. The app hostname now serves the active release; try /api/hello on it.
+Portable backup (host key, passphrase 16-1024 UTF-8 bytes):
+  curl -X POST -H "Authorization: Bearer \$KEY" -H "Content-Type: application/json" \\
+    -d '{"passphrase":"<choose-a-long-passphrase>"}' \\
+    "\$API/api/v1/apps/$APP_ID/export" -o "$APP_ID-export.zip"
+Permanent deletion, only when intended (exact ID confirmation required):
+  curl -X DELETE -H "Authorization: Bearer \$KEY" "\$API/api/v1/apps/$APP_ID?confirm=$APP_ID"
+EOF

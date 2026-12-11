@@ -242,8 +242,10 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(crate::portability::import).with_state(p),
     );
-    let router = r
-        .router
+    // Static dashboard documents (not API operations, so not in the route table):
+    // attached here so the management router's JSON fallback still applies to
+    // everything else, and app hostnames never reach them (host dispatch).
+    let router = crate::dashboard::attach(r.router)
         .fallback(|| async {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
         })

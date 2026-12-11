@@ -1,0 +1,458 @@
+/* Dashboard API client + transports (Phase 7, slice one).
+ *
+ * Two transports behind one interface:
+ *  - BearerTransport (active): a host key pasted at login is validated against
+ *    GET /api/v1/info and then held ONLY in this object in tab memory. Nothing
+ *    credential-like is written to persistent browser storage, cookies set by
+ *    script, or URLs. Closing the tab signs out.
+ *  - SessionTransport (seam for the Phase 7 second slice): implements the D10
+ *    contract client-side — POST /api/v1/sessions {key}, CSRF token kept in
+ *    memory, same-origin credentials, DELETE /api/v1/sessions/current on
+ *    logout. It is selected only when window.DASHBOARD_CONFIG.authMode is
+ *    "session". Until the session endpoints are served it fails with a clear
+ *    "not available yet" error instead of pretending to work.
+ *
+ * This file is a plain script in the browser and a CommonJS module under
+ * Node (for the unit tests in tests/ui/). It must not touch the DOM.
+ */
+(function (root, factory) {
+  "use strict";
+  var api = factory();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+  root.DashboardApi = api;
+})(typeof window !== "undefined" ? window : globalThis, function () {
+  "use strict";
+
+  var INFO_PATH = "/api/v1/info";
+  var SESSIONS_PATH = "/api/v1/sessions";
+  var SESSION_CURRENT_PATH = "/api/v1/sessions/current";
+  var MASK = "\u2022\u2022\u2022\u2022\u2022\u2022";
+
+  /* One error shape everywhere: the API's {error:{code,message,details,state}}
+   * plus a locally normalised network error. Branch on `code`, never message. */
+  function ApiError(status, code, message, details, state) {
+    Error.call(this, message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.message = message;
+    this.details = details || null;
+    this.state = state || null;
+  }
+  ApiError.prototype = Object.create(Error.prototype);
+  ApiError.prototype.constructor = ApiError;
+
+  function defaultFetch(input, init) {
+    return fetch(input, init);
+  }
+
+  function messageOf(err) {
+    if (err instanceof ApiError) {
+      return err.code ? err.message + " (" + err.code + ")" : err.message;
+    }
+    return String((err && err.message) || err);
+  }
+
+  function isHostCaller(info) {
+    return Boolean(info && info.caller && info.caller.scope && info.caller.scope.type === "host");
+  }
+
+  function isAppCaller(info) {
+    return Boolean(info && info.caller && info.caller.scope && info.caller.scope.type === "app");
+  }
+
+  /* Parse a fetch Response into JSON, or throw ApiError. responseType "blob"
+   * returns {blob, filename} for downloads (export). */
+  async function readResponse(res, options) {
+    if (options.responseType === "blob") {
+      if (!res.ok) throw await toApiError(res);
+      var blob = await res.blob();
+      var filename = null;
+      var disp =
+        res.headers && typeof res.headers.get === "function"
+          ? res.headers.get("content-disposition")
+          : null;
+      if (disp) {
+        var m = /filename="?([^";]+)"?/.exec(disp);
+        if (m) filename = m[1];
+      }
+      return { blob: blob, filename: filename, status: res.status };
+    }
+    var text = await res.text();
+    var body = null;
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch (e) {
+        body = null;
+      }
+    }
+    if (!res.ok) {
+      var err = body && body.error ? body.error : {};
+      throw new ApiError(
+        res.status,
+        err.code || "http_error",
+        err.message || "request failed with status " + res.status,
+        err.details || null,
+        err.state || null
+      );
+    }
+    return body;
+  }
+
+  async function toApiError(res) {
+    try {
+      var body = JSON.parse(await res.text());
+      var err = body && body.error ? body.error : {};
+      return new ApiError(
+        res.status,
+        err.code || "http_error",
+        err.message || "request failed with status " + res.status,
+        err.details || null,
+        err.state || null
+      );
+    } catch (e) {
+      return new ApiError(res.status, "http_error", "request failed with status " + res.status);
+    }
+  }
+
+  var UNAUTHORIZED_CODES = {
+    unauthorized: true,
+    invalid_key: true,
+    key_expired: true,
+    key_revoked: true,
+    session_expired: true,
+  };
+
+  /* Shared request plumbing. `authHeaders(method)` supplies transport headers;
+   * `afterResponse(err)` lets a transport clear itself on auth failure. */
+  function makeRequester(transport, fetchImpl, authHeaders, onAuthLost) {
+    return async function request(path, options) {
+      options = options || {};
+      var method = (options.method || "GET").toUpperCase();
+      var headers = {};
+      var extra = authHeaders(method);
+      for (var k in extra) headers[k] = extra[k];
+      if (options.headers) for (var k2 in options.headers) headers[k2] = options.headers[k2];
+
+      var body = options.body;
+      var init = { method: method, headers: headers };
+      if (body !== undefined && body !== null) {
+        if (options.rawBody !== undefined) {
+          init.body = options.rawBody;
+          if (options.contentType) headers["Content-Type"] = options.contentType;
+        } else if (typeof FormData !== "undefined" && body instanceof FormData) {
+          init.body = body; // browser sets the multipart boundary
+        } else if (options.responseType === "blob") {
+          init.body = JSON.stringify(body);
+          headers["Content-Type"] = "application/json";
+        } else {
+          init.body = JSON.stringify(body);
+          headers["Content-Type"] = "application/json";
+        }
+      } else if (options.rawBody !== undefined) {
+        init.body = options.rawBody;
+        if (options.contentType) headers["Content-Type"] = options.contentType;
+      }
+      if (transport.credentials === "same-origin") init.credentials = "same-origin";
+
+      var res;
+      try {
+        res = await fetchImpl(path, init);
+      } catch (e) {
+        throw new ApiError(0, "network_error", "could not reach the management API");
+      }
+      try {
+        return await readResponse(res, options);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 401 &&
+          UNAUTHORIZED_CODES[err.code] &&
+          transport.isAuthenticated()
+        ) {
+          onAuthLost(err);
+        }
+        throw err;
+      }
+    };
+  }
+
+  function BaseTransport(fetchImpl) {
+    this._fetch = fetchImpl || defaultFetch;
+    this.caller = null; // caller object from /info
+    this.info = null; // last /info document
+    this.onUnauthorized = null; // set by the app shell
+    this.credentials = null;
+  }
+
+  BaseTransport.prototype._authLost = function (err) {
+    this.clear();
+    if (typeof this.onUnauthorized === "function") this.onUnauthorized(err);
+  };
+
+  BaseTransport.prototype.clear = function () {
+    this.caller = null;
+    this.info = null;
+  };
+
+  BaseTransport.prototype.isAuthenticated = function () {
+    return false;
+  };
+
+  BaseTransport.prototype.validate = async function () {
+    var info = await this.request(INFO_PATH, { method: "GET" });
+    this.info = info;
+    this.caller = info && info.caller ? info.caller : null;
+    return info;
+  };
+
+  /* --- Bearer transport: works against today's implemented API. --- */
+  function BearerTransport(fetchImpl) {
+    BaseTransport.call(this, fetchImpl);
+    this.mode = "bearer";
+    this._key = null; // tab memory only; never persisted, never in a URL
+    this.request = makeRequester(
+      this,
+      this._fetch,
+      function () {
+        return this._key ? { Authorization: "Bearer " + this._key } : {};
+      }.bind(this),
+      this._authLost.bind(this)
+    );
+  }
+  BearerTransport.prototype = Object.create(BaseTransport.prototype);
+  BearerTransport.prototype.constructor = BearerTransport;
+
+  BearerTransport.prototype.isAuthenticated = function () {
+    return Boolean(this._key);
+  };
+
+  BearerTransport.prototype.clear = function () {
+    this._key = null;
+    BaseTransport.prototype.clear.call(this);
+  };
+
+  BearerTransport.prototype.login = async function (key) {
+    var candidate = String(key || "").trim();
+    if (!candidate) {
+      throw new ApiError(400, "validation_failed", "paste a host key to sign in");
+    }
+    // Validate before storing: a wrong or app-scoped key never becomes state.
+    this._key = candidate;
+    try {
+      var info = await this.validate();
+    } catch (err) {
+      this._key = null;
+      throw err;
+    }
+    if (!isHostCaller(info)) {
+      this._key = null;
+      this.caller = null;
+      this.info = null;
+      if (isAppCaller(info)) {
+        throw new ApiError(
+          403,
+          "forbidden_scope",
+          "this is an app-scoped key; the dashboard is for host keys only"
+        );
+      }
+      throw new ApiError(401, "unauthorized", "sign-in was not accepted by the platform");
+    }
+    return info;
+  };
+
+  BearerTransport.prototype.logout = async function () {
+    this.clear(); // nothing to revoke server-side for a bearer key
+  };
+
+  /* --- Session transport: D10 client, inactive until slice two serves it. --- */
+  function SessionTransport(fetchImpl) {
+    BaseTransport.call(this, fetchImpl);
+    this.mode = "session";
+    this.credentials = "same-origin";
+    this.csrfToken = null; // tab memory only
+    this.expiresAt = null;
+    this.request = makeRequester(
+      this,
+      this._fetch,
+      function (method) {
+        if (method === "GET" || method === "HEAD" || !this.csrfToken) return {};
+        return { "X-CSRF-Token": this.csrfToken };
+      }.bind(this),
+      this._authLost.bind(this)
+    );
+  }
+  SessionTransport.prototype = Object.create(BaseTransport.prototype);
+  SessionTransport.prototype.constructor = SessionTransport;
+
+  SessionTransport.prototype.isAuthenticated = function () {
+    if (!this.csrfToken) return false;
+    if (this.expiresAt && Date.parse(this.expiresAt) <= Date.now()) {
+      this.clear();
+      return false;
+    }
+    return true;
+  };
+
+  SessionTransport.prototype.clear = function () {
+    this.csrfToken = null;
+    this.expiresAt = null;
+    BaseTransport.prototype.clear.call(this);
+  };
+
+  SessionTransport.prototype.login = async function (key) {
+    var candidate = String(key || "").trim();
+    if (!candidate) {
+      throw new ApiError(400, "validation_failed", "paste a host key to sign in");
+    }
+    var res;
+    try {
+      res = await this._fetch(SESSIONS_PATH, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: candidate }),
+      });
+    } catch (e) {
+      throw new ApiError(0, "network_error", "could not reach the management API");
+    }
+    if (!res.ok) {
+      var err = await toApiError(res);
+      if (err.status === 404 && err.code === "not_found") {
+        throw new ApiError(
+          404,
+          "sessions_unavailable",
+          "browser sessions are not available on this platform build yet; " +
+            "ask the operator to use key sign-in (the session integration is a later slice)"
+        );
+      }
+      throw err;
+    }
+    var session = await res.json();
+    this.csrfToken = session.csrf_token || null;
+    this.expiresAt = session.expires_at || null;
+    var info = await this.validate();
+    if (!isHostCaller(info)) {
+      this.clear();
+      throw new ApiError(
+        403,
+        "forbidden_scope",
+        "this is an app-scoped key; the dashboard is for host keys only"
+      );
+    }
+    return info;
+  };
+
+  /* Reload restore for session mode: the cookie may already identify us. */
+  SessionTransport.prototype.restore = async function () {
+    var info = await this.validate();
+    return isHostCaller(info) ? info : null;
+  };
+
+  SessionTransport.prototype.logout = async function () {
+    try {
+      if (this.csrfToken) {
+        await this.request(SESSION_CURRENT_PATH, { method: "DELETE" });
+      }
+    } catch (e) {
+      // Local sign-out proceeds even if the server already forgot the session.
+    } finally {
+      this.clear();
+    }
+  };
+
+  function createTransport(mode, fetchImpl) {
+    return mode === "session" ? new SessionTransport(fetchImpl) : new BearerTransport(fetchImpl);
+  }
+
+  /* --- Pure helpers (unit-tested under Node). --- */
+
+  function utf8ByteLength(str) {
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str).length;
+    return unescape(encodeURIComponent(str)).length;
+  }
+
+  function formatBytes(n) {
+    if (n === null || n === undefined) return "—";
+    var num = Number(n);
+    if (!isFinite(num)) return "—";
+    if (num < 1024) return num + " B";
+    var units = ["KiB", "MiB", "GiB", "TiB"];
+    var v = num;
+    var unit = "B";
+    for (var i = 0; i < units.length && v >= 1024; i++) {
+      v = v / 1024;
+      unit = units[i];
+    }
+    return (v >= 100 ? Math.round(v) : Math.round(v * 10) / 10) + " " + unit;
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString() + " (" + d.toISOString().slice(0, 19).replace("T", " ") + "Z)";
+  }
+
+  /* Hash routes: "#/apps", "#/apps/<id>?tab=logs", "#/host", "#/keys". */
+  function parseRoute(hash) {
+    var raw = String(hash || "").replace(/^#/, "");
+    var q = raw.indexOf("?");
+    var path = q >= 0 ? raw.slice(0, q) : raw;
+    var query = {};
+    if (q >= 0) {
+      String(raw.slice(q + 1))
+        .split("&")
+        .forEach(function (pair) {
+          if (!pair) return;
+          var eq = pair.indexOf("=");
+          var k = eq >= 0 ? pair.slice(0, eq) : pair;
+          var v = eq >= 0 ? pair.slice(eq + 1) : "";
+          try {
+            query[decodeURIComponent(k)] = decodeURIComponent(v);
+          } catch (e) {
+            query[k] = v;
+          }
+        });
+    }
+    var parts = path.split("/").filter(function (p) {
+      return p.length > 0;
+    });
+    function dec(s) {
+      try {
+        return decodeURIComponent(s);
+      } catch (e) {
+        return s;
+      }
+    }
+    if (parts.length === 0) return { view: "apps", query: query };
+    if (parts[0] === "apps" && parts.length === 1) return { view: "apps", query: query };
+    if (parts[0] === "apps" && parts.length >= 2) {
+      return { view: "app", id: dec(parts[1]), tab: query.tab || "overview", query: query };
+    }
+    if (parts[0] === "host") return { view: "host", query: query };
+    if (parts[0] === "keys") return { view: "keys", query: query };
+    return { view: "apps", query: query };
+  }
+
+  return {
+    ApiError: ApiError,
+    BearerTransport: BearerTransport,
+    SessionTransport: SessionTransport,
+    createTransport: createTransport,
+    isHostCaller: isHostCaller,
+    isAppCaller: isAppCaller,
+    messageOf: messageOf,
+    formatBytes: formatBytes,
+    formatDateTime: formatDateTime,
+    utf8ByteLength: utf8ByteLength,
+    parseRoute: parseRoute,
+    MASK: MASK,
+    INFO_PATH: INFO_PATH,
+    SESSIONS_PATH: SESSIONS_PATH,
+    SESSION_CURRENT_PATH: SESSION_CURRENT_PATH,
+  };
+});

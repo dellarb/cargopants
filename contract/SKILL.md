@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 5. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import); sessions and notifications are `planned` and answer 404 until their phase.
+status: Phase 7 first slice. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import), and the management dashboard is served at the management URL root `/`. Dashboard sign-in currently uses the host key directly (kept in tab memory only); browser sessions are `planned` (D10, second slice) and answer 404 until then. Notifications are parked Phase 6 and also answer 404.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -11,7 +11,7 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
-## 0. What works today (Phase 5)
+## 0. What works today (Phase 7 first slice)
 
 The platform provisions apps, manages keys, host settings and variables,
 stores immutable release ZIPs, activates them (with one code-only revert on
@@ -279,3 +279,33 @@ operation on the same app is running: wait and re-read state.
    native users and data are preserved, egress and native admin access
    default off, and scheduled jobs are rediscovered on activation. Issue
    fresh app keys on the destination.
+
+## Dashboard (browser UI)
+
+Open the management URL root `/` in a browser and sign in with a **host
+key**. That is the whole login: the dashboard validates the key against
+this API (`GET /api/v1/info` must answer caller scope `host`; app keys are
+refused) and keeps it only in tab memory — nothing is written to browser
+storage, no key ever appears in a URL or a log, and closing the tab signs
+out. The UI grants nothing by itself; every button is an API call your
+host key could make, and the platform enforces scope, expiry and
+revocation on each one.
+
+Everything in this guide is in the UI: apps (provision, status/resources,
+restart), releases (upload ZIP, activate with timeout polling, delete
+inactive), variables and `PLATFORM_*` settings (secrets masked and
+write-only), logs (filter, page, clear), export/import, host settings and
+status (with each limit's true enforcement kind), and keys (token shown
+once at creation). Permanent app deletion lives in a danger zone that
+requires typing the exact app ID and confirming again. There are no
+notification controls: Phase 6 is parked.
+
+Browser sessions (exchange the host key for a short-lived cookie at
+`POST /api/v1/sessions`, CSRF header on writes, D10) are implemented
+client-side in the dashboard behind one config switch but are **not**
+served yet — that backend is the second Phase 7 slice. Until it lands,
+sign-in above is the dashboard login, and enabling session mode early
+fails with an honest “not available yet” message rather than a silent
+fallback. An ordinary TLS reverse proxy that forwards the original
+`Host` needs no extra configuration for the dashboard, exactly as for
+the API (D28); never expose the plain-HTTP listener directly.
