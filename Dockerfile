@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 # Runtime image: gateway + launcher + pinned PocketBase + provisioning hook. Non-root, no
 # capabilities needed, default seccomp. Build context must contain build/<arch>/pocketbase
-# (scripts/fetch-pocketbase.sh verifies it against pocketbase.lock).
+# (scripts/fetch-pocketbase.sh verifies it against pocketbase.lock). All pinned base images
+# are multi-arch indexes containing linux/arm64, and TARGETARCH (provided by BuildKit) selects
+# the matching PocketBase, so the same Dockerfile builds natively on AMD64 and ARM64 hosts;
+# cross-building an ARM64 image from an AMD64 host needs `docker buildx build --platform
+# linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
 
 FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789086676bdf0c19db39e AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \

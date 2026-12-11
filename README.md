@@ -142,5 +142,9 @@ plain HTTP with the insecure-cookie switch, and Caddy's stock
 gateway left at its defaults.
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
-Native AMD64 is the supported V1 target. [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)
-tracks optional ARM64 support.
+Native AMD64 is the supported V1 target. Native Linux ARM64 packaging is
+code-ready under [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)
+but ARM64 support is **not claimed** until the native contract, Rust,
+launcher, gateway and Compose UAT suites pass on a real ARM64 host under
+normal restrictions; see [`docs/handoffs/phase-9.md`](docs/handoffs/phase-9.md)
+for the exact evidence and the pending native suites.
