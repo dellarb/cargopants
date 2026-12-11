@@ -24,7 +24,8 @@ pub struct Config {
     pub management_host: String,
     pub bootstrap_key: Option<String>,
     pub encryption_key: Option<[u8; 32]>,
-    /// Parsed and validated now; consumed by the Phase 3 trusted-proxy logic.
+    /// D28: peers whose `X-Forwarded-For` is read, only to find the client address for the
+    /// per-app dashboard allow-list. Optional; never needed for HTTPS or routing.
     pub trusted_proxies: Vec<Cidr>,
     /// Consumed by the Phase 7 session cookie.
     pub cookie_secure: bool,
@@ -130,6 +131,11 @@ impl Config {
             Some(v) => parse_cidrs(&v)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("TRUSTED_PROXIES")))?,
         };
+        ensure!(
+            trusted_proxies.iter().all(|c| c.prefix > 0),
+            "{}: a /0 entry would trust every peer; list the proxy's own address or network",
+            env_name("TRUSTED_PROXIES")
+        );
         let cookie_secure = match get("COOKIE_SECURE").as_deref() {
             None | Some("true") => true,
             Some("false") => false,
@@ -292,6 +298,8 @@ mod tests {
             ("LISTEN", "nope"),
             ("COOKIE_SECURE", "maybe"),
             ("TRUSTED_PROXIES", "10.0.0.0/33"),
+            ("TRUSTED_PROXIES", "0.0.0.0/0"),
+            ("TRUSTED_PROXIES", "10.0.0.1, ::/0"),
             ("ENCRYPTION_KEY", "AAAA"),
             ("DATA_DIR", "relative"),
         ] {

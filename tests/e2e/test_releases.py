@@ -21,6 +21,9 @@ SECRET_SHA = hashlib.sha256(SECRET.encode()).hexdigest()
 
 
 def superuser_token(gw):
+    # The native superuser API is off by default (D29); these flows enable it for the app.
+    s, _, b = gw.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}})
+    assert s == 200, (s, b)
     s, _, b = gw.host(HOST, "POST", "/api/collections/_superusers/auth-with-password",
                       body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
     assert s == 200, (s, b)

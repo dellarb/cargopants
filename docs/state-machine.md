@@ -43,8 +43,26 @@ What a request to the app's hostname gets:
 | `deployed` | `always-on` | proxied; the reconciler keeps a worker running |
 
 A worker start failure on wake returns `503 app_unavailable`, sets `health:
-start_failed`, and does not change `mode` (Phase 3 adds a bounded cooldown so
-always-on cannot loop).
+start_failed`, and does not change `mode`. Consecutive failures (and a worker
+that dies within 60 s of starting) begin a **cooldown** (D30): `min(5 s ·
+2^(n−1), 300 s)` during which no start is attempted, wakes answer `503
+app_unavailable` with `Retry-After`, and the always-on reconciler waits. A
+worker that stays up for 60 s, or any explicit restart, activation or variable
+restart, clears it. On app hostnames, `/_/` and the superuser routes answer
+`403 admin_ui_blocked` before any state-dependent answer and before any wake
+(D29).
+
+## Capacity and eviction (D30)
+
+When a wake finds `max_active_workers` taken, the least recently used worker
+that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
+in-flight request or SSE stream and has been quiet for at least 1 s is stopped
+(reason `evicted`) and its slot is reused. Always-on, `disabled`,
+transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps are
+never evicted. Candidates are only `try_lock`ed and re-checked under their slot
+lock, so a request cannot be in flight on an evicted generation. With no
+candidate the answer is `503 capacity` and nothing is queued. Activation and
+explicit restart use the same eviction to find their slot.
 
 ## Transitions
 
@@ -67,6 +85,7 @@ deployed ── PUT /active (other version, or unhealthy same version) ──►
 deployed ── PATCH variables (running worker, runtime change) ──► maintenance ─► deployed
            (restart failed: health start_failed, settings stay committed, D11)
 deployed ── POST /restart (host) ──► maintenance ─► deployed (health per result)
+deployed ── PATCH mode=disabled (running worker) ──► maintenance ─► deployed (worker stopped)
 deployed/undeployed ── POST /export ──► maintenance (copy) ─► prior lifecycle
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
@@ -77,7 +96,7 @@ with `409 operation_in_progress`:
 
 | From → to | Effect |
 | --- | --- |
-| any → `disabled` | worker drained (5 s) and stopped; hostname 503 |
+| any → `disabled` | the PATCH enters `maintenance` (intent `kind: "mode"`), drains ordinary requests (≤ 5 s), stops the worker (SSE closes), leaves `maintenance`; hostname 503 `app_disabled` (D30) |
 | `disabled` → `on-demand` | no start; next request wakes |
 | `disabled` → `always-on` | reconciler starts the worker |
 | `on-demand` ↔ `always-on` | reconciler keeps / idle-stops as usual |
@@ -127,7 +146,7 @@ wait, and any persisted intent remains pollable until the task finishes.
   readiness) or `undeployed` otherwise, and `health` becomes `unknown`.
   Nothing is retried automatically. Always-on apps start their (previous)
   active release through the normal reconciler.
-- **Crash mid-variable-restart / explicit restart / export**: same intent
+- **Crash mid-mode-change / variable-restart / explicit restart / export**: same intent
   record (`kind` names the operation, D27); on start the lifecycle returns to
   `deployed`, the outcome is `interrupted`, and committed settings stay
   committed.

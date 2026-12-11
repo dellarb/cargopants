@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phase 2. Operations marked `implemented` in /openapi.json are live (discovery, host settings, keys, apps, variables, releases, activation); logs, explicit restart, host status, export/import, sessions and notifications are `planned` and answer 404 until their phase.
+status: Phase 3. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs); export/import, sessions and notifications are `planned` and answer 404 until their phase.
 ---
 
 # Deploying PocketBase apps to the platform
@@ -11,15 +11,14 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
-## 0. What works today (Phase 2)
+## 0. What works today (Phase 3)
 
 The platform provisions apps, manages keys, host settings and variables,
 stores immutable release ZIPs, activates them (with one code-only revert on
 failure) and deletes apps. A new app answers `503 app_undeployed` on its
 hostname until its first successful activation, and no PocketBase worker
-runs for it. Logs (`/logs`), explicit restart and host status arrive in
-Phase 3: until then, the activation and restart errors below are your
-diagnostics.
+runs for it. Read what happened with `GET /api/v1/apps/$APP/logs`
+(section 7), and watch `resources` on `GET /api/v1/apps/$APP`.
 
 First start (operator, once): run the container with
 `<ENV>_MANAGEMENT_HOST` (the management hostname) and `<ENV>_BOOTSTRAP_KEY`
@@ -178,6 +177,24 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - Activation fails with `422 missing_variables` until every
   `required_variables` entry is set.
 
+## 5b. Modes, restarts and what the host does for you
+
+- `PLATFORM_MODE` (host key only): `on-demand` (default; woken by requests,
+  stopped after `PLATFORM_IDLE_TIMEOUT` seconds without an in-flight request
+  or SSE stream), `always-on`, or `disabled`. Switching to `disabled` drains
+  ordinary requests for up to 5 s, then stops the worker
+  (`restart.outcome: stopped`). `PLATFORM_EXEC_TIMEOUT` (1–600 s, default 30)
+  bounds an ordinary response.
+- `POST /api/v1/apps/$APP/restart` (host key only) restarts the active
+  release; it answers `409 app_undeployed` without one and `422
+  restart_failed` if it does not start.
+- When the host's worker cap is full, a wake evicts the least recently used
+  *genuinely idle* on-demand worker. If nothing is idle you get `503
+  capacity`; nothing is queued, retry later.
+- After repeated failed starts the app **cools down** (5 s doubling to 5 min):
+  its hostname answers `503 app_unavailable` with `Retry-After` and nothing
+  is started. A restart, activation or variable change by you clears it.
+
 ## 6. Errors
 
 Every error is `{"error": {"code", "message", "details", "state"}}`. Branch
@@ -191,6 +208,25 @@ operation on the same app is running: wait and re-read state.
   file (defaults). Validation and extraction must finish within 30 s.
 - Outbound network from app code is denied (the sandbox refuses every
   outbound connection). A per-app egress setting arrives in Phase 4.
-- Until Phase 3 adds the per-app policy, the PocketBase admin UI `/_/` on
-  your app's hostname is served by PocketBase like any other path and is
-  protected only by the superuser password you set at creation.
+- **Native admin (`/_/`) and the superuser API** are blocked on your app's
+  hostname (`403 admin_ui_blocked`). The host key can set
+  `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. Behind a TLS proxy
+  the platform sees the proxy's address unless the operator lists the proxy
+  in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
+  clients apart. Ordinary app sign-in (your users) is never affected. A
+  superuser token obtained while access was allowed still works on ordinary
+  record routes.
+- **Logs** (`GET /api/v1/apps/$APP/logs`, key of that app or host key):
+  worker stdout/stderr and lifecycle events, newest first, filtered by
+  `since`, `until`, `level` (at least), `source` and paged with `cursor`;
+  `DELETE` clears them. Retention is bounded (default 20 MiB / 14 days);
+  installer tokens, key tokens and your secret values are redacted when
+  written (a secret you add later is not removed from earlier lines). A
+  very chatty app has lines dropped (`app.output_dropped`). PocketBase's own
+  request-log database is separate.
+- **Storage and limits** (`resources` on the app, `GET /api/v1/host/status`):
+  `PLATFORM_STORAGE_ALLOWANCE` makes uploads fail with `507
+  storage_allowance_exceeded`; writes by your app are only measured and
+  flagged (`storage_over_allowance`), not stopped. Memory and CPU are
+  observed, not limited. Nothing here is a quota unless the host status
+  limits table says `hard`. A single file is capped at 2 GiB.

@@ -6,7 +6,9 @@
 use crate::{
     db,
     error::ApiError,
+    events::Event,
     lifecycle::StartError,
+    logs::Level,
     platform::*,
     release::{self, ArchiveError, LIMITS},
 };
@@ -182,6 +184,34 @@ impl Platform {
         Ok(())
     }
 
+    /// D32: a release upload may not push the app past its storage allowance. This is the
+    /// hard point of the allowance; writes by the app itself are only sampled.
+    pub async fn check_allowance(&self, id: &str, needed: u64) -> Result<(), ApiError> {
+        let idc = id.to_string();
+        let allowance = self
+            .db
+            .run(move |c| db::get_variable(c, &idc, "PLATFORM_STORAGE_ALLOWANCE"))
+            .await?
+            .and_then(|v| v.parse::<u64>().ok());
+        let Some(allowance) = allowance else {
+            return Ok(());
+        };
+        let current = self
+            .refresh_storage(id)
+            .await
+            .map(|s| s.total())
+            .unwrap_or(0);
+        if current.saturating_add(needed) > allowance {
+            return Err(ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "storage_allowance_exceeded",
+                "this upload would take the app past its storage allowance",
+            )
+            .details(json!({"current_bytes": current, "needed_bytes": needed, "allowance_bytes": allowance})));
+        }
+        Ok(())
+    }
+
     async fn app_row(&self, id: &str) -> Result<db::AppRow, ApiError> {
         let idc = id.to_string();
         self.db
@@ -262,7 +292,10 @@ impl Platform {
                 _ => ApiError::app_not_found(),
             });
         }
-        self.check_space(body.len() as u64 + plan.declared_bytes)?;
+        // D32: staging and decompression headroom (4 KiB per entry for inodes and rounding).
+        let needed = body.len() as u64 + plan.declared_bytes + 4096 * plan.entry_count() as u64;
+        self.check_space(needed)?;
+        self.check_allowance(id, needed).await?;
         let app_dir =
             checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;
         let tmp =
@@ -574,7 +607,11 @@ impl Platform {
         let reserved = if running {
             None
         } else {
-            match self.capacity.try_acquire() {
+            let slot_free = match self.capacity.try_acquire() {
+                Some(g) => Some(g),
+                None => self.evict_idle(&rt).await,
+            };
+            match slot_free {
                 Some(g) => Some(g),
                 None => {
                     return Err(ApiError::new(
@@ -597,10 +634,12 @@ impl Platform {
         );
         self.enter_maintenance(id, &attempt, Some(deadline)).await?;
 
+        // An explicit operator action starts from a clean slate (D30).
+        rt.cooldown.lock().expect("cooldown").clear();
         // Drain, stop, start the target.
         self.drain(&rt).await;
         let mut capacity = match (slot.take(), reserved) {
-            (Some(w), _) => self.stop_worker(&rt, w).await,
+            (Some(w), _) => self.stop_worker(&rt, w, "activation").await,
             (None, Some(g)) => g,
             (None, None) => unreachable!("a running worker or a reserved slot"),
         };
@@ -615,13 +654,20 @@ impl Platform {
                     .await
                 {
                     if let Some(w) = w {
-                        self.stop_worker(&rt, w).await;
+                        self.stop_worker(&rt, w, "activation").await;
                     }
                     return Err(e);
                 }
                 *slot = w;
                 drop(slot);
                 self.reload_routes().await?;
+                self.log_event(
+                    id,
+                    Event::Activated,
+                    Level::Info,
+                    format!("release {version} activated"),
+                    json!({"version": version, "attempt_id": attempt_id}),
+                );
                 return Ok(json!({
                     "outcome": "activated",
                     "attempted_version": version,
@@ -687,13 +733,20 @@ impl Platform {
             .await
         {
             if let Some(w) = worker {
-                self.stop_worker(&rt, w).await;
+                self.stop_worker(&rt, w, "activation").await;
             }
             return Err(e);
         }
         *slot = worker;
         drop(slot);
         self.reload_routes().await?;
+        self.log_event(
+            id,
+            Event::ActivationFailed,
+            Level::Error,
+            format!("activation of {version} failed: {outcome}"),
+            json!({"version": version, "outcome": outcome, "attempt_id": attempt_id}),
+        );
         let state = self.state_of(id).await.unwrap_or(Value::Null);
         Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -745,6 +798,7 @@ impl Platform {
             Some(&version),
             &app.lifecycle,
         );
+        rt.cooldown.lock().expect("cooldown").clear();
         if self.enter_maintenance(id, &attempt, None).await.is_err() {
             return Err(vec![StartError {
                 version,
@@ -755,7 +809,7 @@ impl Platform {
         }
         self.drain(rt).await;
         let capacity = self
-            .stop_worker(rt, slot.take().expect("running worker"))
+            .stop_worker(rt, slot.take().expect("running worker"), "restart")
             .await;
         let result = self.launch(rt, id, &version, capacity).await;
         let (health, worker, outcome) = match result {
@@ -768,7 +822,7 @@ impl Platform {
         {
             eprintln!("app {id}: persisting the restart outcome: {}", e.message);
             if let Some(w) = worker {
-                self.stop_worker(rt, w).await;
+                self.stop_worker(rt, w, "restart").await;
             }
             return Err(vec![StartError {
                 version,
@@ -781,6 +835,162 @@ impl Platform {
         drop(slot);
         let _ = self.reload_routes().await;
         outcome
+    }
+
+    /// D30: a worker is stopped because the app became `disabled`: the setting is already
+    /// committed; drain ordinary requests for ≤ 5 s inside `maintenance`, then stop it.
+    /// Called with the operation lock held. `Ok(true)` when a worker was stopped.
+    pub async fn stop_for_mode(
+        self: &Arc<Self>,
+        id: &str,
+        rt: &Arc<AppRuntime>,
+    ) -> Result<bool, ApiError> {
+        let mut slot = rt.worker.lock().await;
+        let running = match slot.as_mut() {
+            Some(w) => matches!(w.child.try_wait(), Ok(None)),
+            None => false,
+        };
+        let app = self.app_row(id).await?;
+        let (true, Some(version), "deployed") =
+            (running, app.active_version.clone(), app.lifecycle.as_str())
+        else {
+            // Nothing is running (or it exited): drop a dead handle and keep the slot honest.
+            if !running {
+                drop(slot.take());
+                rt.state.store(RT_STOPPED, Ordering::Release);
+            }
+            return Ok(false);
+        };
+        let attempt = Attempt::new(
+            &format!("a_{}", random_hex()),
+            "mode",
+            &version,
+            Some(&version),
+            &app.lifecycle,
+        );
+        self.enter_maintenance(id, &attempt, None).await?;
+        self.drain(rt).await;
+        drop(
+            self.stop_worker(rt, slot.take().expect("running worker"), "mode_disabled")
+                .await,
+        );
+        self.finish(id, Some(&version), None, None, None).await?;
+        drop(slot);
+        self.reload_routes().await?;
+        Ok(true)
+    }
+
+    /// `POST /apps/{id}/restart` (D30): drain, stop, start the active release again.
+    /// `always-on` keeps the new worker; `on-demand` and `disabled` validate and stop it.
+    pub async fn explicit_restart(self: &Arc<Self>, id: &str) -> Result<Value, ApiError> {
+        let app = self.app_row(id).await?;
+        let rt = self.runtime_for(&app.id, app.port);
+        let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
+            return Err(self.busy(id).await);
+        };
+        let app = self.app_row(id).await?;
+        let (Some(version), "deployed") = (app.active_version.clone(), app.lifecycle.as_str())
+        else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "app_undeployed",
+                "this app has no active release to restart",
+            )
+            .state(self.state_of(id).await.unwrap_or(Value::Null)));
+        };
+        let mode = self
+            .db
+            .run({
+                let idc = id.to_string();
+                move |c| db::get_variable(c, &idc, "PLATFORM_MODE")
+            })
+            .await?
+            .and_then(|v| Mode::parse(&v))
+            .unwrap_or(Mode::OnDemand);
+        let mut slot = rt.worker.lock().await;
+        let running = match slot.as_mut() {
+            Some(w) => matches!(w.child.try_wait(), Ok(None)),
+            None => false,
+        };
+        if !running && let Some(w) = slot.take() {
+            drop(w);
+            rt.state.store(RT_STOPPED, Ordering::Release);
+        }
+        let reserved = if running {
+            None
+        } else {
+            let free = match self.capacity.try_acquire() {
+                Some(g) => Some(g),
+                None => self.evict_idle(&rt).await,
+            };
+            match free {
+                Some(g) => Some(g),
+                None => {
+                    return Err(ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "capacity",
+                        "no worker slot is free to restart the app; try again later",
+                    )
+                    .state(self.state_of(id).await.unwrap_or(Value::Null)));
+                }
+            }
+        };
+        let attempt_id = format!("a_{}", random_hex());
+        let attempt = Attempt::new(&attempt_id, "restart", &version, Some(&version), "deployed");
+        self.enter_maintenance(id, &attempt, None).await?;
+        rt.cooldown.lock().expect("cooldown").clear();
+        self.drain(&rt).await;
+        let capacity = match (slot.take(), reserved) {
+            (Some(w), _) => self.stop_worker(&rt, w, "restart").await,
+            (None, Some(g)) => g,
+            (None, None) => unreachable!("a running worker or a reserved slot"),
+        };
+        let result = self.launch(&rt, id, &version, capacity).await;
+        let (health, worker, outcome) = match result {
+            Ok(w) => {
+                let keep = mode == Mode::AlwaysOn;
+                let w = self.keep_or_stop(&rt, w, keep).await;
+                ("ok", w, Ok(()))
+            }
+            Err((e, _)) => ("start_failed", None, Err(e)),
+        };
+        if let Err(e) = self
+            .finish(id, Some(&version), Some(health), None, None)
+            .await
+        {
+            if let Some(w) = worker {
+                self.stop_worker(&rt, w, "restart").await;
+            }
+            return Err(e);
+        }
+        *slot = worker;
+        drop(slot);
+        self.reload_routes().await?;
+        let state = self.state_of(id).await.unwrap_or(Value::Null);
+        match outcome {
+            Ok(()) => {
+                self.log_event(
+                    id,
+                    Event::Restarted,
+                    Level::Info,
+                    format!("release {version} restarted"),
+                    json!({"version": version, "attempt_id": attempt_id}),
+                );
+                Ok(state)
+            }
+            Err(e) => {
+                self.note_start_failure(&rt);
+                Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "restart_failed",
+                    "the active release did not start again; mode and code are unchanged",
+                )
+                .details(json!({
+                    "errors": [{"version": e.version, "stage": e.stage, "message": e.message}],
+                }))
+                .state(state))
+            }
+        }
     }
 
     async fn enter_maintenance(
@@ -821,7 +1031,7 @@ impl Platform {
         if keep {
             Some(w)
         } else {
-            drop(self.stop_worker(rt, w).await);
+            drop(self.stop_worker(rt, w, "activation").await);
             None
         }
     }

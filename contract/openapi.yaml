@@ -9,14 +9,26 @@ info:
     written `<ENV>_NAME` (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
-    `planned`) and `x-phase` (the phase that implements it). Since Phase 2
-    the operations with `x-phase` 1 or 2 are `implemented` and served; the
+    `planned`) and `x-phase` (the phase that implements it). Since Phase 3
+    the operations with `x-phase` 1, 2 or 3 are `implemented` and served; the
     rest are `planned` and answer `404 not_found`. `x-scopes` lists who may call
     it (`host`, `app`, `anonymous`); the router enforces it centrally (D5).
     Decision IDs `D…` refer to docs/contract-decisions.md.
 
     **Host.** Served only on the dedicated management hostname (D19). App
     hostnames never expose these paths.
+
+    **Reverse proxies (D28).** An ordinary TLS proxy that forwards the
+    original `Host` to the normal HTTP listener needs no platform setting.
+    Forwarding headers never influence routing, scheme or authentication.
+    The optional trusted-proxy list exists only so an IP-restricted native
+    dashboard can see the real client address.
+
+    **App hostnames (not management API).** `/_/` and PocketBase's
+    superuser routes answer `403 admin_ui_blocked` unless the app's
+    `PLATFORM_ADMIN_UI` policy allows the client address (D29, I13). A start
+    that is cooling down after failures answers `503 app_unavailable` with
+    `Retry-After` (D30).
 
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
@@ -166,8 +178,10 @@ paths:
       operationId: updateHostSettings
       summary: Atomically update host settings (base-domain moves per D2).
       description: |
-        `base_domain` and `max_active_workers` are implemented. The Phase 3
-        settings answer `422 unsupported_setting`. A base-domain change that
+        `base_domain`, `max_active_workers`, `storage_floor_bytes` (D32) and
+        the log bounds `log_max_bytes` / `log_max_age_days` (D31) are
+        implemented; they apply to every app and take effect immediately.
+        A base-domain change that
         would make any hostname invalid, duplicated, equal to the management
         hostname or unresolvable is `409 hostname_conflict` with
         `details.apps` and `details.reason` (`hostname_invalid`,
@@ -198,8 +212,13 @@ paths:
     get:
       tags: [host]
       operationId: getHostStatus
-      summary: Host resources (free space, workers). No history.
-      x-status: planned
+      summary: Host resources (free space, workers) and limits. No history.
+      description: |
+        Live values (D33): free and total bytes of the data filesystem, the
+        configured floor, workers against the cap, the app count, and the
+        `limits` table that labels every limit `hard`, reactive or
+        `unsupported`. Nothing here is a quota unless it says `hard`.
+      x-status: implemented
       x-phase: 3
       x-scopes: [host]
       responses:
@@ -419,7 +438,7 @@ paths:
     get:
       tags: [apps]
       operationId: getApp
-      summary: App detail, state and (Phase 3) live resources.
+      summary: App detail, state and live resources (D32, D33).
       x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
@@ -471,7 +490,16 @@ paths:
       tags: [apps]
       operationId: restartApp
       summary: Explicit restart of the active release (host only, ≤ 60 s).
-      x-status: planned
+      description: |
+        D30. Enters `maintenance`, drains ordinary requests for at most 5 s,
+        stops the worker and starts the active release again. `always-on`
+        keeps the new worker; `on-demand` and `disabled` validate and stop
+        it. `409 operation_in_progress` when busy, `409 app_undeployed`
+        without an active release, `503 capacity` when no slot is free (and
+        none can be freed by idle eviction), `422 restart_failed` when the
+        release does not start (`health: start_failed`, mode and code
+        unchanged, cooldown applies afterwards).
+      x-status: implemented
       x-phase: 3
       x-scopes: [host]
       parameters:
@@ -487,6 +515,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /api/v1/apps/{id}/releases:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -700,9 +729,19 @@ paths:
         start_failed`. Deleting a variable the active release lists in
         `required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names
         (`403 reserved_variable`). Host keys may write the supported
-        settings `PLATFORM_HOSTNAME`, `PLATFORM_MODE` and
-        `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400); the other reserved
-        names of D11 answer `422 unsupported_setting` until their phase, and
+        settings `PLATFORM_HOSTNAME`, `PLATFORM_MODE`,
+        `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
+        `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
+        `PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated
+        IP/CIDR allow-list; D29) and `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥
+        1 MiB or `unlimited`, default; D32). An IP/CIDR `PLATFORM_ADMIN_UI`
+        sees the client address as D28 defines it: without a trusted
+        proxy that is the proxy's own address, so it cannot tell clients
+        apart. Changing the mode to `disabled` drains ordinary requests
+        for up to 5 s inside `maintenance` and stops the worker
+        (`restart.outcome: stopped`). `PLATFORM_EGRESS`, `PLATFORM_NOTIFY` and
+        `PLATFORM_MEMORY_LIMIT` answer `422 unsupported_setting` until their
+        phase (memory is observed only, D33), and
         any other `PLATFORM_` name `422 reserved_variable`. Deleting a
         platform setting resets it to its default. A name controlled by the
         launcher (D11) is `422 reserved_variable`. Platform settings cannot
@@ -739,7 +778,15 @@ paths:
       tags: [logs]
       operationId: getLogs
       summary: Query app and lifecycle logs (bounded, newest first).
-      x-status: planned
+      description: |
+        D31. Retained worker output (stdout/stderr) and lifecycle entries of
+        this app, redacted at ingest and bounded by the host's
+        `log_max_bytes` and `log_max_age_days`. PocketBase's own request-log
+        database is separate and not read. `level` means "at least this
+        severity" (entries whose level is unknown only appear without the
+        filter). `since` is inclusive, `until` exclusive. `next_cursor`
+        continues the listing and is `null` at the end.
+      x-status: implemented
       x-phase: 3
       x-scopes: [host, app]
       parameters:
@@ -758,11 +805,12 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
     delete:
       tags: [logs]
       operationId: clearLogs
       summary: Clear the app's logs (records one `logs_cleared` entry, D24).
-      x-status: planned
+      x-status: implemented
       x-phase: 3
       x-scopes: [host, app]
       parameters:
@@ -887,7 +935,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart without an active release)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -909,10 +957,10 @@ components:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unavailable:
-      description: "`capacity` (no worker slot is free), `app_unavailable` (the platform is stopping), `not_bootstrapped`."
+      description: "`capacity` (no worker slot is free and no idle worker can be evicted), `app_unavailable` (the platform is stopping), `not_bootstrapped`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
-      description: "`insufficient_storage` (host free-space floor or app allowance)."
+      description: "`insufficient_storage` (host free-space floor) or `storage_allowance_exceeded` (the app's allowance); `details` carries the numbers."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   schemas:
     Error:
@@ -1019,13 +1067,15 @@ components:
             email: {type: string}
             created: {type: boolean}
         resources:
-          description: Phase 3. Live values only, no history.
+          description: Live values only, no history (D33). `storage_bytes` is the last sample; `GET` of one app refreshes it.
           oneOf:
             - {$ref: "#/components/schemas/AppResources"}
             - {type: "null"}
     AppResources:
       type: object
       properties:
+        storage_allowance_bytes: {type: [integer, "null"], description: "`PLATFORM_STORAGE_ALLOWANCE`; null is unlimited. Hard for uploads, reactive for the app's own writes (D32)."}
+        storage_over_allowance: {type: boolean, description: Reactive flag from the last storage sample; nothing is stopped.}
         rss_bytes: {type: [integer, "null"]}
         cpu_percent: {type: [number, "null"]}
         uptime_seconds: {type: [integer, "null"]}
@@ -1183,7 +1233,7 @@ components:
           type: object
           required: [outcome]
           properties:
-            outcome: {type: string, enum: [not_needed, dormant, restarted]}
+            outcome: {type: string, enum: [not_needed, dormant, restarted, stopped]}
         state: {$ref: "#/components/schemas/AppState"}
     KeyScope:
       type: object
@@ -1257,13 +1307,13 @@ components:
             via: {type: string, enum: [bearer, session]}
     HostSettings:
       type: object
-      required: [base_domain, max_active_workers]
+      required: [base_domain, max_active_workers, storage_floor_bytes, log_max_bytes, log_max_age_days]
       properties:
         base_domain: {type: [string, "null"]}
         max_active_workers: {type: integer, minimum: 1, maximum: 256}
-        storage_floor_bytes: {type: integer, minimum: 0, description: Phase 3.}
-        log_max_bytes: {type: integer, minimum: 1048576, description: Phase 3; default 20 MiB.}
-        log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: Phase 3; default 14.}
+        storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads and activation must leave (D32); default 256 MiB, 0 disables."}
+        log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
+        log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: "Per-app log age (D31); default 14."}
     HostSettingsPatch:
       type: object
       additionalProperties: false
@@ -1276,15 +1326,28 @@ components:
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650}
     HostStatus:
       type: object
+      required: [free_bytes, total_bytes, storage_floor_bytes, below_floor, active_workers, max_active_workers, apps, limits, capabilities]
       properties:
         free_bytes: {type: integer}
         total_bytes: {type: integer}
+        storage_floor_bytes: {type: integer}
+        below_floor: {type: boolean}
         active_workers: {type: integer}
         max_active_workers: {type: integer}
         apps: {type: integer}
+        limits:
+          type: array
+          description: Every limit with its honest kind (D33).
+          items:
+            type: object
+            required: [name, kind, note]
+            properties:
+              name: {type: string}
+              kind: {type: string, enum: [hard, hard-at-upload-reactive-otherwise, unsupported]}
+              note: {type: string}
         capabilities:
           type: object
-          description: Phase 4 capability matrix (egress, cron_wake, resource_limits), each with mode and reason.
+          description: Phase 4 capabilities (egress, cron_wake, resource_limits), each with `mode` and `reason`; unsupported or reactive until Phase 4.
     LogLevel:
       type: string
       enum: [debug, info, warn, error]

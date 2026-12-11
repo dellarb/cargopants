@@ -1,6 +1,7 @@
 //! Gateway, management API and control plane. The binary (`main.rs`) is a thin wrapper
 //! so the same code can be driven in-process by the Rust integration tests.
 
+pub mod access;
 pub mod activation;
 pub mod api;
 pub mod config;
@@ -8,12 +9,15 @@ pub mod crypto;
 pub mod db;
 pub mod docs;
 pub mod error;
+pub mod events;
 pub mod keys;
 pub mod lifecycle;
+pub mod logs;
 pub mod naming;
 pub mod platform;
 pub mod proxy;
 pub mod release;
+pub mod resources;
 pub mod server;
 pub mod startup;
 pub mod validate;

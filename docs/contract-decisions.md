@@ -730,13 +730,19 @@ routing) depends on it.
   generation. The freed slot goes to the waker. No candidate → `503
   capacity`, no queue.
 - **Cooldown** (replaces the fixed 5 s always-on backoff). Per app:
-  consecutive failures *n* (a failed start, or a worker that dies < 60 s
-  after it started) set a delay `min(5 s · 2^(n−1), 300 s)`. During it, no
-  start is attempted: wakes answer `503 app_unavailable` with
-  `Retry-After` set to the remaining seconds; the always-on reconciler waits.
-  A worker that stays up ≥ 60 s, or any explicit restart, activation or
-  variable restart, clears it. Cooldown starts and clears are lifecycle log
-  entries (`app.cooldown_started`).
+  consecutive failures *n* (a failed start, or a worker that exits on its own
+  with a status code < 60 s after it started) set a delay
+  `min(5 s · 2^(n−1), 300 s)`. During it, no start is attempted: wakes answer
+  `503 app_unavailable` with `Retry-After` set to the remaining seconds; the
+  always-on reconciler waits. A worker killed by a *signal* (SIGKILL, an OOM
+  kill, the sandbox) before it was stable was never observed to fail a start,
+  and the request it died under is owed a respawn, so it is re-tried once
+  without cooling down; the respawn's own failure (or any later death) then
+  counts, so an unrecoverable crash loop still ends in a cooldown. The
+  `app.crashed` entry carries `signal` and `uptime_seconds` so this is
+  auditable. A worker that stays up ≥ 60 s, or any explicit restart,
+  activation or variable restart, clears the cooldown. Cooldown starts and
+  clears are lifecycle log entries (`app.cooldown_started`).
 - Worker stops always say why (`idle`, `evicted`, `mode_disabled`,
   `restart`, `activation`, `deleted`, `shutdown`, `crashed`,
   `not_routable`) in the lifecycle log.
@@ -773,8 +779,18 @@ routing) depends on it.
 - **A slow reader or slow disk never blocks a worker.** Pipe readers push
   to a bounded queue with `try_send` and a per-app token bucket (1 MiB/s,
   2 MiB burst); overflow is dropped and summarised as one `output_dropped`
-  `warn` entry (`lines`, `bytes`) at most once per second. A single writer
-  thread owns the files.
+  `warn` entry (`lines`, `bytes`) at most once per second. The first dropped
+  line of a run is reported immediately, so a flood leaves its summary even
+  when the pipe never goes quiet, and the run is written as **one** entry
+  once it stops growing (the writer coalesces per app) — summaries never
+  crowd out the app output they describe. A flood whose queue is full keeps
+  its summary out of band and writes it when the queue drains, so the
+  summary is never lost. A single writer thread owns the files; a log query
+  waits for a settled run (≈250 ms) only when the queue has drained, so a
+  reader right after a flood sees the summary while a reader during a flood
+  never waits. Admitted lines are retained as the worker wrote them
+  (PocketBase prefixes its console lines with its own timestamp); overflow is
+  counted in the summary, never silently discarded.
 - **Query:** `GET /logs` newest first, `since` (inclusive), `until`
   (exclusive), `level`, `source`, `limit` (1–1000, default 200), `cursor`
   (opaque; `next_cursor` is null at the end). **Clear:** `DELETE /logs`

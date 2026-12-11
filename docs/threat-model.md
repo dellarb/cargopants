@@ -22,7 +22,7 @@ sandbox allows and never claims more.
 | Actor | Can | Must not |
 | --- | --- | --- |
 | Anonymous internet client | reach app hostnames; discovery on the management host | reach management operations, app inventory or config |
-| App end user | use the app via native PocketBase auth | reach `/_/` unless the policy allows (Phase 3) |
+| App end user | use the app via native PocketBase auth | reach `/_/` or the superuser APIs unless the app's policy allows their address (D29) |
 | App key holder (agent) | manage releases, activation, ordinary variables, logs of one app | touch another app, `PLATFORM_*`, keys, delete, restart, export |
 | Host key holder (operator, admin agent) | everything through the API | read secret values or other keys' tokens |
 | App code (hooks, migrations) in a worker | its own `pb_data`, tmp, read its release | other apps' files, `platform.db`, the key file, management API, other workers' signals |
@@ -45,9 +45,9 @@ Each must be backed by a test in the phase named.
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
 | I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |
-| I12 | Forwarding headers are trusted only from `<ENV>_TRUSTED_PROXIES` peers; otherwise stripped. | 3 |
-| I13 | Native `/_/` and superuser API routes are blocked on app hosts unless the per-app policy allows the client IP. | 3 |
-| I14 | Logs are bounded, redacted (`pbinstall/` tokens, secrets the platform knows), and a slow reader never blocks a worker. | 3 |
+| I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`) and only to find the client address for the dashboard allow-list; every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). Vanilla HTTPS needs no setting. | 3 |
+| I13 | Native `/_/` and the superuser API routes of the pinned PocketBase are blocked on app hosts unless the per-app policy allows the client address; ordinary app auth is untouched; the management host never serves them (D29). | 3 |
+| I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values), and a slow reader or disk never blocks a worker (D31). | 3 |
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
@@ -56,9 +56,10 @@ Each must be backed by a test in the phase named.
 
 The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and (Phase
 7) the dashboard at `/`. Nothing on it falls through to an app. On app hosts
-the platform reserves **no** paths; the only interception is the Phase 3
-native-dashboard policy on `/_/` and PocketBase superuser API routes (exact
-list verified against the pinned version in Phase 3).
+the platform reserves **no** paths; the only interception is the native
+dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes.
+The route list was verified against PocketBase 0.40.6 and is pinned by the
+unit test `admin_route_surface`; re-verify it on every version bump.
 
 ## Archive path safety
 
@@ -80,8 +81,16 @@ prevents two gateways on one data directory.
 
 - Sibling metadata (names, sizes via `stat` on paths not granted) remains
   visible to same-UID workers; contents are not.
-- No hard per-app RAM/CPU/disk limit yet (Phase 4 decides; until then:
-  reactive only, never called a quota).
+- No hard per-app RAM/CPU/disk limit (Phase 4 decides). Phase 3 labels each
+  limit hard or reactive (D33): storage allowance and floor are hard only at
+  uploads, memory and CPU are observed only. Nothing is called a quota.
+- A superuser token minted while the dashboard policy allowed it keeps working
+  on ordinary record routes (D29 residual); the policy governs routes, not
+  token lifetime. With no trusted proxy an IP restriction sees the proxy's
+  address, so it cannot tell clients apart (D28).
+- PocketBase sees every request from `127.0.0.1`; forwarded client addresses
+  are not passed to it, so its own per-IP rate limiting and logs cannot tell
+  clients apart.
 - Landlock ABI 6 untested (ABI 8 tested).
 - Egress: the PB1 policy denies all worker-originated TCP connects;
   outbound HTTP/SMTP/OAuth from apps does not work until Phase 4.

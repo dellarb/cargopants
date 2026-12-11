@@ -139,6 +139,7 @@ pub async fn build(
         );
     }
     let host = db.with(|c| db::host_settings(c))?;
+    let apps_root = paths.apps.clone();
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -166,7 +167,13 @@ pub async fn build(
             max: AtomicUsize::new(host.max_active_workers as usize),
         }),
         requests: Arc::new(Semaphore::new(128)),
-        storage_floor: std::sync::atomic::AtomicU64::new(DEFAULT_STORAGE_FLOOR_BYTES),
+        storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
+        logs: Arc::new(crate::logs::LogStore::new(
+            apps_root,
+            host.log_max_bytes,
+            host.log_max_age_days,
+        )),
+        below_floor: AtomicBool::new(false),
         _lock: lock,
     });
     p.startup_recovery().await?;

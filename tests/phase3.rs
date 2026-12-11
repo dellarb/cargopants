@@ -1,0 +1,1106 @@
+//! Phase 3 API tests without PocketBase: proxy-header handling and the native dashboard
+//! policy (D28, D29, I12, I13), the new settings, logs and resource endpoints (D30–D33),
+//! idle eviction, the cooldown, and the drain on a mode change. Workers here are `sleep`
+//! processes; real workers run in the container e2e suite.
+
+mod common;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    http::{HeaderMap, Request, StatusCode},
+};
+use common::*;
+use platform_gateway::{logs, platform::*};
+use serde_json::{Value, json};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
+use tower::ServiceExt;
+
+fn code(b: &Value) -> &str {
+    b["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not an error body: {b}"))
+}
+
+/// A request to an app hostname as seen from `peer` (the TCP peer), with extra headers.
+async fn from_peer(
+    router: &Router,
+    peer: Option<&str>,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, Value) {
+    let mut b = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", host);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let mut req = b.body(Body::empty()).unwrap();
+    if let Some(p) = peer {
+        let addr: SocketAddr = format!("{p}:50000").parse().unwrap_or_else(|_| {
+            // IPv6 peers are written bare.
+            format!("[{p}]:50000").parse().unwrap()
+        });
+        req.extensions_mut().insert(ConnectInfo(addr));
+    }
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let (parts, body) = resp.into_parts();
+    let bytes = to_bytes(body, 1 << 20).await.unwrap();
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (parts.status, parts.headers, value)
+}
+
+async fn set_var(h: &Harness, app: &str, name: &str, value: Value) -> (StatusCode, Value) {
+    let url = format!("/api/v1/apps/{app}/variables");
+    h.send(
+        "PATCH",
+        "/api/v1/apps/{id}/variables",
+        &url,
+        BOOTSTRAP,
+        json!({"variables": {name: value}}),
+    )
+    .await
+}
+
+async fn setting(h: &Harness, app: &str, name: &str, value: &str) {
+    let (s, b) = set_var(h, app, name, json!({"value": value})).await;
+    assert_eq!(s, StatusCode::OK, "{name}={value}: {b}");
+}
+
+/// A deployed app whose worker is a `sleep` process (no PocketBase needed).
+async fn seed_running(h: &Harness, id: &str, mode: &str) -> Arc<AppRuntime> {
+    h.set_base_domain("apps.test").await;
+    h.create_app(id).await;
+    if mode != "on-demand" {
+        setting(h, id, "PLATFORM_MODE", mode).await;
+    }
+    let a = id.to_string();
+    h.p.db.with(move |c| {
+        c.execute(
+            "UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id=?1",
+            rusqlite::params![a],
+        )
+        .unwrap()
+    });
+    h.p.reload_routes().await.unwrap();
+    let rt = h.p.existing_runtime(id).unwrap();
+    *rt.worker.lock().await = Some(fake_worker(h, &rt));
+    rt.state.store(RT_RUNNING, Ordering::Release);
+    *rt.started.lock().unwrap() = Some(Instant::now());
+    *rt.last.lock().unwrap() = Instant::now() - Duration::from_secs(10);
+    rt
+}
+
+fn fake_worker(h: &Harness, rt: &AppRuntime) -> Worker {
+    Worker {
+        generation: rt.generation.fetch_add(1, Ordering::Relaxed) + 1,
+        started: Instant::now(),
+        child: tokio::process::Command::new("sleep")
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+        tail: Default::default(),
+        capacity: h.p.capacity.try_acquire().expect("a free slot"),
+    }
+}
+
+/// Incompressible bytes (the archive ratio rule would refuse a long run of one byte).
+fn noise(n: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ D28 / D29
+
+#[tokio::test]
+async fn dashboard_is_off_by_default_and_ordinary_routes_are_untouched() {
+    let h = Harness::new().await;
+    h.set_base_domain("apps.test").await;
+    h.create_app("notes").await;
+    let blocked = [
+        "/_/",
+        "/_",
+        "/api/settings",
+        "/api/logs",
+        "/api/backups",
+        "/api/crons",
+        "/api/collections",
+        "/api/collections/users",
+        "/api/collections/_superusers/auth-with-password",
+        "/api/collections/pbc_3142635823/records",
+        "/api/collections/users/impersonate/x",
+        "/API/Settings",
+        "/%5F/",
+    ];
+    for path in blocked {
+        let (s, _, b) =
+            from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", path, &[]).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "admin_ui_blocked"),
+            "{path}"
+        );
+        // A blocked request never gets as far as the app's state (or a wake).
+    }
+    for path in [
+        "/",
+        "/api/health",
+        "/api/collections/users/auth-with-password",
+        "/api/collections/users/records",
+        "/api/realtime",
+        "/hello",
+    ] {
+        let (s, _, b) =
+            from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", path, &[]).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed"),
+            "{path}"
+        );
+    }
+    // The management host never serves the dashboard routes, whatever the policy.
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "on").await;
+    for path in ["/_/", "/api/settings", "/api/collections"] {
+        let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), MGMT, path, &[]).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "not_found"),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dashboard_on_off_and_allow_list_use_the_direct_peer() {
+    let h = Harness::new().await;
+    h.set_base_domain("apps.test").await;
+    h.create_app("notes").await;
+    h.create_app("other").await;
+    let passes = |s: StatusCode, b: &Value| {
+        // Past the policy the undeployed app answers its state.
+        (s, code(b)) == (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    };
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "on").await;
+    let (s, _, b) = from_peer(
+        &h.shared,
+        Some("198.51.100.1"),
+        "notes.apps.test",
+        "/_/",
+        &[],
+    )
+    .await;
+    assert!(passes(s, &b), "{s} {b}");
+    // The policy is per app.
+    let (s, _, b) = from_peer(
+        &h.shared,
+        Some("198.51.100.1"),
+        "other.apps.test",
+        "/_/",
+        &[],
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+
+    setting(
+        &h,
+        "notes",
+        "PLATFORM_ADMIN_UI",
+        "203.0.113.0/24, 2001:db8::/32",
+    )
+    .await;
+    for (peer, allowed) in [
+        (Some("203.0.113.77"), true),
+        (Some("2001:db8::5"), true),
+        (Some("::ffff:203.0.113.9"), true),
+        (Some("203.0.114.1"), false),
+        (Some("198.51.100.1"), false),
+        // Unknown peer never matches an allow-list.
+        (None, false),
+    ] {
+        let (s, _, b) = from_peer(&h.shared, peer, "notes.apps.test", "/_/", &[]).await;
+        assert_eq!(passes(s, &b), allowed, "{peer:?}: {s} {b}");
+    }
+    // `off` again, by value and by deleting the setting (reset to the default).
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "off").await;
+    let (s, _, _) = from_peer(
+        &h.shared,
+        Some("203.0.113.77"),
+        "notes.apps.test",
+        "/_/",
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "on").await;
+    let (s, b) = set_var(&h, "notes", "PLATFORM_ADMIN_UI", Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, _) = from_peer(
+        &h.shared,
+        Some("203.0.113.77"),
+        "notes.apps.test",
+        "/_/",
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "deleting resets to off");
+}
+
+#[tokio::test]
+async fn spoofed_forwarding_headers_are_never_trusted_without_a_trusted_proxy() {
+    let h = Harness::new().await;
+    h.set_base_domain("apps.test").await;
+    h.create_app("notes").await;
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "203.0.113.0/24").await;
+    let spoof = [
+        ("x-forwarded-for", "203.0.113.9"),
+        ("x-real-ip", "203.0.113.9"),
+        ("forwarded", "for=203.0.113.9"),
+        ("x-forwarded-host", "manage.example.test"),
+        ("x-forwarded-proto", "https"),
+    ];
+    // No trusted proxies configured: the peer is the client, always.
+    let (s, _, b) = from_peer(
+        &h.shared,
+        Some("198.51.100.1"),
+        "notes.apps.test",
+        "/_/",
+        &spoof,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+    // X-Forwarded-Host does not turn an app host into the management host.
+    let (s, _, b) = from_peer(
+        &h.shared,
+        Some("198.51.100.1"),
+        "notes.apps.test",
+        "/api/v1/apps",
+        &[("x-forwarded-host", MGMT)],
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+}
+
+#[tokio::test]
+async fn a_trusted_proxy_supplies_the_client_address_and_nothing_else() {
+    let h = Harness::with(&[
+        ("BOOTSTRAP_KEY", BOOTSTRAP.to_string()),
+        ("TRUSTED_PROXIES", "10.0.0.0/8, 172.16.0.0/12".to_string()),
+    ])
+    .await;
+    h.set_base_domain("apps.test").await;
+    h.create_app("notes").await;
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "203.0.113.0/24").await;
+    let ok = |s: StatusCode, b: &Value| {
+        (s, code(b)) == (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    };
+    type Headers<'a> = &'a [(&'a str, &'a str)];
+    let cases: &[(&str, Headers, bool)] = &[
+        // The proxy reports an allowed client.
+        ("10.0.0.2", &[("x-forwarded-for", "203.0.113.9")], true),
+        // A client-supplied left entry cannot beat the entry the proxy appended.
+        (
+            "10.0.0.2",
+            &[("x-forwarded-for", "203.0.113.9, 198.51.100.1")],
+            false,
+        ),
+        (
+            "10.0.0.2",
+            &[("x-forwarded-for", "198.51.100.1, 203.0.113.9")],
+            true,
+        ),
+        // Several trusted hops are skipped; repeated header lines join in order.
+        (
+            "10.0.0.2",
+            &[("x-forwarded-for", "203.0.113.9, 172.16.1.1, 10.1.1.1")],
+            true,
+        ),
+        (
+            "10.0.0.2",
+            &[
+                ("x-forwarded-for", "203.0.113.9"),
+                ("x-forwarded-for", "198.51.100.1"),
+            ],
+            false,
+        ),
+        // No header: the client is the proxy itself, which is not in the allow-list.
+        ("10.0.0.2", &[], false),
+        // Only X-Forwarded-For is read.
+        ("10.0.0.2", &[("x-real-ip", "203.0.113.9")], false),
+        ("10.0.0.2", &[("forwarded", "for=203.0.113.9")], false),
+        // Malformed chains are unknown, and unknown is denied.
+        ("10.0.0.2", &[("x-forwarded-for", "unknown")], false),
+        ("10.0.0.2", &[("x-forwarded-for", "203.0.113.9:443")], false),
+        ("10.0.0.2", &[("x-forwarded-for", "203.0.113.9, ")], false),
+        // A peer outside the trusted set is never believed, even in a trusted-looking range.
+        ("192.168.1.5", &[("x-forwarded-for", "203.0.113.9")], false),
+        ("11.0.0.2", &[("x-forwarded-for", "203.0.113.9")], false),
+    ];
+    for (peer, headers, allowed) in cases {
+        let (s, _, b) = from_peer(&h.shared, Some(peer), "notes.apps.test", "/_/", headers).await;
+        assert_eq!(ok(s, &b), *allowed, "{peer} {headers:?}: {s} {b}");
+    }
+    // A trusted proxy does not gain anything else: the host header still routes, and a
+    // forwarded host never reaches the management router.
+    let (s, _, b) = from_peer(
+        &h.shared,
+        Some("10.0.0.2"),
+        "notes.apps.test",
+        "/api/v1/apps",
+        &[
+            ("x-forwarded-host", MGMT),
+            ("x-forwarded-for", "203.0.113.9"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+}
+
+#[tokio::test]
+async fn standard_https_proxy_traffic_needs_no_settings() {
+    // Vanilla configuration: no trusted proxies, default cookie setting, no app URL.
+    let h = Harness::new().await;
+    h.set_base_domain("apps.test").await;
+    h.create_app("notes").await;
+    // What Caddy / Nginx Proxy Manager add to a request they terminate TLS for.
+    let proxy_headers = [
+        ("x-forwarded-for", "203.0.113.50"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-host", "notes.apps.test"),
+        ("x-forwarded-port", "443"),
+        ("x-real-ip", "203.0.113.50"),
+        ("forwarded", "for=203.0.113.50;proto=https"),
+    ];
+    let peer = Some("172.18.0.5");
+    // Management API: identical with and without proxy headers; no redirect to HTTPS.
+    let (s, _, plain) = from_peer(&h.shared, peer, MGMT, "/api/v1/info", &[]).await;
+    let (s2, hd, proxied) = from_peer(&h.shared, peer, MGMT, "/api/v1/info", &proxy_headers).await;
+    assert_eq!((s, s2), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(plain, proxied);
+    assert!(hd.get("location").is_none() && !s2.is_redirection());
+    // Authenticated management traffic through the proxy works.
+    let mut with_key: Vec<(&str, &str)> = proxy_headers.to_vec();
+    let bearer = format!("Bearer {BOOTSTRAP}");
+    with_key.push(("authorization", &bearer));
+    let (s, _, b) = from_peer(&h.shared, peer, MGMT, "/api/v1/apps", &with_key).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["apps"][0]["id"], "notes");
+    // App traffic: routed by Host only, ordinary paths are served (here: the app's state),
+    // never redirected, and the dashboard is denied exactly as without a proxy.
+    let (s, hd, b) = from_peer(&h.shared, peer, "notes.apps.test", "/hello", &proxy_headers).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    assert!(hd.get("location").is_none());
+    let (s, hd, b) = from_peer(&h.shared, peer, "notes.apps.test", "/_/", &proxy_headers).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+    assert!(hd.get("location").is_none());
+    // The proxy's own address is what an IP rule would see without a trusted proxy (D28).
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "172.18.0.0/16").await;
+    let (s, _, b) = from_peer(&h.shared, peer, "notes.apps.test", "/_/", &proxy_headers).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    // Unknown hosts still wake nothing, with or without forwarded hosts.
+    let (s, _, b) = from_peer(&h.shared, peer, "ghost.apps.test", "/", &proxy_headers).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "unknown_host"));
+}
+
+#[tokio::test]
+async fn trusting_every_peer_is_refused_at_startup() {
+    use platform_gateway::config::Config;
+    for bad in ["0.0.0.0/0", "::/0", "10.0.0.1, 0.0.0.0/0"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_pairs(&env(dir.path(), &[("TRUSTED_PROXIES", bad.into())]));
+        assert!(cfg.is_err(), "{bad} must be refused");
+    }
+}
+
+// ------------------------------------------------------------------ settings
+
+#[tokio::test]
+async fn phase_3_settings_validate_apply_and_survive_a_restart() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    for (name, bad) in [
+        ("PLATFORM_ADMIN_UI", "yes"),
+        ("PLATFORM_ADMIN_UI", "0.0.0.0/0"),
+        ("PLATFORM_ADMIN_UI", "10.0.0.0/33"),
+        ("PLATFORM_EXEC_TIMEOUT", "0"),
+        ("PLATFORM_EXEC_TIMEOUT", "601"),
+        ("PLATFORM_EXEC_TIMEOUT", "+30"),
+        ("PLATFORM_STORAGE_ALLOWANCE", "1000"),
+        ("PLATFORM_STORAGE_ALLOWANCE", "lots"),
+        ("PLATFORM_STORAGE_ALLOWANCE", "-5"),
+    ] {
+        let (s, b) = set_var(&h, "notes", name, json!({"value": bad})).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+            "{name}={bad}"
+        );
+    }
+    // App keys cannot touch any of them.
+    let akey = h.app_key("notes").await;
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            &akey,
+            json!({"variables": {"PLATFORM_ADMIN_UI": {"value": "on"}}}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
+    // Still unsupported until Phase 4+: egress, notify, memory.
+    for name in [
+        "PLATFORM_EGRESS",
+        "PLATFORM_NOTIFY",
+        "PLATFORM_MEMORY_LIMIT",
+    ] {
+        let (s, b) = set_var(&h, "notes", name, json!({"value": "1"})).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_setting"),
+            "{name}"
+        );
+    }
+    setting(&h, "notes", "PLATFORM_ADMIN_UI", "203.0.113.0/24").await;
+    setting(&h, "notes", "PLATFORM_EXEC_TIMEOUT", "7").await;
+    setting(&h, "notes", "PLATFORM_STORAGE_ALLOWANCE", "5242880").await;
+    setting(&h, "notes", "PLATFORM_MODE", "always-on").await;
+    setting(&h, "notes", "PLATFORM_IDLE_TIMEOUT", "42").await;
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    let value = |n: &str| {
+        b["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == n)
+            .unwrap()["value"]
+            .clone()
+    };
+    assert_eq!(value("PLATFORM_EXEC_TIMEOUT"), "7");
+    assert_eq!(value("PLATFORM_STORAGE_ALLOWANCE"), "5242880");
+    // Host settings.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/host/settings",
+            "/api/v1/host/settings",
+            BOOTSTRAP,
+            json!({"storage_floor_bytes": 123456, "log_max_bytes": 2097152, "log_max_age_days": 3}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(h.p.storage_floor.load(Ordering::SeqCst), 123456);
+    assert_eq!(h.p.logs.limits.max_bytes.load(Ordering::SeqCst), 2097152);
+    assert_eq!(h.p.logs.limits.max_age_days.load(Ordering::SeqCst), 3);
+    // Everything is durable: a fresh gateway on the same data directory has it all.
+    let dir = h.close();
+    let again = start(dir.path(), &[], Arc::new(FakeProvisioner::default()))
+        .await
+        .unwrap();
+    let route = again.route_snapshot().values().next().unwrap().clone();
+    assert_eq!(route.mode, Mode::AlwaysOn);
+    assert_eq!(route.idle, Duration::from_secs(42));
+    assert_eq!(route.exec_timeout, Duration::from_secs(7));
+    assert_eq!(route.allowance, Some(5242880));
+    assert_eq!(
+        route.admin_ui,
+        platform_gateway::access::AdminUi::parse("203.0.113.0/24").unwrap()
+    );
+    assert_eq!(again.storage_floor.load(Ordering::SeqCst), 123456);
+    assert_eq!(again.logs.limits.max_bytes.load(Ordering::SeqCst), 2097152);
+}
+
+impl Harness {
+    async fn create_app_with_base(&self, id: &str) {
+        self.set_base_domain("apps.test").await;
+        self.create_app(id).await;
+    }
+}
+
+// ------------------------------------------------------------------ logs API
+
+#[tokio::test]
+async fn logs_query_filter_clear_and_scope() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    h.create_app("other").await;
+    let akey = h.app_key("notes").await;
+    let t = "/api/v1/apps/{id}/logs";
+    let u = "/api/v1/apps/notes/logs";
+    for i in 0..6 {
+        let level = [None, Some(logs::Level::Info), Some(logs::Level::Warn)][i % 3];
+        h.p.logs.push(
+            "notes",
+            logs::Entry {
+                micros: logs::now_micros(),
+                source: if i == 5 {
+                    logs::Source::Lifecycle
+                } else {
+                    logs::Source::App
+                },
+                level,
+                message: format!("line {i}"),
+                fields: None,
+            },
+        );
+    }
+    let (s, b) = h.get(t, u, Some(&akey)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let messages = |b: &Value| -> Vec<String> {
+        b["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(messages(&b)[0], "line 5");
+    assert_eq!(b["next_cursor"], Value::Null);
+    // Filters and paging.
+    let (_, b) = h
+        .get(t, &format!("{u}?source=lifecycle"), Some(BOOTSTRAP))
+        .await;
+    assert_eq!(messages(&b), ["line 5"]);
+    let (_, b) = h.get(t, &format!("{u}?level=warn"), Some(BOOTSTRAP)).await;
+    assert_eq!(messages(&b), ["line 5", "line 2"]);
+    let (_, p1) = h.get(t, &format!("{u}?limit=4"), Some(BOOTSTRAP)).await;
+    assert_eq!(messages(&p1).len(), 4);
+    let cursor = p1["next_cursor"].as_str().unwrap().to_string();
+    let (_, p2) = h
+        .get(t, &format!("{u}?limit=4&cursor={cursor}"), Some(BOOTSTRAP))
+        .await;
+    assert_eq!(messages(&p2), ["line 1", "line 0"]);
+    assert_eq!(p2["next_cursor"], Value::Null);
+    let future = "2999-01-01T00:00:00Z";
+    let (_, b) = h
+        .get(t, &format!("{u}?since={future}"), Some(BOOTSTRAP))
+        .await;
+    assert!(messages(&b).is_empty());
+    let (_, b) = h
+        .get(
+            t,
+            &format!("{u}?until=2000-01-01T00:00:00Z"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert!(messages(&b).is_empty());
+    for bad in [
+        "limit=0",
+        "limit=1001",
+        "limit=x",
+        "level=loud",
+        "source=net",
+        "since=yesterday",
+        "cursor=abc",
+    ] {
+        let (s, b) = h.get(t, &format!("{u}?{bad}"), Some(BOOTSTRAP)).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            "{bad}"
+        );
+    }
+    // Scope: another app's key sees 404, not another app's logs; unknown app is 404.
+    let other_key = h.app_key("other").await;
+    let (s, b) = h.get(t, u, Some(&other_key)).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, b) = h.get(t, "/api/v1/apps/ghost/logs", Some(BOOTSTRAP)).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _) = h.get(t, u, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // An app key clears its own logs; one `logs_cleared` entry names the key.
+    let (s, _, _) = h.api("DELETE", t, u, Some(&akey), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, b) = h.get(t, u, Some(&akey)).await;
+    assert_eq!(messages(&b), ["logs cleared"]);
+    assert_eq!(b["entries"][0]["fields"]["event"], "app.logs_cleared");
+    assert_eq!(b["entries"][0]["source"], "lifecycle");
+    assert!(
+        b["entries"][0]["fields"]["key_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("k_")
+    );
+    let (s, _, b) = h.api("DELETE", t, u, Some(&other_key), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+}
+
+// ------------------------------------------------------------------ status, resources, restart
+
+#[tokio::test]
+async fn host_status_and_app_resources_are_live_and_labelled() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    let (s, b) = h
+        .get(
+            "/api/v1/host/status",
+            "/api/v1/host/status",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        b["free_bytes"].as_u64().unwrap() > 0
+            && b["total_bytes"].as_u64().unwrap() >= b["free_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        (b["apps"].as_u64(), b["max_active_workers"].as_u64()),
+        (Some(1), Some(10))
+    );
+    let kinds: std::collections::HashMap<&str, &str> = b["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap(), l["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(kinds["memory"], "unsupported");
+    assert_eq!(kinds["cpu"], "unsupported");
+    assert_eq!(kinds["max_active_workers"], "hard");
+    assert_eq!(
+        kinds["storage_allowance"],
+        "hard-at-upload-reactive-otherwise"
+    );
+    // Host key only.
+    let akey = h.app_key("notes").await;
+    let (s, b) = h
+        .get("/api/v1/host/status", "/api/v1/host/status", Some(&akey))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    // Per-app resources: live counters, a storage sample and the allowance.
+    setting(&h, "notes", "PLATFORM_STORAGE_ALLOWANCE", "1048576").await;
+    std::fs::write(
+        h.p.app_dir("notes").join("pb_data").join("big"),
+        vec![0u8; 2 * 1024 * 1024],
+    )
+    .unwrap();
+    let (_, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
+        .await;
+    let r = &b["resources"];
+    assert_eq!(r["http_inflight"], 0);
+    assert_eq!(r["sse_streams"], 0);
+    assert_eq!(r["rss_bytes"], Value::Null, "no worker, no RSS");
+    assert!(r["storage_bytes"]["data"].as_u64().unwrap() >= 2 * 1024 * 1024);
+    assert_eq!(r["storage_allowance_bytes"], 1048576);
+    assert_eq!(r["storage_over_allowance"], true);
+    assert_eq!(r["last_activity_at"], Value::Null);
+}
+
+#[tokio::test]
+async fn upload_is_refused_past_the_allowance_and_floor_headroom_is_counted() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    setting(&h, "notes", "PLATFORM_STORAGE_ALLOWANCE", "1048576").await;
+    let big = noise(1_500_000);
+    let zip = release_zip("1.0.0", "", &[("pb_public/big.bin", &big)]);
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip).await;
+    assert_eq!(
+        (s, code(&b)),
+        (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "storage_allowance_exceeded"
+        ),
+        "{b}"
+    );
+    assert_eq!(b["error"]["details"]["allowance_bytes"], 1048576);
+    // Unlimited again: the same upload is accepted.
+    setting(&h, "notes", "PLATFORM_STORAGE_ALLOWANCE", "unlimited").await;
+    let zip = release_zip("1.0.0", "", &[("pb_public/big.bin", &big)]);
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, zip).await.0,
+        StatusCode::CREATED
+    );
+    // A floor above the free space refuses uploads with the honest 507.
+    let (s, _) = h
+        .send(
+            "PATCH",
+            "/api/v1/host/settings",
+            "/api/v1/host/settings",
+            BOOTSTRAP,
+            json!({"storage_floor_bytes": 1u64 << 49}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let zip = release_zip("1.0.1", "", &[("pb_public/a.txt", b"a")]);
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage"),
+        "{b}"
+    );
+}
+
+#[tokio::test]
+async fn explicit_restart_is_host_only_and_needs_an_active_release() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    let t = "/api/v1/apps/{id}/restart";
+    let u = "/api/v1/apps/notes/restart";
+    let akey = h.app_key("notes").await;
+    let (s, _, b) = h.api("POST", t, u, Some(&akey), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, _, b) = h
+        .api(
+            "POST",
+            t,
+            "/api/v1/apps/ghost/restart",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _, b) = h.api("POST", t, u, Some(BOOTSTRAP), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "app_undeployed"));
+    // Busy: the operation lock answers 409 immediately.
+    let rt = h.p.existing_runtime("notes").unwrap();
+    let guard = rt.op_lock.clone().try_lock_owned().unwrap();
+    let (s, _, b) = h.api("POST", t, u, Some(BOOTSTRAP), None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "operation_in_progress")
+    );
+    drop(guard);
+}
+
+// ------------------------------------------------------------------ lifecycle
+
+#[tokio::test]
+async fn eviction_takes_only_the_least_recently_used_genuinely_idle_worker() {
+    let h = Harness::with(&[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())]).await;
+    h.create_app_with_base("requester").await;
+    let busy = seed_running(&h, "busy", "on-demand").await;
+    let sse = seed_running(&h, "sse", "on-demand").await;
+    let always = seed_running(&h, "always", "always-on").await;
+    let locked = seed_running(&h, "locked", "on-demand").await;
+    let fresh = seed_running(&h, "fresh", "on-demand").await;
+    let newer = seed_running(&h, "newer", "on-demand").await;
+    let older = seed_running(&h, "older", "on-demand").await;
+    let requester = h.p.existing_runtime("requester").unwrap();
+    // Cap: exactly what is running.
+    h.p.capacity.max.store(7, Ordering::SeqCst);
+    assert!(h.p.capacity.try_acquire().is_none(), "the host is full");
+    busy.inflight.store(1, Ordering::SeqCst);
+    busy.ordinary_inflight.store(1, Ordering::SeqCst);
+    sse.inflight.store(1, Ordering::SeqCst); // an SSE stream: in flight, not ordinary
+    let _op = locked.op_lock.clone().try_lock_owned().unwrap(); // transitioning
+    // Served a request "just now" for the whole test (a future instant never counts as idle).
+    *fresh.last.lock().unwrap() = Instant::now() + Duration::from_secs(600);
+    *newer.last.lock().unwrap() = Instant::now() - Duration::from_secs(20);
+    *older.last.lock().unwrap() = Instant::now() - Duration::from_secs(90);
+    let _ = &always;
+    let guard =
+        h.p.evict_idle(&requester)
+            .await
+            .expect("an idle worker exists");
+    assert_eq!(
+        older.runtime_name(),
+        "stopped",
+        "the least recently used idle worker went"
+    );
+    for (name, rt) in [
+        ("busy", &busy),
+        ("sse", &sse),
+        ("always", &always),
+        ("locked", &locked),
+        ("fresh", &fresh),
+        ("newer", &newer),
+    ] {
+        assert_eq!(rt.runtime_name(), "running", "{name} must survive");
+        assert!(rt.worker.lock().await.is_some(), "{name}");
+    }
+    assert!(older.worker.lock().await.is_none());
+    drop(guard);
+    // Next: only "newer" is both idle and old enough ("fresh" is too recent).
+    let guard = h.p.evict_idle(&requester).await.expect("newer is idle");
+    assert_eq!(newer.runtime_name(), "stopped");
+    drop(guard);
+    assert!(
+        h.p.evict_idle(&requester).await.is_none(),
+        "nothing else is eligible: 503, no queue"
+    );
+    // The eviction left lifecycle entries behind.
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/older/logs?source=lifecycle",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    let events: Vec<_> = b["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["fields"]["event"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        events.contains(&"app.evicted".to_string())
+            && events.contains(&"app.worker_stopped".to_string()),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_at_capacity_with_no_idle_worker_answers_503_without_queueing() {
+    let h = Harness::new().await;
+    h.create_app_with_base("one").await;
+    let busy = seed_running(&h, "busy", "on-demand").await;
+    busy.inflight.store(1, Ordering::SeqCst);
+    busy.ordinary_inflight.store(1, Ordering::SeqCst);
+    let a = "UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id='one'";
+    h.p.db.with(|c| c.execute(a, []).unwrap());
+    h.p.reload_routes().await.unwrap();
+    // The cap is one (set after the reload, which re-reads the host setting): the only worker is busy.
+    h.p.capacity.max.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), "one.apps.test", "/", &[]).await;
+    assert_eq!((s, code(&b)), (StatusCode::SERVICE_UNAVAILABLE, "capacity"));
+    assert!(started.elapsed() < Duration::from_secs(2), "no queue");
+    assert_eq!(busy.runtime_name(), "running");
+}
+
+#[tokio::test]
+async fn failed_starts_begin_a_cooldown_that_wakes_and_always_on_both_respect() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    h.p.db.with(|c| {
+        c.execute("UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id='notes'", [])
+            .unwrap()
+    });
+    h.p.reload_routes().await.unwrap();
+    // The release directory does not exist, so the first wake fails to start.
+    let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", "/", &[]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_unavailable")
+    );
+    let rt = h.p.existing_runtime("notes").unwrap();
+    let c = rt
+        .cooldown
+        .lock()
+        .unwrap()
+        .remaining()
+        .expect("cooling down");
+    assert!(
+        c <= Duration::from_secs(5) && c > Duration::from_secs(3),
+        "{c:?}"
+    );
+    // During the cooldown nothing is started and Retry-After says when to come back.
+    let (s, hd, b) = from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", "/", &[]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_unavailable")
+    );
+    assert!(
+        b["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cooling down"),
+        "{b}"
+    );
+    let retry: u64 = hd["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=6).contains(&retry), "{retry}");
+    assert_eq!(rt.cooldown.lock().unwrap().failures, 1);
+    // The lifecycle log records the failure and the cooldown.
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs?source=lifecycle",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    let events: Vec<_> = b["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["fields"]["event"].as_str())
+        .collect();
+    assert!(
+        events.contains(&"app.start_failed") && events.contains(&"app.cooldown_started"),
+        "{events:?}"
+    );
+    // The always-on reconciler waits too: no second failure is counted while it cools down.
+    setting(&h, "notes", "PLATFORM_MODE", "always-on").await;
+    h.p.reconcile_once().await;
+    h.p.reconcile_once().await;
+    assert_eq!(rt.cooldown.lock().unwrap().failures, 1);
+    // An explicit operator action clears it (D30); here the variable restart path does.
+    rt.cooldown.lock().unwrap().clear();
+    h.p.reconcile_once().await;
+    assert_eq!(
+        rt.cooldown.lock().unwrap().failures,
+        1,
+        "a fresh failure starts the count again"
+    );
+}
+
+#[tokio::test]
+async fn disabling_an_app_drains_ordinary_requests_then_stops_the_worker() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "notes", "on-demand").await;
+    // One ordinary request is in flight and finishes after ~600 ms.
+    rt.inflight.store(1, Ordering::SeqCst);
+    rt.ordinary_inflight.store(1, Ordering::SeqCst);
+    let finishing = rt.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        finishing.ordinary_inflight.store(0, Ordering::SeqCst);
+        finishing.inflight.store(0, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let (s, b) = set_var(&h, "notes", "PLATFORM_MODE", json!({"value": "disabled"})).await;
+    let took = started.elapsed();
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["restart"]["outcome"], "stopped");
+    assert_eq!(b["state"]["mode"], "disabled");
+    assert_eq!(b["state"]["runtime"], "stopped");
+    assert_eq!(b["state"]["lifecycle"], "deployed");
+    assert!(
+        took >= Duration::from_millis(500) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    assert!(rt.worker.lock().await.is_none());
+    // The hostname now answers `disabled`, and capacity is back.
+    h.set_base_domain("apps.test").await;
+    let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", "/", &[]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_disabled")
+    );
+    assert_eq!(h.p.capacity.active.load(Ordering::SeqCst), 0);
+    // Re-enabling starts nothing by itself.
+    let (s, b) = set_var(&h, "notes", "PLATFORM_MODE", json!({"value": "on-demand"})).await;
+    assert_eq!(
+        (s, b["restart"]["outcome"].as_str()),
+        (StatusCode::OK, Some("dormant"))
+    );
+}
+
+#[tokio::test]
+async fn the_drain_is_bounded_at_five_seconds_and_sse_does_not_hold_it() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "notes", "always-on").await;
+    // One SSE stream (in flight, not ordinary) never delays the drain.
+    rt.inflight.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    let (s, b) = set_var(&h, "notes", "PLATFORM_MODE", json!({"value": "disabled"})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // A stuck ordinary request holds the drain for its 5 s bound and no longer.
+    let rt = seed_running(&h, "stuck", "on-demand").await;
+    rt.inflight.store(1, Ordering::SeqCst);
+    rt.ordinary_inflight.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    let (s, _) = set_var(&h, "stuck", "PLATFORM_MODE", json!({"value": "disabled"})).await;
+    let took = started.elapsed();
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        took >= Duration::from_millis(4800) && took < Duration::from_secs(9),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_reconciler_never_stops_a_worker_under_an_operation_and_stops_idle_ones() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "notes", "on-demand").await;
+    setting(&h, "notes", "PLATFORM_IDLE_TIMEOUT", "1").await;
+    // Under the operation lock the reconciler leaves the worker alone, however idle.
+    let guard = rt.op_lock.clone().try_lock_owned().unwrap();
+    h.p.reconcile_once().await;
+    assert_eq!(rt.runtime_name(), "running");
+    drop(guard);
+    // With a request in flight it also stays; once quiet it is stopped for being idle.
+    rt.inflight.store(1, Ordering::SeqCst);
+    h.p.reconcile_once().await;
+    assert_eq!(rt.runtime_name(), "running");
+    rt.inflight.store(0, Ordering::SeqCst);
+    h.p.reconcile_once().await;
+    assert_eq!(rt.runtime_name(), "stopped");
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs?source=lifecycle",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["entries"][0]["fields"]["reason"], "idle", "{b}");
+}
+
+#[tokio::test]
+async fn a_worker_that_dies_quickly_counts_against_the_cooldown() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "notes", "on-demand").await;
+    // The worker is killed by a signal (kill -9, an OOM kill) before it is stable. It was never
+    // observed to fail a start and the request it died under is owed a respawn, so the death does
+    // not cool the app down: a request after the kill must be able to start a fresh worker rather
+    // than wait out a 503. The reconciler reaps it and leaves the restart to the next wake.
+    {
+        let mut slot = rt.worker.lock().await;
+        let w = slot.as_mut().unwrap();
+        w.child.start_kill().unwrap();
+        let _ = w.child.wait().await;
+    }
+    h.p.reconcile_once().await;
+    assert_eq!(rt.runtime_name(), "stopped");
+    assert_eq!(
+        rt.cooldown.lock().unwrap().failures,
+        0,
+        "a signal death is re-tried, not counted before the respawn"
+    );
+    // The respawn is what gets counted: a start that fails now cools the app down, so an
+    // unrecoverable crash loop cannot start forever.
+    h.p.note_start_failure(&rt);
+    assert_eq!(rt.cooldown.lock().unwrap().failures, 1);
+    assert!(rt.cooldown.lock().unwrap().remaining().is_some());
+    rt.cooldown.lock().unwrap().clear();
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs?source=lifecycle",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    let events: Vec<_> = b["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["fields"]["event"].as_str())
+        .collect();
+    assert!(events.contains(&"app.crashed"), "{events:?}");
+}

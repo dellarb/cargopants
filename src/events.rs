@@ -1,0 +1,79 @@
+//! Stable internal event types (D34) for Phase 6 notifications. Phase 3 only records them
+//! as lifecycle log entries (`fields.event`); nothing is delivered anywhere, and any later
+//! delivery must never block or recurse into the call that records the event (I16).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    WorkerStarted,
+    WorkerStopped,
+    StartFailed,
+    Crashed,
+    Evicted,
+    Restarted,
+    ModeChanged,
+    CooldownStarted,
+    Activated,
+    ActivationFailed,
+    LogsCleared,
+    OutputDropped,
+    StorageAllowanceExceeded,
+    StorageFloorCrossed,
+}
+
+impl Event {
+    pub const ALL: [Event; 14] = [
+        Event::WorkerStarted,
+        Event::WorkerStopped,
+        Event::StartFailed,
+        Event::Crashed,
+        Event::Evicted,
+        Event::Restarted,
+        Event::ModeChanged,
+        Event::CooldownStarted,
+        Event::Activated,
+        Event::ActivationFailed,
+        Event::LogsCleared,
+        Event::OutputDropped,
+        Event::StorageAllowanceExceeded,
+        Event::StorageFloorCrossed,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Event::WorkerStarted => "app.worker_started",
+            Event::WorkerStopped => "app.worker_stopped",
+            Event::StartFailed => "app.start_failed",
+            Event::Crashed => "app.crashed",
+            Event::Evicted => "app.evicted",
+            Event::Restarted => "app.restarted",
+            Event::ModeChanged => "app.mode_changed",
+            Event::CooldownStarted => "app.cooldown_started",
+            Event::Activated => "app.activated",
+            Event::ActivationFailed => "app.activation_failed",
+            Event::LogsCleared => "app.logs_cleared",
+            Event::OutputDropped => "app.output_dropped",
+            Event::StorageAllowanceExceeded => "app.storage_allowance_exceeded",
+            Event::StorageFloorCrossed => "host.storage_floor_crossed",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names are a published contract: D34 lists exactly these.
+    #[test]
+    fn event_names_are_stable_and_documented() {
+        let decisions = include_str!("../docs/contract-decisions.md");
+        let mut seen = std::collections::HashSet::new();
+        for e in Event::ALL {
+            assert!(seen.insert(e.as_str()), "duplicate {}", e.as_str());
+            assert!(
+                decisions.contains(&format!("`{}`", e.as_str())),
+                "{} is not documented in D34",
+                e.as_str()
+            );
+        }
+    }
+}

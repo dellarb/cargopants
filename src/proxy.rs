@@ -99,7 +99,34 @@ fn maintenance() -> Response {
     r
 }
 
-pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Response {
+/// D29: the native dashboard and superuser API are blocked unless the app's policy allows
+/// the client address (D28). Evaluated before any worker is woken.
+fn admin_blocked(
+    p: &Platform,
+    route: &AppRoute,
+    peer: Option<std::net::IpAddr>,
+    req: &Request<Body>,
+) -> bool {
+    if !crate::access::is_admin_surface(req.uri().path()) {
+        return false;
+    }
+    let lines: Vec<&str> = req
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        // A header that is not text can never be a valid chain.
+        .map(|v| v.to_str().unwrap_or("?"))
+        .collect();
+    let client = crate::access::client_ip(peer, &p.cfg.trusted_proxies, &lines);
+    !route.admin_ui.allows(client)
+}
+
+pub async fn proxy(
+    p: Arc<Platform>,
+    host: String,
+    peer: Option<std::net::IpAddr>,
+    req: Request<Body>,
+) -> Response {
     if p.stopping.load(std::sync::atomic::Ordering::Acquire) {
         return err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -114,6 +141,13 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
             "no application is served on this host",
         );
     };
+    if admin_blocked(&p, &route, peer, &req) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "admin_ui_blocked",
+            "the native dashboard and superuser API are not available for this app from this address",
+        );
+    }
     // State-dependent answers (docs/state-machine.md). None of these wakes a worker.
     match route.lifecycle.as_str() {
         "undeployed" => {
@@ -177,6 +211,19 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
     let mut lease = match tokio::spawn(p.clone().acquire(route.clone(), global, local)).await {
         Ok(Ok(l)) => l,
         Ok(Err(e)) => {
+            if let Some(c) = e.downcast_ref::<crate::lifecycle::CooldownError>() {
+                let mut r = err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "app_unavailable",
+                    "the application is cooling down after failed starts",
+                );
+                r.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from_str(&(c.0.as_secs() + 1).to_string())
+                        .expect("number is a header value"),
+                );
+                return r;
+            }
             let capacity = e.to_string().contains("cap reached");
             // The request passed the route check just before an operation began: answer
             // like every other request during maintenance.
@@ -222,8 +269,9 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
     );
     let method = parts.method;
     let retryable = (method == Method::GET || method == Method::HEAD) && body.is_empty();
+    let exec = route.exec_timeout;
     let first = timeout(
-        REQUEST_TIMEOUT,
+        exec,
         p.client
             .request(method.clone(), &url)
             .headers(headers.clone())
@@ -244,7 +292,7 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
                 );
             }
             match timeout(
-                REQUEST_TIMEOUT,
+                exec,
                 p.client
                     .request(method, &url)
                     .headers(headers)
@@ -307,7 +355,7 @@ pub async fn proxy(p: Arc<Platform>, host: String, req: Request<Body>) -> Respon
         // The lease lives until EOF, error or downstream cancellation, including SSE:
         // idle shutdown never depends on response headers alone.
         let _lease = lease;
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + exec;
         loop {
             let next = if sse { source.next().await } else {
                 match tokio::time::timeout_at(deadline, source.next()).await {

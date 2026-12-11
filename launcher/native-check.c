@@ -65,11 +65,13 @@ int main(int argc, char **argv) {
     if (id >= 0) shmctl(id, IPC_RMID, NULL);
     struct rlimit lim;
     expect("fd_limit", getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur == 512 && lim.rlim_max == 512);
-    expect("file_limit", getrlimit(RLIMIT_FSIZE, &lim) == 0 && lim.rlim_cur == 64ULL * 1024 * 1024 && lim.rlim_max == lim.rlim_cur);
+    expect("file_limit", getrlimit(RLIMIT_FSIZE, &lim) == 0 && lim.rlim_cur == 2ULL * 1024 * 1024 * 1024 && lim.rlim_max == lim.rlim_cur);
     signal(SIGXFSZ, SIG_IGN);
     snprintf(path, sizeof path, "%s/size-check", tmp);
     fd = open(path, O_CREAT | O_RDWR, 0600);
-    expect("file_limit_enforced", fd >= 0 && ftruncate(fd, 64ULL * 1024 * 1024 + 1) < 0 && errno == EFBIG);
+    /* D33 evidence: a file above the old 64 MiB cap is allowed now, the new cap still holds. */
+    expect("file_above_old_limit_allowed", fd >= 0 && ftruncate(fd, 256ULL * 1024 * 1024) == 0);
+    expect("file_limit_enforced", fd >= 0 && ftruncate(fd, 2ULL * 1024 * 1024 * 1024 + 1) < 0 && errno == EFBIG);
     if (fd >= 0) close(fd);
     unlink(path);
     expect("env_cleared", getenv("SUPERVISOR_SECRET") == NULL);

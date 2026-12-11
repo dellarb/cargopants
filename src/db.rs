@@ -321,6 +321,11 @@ pub const DEFAULT_MAX_WORKERS: i64 = 10;
 pub struct HostSettings {
     pub base_domain: Option<String>,
     pub max_active_workers: i64,
+    /// D32: free bytes that uploads and activations must leave on the data filesystem.
+    pub storage_floor_bytes: u64,
+    /// D31: per-app log bounds.
+    pub log_max_bytes: u64,
+    pub log_max_age_days: u64,
 }
 
 pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
@@ -337,6 +342,15 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
         max_active_workers: get("max_active_workers")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(DEFAULT_MAX_WORKERS),
+        storage_floor_bytes: get("storage_floor_bytes")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::platform::DEFAULT_STORAGE_FLOOR_BYTES),
+        log_max_bytes: get("log_max_bytes")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::logs::DEFAULT_MAX_BYTES),
+        log_max_age_days: get("log_max_age_days")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::logs::DEFAULT_MAX_AGE_DAYS),
     })
 }
 
@@ -356,6 +370,9 @@ pub struct SettingsPatch {
     /// `Some(None)` unsets, `Some(Some(d))` sets (already normalised).
     pub base_domain: Option<Option<String>>,
     pub max_active_workers: Option<i64>,
+    pub storage_floor_bytes: Option<u64>,
+    pub log_max_bytes: Option<u64>,
+    pub log_max_age_days: Option<u64>,
 }
 
 pub enum SettingsError {
@@ -453,6 +470,15 @@ pub fn update_host_settings(
     }
     if let Some(n) = patch.max_active_workers {
         put_setting(&tx, "max_active_workers", Some(&n.to_string()))?;
+    }
+    for (name, v) in [
+        ("storage_floor_bytes", patch.storage_floor_bytes),
+        ("log_max_bytes", patch.log_max_bytes),
+        ("log_max_age_days", patch.log_max_age_days),
+    ] {
+        if let Some(n) = v {
+            put_setting(&tx, name, Some(&n.to_string()))?;
+        }
     }
     let out = host_settings(&tx)?;
     tx.commit()?;
@@ -1382,6 +1408,9 @@ mod tests {
             &SettingsPatch {
                 base_domain: Some(Some("new.test".into())),
                 max_active_workers: Some(4),
+                storage_floor_bytes: None,
+                log_max_bytes: None,
+                log_max_age_days: None,
             },
             "manage.new.test",
         )
@@ -1405,6 +1434,9 @@ mod tests {
             &SettingsPatch {
                 base_domain: Some(Some("x.test".into())),
                 max_active_workers: Some(9),
+                storage_floor_bytes: None,
+                log_max_bytes: None,
+                log_max_age_days: None,
             },
             "alpha.x.test",
         );
@@ -1430,6 +1462,9 @@ mod tests {
             &SettingsPatch {
                 base_domain: Some(Some("other.test".into())),
                 max_active_workers: None,
+                storage_floor_bytes: None,
+                log_max_bytes: None,
+                log_max_age_days: None,
             },
             "m.test",
         );
@@ -1449,6 +1484,9 @@ mod tests {
             &SettingsPatch {
                 base_domain: Some(None),
                 max_active_workers: None,
+                storage_floor_bytes: None,
+                log_max_bytes: None,
+                log_max_age_days: None,
             },
             "m.test",
         );

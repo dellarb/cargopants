@@ -84,7 +84,13 @@ class GatewayLifecycle(unittest.TestCase):
                 self.assertTrue(pid0)
                 # The worker serves the release from its own directory; data lives in pb_data.
                 self.assertIn("Vanilla PocketBase frontend", gw.host(host_of(0), path="/")[2])
-                # Superuser provisioned through the API really exists and works through the gateway.
+                # Superuser provisioned through the API really exists. The native superuser API is
+                # blocked by default (D29) and works once the host enables it for the app.
+                s, _, b = gw.host(host_of(0), "POST", "/api/collections/_superusers/auth-with-password",
+                                  body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                s, _, b = gw.api("PATCH", "/api/v1/apps/app-0/variables", {"variables": {"PLATFORM_ADMIN_UI": {"value": "on"}}})
+                self.assertEqual(s, 200, b)
                 s, _, b = gw.host(host_of(0), "POST", "/api/collections/_superusers/auth-with-password",
                                   body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
                 self.assertEqual(s, 200, b)

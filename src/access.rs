@@ -1,0 +1,379 @@
+//! Client address and native-dashboard policy (D28, D29; invariants I12, I13).
+//!
+//! Pure functions: the proxy layer feeds them the TCP peer, the `X-Forwarded-For` lines
+//! and the request path, and they never read the environment or any other header.
+
+use crate::config::Cidr;
+use std::net::IpAddr;
+
+/// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is the same host as the IPv4 address.
+pub fn normalise_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
+fn mask_v4(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(prefix))
+    }
+}
+fn mask_v6(prefix: u8) -> u128 {
+    if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - u32::from(prefix))
+    }
+}
+
+pub fn cidr_contains(c: &Cidr, ip: IpAddr) -> bool {
+    match (normalise_ip(c.addr), normalise_ip(ip)) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            let m = mask_v4(c.prefix);
+            u32::from(a) & m == u32::from(b) & m
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            let m = mask_v6(c.prefix);
+            u128::from(a) & m == u128::from(b) & m
+        }
+        _ => false,
+    }
+}
+
+pub fn in_any(list: &[Cidr], ip: IpAddr) -> bool {
+    list.iter().any(|c| cidr_contains(c, ip))
+}
+
+/// D28: the client address of one request. `peer` is the TCP peer (`None` when the
+/// transport could not tell: unknown). `forwarded` holds every `X-Forwarded-For` header
+/// line. Only a trusted peer's `X-Forwarded-For` is read; the chain is walked from the
+/// right and the first untrusted address is the client. `None` means unknown, which
+/// never matches an allow-list.
+pub fn client_ip(peer: Option<IpAddr>, trusted: &[Cidr], forwarded: &[&str]) -> Option<IpAddr> {
+    let peer = normalise_ip(peer?);
+    if trusted.is_empty() || !in_any(trusted, peer) {
+        return Some(peer);
+    }
+    let mut chain = Vec::new();
+    for line in forwarded {
+        for entry in line.split(',') {
+            let entry = entry.trim();
+            // A plain address only: no port, no brackets, no `unknown`, no obfuscated token.
+            chain.push(normalise_ip(entry.parse::<IpAddr>().ok()?));
+        }
+    }
+    for ip in chain.iter().rev() {
+        if !in_any(trusted, *ip) {
+            return Some(*ip);
+        }
+    }
+    // Every hop is trusted (or there is no header): the leftmost, else the peer itself.
+    Some(chain.first().copied().unwrap_or(peer))
+}
+
+/// `PLATFORM_ADMIN_UI` (D29).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AdminUi {
+    #[default]
+    Off,
+    On,
+    Allow(Vec<Cidr>),
+}
+
+pub const MAX_ADMIN_UI_ENTRIES: usize = 32;
+
+impl AdminUi {
+    pub fn parse(value: &str) -> Result<AdminUi, String> {
+        let v = value.trim();
+        match v {
+            "off" => return Ok(AdminUi::Off),
+            "on" => return Ok(AdminUi::On),
+            _ => {}
+        }
+        if v.is_empty() || v.len() > 1024 {
+            return Err("must be `off`, `on`, or a comma-separated list of IPs/CIDRs".into());
+        }
+        let list = crate::config::parse_cidrs(v)
+            .map_err(|_| "must be `off`, `on`, or a comma-separated list of IPs/CIDRs")?;
+        if list.is_empty() || list.len() > MAX_ADMIN_UI_ENTRIES {
+            return Err(format!(
+                "an allow-list holds 1 to {MAX_ADMIN_UI_ENTRIES} entries"
+            ));
+        }
+        if list.iter().any(|c| c.prefix == 0) {
+            return Err("a /0 entry allows everyone; use `on` instead".into());
+        }
+        Ok(AdminUi::Allow(list))
+    }
+
+    pub fn allows(&self, client: Option<IpAddr>) -> bool {
+        match self {
+            AdminUi::Off => false,
+            AdminUi::On => true,
+            AdminUi::Allow(list) => client.is_some_and(|ip| in_any(list, ip)),
+        }
+    }
+}
+
+/// Decode one percent-encoded path segment; `None` on an invalid escape or invalid UTF-8.
+fn decode_segment(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3)?;
+            let hex = std::str::from_utf8(hex).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const SUPERUSERS: [&str; 2] = ["_superusers", "pbc_3142635823"];
+
+/// D29: does this request path belong to the superuser route surface of the pinned
+/// PocketBase? Deliberately a superset: anything ambiguous counts as controlled.
+pub fn is_admin_surface(path: &str) -> bool {
+    let mut segs: Vec<String> = Vec::new();
+    for raw in path.split('/') {
+        let Some(seg) = decode_segment(raw) else {
+            return true;
+        };
+        if seg.contains(['/', '\\', '\0']) {
+            return true;
+        }
+        match seg.as_str() {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            _ => segs.push(seg.to_ascii_lowercase()),
+        }
+    }
+    let s: Vec<&str> = segs.iter().map(String::as_str).collect();
+    match s.as_slice() {
+        ["_", ..] => true,
+        ["api", "settings" | "logs" | "backups" | "crons", ..] => true,
+        ["api", "collections", rest @ ..] => match rest {
+            [] | [_] => true,
+            [c, ..] if SUPERUSERS.contains(c) => true,
+            [_, "truncate" | "scaffolds", ..] => true,
+            [_, "impersonate", ..] => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_cidrs;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+    fn trusted(s: &str) -> Vec<Cidr> {
+        parse_cidrs(s).unwrap()
+    }
+
+    #[test]
+    fn cidr_matching_across_families_and_prefixes() {
+        let c = &trusted("10.0.0.0/8, 2001:db8::/32, 192.0.2.7")[..];
+        assert!(in_any(c, ip("10.200.1.1")));
+        assert!(!in_any(c, ip("11.0.0.1")));
+        assert!(in_any(c, ip("2001:db8:1::1")));
+        assert!(!in_any(c, ip("2001:db9::1")));
+        assert!(in_any(c, ip("192.0.2.7")));
+        assert!(!in_any(c, ip("192.0.2.8")));
+        // IPv4-mapped IPv6 is the IPv4 host.
+        assert!(in_any(c, ip("::ffff:10.1.2.3")));
+        assert!(!in_any(c, ip("::ffff:11.1.2.3")));
+    }
+
+    #[test]
+    fn untrusted_peer_is_the_client_whatever_the_header_says() {
+        let t = trusted("10.0.0.0/8");
+        let h = ["198.51.100.9"];
+        assert_eq!(
+            client_ip(Some(ip("203.0.113.5")), &t, &h),
+            Some(ip("203.0.113.5"))
+        );
+        assert_eq!(
+            client_ip(Some(ip("203.0.113.5")), &[], &h),
+            Some(ip("203.0.113.5"))
+        );
+        assert_eq!(client_ip(None, &t, &h), None);
+    }
+
+    #[test]
+    fn trusted_peer_unwinds_the_chain_from_the_right() {
+        let t = trusted("10.0.0.0/8, 172.16.0.0/12");
+        let peer = Some(ip("10.0.0.2"));
+        // One hop.
+        assert_eq!(
+            client_ip(peer, &t, &["198.51.100.9"]),
+            Some(ip("198.51.100.9"))
+        );
+        // A client-supplied left entry cannot win over what the trusted proxy appended.
+        assert_eq!(
+            client_ip(peer, &t, &["1.1.1.1, 198.51.100.9"]),
+            Some(ip("198.51.100.9"))
+        );
+        // Multiple trusted hops are skipped; several header lines join in order.
+        assert_eq!(
+            client_ip(peer, &t, &["1.1.1.1", "198.51.100.9, 172.16.0.5, 10.0.0.9"]),
+            Some(ip("198.51.100.9"))
+        );
+        // No header: the peer. All trusted: the leftmost.
+        assert_eq!(client_ip(peer, &t, &[]), Some(ip("10.0.0.2")));
+        assert_eq!(
+            client_ip(peer, &t, &["10.1.1.1, 10.2.2.2"]),
+            Some(ip("10.1.1.1"))
+        );
+        // Mapped addresses normalise.
+        assert_eq!(
+            client_ip(Some(ip("::ffff:10.0.0.2")), &t, &["::ffff:198.51.100.9"]),
+            Some(ip("198.51.100.9"))
+        );
+    }
+
+    #[test]
+    fn malformed_chain_entries_make_the_client_unknown() {
+        let t = trusted("10.0.0.0/8");
+        let peer = Some(ip("10.0.0.2"));
+        for bad in [
+            "unknown",
+            "198.51.100.9:443",
+            "[2001:db8::1]",
+            "_hidden",
+            "198.51.100.9, ",
+            "for=198.51.100.9",
+            "198.51.100.9;x",
+        ] {
+            assert_eq!(client_ip(peer, &t, &[bad]), None, "{bad:?}");
+        }
+        // And unknown never satisfies an allow-list.
+        assert!(!AdminUi::parse("203.0.113.0/24").unwrap().allows(None));
+    }
+
+    #[test]
+    fn admin_ui_values() {
+        assert_eq!(AdminUi::parse("off").unwrap(), AdminUi::Off);
+        assert_eq!(AdminUi::parse(" on ").unwrap(), AdminUi::On);
+        let a = AdminUi::parse("203.0.113.7, 198.51.100.0/24, 2001:db8::/32").unwrap();
+        assert!(a.allows(Some(ip("203.0.113.7"))));
+        assert!(a.allows(Some(ip("198.51.100.200"))));
+        assert!(a.allows(Some(ip("2001:db8::9"))));
+        assert!(!a.allows(Some(ip("203.0.113.8"))));
+        assert!(!AdminUi::Off.allows(Some(ip("127.0.0.1"))));
+        assert!(AdminUi::On.allows(None));
+        for bad in [
+            "",
+            "yes",
+            "ON",
+            "0.0.0.0/0",
+            "::/0",
+            "10.0.0.0/33",
+            "example.com",
+            &(0..33)
+                .map(|i| format!("10.0.0.{i}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ] {
+            assert!(AdminUi::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The pinned PocketBase 0.40.6 superuser surface (D29). Re-verify on a version bump.
+    #[test]
+    fn admin_route_surface() {
+        for controlled in [
+            "/_/",
+            "/_",
+            "/_/index.html",
+            "/_/#/pbinstall/x",
+            "/api/settings",
+            "/api/settings/test/email",
+            "/api/settings/apple/generate-client-secret",
+            "/api/logs",
+            "/api/logs/stats",
+            "/api/logs/abc",
+            "/api/backups",
+            "/api/backups/upload",
+            "/api/backups/x/restore",
+            "/api/crons",
+            "/api/crons/job",
+            "/api/collections",
+            "/api/collections/",
+            "/api/collections/users",
+            "/api/collections/import",
+            "/api/collections/meta/scaffolds",
+            "/api/collections/users/truncate",
+            "/api/collections/users/scaffolds",
+            "/api/collections/users/impersonate/abc",
+            "/api/collections/_superusers/auth-with-password",
+            "/api/collections/_superusers/records",
+            "/api/collections/_superusers",
+            "/api/collections/pbc_3142635823/auth-with-password",
+            // Normalisation: case, dot segments, slashes, encodings.
+            "/API/Settings",
+            "//api//settings",
+            "/api/./settings",
+            "/x/../api/settings",
+            "/api/x/../logs",
+            "/%5F/",
+            "/_%2f",
+            "/api/%73ettings",
+            "/api%2Fsettings",
+            "/api/collections/%5Fsuperusers/auth-with-password",
+            "/api/collections/_SUPERUSERS/auth-with-password",
+            "/api/collections/users%2Ftruncate",
+            "/api/settings%00",
+            "/api/set%zzings",
+            "/api\\settings",
+        ] {
+            assert!(
+                is_admin_surface(controlled),
+                "{controlled} must be controlled"
+            );
+        }
+        for ordinary in [
+            "/",
+            "/index.html",
+            "/api/health",
+            "/api/realtime",
+            "/api/batch",
+            "/api/files/token",
+            "/api/files/users/abc/f.png",
+            "/api/collections/users/records",
+            "/api/collections/users/records/abc",
+            "/api/collections/users/auth-with-password",
+            "/api/collections/users/auth-refresh",
+            "/api/collections/users/request-password-reset",
+            "/api/collections/users/confirm-verification",
+            "/api/collections/users/auth-methods",
+            "/api/oauth2-redirect",
+            "/hello",
+            "/_other",
+            "/_ui/",
+            "/settings",
+            "/api",
+            "/api/hooks/echo",
+            "/a/_/",
+        ] {
+            assert!(!is_admin_surface(ordinary), "{ordinary} must stay ordinary");
+        }
+    }
+}

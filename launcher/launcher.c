@@ -161,8 +161,10 @@ static void harden(const char *tmp, const char *cwd, size_t env_len) {
     if (setenv("HOME", tmp, 1) || setenv("TMPDIR", tmp, 1) ||
         setenv("TZ", "UTC", 1) || setenv("GOMAXPROCS", "2", 1)) die("environment");
     if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) die("close_range");
-    /* Per-process limits only: not a disk quota or RSS cap (Phase 3/4 revisit). */
-    struct rlimit nofile = {512, 512}, fsize = {64ULL * 1024 * 1024, 64ULL * 1024 * 1024}, core = {0, 0};
+    /* Per-process limits only: not a disk quota or RSS cap. D33: the single-file cap is 2 GiB, a
+     * backstop against one runaway file; the old 64 MiB capped data.db and uploads long before an
+     * app could be large. The per-app storage allowance is the budget. */
+    struct rlimit nofile = {512, 512}, fsize = {2ULL * 1024 * 1024 * 1024, 2ULL * 1024 * 1024 * 1024}, core = {0, 0};
     if (setrlimit(RLIMIT_NOFILE, &nofile) < 0 || setrlimit(RLIMIT_FSIZE, &fsize) < 0 ||
         setrlimit(RLIMIT_CORE, &core) < 0) die("resource limits");
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) die("no_new_privs");

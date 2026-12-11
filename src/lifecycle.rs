@@ -2,7 +2,13 @@
 //! generations, leases, SSE-aware idle stop, capacity, always-on reconcile; plus the
 //! Phase 1 app operations that touch the filesystem: provisioning (D6) and deletion (D16).
 
-use crate::{db, error::ApiError, platform::*};
+use crate::{
+    db,
+    error::ApiError,
+    events::Event,
+    logs::{Level, LineSink, LineSplitter},
+    platform::*,
+};
 use anyhow::{Context, Result, ensure};
 use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
@@ -26,7 +32,16 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 const TAIL_BYTES: usize = 8192;
 const HEAD_BYTES: usize = 1024;
 const REPORT_TAIL_BYTES: usize = 768;
-const RESTART_BACKOFF: Duration = Duration::from_secs(5);
+
+/// D30: a start was refused because the app is cooling down after failures.
+#[derive(Debug)]
+pub struct CooldownError(pub Duration);
+impl std::fmt::Display for CooldownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the app is cooling down for {} s", self.0.as_secs() + 1)
+    }
+}
+impl std::error::Error for CooldownError {}
 
 pub struct Lease {
     pub route: Arc<AppRoute>,
@@ -50,6 +65,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let rt = &self.route.runtime;
         *rt.last.lock().expect("last activity") = Instant::now();
+        rt.touched.store(true, Ordering::Release);
         if !self.streaming {
             rt.ordinary_inflight.fetch_sub(1, Ordering::AcqRel);
         }
@@ -57,7 +73,8 @@ impl Drop for Lease {
     }
 }
 
-/// Redact PocketBase installer tokens before any worker output is logged (D6 defence in depth).
+/// Redact PocketBase installer tokens and platform key tokens before any worker output is
+/// logged or reported (D6 defence in depth, D31).
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -69,6 +86,30 @@ pub fn redact(text: &str) -> String {
             .find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)))
             .unwrap_or(tail.len());
         rest = &tail[end..];
+    }
+    out.push_str(rest);
+    redact_key_tokens(&out)
+}
+
+/// `<KEY_TOKEN_PREFIX>_` followed by token characters (D4): never kept in a log.
+fn redact_key_tokens(text: &str) -> String {
+    let marker = format!("{}_", crate::naming::KEY_TOKEN_PREFIX);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(&marker) {
+        let after = &rest[i + marker.len()..];
+        let n = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(after.len());
+        // A real token has 43 body characters; anything that long is treated as one.
+        if n >= 20 {
+            out.push_str(&rest[..i]);
+            out.push_str("[redacted]");
+            rest = &after[n..];
+        } else {
+            out.push_str(&rest[..i + marker.len()]);
+            rest = after;
+        }
     }
     out.push_str(rest);
     out
@@ -119,7 +160,7 @@ impl Output {
 
 /// Replace every secret, then drop a leading suffix (`cut_start`) or a trailing prefix
 /// (`cut_end`) of any secret, where the excerpt was cut out of a longer stream.
-fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> String {
+pub(crate) fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> String {
     let mut hidden = vec![false; bytes.len()];
     for s in secrets {
         for (i, window) in bytes.windows(s.len()).enumerate() {
@@ -152,18 +193,31 @@ fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> Str
     String::from_utf8_lossy(&redacted).into_owned()
 }
 
+/// Drain one pipe: keep the short excerpt for error reports and hand complete lines to the
+/// log sink. Neither step ever waits on the log writer or on an API reader (I14).
 fn output_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
     mut stream: R,
     output: Arc<std::sync::Mutex<Output>>,
+    sink: LineSink,
 ) {
     tokio::spawn(async move {
         let mut buf = [0u8; 4096];
-        while let Ok(n) = stream.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
+        let mut lines = LineSplitter::new();
+        loop {
+            // A quiet second lets the sink report lines it dropped during a burst.
+            let n = match timeout(Duration::from_secs(1), stream.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => n,
+                Ok(_) => break,
+                Err(_) => {
+                    sink.tick();
+                    continue;
+                }
+            };
             output.lock().expect("output").push(&buf[..n]);
+            lines.feed(&buf[..n], &sink);
         }
+        lines.flush(&sink);
+        sink.finish();
     });
 }
 
@@ -233,10 +287,18 @@ impl Platform {
         let rt = &route.runtime;
         ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
         let version = route.active_version.clone().context("no active release")?;
-        let capacity = self
-            .capacity
-            .try_acquire()
-            .context("active worker cap reached")?;
+        let remaining = rt.cooldown.lock().expect("cooldown").remaining();
+        if let Some(left) = remaining {
+            return Err(CooldownError(left).into());
+        }
+        let capacity = match self.capacity.try_acquire() {
+            Some(c) => c,
+            // D30: make room by evicting the least recently used genuinely idle worker.
+            None => self
+                .evict_idle(rt)
+                .await
+                .context("active worker cap reached")?,
+        };
         let id = route.id.clone();
         match self.launch(rt, &route.id, &version, capacity).await {
             Ok(worker) => {
@@ -245,6 +307,7 @@ impl Platform {
                 Ok(())
             }
             Err((e, _)) => {
+                self.note_start_failure(rt);
                 let _ = self
                     .db
                     .run(move |c| db::set_health(c, &id, "start_failed"))
@@ -252,6 +315,112 @@ impl Platform {
                 Err(anyhow::anyhow!("{}", e.message))
             }
         }
+    }
+
+    /// D30: one more consecutive failure; log the delay it earns.
+    pub fn note_start_failure(&self, rt: &AppRuntime) {
+        let (failures, delay) = {
+            let mut c = rt.cooldown.lock().expect("cooldown");
+            let d = c.record_failure();
+            (c.failures, d)
+        };
+        self.log_event(
+            &rt.id,
+            Event::CooldownStarted,
+            Level::Warn,
+            format!(
+                "no start will be attempted for {} s after {failures} consecutive failure(s)",
+                delay.as_secs()
+            ),
+            serde_json::json!({"failures": failures, "seconds": delay.as_secs()}),
+        );
+    }
+
+    /// An exited worker is reaped: log it, and count a quick death against the cooldown.
+    pub fn note_exit(&self, rt: &AppRuntime, w: &Worker, status: std::process::ExitStatus) {
+        use std::os::unix::process::ExitStatusExt;
+        let uptime = w.started.elapsed();
+        *rt.started.lock().expect("started") = None;
+        self.log_event(
+            &rt.id,
+            Event::Crashed,
+            Level::Error,
+            format!("worker exited on its own ({status}) after {} s", uptime.as_secs()),
+            serde_json::json!({"status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
+        );
+        // A worker killed by a signal while it was serving (kill -9, an OOM kill, the sandbox)
+        // was never observed to fail a start, and its request is owed a respawn: one restart is
+        // attempted before the app is cooled down, so an unrecoverable crash loop still ends in a
+        // cooldown. A worker that exits by itself with a status code is a failed start and counts
+        // against the cooldown immediately (D30).
+        if !Cooldown::counts_on_exit(uptime, status.signal().is_some()) {
+            return;
+        }
+        if uptime < STABLE_UPTIME {
+            self.note_start_failure(rt);
+        } else {
+            rt.cooldown.lock().expect("cooldown").clear();
+        }
+    }
+
+    /// D30: the least recently used worker that is genuinely idle gives up its slot.
+    /// Candidates are only ever `try_lock`ed (no lock-order wait) and re-checked under
+    /// their slot lock, which requests take before counting themselves in flight.
+    pub async fn evict_idle(&self, requester: &AppRuntime) -> Option<CapacityGuard> {
+        let routes = self.route_snapshot();
+        let mut candidates: Vec<(Instant, Arc<AppRoute>)> = routes
+            .values()
+            .filter(|r| {
+                let rt = &r.runtime;
+                !std::ptr::eq(&**rt, requester)
+                    && r.mode == Mode::OnDemand
+                    && r.lifecycle == "deployed"
+                    && rt.state.load(Ordering::Acquire) == RT_RUNNING
+                    && rt.inflight.load(Ordering::Acquire) == 0
+            })
+            .map(|r| (*r.runtime.last.lock().expect("last activity"), r.clone()))
+            .filter(|(last, _)| last.elapsed() >= MIN_EVICT_IDLE)
+            .collect();
+        candidates.sort_by_key(|(last, _)| *last);
+        for (_, r) in candidates {
+            let rt = &r.runtime;
+            let Ok(_op) = rt.op_lock.try_lock() else {
+                continue;
+            };
+            let Ok(mut slot) = rt.worker.try_lock() else {
+                continue;
+            };
+            let idle = rt.inflight.load(Ordering::Acquire) == 0
+                && rt.last.lock().expect("last activity").elapsed() >= MIN_EVICT_IDLE
+                && rt.state.load(Ordering::Acquire) == RT_RUNNING;
+            if !idle {
+                continue;
+            }
+            let Some(w) = slot.take() else { continue };
+            let freed = self.stop_worker(rt, w, "evicted").await;
+            self.log_event(
+                &rt.id,
+                Event::Evicted,
+                Level::Info,
+                format!("worker evicted to free a slot for {}", requester.id),
+                serde_json::json!({"for_app": requester.id}),
+            );
+            return Some(freed);
+        }
+        None
+    }
+
+    /// Record one lifecycle entry for an app (D31, D34).
+    pub fn log_event(
+        &self,
+        app: &str,
+        event: Event,
+        level: Level,
+        message: String,
+        mut fields: serde_json::Value,
+    ) {
+        fields["event"] = event.as_str().into();
+        self.logs.lifecycle(app, level, message, fields);
     }
 
     /// Start `version` of an app under the launcher and wait for readiness (D13: ≤ 20 s).
@@ -287,6 +456,13 @@ impl Platform {
             Err(e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
                 eprintln!("app {id}: start of {version} refused: {e:#}");
+                self.log_event(
+                    id,
+                    Event::StartFailed,
+                    Level::Error,
+                    format!("start of {version} refused: {e:#}"),
+                    serde_json::json!({"version": version, "stage": "start"}),
+                );
                 return Err((
                     StartError {
                         version: version.into(),
@@ -305,10 +481,26 @@ impl Platform {
             Ok((child, output)) => {
                 let generation = rt.generation.fetch_add(1, Ordering::Relaxed) + 1;
                 rt.state.store(RT_RUNNING, Ordering::Release);
-                *rt.last.lock().expect("last activity") = Instant::now();
+                let now = Instant::now();
+                *rt.last.lock().expect("last activity") = now;
+                *rt.started.lock().expect("started") = Some(now);
+                {
+                    let mut s = rt.sample.lock().expect("sample");
+                    s.rss_bytes = None;
+                    s.cpu_percent = None;
+                    s.prev_ticks = None;
+                }
+                self.log_event(
+                    id,
+                    Event::WorkerStarted,
+                    Level::Info,
+                    format!("worker started on release {version}"),
+                    serde_json::json!({"version": version, "generation": generation}),
+                );
                 Ok(Worker {
                     generation,
                     child,
+                    started: now,
                     tail: output,
                     capacity,
                 })
@@ -317,6 +509,13 @@ impl Platform {
                 rt.state.store(RT_STOPPED, Ordering::Release);
                 e.version = version.into();
                 eprintln!("app {id}: start of {version} failed: {}", e.message);
+                self.log_event(
+                    id,
+                    Event::StartFailed,
+                    Level::Error,
+                    format!("start of {version} failed ({}): {}", e.stage, e.message),
+                    serde_json::json!({"version": version, "stage": e.stage, "spawned": e.spawned}),
+                );
                 Err((e, capacity))
             }
         }
@@ -392,11 +591,12 @@ impl Platform {
         }
         let output = Arc::new(std::sync::Mutex::new(Output::default()));
         let errors = Arc::new(std::sync::Mutex::new(Output::default()));
+        let sink = LineSink::new(self.logs.clone(), id, secrets);
         if let Some(out) = child.stdout.take() {
-            output_reader(out, output.clone());
+            output_reader(out, output.clone(), sink.clone());
         }
         if let Some(err) = child.stderr.take() {
-            output_reader(err, errors.clone());
+            output_reader(err, errors.clone(), sink);
         }
         let start = Instant::now();
         let url = format!("http://127.0.0.1:{}/api/health", rt.port);
@@ -459,11 +659,19 @@ impl Platform {
         ))
     }
 
-    /// SIGTERM, 3 s grace, SIGKILL, reap. Returns the worker's capacity slot.
-    pub async fn stop_worker(&self, rt: &AppRuntime, worker: Worker) -> CapacityGuard {
+    /// SIGTERM, 3 s grace, SIGKILL, reap. Returns the worker's capacity slot. `reason` is
+    /// one of the D30 stop reasons and goes into the lifecycle log.
+    pub async fn stop_worker(
+        &self,
+        rt: &AppRuntime,
+        worker: Worker,
+        reason: &'static str,
+    ) -> CapacityGuard {
         let Worker {
             mut child,
             capacity,
+            started,
+            generation,
             ..
         } = worker;
         rt.state.store(RT_STOPPING, Ordering::Release);
@@ -476,6 +684,14 @@ impl Platform {
             let _ = child.wait().await;
         }
         rt.state.store(RT_STOPPED, Ordering::Release);
+        *rt.started.lock().expect("started") = None;
+        self.log_event(
+            &rt.id,
+            Event::WorkerStopped,
+            Level::Info,
+            format!("worker stopped ({reason})"),
+            serde_json::json!({"reason": reason, "uptime_seconds": started.elapsed().as_secs(), "generation": generation}),
+        );
         capacity
     }
 
@@ -492,9 +708,10 @@ impl Platform {
             "app route is no longer active"
         );
         if let Some(w) = slot.as_mut() {
-            if w.child.try_wait()?.is_none() {
+            let Some(status) = w.child.try_wait()? else {
                 return Ok(());
-            }
+            };
+            self.note_exit(&route.runtime, w, status);
             *slot = None;
             route.runtime.state.store(RT_STOPPED, Ordering::Release);
         }
@@ -513,6 +730,7 @@ impl Platform {
         let generation = slot.as_ref().context("worker unavailable")?.generation;
         rt.inflight.fetch_add(1, Ordering::AcqRel);
         rt.ordinary_inflight.fetch_add(1, Ordering::AcqRel);
+        rt.touched.store(true, Ordering::Release);
         drop(slot);
         Ok(Lease {
             route,
@@ -535,6 +753,7 @@ impl Platform {
                 .await
                 .context("worker has not exited")??;
             eprintln!("app {}: worker exited during connect: {status}", rt.id);
+            self.note_exit(rt, w, status);
             *slot = None;
             rt.state.store(RT_STOPPED, Ordering::Release);
         }
@@ -546,50 +765,70 @@ impl Platform {
         let routes = self.route_snapshot();
         for route in routes.values() {
             let rt = &route.runtime;
+            // D30: an operation (activation, restart, mode change, deletion) owns the worker;
+            // the reconciler never stops or starts one underneath it.
+            let Ok(_op) = rt.op_lock.try_lock() else {
+                continue;
+            };
             let Ok(mut slot) = rt.worker.try_lock() else {
                 continue;
             };
             if let Some(w) = slot.as_mut() {
                 match w.child.try_wait() {
-                    Ok(Some(_)) => {
+                    Ok(Some(status)) => {
+                        self.note_exit(rt, w, status);
                         *slot = None;
                         rt.state.store(RT_STOPPED, Ordering::Release);
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        // A worker that stayed up long enough has earned a clean slate.
+                        if w.started.elapsed() >= STABLE_UPTIME {
+                            let mut c = rt.cooldown.lock().expect("cooldown");
+                            if c.failures > 0 {
+                                c.clear();
+                            }
+                        }
+                    }
                     Err(_) => continue,
                 }
             }
             let routable = route.lifecycle == "deployed" && route.mode != Mode::Disabled;
             if !routable {
                 if let Some(w) = slot.take() {
-                    self.stop_worker(rt, w).await;
+                    let why = if route.mode == Mode::Disabled {
+                        "mode_disabled"
+                    } else {
+                        "not_routable"
+                    };
+                    self.stop_worker(rt, w, why).await;
                 }
                 continue;
             }
             if route.mode == Mode::AlwaysOn {
-                let backoff = *rt.retry_after.lock().expect("retry");
-                if slot.is_none() && backoff.is_none_or(|t| Instant::now() >= t) {
-                    match self.ensure_worker(route, &mut slot).await {
-                        Ok(()) => *rt.retry_after.lock().expect("retry") = None,
-                        // Phase 3 replaces this fixed delay with the cooldown framework.
-                        Err(_) => {
-                            *rt.retry_after.lock().expect("retry") =
-                                Some(Instant::now() + RESTART_BACKOFF)
-                        }
-                    }
+                if slot.is_none() {
+                    // Errors are already counted (cooldown) or are a full host; try again later.
+                    let _ = self.ensure_worker(route, &mut slot).await;
                 }
             } else if rt.inflight.load(Ordering::Acquire) == 0
                 && rt.last.lock().expect("last activity").elapsed() >= route.idle
                 && let Some(w) = slot.take()
             {
-                self.stop_worker(rt, w).await;
+                self.stop_worker(rt, w, "idle").await;
             }
         }
     }
 
     pub async fn reconcile_loop(self: Arc<Self>) {
+        let mut tick = 0u64;
         while !self.stopping.load(Ordering::Acquire) {
             self.reconcile_once().await;
+            if tick.is_multiple_of(10) {
+                self.sample_resources(tick / 10).await;
+            }
+            if tick.is_multiple_of(150) {
+                self.logs.sweep();
+            }
+            tick += 1;
             sleep(Duration::from_millis(200)).await;
         }
     }
@@ -606,7 +845,7 @@ impl Platform {
         for rt in runtimes {
             let mut slot = rt.worker.lock().await;
             if let Some(w) = slot.take() {
-                self.stop_worker(&rt, w).await;
+                self.stop_worker(&rt, w, "shutdown").await;
             }
         }
     }
@@ -626,7 +865,7 @@ impl Platform {
         if let Some(rt) = &rt {
             let worker = rt.worker.lock().await.take();
             if let Some(w) = worker {
-                self.stop_worker(rt, w).await;
+                self.stop_worker(rt, w, "deleted").await;
                 worker_stopped = true;
             }
             // Stopping the worker ends outstanding connections before the port can be reused.

@@ -46,11 +46,11 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phases 1 and 2 deliver exactly their own operations.
+    // Phases 1 to 3 deliver exactly their own operations.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
-                let status = if phase.as_i64().unwrap() <= 2 {
+                let status = if phase.as_i64().unwrap() <= 3 {
                     "implemented"
                 } else {
                     "planned"
@@ -1102,9 +1102,12 @@ async fn variables_secrets_and_reserved_settings() {
     assert_eq!(
         names,
         [
+            "PLATFORM_ADMIN_UI",
+            "PLATFORM_EXEC_TIMEOUT",
             "PLATFORM_HOSTNAME",
             "PLATFORM_IDLE_TIMEOUT",
-            "PLATFORM_MODE"
+            "PLATFORM_MODE",
+            "PLATFORM_STORAGE_ALLOWANCE"
         ]
     );
     assert!(
@@ -1487,7 +1490,11 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     let h = Harness::new().await;
     let t = "/api/v1/host/settings";
     let (_, b) = h.get(t, t, Some(BOOTSTRAP)).await;
-    assert_eq!(b, json!({"base_domain": null, "max_active_workers": 10}));
+    assert_eq!(
+        b,
+        json!({"base_domain": null, "max_active_workers": 10, "storage_floor_bytes": 268435456u64,
+               "log_max_bytes": 20971520u64, "log_max_age_days": 14})
+    );
     h.set_base_domain("Old.Test").await;
     h.create_app("alpha").await;
     h.create_app("beta").await;
@@ -1504,7 +1511,8 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (s, b.clone()),
         (
             StatusCode::OK,
-            json!({"base_domain": "new.test", "max_active_workers": 3})
+            json!({"base_domain": "new.test", "max_active_workers": 3, "storage_floor_bytes": 268435456u64,
+                   "log_max_bytes": 20971520u64, "log_max_age_days": 14})
         )
     );
     assert_eq!(
@@ -1581,14 +1589,19 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
             "bad_request",
         ),
         (
-            json!({"storage_floor_bytes": 1}),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unsupported_setting",
+            json!({"storage_floor_bytes": -1}),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
         ),
         (
-            json!({"log_max_bytes": 1048576}),
+            json!({"log_max_bytes": 1000}),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "unsupported_setting",
+            "validation_failed",
+        ),
+        (
+            json!({"log_max_age_days": 0}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
         ),
     ] {
         let (s, b) = h.send("PATCH", t, t, BOOTSTRAP, body.clone()).await;
@@ -1681,10 +1694,9 @@ async fn request_handling_errors_use_the_error_shape() {
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found"));
     // Planned (later-phase) endpoints are not served yet.
     for (m, p) in [
-        ("GET", "/api/v1/host/status"),
-        ("POST", "/api/v1/apps/x/restart"),
-        ("GET", "/api/v1/apps/x/logs"),
         ("POST", "/api/v1/sessions"),
+        ("POST", "/api/v1/apps/x/export"),
+        ("POST", "/api/v1/imports"),
     ] {
         let (s, _, b) = raw(&h.shared, m, MGMT, p, Some(BOOTSTRAP), None).await;
         assert!(

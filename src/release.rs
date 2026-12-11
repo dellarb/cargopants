@@ -164,6 +164,12 @@ pub struct Plan {
     pub declared_bytes: u64,
 }
 
+impl Plan {
+    pub fn entry_count(&self) -> usize {
+        self.files.len()
+    }
+}
+
 /// One path segment-level check of D7. Returns the NFC form.
 fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
     let text =

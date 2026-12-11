@@ -4,11 +4,11 @@
 use crate::{error::ApiError, platform::Platform, proxy};
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -37,6 +37,12 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
     {
         return ApiError::bad_request("unsupported request form").into_response();
     }
+    // The TCP peer, from the listener. Tests that drive the router in-process may set it by
+    // hand; without it the client address is unknown, which never matches an allow-list.
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
     let is_management = host == d.p.cfg.management_host;
     if is_management && d.serves_management {
         return d.mgmt.clone().oneshot(req).await.into_response();
@@ -49,5 +55,5 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         )
         .into_response();
     }
-    proxy::proxy(d.p.clone(), host, req).await
+    proxy::proxy(d.p.clone(), host, peer, req).await
 }

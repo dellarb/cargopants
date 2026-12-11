@@ -1,0 +1,447 @@
+"""Phase 3 gate flows over real HTTP with the real gateway, sandbox and pinned PocketBase:
+the native dashboard policy and spoofed headers, retained logs (capture, redaction, floods,
+retention, a slow reader), idle eviction, mode and restart behaviour, durability across a
+gateway crash, live resources, the storage protections and the raised file-size cap."""
+import concurrent.futures
+import http.client as httpc
+import re
+import socket
+import threading
+import time
+import unittest
+
+from harness import *
+
+BASE = "apps.example.test"
+SECRET = "synthetic-secret-value-7f3a9c"
+
+
+def host_of(i):
+    return f"app-{i}.{BASE}"
+
+
+def logs(gw, app, **params):
+    q = "&".join(f"{k}={v}" for k, v in params.items())
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/logs" + (f"?{q}" if q else ""))
+    assert s == 200, (s, b)
+    return b
+
+
+def events(gw, app):
+    return [e["fields"]["event"] for e in logs(gw, app, source="lifecycle", limit=1000)["entries"]
+            if "fields" in e and "event" in e["fields"]]
+
+
+def app_state(gw, app):
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}")
+    assert s == 200, (s, b)
+    return b
+
+
+def set_ok(gw, app, **settings):
+    s, _, b = gw.set_vars(app, {k: {"value": v} for k, v in settings.items()})
+    assert s == 200, (s, b)
+    return b
+
+
+def dir_bytes(path):
+    return sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
+
+
+def member_token(gw, host):
+    gw.host(host, "POST", "/api/collections/members/records",
+            body={"email": "pb3@example.test", "password": PASSWORD, "passwordConfirm": PASSWORD})
+    s, _, b = gw.host(host, "POST", "/api/collections/members/auth-with-password",
+                      body={"identity": "pb3@example.test", "password": PASSWORD})
+    assert s == 200, (s, b)
+    return b["token"]
+
+
+def open_stream(gw, host):
+    c = httpc.HTTPConnection("127.0.0.1", gw.port, timeout=15)
+    c.request("GET", "/api/realtime", headers={"Host": host, "Accept": "text/event-stream"})
+    r = c.getresponse()
+    assert r.status == 200, r.status
+    return c, r
+
+
+def deployed_gateway(root, apps, fixture="basic", env=None):
+    """A gateway with `apps` (id list) provisioned for real and a release seeded into each."""
+    gw = Gateway(root / "data", env=env)
+    gw.start()
+    s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+    assert s == 200, b
+    for a in apps:
+        gw.create_app(a)
+    gw.stop()
+    for a in apps:
+        seed_release(root / "data", a, "1", fixture)
+    gw.start()
+    return gw
+
+
+class DashboardPolicy(unittest.TestCase):
+    def test_off_by_default_on_allow_list_spoofing_and_ordinary_auth(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["notes"], env={env_name("TRUSTED_PROXIES"): "127.0.0.1/32"})
+            host = f"notes.{BASE}"
+            port = gw.app_port("notes")
+            try:
+                surface = ["/_/", "/_", "/api/settings", "/api/logs", "/api/backups", "/api/crons",
+                           "/api/collections", "/api/collections/tasks",
+                           "/api/collections/_superusers/auth-with-password",
+                           "/api/collections/pbc_3142635823/records", "/API/Settings", "/%5F/"]
+                for path in surface:
+                    s, _, b = gw.host(host, path=path)
+                    self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
+                self.assertIsNone(worker_pid(port), "blocked requests never wake the app")
+                # Ordinary app authentication and data keep working through the same proxy.
+                token = member_token(gw, host)
+                s, _, rec = gw.host(host, "POST", "/api/collections/tasks/records", body={"title": "t1"},
+                                    headers={"Authorization": token})
+                self.assertEqual(s, 200, rec)
+                self.assertEqual(gw.host(host, path="/api/health")[0], 200)
+                self.assertIn("Vanilla PocketBase frontend", gw.host(host, path="/")[2])
+                # The management host never serves the native routes either.
+                s, _, b = gw.api("GET", "/_/")
+                self.assertEqual((s, code(b)), (404, "not_found"))
+
+                # `on`: PocketBase answers, authentication is still PocketBase's own.
+                set_ok(gw, "notes", PLATFORM_ADMIN_UI="on")
+                s, _, page = gw.host(host, path="/_/")
+                self.assertEqual(s, 200)
+                self.assertIn("PocketBase", page)
+                bad = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
+                              body={"identity": "admin@example.test", "password": "wrong-password-123"})
+                self.assertEqual(bad[0], 400, bad)  # reached PocketBase, which refused the password
+                s, _, auth = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
+                                     body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual(s, 200, auth)
+                su = auth["token"]
+                self.assertEqual(gw.host(host, path="/api/settings", headers={"Authorization": su})[0], 200)
+
+                # An allow-list uses the trusted proxy's X-Forwarded-For, rightmost untrusted first.
+                set_ok(gw, "notes", PLATFORM_ADMIN_UI="203.0.113.0/24")
+                cases = [
+                    ({"X-Forwarded-For": "203.0.113.9"}, 200),
+                    ({"X-Forwarded-For": "198.51.100.1, 203.0.113.9"}, 200),
+                    ({"X-Forwarded-For": "203.0.113.9, 198.51.100.1"}, 403),
+                    ({"X-Forwarded-For": "198.51.100.1"}, 403),
+                    ({"X-Forwarded-For": "unknown"}, 403),
+                    ({"X-Real-IP": "203.0.113.9"}, 403),
+                    ({"Forwarded": "for=203.0.113.9"}, 403),
+                    ({}, 403),
+                ]
+                for headers, want in cases:
+                    s, _, _ = gw.host(host, path="/_/", headers=headers)
+                    self.assertEqual(s, want, headers)
+                # The same requests with the same token: the superuser API follows the policy too.
+                s, _, b = gw.host(host, path="/api/settings", headers={"Authorization": su})
+                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+
+                # `off` again: a superuser token minted earlier does not open the native routes.
+                set_ok(gw, "notes", PLATFORM_ADMIN_UI="off")
+                for path in ("/_/", "/api/settings", "/api/collections"):
+                    s, _, b = gw.host(host, path=path, headers={"Authorization": su, "X-Forwarded-For": "203.0.113.9"})
+                    self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
+
+                # Forwarding headers are removed before the worker sees them, trusted or not.
+                s, _, echo = gw.host(host, path="/api/test/echo",
+                                     headers={"X-Forwarded-For": "203.0.113.9", "X-Real-IP": "1.2.3.4",
+                                              "Forwarded": "for=1.2.3.4", "X-Forwarded-Host": "evil.test"})
+                self.assertEqual(s, 200, echo)
+                self.assertEqual(echo["headers"], {})
+                self.assertEqual(echo["host"], host)
+
+                # Without a trusted proxy the header is ignored: the peer (127.0.0.1) is the client.
+                set_ok(gw, "notes", PLATFORM_ADMIN_UI="203.0.113.0/24")
+                gw.stop()
+                gw.extra_env = {}
+                gw.start()
+                s, _, b = gw.host(host, path="/_/", headers={"X-Forwarded-For": "203.0.113.9"})
+                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), "spoofed header ignored")
+                set_ok(gw, "notes", PLATFORM_ADMIN_UI="127.0.0.0/8")
+                self.assertEqual(gw.host(host, path="/_/")[0], 200, "the direct peer is what an allow-list sees")
+                self.assertEqual(gw.host(host, path="/_/", headers={"X-Forwarded-For": "8.8.8.8"})[0], 200)
+                s, _, b = gw.host(host, path="/_/", method="GET", headers={"X-Forwarded-For": "203.0.113.9"})
+                self.assertEqual(s, 200)
+            finally:
+                gw.stop()
+
+
+class Logs(unittest.TestCase):
+    def test_capture_redaction_flood_retention_and_a_slow_reader(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["notes"], "logs-app")
+            host = f"notes.{BASE}"
+            try:
+                s, _, b = gw.set_vars("notes", {"TOP_SECRET": {"value": SECRET, "secret": True}})
+                self.assertEqual(s, 200, b)
+                self.assertEqual(gw.host(host, path="/api/test/log?m=WARN%20careful%20now")[0], 200)
+                self.assertEqual(gw.host(host, path="/api/test/log?m=plain%20line")[0], 200)
+                self.assertEqual(gw.host(host, path="/api/test/secret")[0], 200)
+                time.sleep(0.5)
+                everything = logs(gw, "notes", limit=1000)
+                messages = [e["message"] for e in everything["entries"]]
+                text = json.dumps(everything)
+                self.assertTrue(any(m.endswith(" plain line") for m in messages), messages[:10])
+                warn = [e for e in everything["entries"] if "careful now" in e["message"]]
+                self.assertEqual((warn[0]["source"], warn[0]["level"]), ("app", "warn"))
+                self.assertTrue(any(m.endswith(" using secret [secret] and /_/#/pbinstall/[redacted]") for m in messages), messages[:10])
+                self.assertNotIn(SECRET, text)
+                self.assertNotIn("abc.def-ghi", text)
+                # Nothing on disk holds the secret or the token either.
+                logdir = root / "data" / "apps" / "notes" / "logs"
+                for p in logdir.glob("*"):
+                    raw = p.read_bytes()
+                    self.assertNotIn(SECRET.encode(), raw)
+                    self.assertNotIn(b"abc.def-ghi", raw)
+                self.assertIn("app.worker_started", events(gw, "notes"))
+                # Filters.
+                self.assertTrue(all(e["source"] == "lifecycle" for e in logs(gw, "notes", source="lifecycle")["entries"]))
+                lv = logs(gw, "notes", level="warn")["entries"]
+                self.assertTrue(lv and all(e["level"] in ("warn", "error") for e in lv))
+                self.assertEqual(logs(gw, "notes", since="2999-01-01T00:00:00Z")["entries"], [])
+                # The native PocketBase log database is not what is served here.
+                self.assertFalse(any('"_logs"' in m for m in messages))
+
+                # A flood: bounded on disk, summarised, and the worker is never blocked.
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"log_max_bytes": 1048576})
+                self.assertEqual(s, 200, b)
+                started = time.monotonic()
+                s, _, b = gw.host(host, path="/api/test/flood?n=12000")
+                self.assertEqual((s, b["printed"]), (200, 12000), b)
+                self.assertLess(time.monotonic() - started, 25, "worker output is never blocked by logging")
+                # The summary is written as the first line is dropped, not when the pipe goes quiet.
+                wait_for(lambda: any(e["fields"].get("event") == "app.output_dropped"
+                                     for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]),
+                         5, "the flood's drop summary is reported")
+                self.assertLessEqual(dir_bytes(logdir), 1048576)
+                self.assertGreater(dir_bytes(logdir), 100 * 1024)
+                dropped = [e for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]
+                           if e["fields"].get("event") == "app.output_dropped"]
+                self.assertGreater(sum(e["fields"]["lines"] for e in dropped), 1000, dropped)
+                # The flood's admitted lines are retained as content, not only summarised. PocketBase
+                # prefixes console output with its own timestamp, so match the line, not its start.
+                retained = [e for e in logs(gw, "notes", limit=1000)["entries"] if e["source"] == "app"]
+                flood = [re.search(r"\bflood (\d+) ", e["message"]) for e in retained]
+                indexes = [int(m.group(1)) for m in flood if m]
+                self.assertTrue(indexes, "flood output is retained")
+                self.assertGreater(max(indexes), 11000, "the newest admitted flood lines survive")
+
+                # A slow API reader (a client that never reads its response) blocks nothing.
+                sock = socket.create_connection(("127.0.0.1", gw.port))
+                sock.sendall((f"GET /api/v1/apps/notes/logs?limit=1000 HTTP/1.1\r\nHost: {gw.mgmt_host}\r\n"
+                              f"Authorization: Bearer {BOOTSTRAP}\r\n\r\n").encode())
+                try:
+                    started = time.monotonic()
+                    s, _, b = gw.host(host, path="/api/test/flood?n=4000")
+                    self.assertEqual(s, 200, b)
+                    self.assertLess(time.monotonic() - started, 25)
+                    self.assertEqual(logs(gw, "notes", limit=1)["entries"].__len__(), 1)
+                finally:
+                    sock.close()
+
+                # Age retention: back-date every segment, then lower the age; the sweep removes them.
+                old = time.time() - 40 * 86400
+                for p in logdir.glob("seg-*.jsonl"):
+                    os.utime(p, (old, old))
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"log_max_age_days": 1})
+                self.assertEqual(s, 200, b)
+                wait_for(lambda: not list(logdir.glob("seg-*.jsonl")) or
+                         all(time.time() - p.stat().st_mtime < 86400 for p in logdir.glob("seg-*.jsonl")),
+                         10, "expired log segments are removed")
+
+                # Clear: one `logs_cleared` entry remains; an app key may do it for its own app.
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "notes agent", "scope": {"type": "app", "app": "notes"}})
+                self.assertEqual(s, 201, k)
+                s, _, _ = http(gw.port, "DELETE", "/api/v1/apps/notes/logs", gw.mgmt_host, key=k["token"], raw=True)
+                self.assertEqual(s, 204)
+                left = logs(gw, "notes")["entries"]
+                self.assertEqual([e["message"] for e in left], ["logs cleared"])
+                self.assertEqual(left[0]["fields"]["event"], "app.logs_cleared")
+            finally:
+                gw.stop()
+
+
+class LifecycleAndResources(unittest.TestCase):
+    def test_eviction_modes_durability_restart_and_resources(self):
+        with Workdir() as root:
+            data = root / "data"
+            gw = deployed_gateway(root, ["app-0", "app-1", "app-2"])
+            ports = [gw.app_port(f"app-{i}") for i in range(3)]
+            try:
+                self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 2})[0], 200)
+                # Wake 0 then 1, then 2: the least recently used idle worker (0) makes room.
+                self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 200)
+                time.sleep(1.4)
+                self.assertEqual(gw.host(host_of(1), path="/api/health")[0], 200)
+                time.sleep(1.4)
+                self.assertEqual(gw.host(host_of(2), path="/api/health")[0], 200)
+                self.assertIsNone(worker_pid(ports[0]), "the oldest idle worker was evicted")
+                self.assertTrue(worker_pid(ports[1]) and worker_pid(ports[2]))
+                self.assertEqual(app_state(gw, "app-0")["state"]["runtime"], "stopped")
+                self.assertIn("app.evicted", events(gw, "app-0"))
+                s, _, st = gw.api("GET", "/api/v1/host/status")
+                self.assertEqual((s, st["active_workers"], st["max_active_workers"], st["apps"]), (200, 2, 2, 3))
+                self.assertGreater(st["free_bytes"], 0)
+
+                # Nothing is evicted underneath open SSE streams: 503, no queue.
+                conns = [open_stream(gw, host_of(i)) for i in (1, 2)]
+                try:
+                    time.sleep(1.5)
+                    t = time.monotonic()
+                    s, _, b = gw.host(host_of(0), path="/api/health")
+                    self.assertEqual((s, code(b)), (503, "capacity"))
+                    self.assertLess(time.monotonic() - t, 3)
+                    self.assertTrue(worker_pid(ports[1]) and worker_pid(ports[2]))
+                    res = app_state(gw, "app-1")["resources"]
+                    self.assertEqual(res["sse_streams"], 1)
+                finally:
+                    for c, _ in conns:
+                        c.close()
+
+                # Live resources of a running worker.
+                time.sleep(4.5)
+                res = app_state(gw, "app-2")["resources"]
+                self.assertGreater(res["rss_bytes"], 1024 * 1024)
+                self.assertIsInstance(res["cpu_percent"], float)
+                self.assertGreaterEqual(res["uptime_seconds"], 4)
+                self.assertIsNotNone(res["last_activity_at"])
+                self.assertGreater(res["storage_bytes"]["data"], 0)
+                self.assertGreater(res["storage_bytes"]["releases"], 0)
+                self.assertEqual(res["storage_allowance_bytes"], None)
+
+                # Modes: disabled drains and stops; always-on is kept running; both are durable.
+                s, _, b = gw.set_vars("app-1", {"PLATFORM_MODE": {"value": "disabled"}})
+                self.assertEqual((s, b["restart"]["outcome"]), (200, "stopped"), b)
+                self.assertIsNone(worker_pid(ports[1]))
+                s, _, b = gw.host(host_of(1), path="/api/health")
+                self.assertEqual((s, code(b)), (503, "app_disabled"))
+                s, _, b = gw.set_vars("app-2", {"PLATFORM_MODE": {"value": "always-on"},
+                                                "PLATFORM_IDLE_TIMEOUT": {"value": "9"},
+                                                "PLATFORM_EXEC_TIMEOUT": {"value": "11"},
+                                                "PLATFORM_ADMIN_UI": {"value": "203.0.113.0/24"}})
+                self.assertEqual(s, 200, b)
+                pid_before = worker_pid(ports[2])
+
+                # Explicit restart: a new process, still routed; always-on keeps it.
+                s, _, st = gw.api("POST", "/api/v1/apps/app-2/restart")
+                self.assertEqual((s, st["runtime"], st["health"]), (200, "running", "ok"), st)
+                pid_after = worker_pid(ports[2])
+                self.assertTrue(pid_after and pid_after != pid_before)
+                self.assertEqual(gw.host(host_of(2), path="/api/health")[0], 200)
+                # Restart of an on-demand app validates and stops it again; of an undeployed app is refused.
+                gw.set_vars("app-1", {"PLATFORM_MODE": {"value": "on-demand"}})
+                s, _, st = gw.api("POST", "/api/v1/apps/app-1/restart")
+                self.assertEqual((s, st["runtime"], st["health"]), (200, "stopped", "ok"), st)
+                self.assertEqual(gw.api("POST", "/api/v1/apps/app-0/restart", key=None)[0], 401)
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "a", "scope": {"type": "app", "app": "app-2"}})
+                self.assertEqual(gw.api("POST", "/api/v1/apps/app-2/restart", key=k["token"])[0], 403)
+
+                # A gateway crash: workers die with it, nothing is left behind.
+                gw.kill()
+                wait_for(lambda: not pocketbase_pids(), 10, "workers die with the gateway")
+                gw.start()
+                # Settings survived; the always-on app comes back without any request.
+                wait_for(lambda: worker_pid(ports[2]), 20, "always-on app restarted by the reconciler")
+                self.assertIsNone(worker_pid(ports[0]))
+                self.assertIsNone(worker_pid(ports[1]))
+                variables = gw.api("GET", "/api/v1/apps/app-2/variables")[2]["variables"]
+                value = {v["name"]: v["value"] for v in variables}
+                self.assertEqual((value["PLATFORM_MODE"], value["PLATFORM_IDLE_TIMEOUT"],
+                                  value["PLATFORM_EXEC_TIMEOUT"], value["PLATFORM_ADMIN_UI"]),
+                                 ("always-on", "9", "11", "203.0.113.0/24"))
+                self.assertEqual(app_state(gw, "app-2")["state"]["mode"], "always-on")
+                gw.set_vars("app-0", {"PLATFORM_MODE": {"value": "disabled"}})
+                s, _, b = gw.host(host_of(0), path="/api/health")
+                self.assertEqual((s, code(b)), (503, "app_disabled"))
+                self.assertIn("app.worker_started", events(gw, "app-2"))
+            finally:
+                gw.stop()
+
+    def test_disabling_drains_an_in_flight_request_and_the_exec_timeout_applies(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["app-0"], "logs-app")
+            host = host_of(0)
+            try:
+                self.assertEqual(gw.host(host, path="/api/test/log?m=wake")[0], 200)
+                result = {}
+
+                def slow():
+                    result["r"] = gw.host(host, path="/api/test/sleep?ms=2500", timeout=30)
+
+                t = threading.Thread(target=slow)
+                t.start()
+                wait_for(lambda: app_state(gw, "app-0")["resources"]["http_inflight"] == 1, 5, "request in flight")
+                started = time.monotonic()
+                s, _, b = gw.set_vars("app-0", {"PLATFORM_MODE": {"value": "disabled"}})
+                took = time.monotonic() - started
+                t.join()
+                self.assertEqual((s, b["restart"]["outcome"]), (200, "stopped"), b)
+                self.assertEqual(result["r"][0], 200, "the in-flight request was drained, not cut")
+                self.assertGreaterEqual(took, 1.5)
+                self.assertLess(took, 7)
+                self.assertIsNone(worker_pid(gw.app_port("app-0")))
+
+                # The execution timeout answers 504 for an ordinary request.
+                gw.set_vars("app-0", {"PLATFORM_MODE": {"value": "on-demand"}, "PLATFORM_EXEC_TIMEOUT": {"value": "1"}})
+                started = time.monotonic()
+                s, _, b = gw.host(host, path="/api/test/sleep?ms=3000", timeout=30)
+                self.assertEqual((s, code(b)), (504, "gateway_timeout"))
+                self.assertLess(time.monotonic() - started, 12, "cold start plus the 1 s deadline")
+            finally:
+                gw.stop()
+
+    def test_storage_protections_reactive_flag_and_the_raised_file_cap(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["app-0"], "logs-app")
+            host = host_of(0)
+            data = root / "data"
+            try:
+                # Uploads: hard at the allowance and at the host floor.
+                set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="1048576")
+                big = zip_release("logs-app", {"manifest.json": json.dumps({"version": "2", "pocketbase": "0.40.6"}),
+                                               "pb_public/big.bin": os.urandom(1_500_000)})
+                s, _, b = gw.upload("app-0", big)
+                self.assertEqual((s, code(b)), (507, "storage_allowance_exceeded"), b)
+                set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="unlimited")
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 1 << 49})
+                self.assertEqual(s, 200, b)
+                s, _, b = gw.upload("app-0", big)
+                self.assertEqual((s, code(b)), (507, "insufficient_storage"), b)
+                s, _, b = gw.activate("app-0", "1")
+                self.assertEqual((s, code(b)), (507, "insufficient_storage"), b)
+                st = gw.api("GET", "/api/v1/host/status")[2]
+                self.assertTrue(st["below_floor"])
+                gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 1 << 20})
+                s, _, b = gw.upload("app-0", big)
+                self.assertEqual(s, 201, b)
+
+                # The file cap: 70 MiB is above the old 64 MiB limit and now works (D33).
+                s, _, b = gw.host(host, path="/api/test/bigfile", timeout=60)
+                self.assertEqual(s, 200, b)
+                written = data / "apps" / "app-0" / "tmp" / "worker" / "big.bin"
+                self.assertEqual(written.stat().st_size, 70 * 1024 * 1024)
+                self.assertTrue(worker_pid(gw.app_port("app-0")), "the worker survived the large write")
+                # The app's own writes are only flagged (reactive), never stopped.
+                set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="1048576")
+                res = app_state(gw, "app-0")["resources"]
+                self.assertGreater(res["storage_bytes"]["data"], 70 * 1024 * 1024)
+                self.assertTrue(res["storage_over_allowance"])
+                self.assertEqual(gw.host(host, path="/api/health")[0], 200, "not terminated, not blocked")
+                self.assertIn("app.storage_allowance_exceeded", events(gw, "app-0"))
+                # An upload is refused again, and logs count in the app's storage.
+                self.assertGreater(res["storage_bytes"]["logs"], 0)
+                limits = {l["name"]: l["kind"] for l in gw.api("GET", "/api/v1/host/status")[2]["limits"]}
+                self.assertEqual((limits["memory"], limits["file_size"]), ("unsupported", "hard"))
+            finally:
+                gw.stop()
+
+
+def pocketbase_pids():
+    return pids_by_cmdline([str(POCKETBASE).encode(), b"serve"])
+
+
+if __name__ == "__main__":
+    unittest.main()

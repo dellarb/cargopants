@@ -124,6 +124,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "GET",
+        "/api/v1/host/status",
+        &[Host],
+        get(host_status).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
         "/api/v1/keys",
         &[Host],
         get(list_keys).with_state(p.clone()),
@@ -163,6 +169,24 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         "/api/v1/apps/{id}",
         &[Host],
         delete(delete_app).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/restart",
+        &[Host],
+        post(restart_app).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/logs",
+        &[Host, App],
+        get(get_logs).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/logs",
+        &[Host, App],
+        delete(clear_logs).with_state(p.clone()),
     );
     r.add(
         "GET",
@@ -466,7 +490,13 @@ async fn skill(State(p): State<Arc<Platform>>) -> Response {
 // ---------------------------------------------------------------- host settings
 
 fn settings_json(s: &db::HostSettings) -> Value {
-    json!({"base_domain": s.base_domain, "max_active_workers": s.max_active_workers})
+    json!({
+        "base_domain": s.base_domain,
+        "max_active_workers": s.max_active_workers,
+        "storage_floor_bytes": s.storage_floor_bytes,
+        "log_max_bytes": s.log_max_bytes,
+        "log_max_age_days": s.log_max_age_days,
+    })
 }
 
 async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
@@ -474,8 +504,6 @@ async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, A
         &p.db.run(|c| db::host_settings(c)).await?,
     )))
 }
-
-const LATER_HOST_SETTINGS: &[&str] = &["storage_floor_bytes", "log_max_bytes", "log_max_age_days"];
 
 async fn patch_host_settings(
     State(p): State<Arc<Platform>>,
@@ -487,6 +515,21 @@ async fn patch_host_settings(
     let mut patch = db::SettingsPatch {
         base_domain: None,
         max_active_workers: None,
+        storage_floor_bytes: None,
+        log_max_bytes: None,
+        log_max_age_days: None,
+    };
+    let bounded = |k: &str, v: &Value, lo: u64, hi: u64| -> Result<u64, ApiError> {
+        let n = v
+            .as_u64()
+            .ok_or_else(|| ApiError::bad_request(format!("{k} must be a non-negative integer")))?;
+        if !(lo..=hi).contains(&n) {
+            return Err(
+                ApiError::validation(format!("{k} must be between {lo} and {hi}"))
+                    .details(json!({"field": k})),
+            );
+        }
+        Ok(n)
     };
     for (k, v) in &body {
         match k.as_str() {
@@ -515,13 +558,19 @@ async fn patch_host_settings(
                 }
                 patch.max_active_workers = Some(n);
             }
-            other if LATER_HOST_SETTINGS.contains(&other) => {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "unsupported_setting",
-                    "this setting is implemented in a later phase",
-                )
-                .details(json!({"setting": other})));
+            "storage_floor_bytes" => {
+                patch.storage_floor_bytes = Some(bounded(k, v, 0, 1 << 50)?);
+            }
+            "log_max_bytes" => {
+                patch.log_max_bytes = Some(bounded(
+                    k,
+                    v,
+                    crate::logs::MIN_MAX_BYTES,
+                    crate::logs::MAX_MAX_BYTES,
+                )?);
+            }
+            "log_max_age_days" => {
+                patch.log_max_age_days = Some(bounded(k, v, 1, 3650)?);
             }
             other => return Err(ApiError::bad_request(format!("unknown setting {other:?}"))),
         }
@@ -544,6 +593,138 @@ async fn patch_host_settings(
     })
     .await
     .map_err(|e| ApiError::internal("host settings task", e))?
+}
+
+// ---------------------------------------------------------------- status, restart, logs
+
+async fn host_status(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    let apps =
+        p.db.run(|c| db::list_apps(c))
+            .await?
+            .iter()
+            .filter(|a| a.lifecycle != "deleting")
+            .count();
+    let p2 = p.clone();
+    let status = tokio::task::spawn_blocking(move || p2.host_status_json(apps))
+        .await
+        .map_err(|e| ApiError::internal("host status task", e))?;
+    Ok(ok(status))
+}
+
+async fn restart_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    // The restart keeps its operation lock even if the client goes away.
+    let task = tokio::spawn(async move { p.explicit_restart(&id).await });
+    task.await
+        .map_err(|e| ApiError::internal("restart task", e))?
+        .map(ok)
+}
+
+fn app_exists_error() -> ApiError {
+    ApiError::app_not_found()
+}
+
+async fn require_app(p: &Platform, id: &str) -> Result<(), ApiError> {
+    let idc = id.to_string();
+    match p.db.run(move |c| db::get_app(c, &idc)).await? {
+        Some(a) if a.lifecycle != "deleting" => Ok(()),
+        _ => Err(app_exists_error()),
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LogParams {
+    since: Option<String>,
+    until: Option<String>,
+    level: Option<String>,
+    source: Option<String>,
+    limit: Option<String>,
+    cursor: Option<String>,
+}
+
+async fn get_logs(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<LogParams>,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let bad = |m: &str| ApiError::bad_request(m.to_string());
+    let time = |name: &str, v: &Option<String>| -> Result<Option<u64>, ApiError> {
+        match v {
+            None => Ok(None),
+            Some(s) => crate::logs::rfc3339_to_micros(s)
+                .map(Some)
+                .ok_or_else(|| bad(&format!("{name} must be an RFC 3339 timestamp"))),
+        }
+    };
+    let limit = match &params.limit {
+        None => 200,
+        Some(l) => l
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=1000).contains(n))
+            .ok_or_else(|| bad("limit must be an integer from 1 to 1000"))?,
+    };
+    let query = crate::logs::Query {
+        since: time("since", &params.since)?,
+        until: time("until", &params.until)?,
+        level: match &params.level {
+            None => None,
+            Some(l) => Some(
+                crate::logs::Level::parse(l)
+                    .ok_or_else(|| bad("level must be debug, info, warn or error"))?,
+            ),
+        },
+        source: match &params.source {
+            None => None,
+            Some(s) => Some(
+                crate::logs::Source::parse(s)
+                    .ok_or_else(|| bad("source must be app or lifecycle"))?,
+            ),
+        },
+        limit,
+        before: match &params.cursor {
+            None => None,
+            Some(c) => Some(
+                c.parse::<u64>()
+                    .map_err(|_| bad("cursor is not a cursor this API issued"))?,
+            ),
+        },
+    };
+    let store = p.logs.clone();
+    let task = tokio::task::spawn_blocking(move || store.query_blocking(&id, &query));
+    // D23: a logs query is bounded at 5 s.
+    let (entries, next) = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "the log query took too long; narrow it with since/until",
+            )
+        })?
+        .map_err(|e| ApiError::internal("log query task", e))?;
+    Ok(ok(json!({"entries": entries, "next_cursor": next})))
+}
+
+async fn clear_logs(
+    State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let key_id = match &caller {
+        Caller::App { key_id, .. } => Some(key_id.clone()),
+        Caller::Host { key_id, .. } => Some(key_id.clone()),
+        Caller::Anonymous => None,
+    };
+    let store = p.logs.clone();
+    tokio::task::spawn_blocking(move || store.clear_blocking(&id, key_id.as_deref()))
+        .await
+        .map_err(|e| ApiError::internal("log clear task", e))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---------------------------------------------------------------- keys
@@ -719,6 +900,10 @@ async fn get_app(
     State(p): State<Arc<Platform>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    // D32: the single-app view re-walks storage so it is live; lists use the last sample.
+    if p.existing_runtime(&id).is_some() {
+        p.refresh_storage(&id).await;
+    }
     p.load_app_json(&id)
         .await?
         .map(ok)
@@ -933,13 +1118,21 @@ const SETTINGS_NOW: &[&str] = &[
     "PLATFORM_HOSTNAME",
     "PLATFORM_MODE",
     "PLATFORM_IDLE_TIMEOUT",
-];
-const SETTINGS_LATER: &[&str] = &[
     "PLATFORM_EXEC_TIMEOUT",
-    "PLATFORM_EGRESS",
     "PLATFORM_ADMIN_UI",
-    "PLATFORM_NOTIFY",
     "PLATFORM_STORAGE_ALLOWANCE",
+];
+const MIN_ALLOWANCE: u64 = 1024 * 1024;
+
+fn valid_allowance(v: &str) -> bool {
+    v == "unlimited"
+        || (!v.starts_with('+')
+            && v.parse::<u64>()
+                .is_ok_and(|n| (MIN_ALLOWANCE..=(1u64 << 50)).contains(&n)))
+}
+const SETTINGS_LATER: &[&str] = &[
+    "PLATFORM_EGRESS",
+    "PLATFORM_NOTIFY",
     "PLATFORM_MEMORY_LIMIT",
 ];
 
@@ -954,6 +1147,9 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                 match *name {
                     "PLATFORM_HOSTNAME" => validate::default_hostname_template(&app.id),
                     "PLATFORM_MODE" => "on-demand".into(),
+                    "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
+                    "PLATFORM_ADMIN_UI" => "off".into(),
+                    "PLATFORM_STORAGE_ALLOWANCE" => "unlimited".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
                 app.created_at.clone(),
@@ -1032,6 +1228,7 @@ fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarCha
         return Ok(match name {
             "PLATFORM_HOSTNAME" => set(validate::default_hostname_template(app_id)),
             "PLATFORM_MODE" => set("on-demand".into()),
+            "PLATFORM_ADMIN_UI" => set("off".into()),
             _ => db::VarChange {
                 name: name.into(),
                 op: db::VarOp::Delete,
@@ -1068,6 +1265,35 @@ fn reserved_change(app_id: &str, name: &str, entry: &Value) -> Result<db::VarCha
                 "PLATFORM_IDLE_TIMEOUT is a whole number of seconds from 1 to 86400",
             ))
         }
+        "PLATFORM_EXEC_TIMEOUT"
+            if !w
+                .value
+                .parse::<u64>()
+                .is_ok_and(|n| (1..=MAX_EXEC_SECONDS).contains(&n))
+                || w.value.starts_with('+') =>
+        {
+            Err(reserved_err(
+                name,
+                unprocessable,
+                "validation_failed",
+                "PLATFORM_EXEC_TIMEOUT is a whole number of seconds from 1 to 600",
+            ))
+        }
+        "PLATFORM_ADMIN_UI" => match crate::access::AdminUi::parse(&w.value) {
+            Ok(_) => Ok(set(w.value.trim().to_string())),
+            Err(m) => Err(reserved_err(
+                name,
+                unprocessable,
+                "validation_failed",
+                &format!("PLATFORM_ADMIN_UI {m}"),
+            )),
+        },
+        "PLATFORM_STORAGE_ALLOWANCE" if !valid_allowance(&w.value) => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_STORAGE_ALLOWANCE is `unlimited` or a whole number of bytes from 1048576",
+        )),
         "PLATFORM_HOSTNAME" if w.value.is_empty() => Err(reserved_err(
             name,
             unprocessable,
@@ -1233,6 +1459,18 @@ async fn apply_app_variables(
     let ordinary_changed = changes
         .iter()
         .any(|c| !validate::is_reserved_prefix(&c.name));
+    // D30: the mode this patch writes, if any, and the mode it replaces.
+    let new_mode = changes.iter().find_map(|c| match (&c.op, c.name.as_str()) {
+        (db::VarOp::Set { value: Some(v), .. }, "PLATFORM_MODE") => Mode::parse(v),
+        _ => None,
+    });
+    let old_mode = {
+        let (_, rows) = load_vars(&p, &id).await?;
+        rows.iter()
+            .find(|r| r.name == "PLATFORM_MODE")
+            .and_then(|r| r.value.as_deref().and_then(Mode::parse))
+            .unwrap_or(Mode::OnDemand)
+    };
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let applied =
         p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt, app_key_id.as_deref()))
@@ -1241,9 +1479,26 @@ async fn apply_app_variables(
         return Err(patch_error(&p, &id, e).await);
     }
     p.reload_routes().await?;
+    if let Some(m) = new_mode.filter(|m| *m != old_mode) {
+        p.log_event(
+            &id,
+            crate::events::Event::ModeChanged,
+            crate::logs::Level::Info,
+            format!("mode changed from {} to {}", old_mode.as_str(), m.as_str()),
+            json!({"from": old_mode.as_str(), "to": m.as_str()}),
+        );
+    }
+    // D30: becoming `disabled` drains ordinary requests (≤ 5 s) and stops the worker.
+    let disabling = new_mode == Some(Mode::Disabled) && old_mode != Mode::Disabled;
     // D11: a running worker restarts once, through the activation path, when an ordinary
     // variable changed; platform settings apply without a restart; dormant apps stay dormant.
-    let outcome = if ordinary_changed {
+    let outcome = if disabling {
+        match p.stop_for_mode(&id, &rt).await {
+            Ok(true) => Ok("stopped"),
+            Ok(false) => Ok("dormant"),
+            Err(e) => return Err(e),
+        }
+    } else if ordinary_changed && new_mode.unwrap_or(old_mode) != Mode::Disabled {
         p.restart_for_variables(&id, &rt).await
     } else if rt.runtime_name() == "stopped" {
         Ok("dormant")

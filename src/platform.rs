@@ -28,6 +28,13 @@ use tokio::{
 
 pub const POCKETBASE_VERSION: &str = "0.40.6";
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
+/// D30: ordinary response deadline, `PLATFORM_EXEC_TIMEOUT`.
+pub const DEFAULT_EXEC_SECONDS: u64 = 30;
+pub const MAX_EXEC_SECONDS: u64 = 600;
+/// D30: a worker that stays up this long is considered healthy and clears the cooldown.
+pub const STABLE_UPTIME: Duration = Duration::from_secs(60);
+/// D30: an idle worker must have been quiet this long to be evicted.
+pub const MIN_EVICT_IDLE: Duration = Duration::from_secs(1);
 /// Host free-space floor for uploads and activation (D7). Phase 3 makes it a host setting.
 pub const DEFAULT_STORAGE_FLOOR_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -63,9 +70,68 @@ pub const RT_STOPPING: u8 = 3;
 pub struct Worker {
     pub generation: usize,
     pub child: Child,
+    pub started: Instant,
     pub tail: Arc<StdMutex<crate::lifecycle::Output>>,
     /// The worker's slot under the host cap; handed back on stop so an activation can reuse it.
     pub capacity: CapacityGuard,
+}
+
+/// D30: consecutive start failures delay the next start; a stable worker or an explicit
+/// operator action clears it.
+#[derive(Default)]
+pub struct Cooldown {
+    pub failures: u32,
+    pub until: Option<Instant>,
+}
+pub fn cooldown_delay(failures: u32) -> Duration {
+    let exp = failures.saturating_sub(1).min(16);
+    Duration::from_secs(5u64.saturating_mul(1 << exp)).min(Duration::from_secs(300))
+}
+impl Cooldown {
+    pub fn remaining(&self) -> Option<Duration> {
+        self.until
+            .and_then(|t| t.checked_duration_since(Instant::now()))
+            .filter(|d| !d.is_zero())
+    }
+    pub fn record_failure(&mut self) -> Duration {
+        self.failures = self.failures.saturating_add(1);
+        let d = cooldown_delay(self.failures);
+        self.until = Some(Instant::now() + d);
+        d
+    }
+    pub fn clear(&mut self) {
+        *self = Cooldown::default();
+    }
+
+    /// True when an exit must count against the cooldown *now* (`note_exit`), rather than
+    /// being left to the respawn it is owed: an unstable worker that died by a signal is
+    /// re-tried once before the app cools down; anything else counts immediately (D30).
+    pub fn counts_on_exit(uptime: Duration, by_signal: bool) -> bool {
+        uptime >= STABLE_UPTIME || !by_signal
+    }
+}
+
+/// D32: bytes under one app directory.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Storage {
+    pub data: u64,
+    pub releases: u64,
+    pub logs: u64,
+}
+impl Storage {
+    pub fn total(&self) -> u64 {
+        self.data + self.releases + self.logs
+    }
+}
+
+/// D33: the latest sample only, no history.
+#[derive(Default)]
+pub struct ResourceSample {
+    pub rss_bytes: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub prev_ticks: Option<(u64, Instant)>,
+    pub storage: Option<(Instant, Storage)>,
+    pub over_allowance_logged: Option<Instant>,
 }
 
 /// Per-app mutable runtime, shared by every routing-table snapshot of the app.
@@ -86,7 +152,12 @@ pub struct AppRuntime {
     pub last: StdMutex<Instant>,
     pub requests: Arc<Semaphore>,
     pub state: AtomicU8,
-    pub retry_after: StdMutex<Option<Instant>>,
+    pub cooldown: StdMutex<Cooldown>,
+    pub sample: StdMutex<ResourceSample>,
+    /// True once any request has been served since the gateway started.
+    pub touched: AtomicBool,
+    /// When the current worker became ready (for uptime).
+    pub started: StdMutex<Option<Instant>>,
 }
 impl AppRuntime {
     pub fn new(id: &str, port: u16) -> AppRuntime {
@@ -103,7 +174,10 @@ impl AppRuntime {
             last: StdMutex::new(Instant::now()),
             requests: Arc::new(Semaphore::new(16)),
             state: AtomicU8::new(RT_STOPPED),
-            retry_after: StdMutex::new(None),
+            cooldown: StdMutex::new(Cooldown::default()),
+            sample: StdMutex::new(ResourceSample::default()),
+            touched: AtomicBool::new(false),
+            started: StdMutex::new(None),
         }
     }
     pub fn runtime_name(&self) -> &'static str {
@@ -123,6 +197,12 @@ pub struct AppRoute {
     pub lifecycle: String,
     pub mode: Mode,
     pub idle: Duration,
+    /// D30: `PLATFORM_EXEC_TIMEOUT`.
+    pub exec_timeout: Duration,
+    /// D29: `PLATFORM_ADMIN_UI`.
+    pub admin_ui: crate::access::AdminUi,
+    /// D32: `PLATFORM_STORAGE_ALLOWANCE`; `None` is unlimited.
+    pub allowance: Option<u64>,
     pub active_version: Option<String>,
     pub runtime: Arc<AppRuntime>,
 }
@@ -195,6 +275,10 @@ pub struct Platform {
     pub requests: Arc<Semaphore>,
     /// Free bytes that uploads and activations must leave on the data filesystem.
     pub storage_floor: std::sync::atomic::AtomicU64,
+    /// D31: retained logs; one writer thread.
+    pub logs: Arc<crate::logs::LogStore>,
+    /// Edge detector for the host free-space floor event.
+    pub below_floor: AtomicBool,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
@@ -241,6 +325,18 @@ impl Platform {
                 .and_then(|m| m.get("PLATFORM_IDLE_TIMEOUT"))
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_IDLE_SECONDS);
+            let exec = s
+                .and_then(|m| m.get("PLATFORM_EXEC_TIMEOUT"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_EXEC_SECONDS);
+            // A stored value that no longer parses fails closed: the dashboard stays off.
+            let admin_ui = s
+                .and_then(|m| m.get("PLATFORM_ADMIN_UI"))
+                .map(|v| crate::access::AdminUi::parse(v).unwrap_or_default())
+                .unwrap_or_default();
+            let allowance = s
+                .and_then(|m| m.get("PLATFORM_STORAGE_ALLOWANCE"))
+                .and_then(|v| v.parse::<u64>().ok());
             table.insert(
                 app.hostname.clone(),
                 Arc::new(AppRoute {
@@ -249,6 +345,9 @@ impl Platform {
                     lifecycle: app.lifecycle,
                     mode,
                     idle: Duration::from_secs(idle),
+                    exec_timeout: Duration::from_secs(exec),
+                    admin_ui,
+                    allowance,
                     active_version: app.active_version,
                     runtime: rt,
                 }),
@@ -257,6 +356,15 @@ impl Platform {
         self.capacity
             .max
             .store(host.max_active_workers as usize, Ordering::Release);
+        self.storage_floor
+            .store(host.storage_floor_bytes, Ordering::Release);
+        let limits = &self.logs.limits;
+        if limits.max_bytes.load(Ordering::Acquire) != host.log_max_bytes
+            || limits.max_age_days.load(Ordering::Acquire) != host.log_max_age_days
+        {
+            self.logs
+                .set_limits(host.log_max_bytes, host.log_max_age_days);
+        }
         *self.routes.write().expect("routes") = Arc::new(table);
         Ok(())
     }
@@ -287,12 +395,16 @@ impl Platform {
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
             .unwrap_or_else(|| "on-demand".into());
+        let allowance = settings
+            .and_then(|m| m.get("PLATFORM_STORAGE_ALLOWANCE"))
+            .and_then(|v| v.parse::<u64>().ok());
         json!({
             "id": row.id,
             "hostname": row.hostname,
             "hostname_template": template,
             "created_at": row.created_at,
             "state": self.state_json(row, &mode),
+            "resources": self.resources_json(&row.id, allowance),
         })
     }
 
@@ -337,4 +449,38 @@ pub fn take_lock(data: &Path) -> Result<File> {
         "another gateway already owns this data directory"
     );
     Ok(lock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unstable_signal_death_is_re_tried_before_it_cools_the_app_down() {
+        // An unstable worker killed by a signal is owed its respawn: no cooldown yet, so a
+        // kill -9 in traffic recovers instead of answering 503 for five seconds.
+        assert!(!Cooldown::counts_on_exit(Duration::from_secs(0), true));
+        assert!(!Cooldown::counts_on_exit(
+            STABLE_UPTIME - Duration::from_secs(1),
+            true
+        ));
+        // A clean exit is a failed start (PocketBase refused or crashed on its own).
+        assert!(Cooldown::counts_on_exit(Duration::from_secs(0), false));
+        // Once stable, a death clears the cooldown whatever the status.
+        assert!(Cooldown::counts_on_exit(STABLE_UPTIME, true));
+        assert!(Cooldown::counts_on_exit(Duration::from_secs(3600), false));
+        // An unrecoverable signal crash loop still ends in a cooldown: the respawn is the one
+        // start that gets counted, by the normal start-failure path.
+        let mut c = Cooldown::default();
+        c.record_failure();
+        assert!(c.remaining().is_some());
+    }
+
+    #[test]
+    fn cooldown_delays_double_and_stop_at_five_minutes() {
+        assert_eq!(cooldown_delay(1), Duration::from_secs(5));
+        assert_eq!(cooldown_delay(2), Duration::from_secs(10));
+        assert_eq!(cooldown_delay(7), Duration::from_secs(300));
+        assert_eq!(cooldown_delay(99), Duration::from_secs(300));
+    }
 }
