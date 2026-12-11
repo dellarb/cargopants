@@ -609,3 +609,238 @@ recovery rule and never leaves a row without its tree.
   cancel the patch or restart.
 - **Shutdown:** if the gateway is stopping during an activation, nothing is
   persisted; the intent stays, and the next start records `interrupted`.
+
+## Phase 3 decisions
+
+These pin what Phase 3 (lifecycle, native dashboard policy, logs, resources)
+had to choose. They were written before the code and the code cites them.
+
+### D28 — Reverse proxies and the client address (I12)
+
+**Vanilla HTTPS works with no proxy-specific setting.** An ordinary TLS
+proxy (Caddy `reverse_proxy`, Nginx Proxy Manager, nginx `proxy_pass`)
+forwarding the original `Host` to the normal HTTP listener needs no app URL,
+no force-HTTPS option and no trusted-proxy setting. The platform never reads
+`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port`, `Forwarded` or
+`X-Real-IP` to decide anything about routing, scheme, origin or session
+handling, and never redirects to HTTPS. Host routing, management-host
+isolation (D19) and credentials are unchanged by any forwarding header.
+`<ENV>_COOKIE_SECURE` keeps its default `true`, which is correct behind an
+HTTPS proxy (the browser sees HTTPS); `false` is for plain-HTTP lab use only.
+
+**The client address** exists for exactly one purpose: the per-app native
+dashboard allow-list (D29). Nothing else (keys, sessions, management routes,
+routing) depends on it.
+
+- The *peer* is the TCP peer address of the connection. By default it is
+  the client address, whatever headers say. Forwarding headers are stripped
+  from every request before it reaches the worker (unchanged).
+- `<ENV>_TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty) is the
+  only trust setting. It is optional, and only needed when an IP-restricted
+  `PLATFORM_ADMIN_UI` must see the real client behind a proxy. Entries with
+  prefix length 0 (`0.0.0.0/0`, `::/0`) are refused at startup: "trust every
+  peer" is exactly the spoofing hole.
+- **Only when the peer is inside that set** is `X-Forwarded-For` read; no
+  other header is ever read. All `X-Forwarded-For` header lines are joined in
+  order and the combined list is walked from the right. Each entry must be a
+  plain IP address (IPv4-mapped IPv6 is normalised to IPv4). The first entry
+  that is **not** inside the trusted set is the client. If every entry is
+  trusted the leftmost is the client. If the header is absent the client is
+  the peer. An entry that is not a plain IP address makes the client
+  *unknown*, and unknown never matches an allow-list (fail closed).
+- Privilege and scope of a trusted entry: a host inside it can assert any
+  client address for the dashboard allow-list of any app, and nothing else.
+  It cannot affect authentication, routing, management access or any other
+  decision. Keep the set to the proxy's own address or network.
+- With no trusted proxies, an IP/CIDR dashboard restriction sees the proxy's
+  address for every client behind it: the restriction then cannot tell
+  clients apart, and the API says so in `GET /apps/{id}/variables`'s setting
+  description and in `SKILL.md`. PocketBase itself also sees the gateway as
+  its client (`127.0.0.1`); forwarded addresses are not passed to it.
+
+### D29 — Native dashboard policy: `PLATFORM_ADMIN_UI` (I13)
+
+- Values: `off` (default and the value when unset), `on`, or a comma-separated
+  list of up to 32 IPs/CIDRs (`203.0.113.7`, `198.51.100.0/24`, `2001:db8::/32`).
+  The list is the allow-list; prefix length 0 is refused (use `on`). Host-only,
+  applies without restart, durable in the platform DB. Deleting the setting
+  resets it to `off`.
+- The policy is evaluated on **app hostnames only**, after host routing and
+  before any worker wake, for every method. A blocked request answers
+  `403 admin_ui_blocked` and never reaches PocketBase or wakes it. The
+  management host never serves app paths and never applies this policy.
+- **Route surface** of the pinned PocketBase 0.40.6, verified by probing the
+  unmodified binary (every listed path answered 401/403 unauthenticated; the
+  rest of the `/api` surface is ordinary and rule-governed). After the
+  normalisation below, these are policy-controlled:
+  1. `/_` and everything under it (the dashboard and `/_/#/pbinstall`).
+  2. `/api/settings` and everything under it (settings, test e-mail/S3, Apple
+     client secret).
+  3. `/api/logs`, `/api/backups`, `/api/crons` and everything under each.
+  4. `/api/collections` itself, `/api/collections/{x}` (exactly one segment:
+     collection view/update/delete, `import`, and the `meta` prefix),
+     `/api/collections/{x}/truncate`, `/api/collections/{x}/scaffolds` and
+     `/api/collections/meta/scaffolds`.
+  5. `/api/collections/{x}/impersonate/…` for any collection.
+  6. Everything under `/api/collections/_superusers/` and under its fixed ID
+     `/api/collections/pbc_3142635823/` (superuser auth, refresh, password
+     reset, records).
+- **Not** controlled: ordinary record CRUD, `auth-*`/`request-*`/`confirm-*`
+  of ordinary collections, `files`, `realtime`, `batch`, `health`, and any
+  route an app's own hooks add. Native app authentication keeps working.
+- **Normalisation** before matching: split the path on `/`, percent-decode
+  each segment (an encoded `/`, `\`, NUL or an invalid escape makes the
+  request match the policy, i.e. it is treated as the controlled surface),
+  drop empty and `.` segments, resolve `..`, and compare ASCII-lowercase.
+  Matching is deliberately a superset of what PocketBase serves.
+- Residual: a superuser token minted while the policy allowed it keeps
+  working on ordinary record routes; the policy governs the superuser *route
+  surface*, not token lifetime. The route list must be re-verified (test
+  `admin_route_surface`) on every PocketBase version bump.
+
+### D30 — Lifecycle durability, mode changes, restart, eviction, cooldown
+
+- Modes and timeouts are `PLATFORM_*` settings in the platform DB and are
+  durable by construction; Phase 3 adds `PLATFORM_EXEC_TIMEOUT` (whole
+  seconds, 1–600, default 30): the gateway's deadline for an ordinary
+  response. SSE streams are exempt. A timeout does not stop app code (known).
+- **Mode change to `disabled`** on an app with a running worker uses the
+  operation lock, then persists the setting, enters `maintenance` (intent
+  `kind: "mode"`), drains ordinary requests for ≤ 5 s (D13), stops the
+  worker (SSE streams close) and leaves maintenance. A crash in between is
+  recovered as `interrupted` with the setting committed (the worker is
+  gone). The reconciler never stops a worker while the app's operation lock is
+  held. Other mode changes start or stop nothing by themselves.
+  `restart.outcome` is `stopped` when a worker was drained and stopped.
+- **`POST /apps/{id}/restart`** (host only): `409 operation_in_progress`
+  when busy, `409 app_undeployed` when no release is active. Intent
+  `kind: "restart"`, drain ≤ 5 s, stop, start the active release (≤ 20 s),
+  total ≤ 60 s. `always-on` keeps the new worker; `on-demand` and `disabled`
+  validate and stop it again. A failed start answers `422 restart_failed`
+  (`health: start_failed`, mode and code unchanged, no revert) with `errors`.
+  An explicit restart clears the cooldown.
+- **Eviction.** A wake that finds the host cap full evicts one worker when
+  the app is `on-demand`, `deployed`, `running`, not holding an operation
+  lock, has no in-flight request and no SSE stream, and was last active at
+  least 1 s ago; the least recently used wins. Always-on, disabled,
+  transitioning (starting/stopping/maintenance) and scheduled (Phase 4)
+  apps are never candidates. Candidates are examined with `try_lock` only
+  (no lock-order wait), and the worker is stopped under its slot lock after
+  re-checking idleness, so a request cannot be in flight on an evicted
+  generation. The freed slot goes to the waker. No candidate → `503
+  capacity`, no queue.
+- **Cooldown** (replaces the fixed 5 s always-on backoff). Per app:
+  consecutive failures *n* (a failed start, or a worker that dies < 60 s
+  after it started) set a delay `min(5 s · 2^(n−1), 300 s)`. During it, no
+  start is attempted: wakes answer `503 app_unavailable` with
+  `Retry-After` set to the remaining seconds; the always-on reconciler waits.
+  A worker that stays up ≥ 60 s, or any explicit restart, activation or
+  variable restart, clears it. Cooldown starts and clears are lifecycle log
+  entries (`app.cooldown_started`).
+- Worker stops always say why (`idle`, `evicted`, `mode_disabled`,
+  `restart`, `activation`, `deleted`, `shutdown`, `crashed`,
+  `not_routable`) in the lifecycle log.
+
+### D31 — Logs: what is retained and counted (I14)
+
+- **Retained:** every line a worker writes to stdout or stderr (PocketBase's
+  own console output and app-hook `console.log`), and the platform's
+  lifecycle entries for the app (starts, readiness, failures, stops with
+  reason, restarts, evictions, cooldowns, activation outcomes,
+  `logs_cleared`, output drops). **Not retained and never read or modified:**
+  PocketBase's native request-log database (`_logs` in `pb_data`); it stays
+  under `storage_bytes.data` and is managed by PocketBase.
+- **Storage:** `apps/<id>/logs/seg-<n>.jsonl`, one JSON object per line
+  (`n` microseconds since epoch, strictly increasing per app; `s`
+  `app|lifecycle`; `l` `debug|info|warn|error` or null; `m` message; `f`
+  fields). Segments close at `min(1 MiB, log_max_bytes/4)`. These bytes are
+  `storage_bytes.logs` and count toward the allowance.
+- **Bounds:** per app, `log_max_bytes` (default 20 MiB, min 1 MiB) and
+  `log_max_age_days` (default 14, 1–3650), host settings applying to every
+  app. The oldest whole segments are deleted so the directory never exceeds
+  `log_max_bytes`; segments whose newest entry is older than the age are
+  deleted, and queries never return entries past the age. A line is cut at
+  8 KiB (`… [truncated]`).
+- **Level** is read from a leading `DEBUG|INFO|WARN|WARNING|ERROR` token or
+  a JSON `level` field; otherwise null (unknown). `level=` in a query means
+  *at least* that severity; entries with unknown level are returned only when
+  no level filter is given.
+- **Redaction at ingest** (before a byte is written): installer tokens
+  (`pbinstall/…`), every secret variable value of the app known when the
+  worker started (`[secret]`, including a secret split by a line), and
+  platform key tokens. Secrets set after a line was written are not
+  retroactively removed (clear the logs).
+- **A slow reader or slow disk never blocks a worker.** Pipe readers push
+  to a bounded queue with `try_send` and a per-app token bucket (1 MiB/s,
+  2 MiB burst); overflow is dropped and summarised as one `output_dropped`
+  `warn` entry (`lines`, `bytes`) at most once per second. A single writer
+  thread owns the files.
+- **Query:** `GET /logs` newest first, `since` (inclusive), `until`
+  (exclusive), `level`, `source`, `limit` (1–1000, default 200), `cursor`
+  (opaque; `next_cursor` is null at the end). **Clear:** `DELETE /logs`
+  removes all segments, then appends one `logs_cleared` lifecycle entry
+  (key ID); `204`. App keys use both, for their own app only (D24).
+- Excerpts in `errors[].message` (D27) remain and are produced from the same
+  redaction.
+
+### D32 — Storage accounting, allowance and the free-space floor
+
+- `storage_bytes` for an app: `data` = `pb_data/` + `tmp/` (the worker's
+  writable areas), `releases` = `releases/`, `logs` = `logs/`; sum of regular
+  file sizes, symlinks not followed. Refreshed by a sampler every 60 s and on
+  `GET /apps/{id}`; list responses use the last sample.
+- `PLATFORM_STORAGE_ALLOWANCE`: whole bytes (≥ 1 MiB) or `unlimited`
+  (default). It bounds `data + releases + logs`.
+  - **Hard where the platform writes:** a release upload is refused with
+    `507 storage_allowance_exceeded` when the current total plus the
+    archive and declared extracted size exceeds it (details give the numbers).
+  - **Reactive where the app writes:** the sampler logs
+    `app.storage_allowance_exceeded` (warn, at most once per 10 min) and the
+    app's `resources.storage_over_allowance` is true. Nothing is terminated
+    and wakes are not blocked in Phase 3 (blocking would stop the owner from
+    cleaning up); termination/hard enforcement is Phase 4C.
+  - Activation writes nothing new and is not blocked by the allowance.
+- `storage_floor_bytes` (host setting, default 256 MiB, 0 allowed) replaces
+  the fixed constant. Uploads need `free ≥ floor + archive + declared
+  extracted size + 4 KiB per entry` (staging and decompression headroom);
+  activation needs `free ≥ floor`. `507 insufficient_storage` otherwise.
+  Wakes are not blocked by the floor. `GET /host/status` reports free, total
+  and the floor.
+
+### D33 — Hard versus reactive limits, and `RLIMIT_FSIZE`
+
+| Limit | Kind | Notes |
+| --- | --- | --- |
+| `max_active_workers` | hard (admission) | eviction, else `503 capacity` |
+| per-app 16 / global 128 concurrent requests | hard (admission) | `503 capacity` |
+| `PLATFORM_EXEC_TIMEOUT` | hard at the gateway | does not stop app code |
+| open files 512 | hard (kernel `RLIMIT_NOFILE`) | per process |
+| single file 2 GiB | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
+| storage allowance | hard for uploads; **reactive** for app writes | D32 |
+| free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
+| memory | **unsupported** in Phase 3 | `PLATFORM_MEMORY_LIMIT` stays `422 unsupported_setting`; RSS is observed only |
+| CPU | observed only | sampled `cpu_percent`, no limit |
+
+- `RLIMIT_FSIZE` rises from 64 MiB to **2 GiB**. Evidence: 64 MiB capped the
+  SQLite `data.db`/WAL and any upload, killing a worker with SIGXFSZ long
+  before an app could be "large"; the e2e test writes above the old limit.
+  The per-app allowance is the budget, FSIZE only stops a runaway single
+  file.
+- Sampling framework: one loop (the reconciler tick) samples RSS and CPU of
+  running workers every 2 s from `/proc/<pid>` (the launcher `exec`s
+  PocketBase, so the PID is PocketBase's), storage every 60 s. A *hard* limit
+  rejects at admission; a *reactive* limit only logs, flags and (Phase 4)
+  terminates, always behind the D30 cooldown. Nothing in Phase 3 is called a
+  quota.
+- No metrics history: only the latest sample is kept.
+
+### D34 — Internal event types (for Phase 6; no delivery)
+
+Stable `type` strings, carried as `fields.event` in lifecycle log entries and
+defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
+(`reason`), `app.start_failed`, `app.crashed`, `app.evicted`,
+`app.restarted`, `app.mode_changed`, `app.cooldown_started`,
+`app.activated`, `app.activation_failed`, `app.logs_cleared`,
+`app.output_dropped`, `app.storage_allowance_exceeded`,
+`host.storage_floor_crossed`. Emitting writes the lifecycle entry only;
+Phase 6 attaches delivery to the same call and must never block it (I16).
