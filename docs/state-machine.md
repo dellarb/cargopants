@@ -50,9 +50,10 @@ app_unavailable` with `Retry-After`, and the always-on reconciler waits.
 The first early exit by signal permits an immediate respawn. Further early
 exits count toward cooldown until a worker stays up for 60 s or an explicit
 restart, activation or variable restart clears it.
-On app hostnames, `/_/` and the superuser routes answer
-`403 admin_ui_blocked` before any state-dependent answer and before any wake
-(D29).
+On app hostnames, the dashboard policy checks `/_/`, the superuser routes
+and batches carrying superuser or unclassifiable credentials. A denied
+request receives `403 admin_ui_blocked` before any state-dependent answer
+and before any wake (D29).
 
 ## Capacity and eviction (D30)
 

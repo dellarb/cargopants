@@ -215,8 +215,10 @@ operation on the same app is running: wait and re-read state.
   PocketBase enforces its own superuser authentication. Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
   in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
-  clients apart. Ordinary app sign-in (your users) is never affected. A
-  superuser token obtained while access was allowed still works on ordinary
+  clients apart. Native batches using superuser or unclassifiable
+  credentials require the same dashboard access. Anonymous and ordinary
+  native batches remain subject to PocketBase's settings and collection
+  rules. A previously issued superuser token still works on ordinary direct
   record routes.
 - **Logs** (`GET /api/v1/apps/$APP/logs`, key of that app or host key):
   worker stdout/stderr and lifecycle events, newest first, filtered by

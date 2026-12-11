@@ -4,6 +4,7 @@ retention, a slow reader), idle eviction, mode and restart behaviour, durability
 gateway crash, live resources, the storage protections and the raised file-size cap."""
 import concurrent.futures
 import http.client as httpc
+import json
 import re
 import socket
 import threading
@@ -122,6 +123,15 @@ class DashboardPolicy(unittest.TestCase):
                 self.assertEqual(s, 200, auth)
                 su = auth["token"]
                 self.assertEqual(gw.host(host, path="/api/settings", headers={"Authorization": su})[0], 200)
+                s, _, b = gw.host(host, "PATCH", "/api/settings",
+                                  body={"batch": {"enabled": True, "maxRequests": 10, "timeout": 5}},
+                                  headers={"Authorization": su})
+                self.assertEqual(s, 200, b)
+                batch = {"requests": [{"method": "POST", "url": "/api/collections/tasks/records",
+                                       "body": {"title": "batch fixture"}}]}
+                s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
+                                  headers={"Authorization": su})
+                self.assertEqual((s, b[0]["status"]), (200, 200))
 
                 # An allow-list uses the trusted proxy's X-Forwarded-For, rightmost untrusted first.
                 set_ok(gw, "notes", PLATFORM_ADMIN_UI="203.0.113.0/24")
@@ -141,12 +151,37 @@ class DashboardPolicy(unittest.TestCase):
                 # The same requests with the same token: the superuser API follows the policy too.
                 s, _, b = gw.host(host, path="/api/settings", headers={"Authorization": su})
                 self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
+                                  headers={"Authorization": su})
+                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
+                                  headers={"Authorization": su, "X-Forwarded-For": "203.0.113.9"})
+                self.assertEqual((s, b[0]["status"]), (200, 200))
 
                 # `off` again: a superuser token minted earlier does not open the native routes.
                 set_ok(gw, "notes", PLATFORM_ADMIN_UI="off")
                 for path in ("/_/", "/api/settings", "/api/collections"):
                     s, _, b = gw.host(host, path=path, headers={"Authorization": su, "X-Forwarded-For": "203.0.113.9"})
                     self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
+                s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
+                                  headers={"Authorization": su})
+                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                # Ordinary members can still submit PocketBase's multipart batch format.
+                boundary = "phase3-batch"
+                multipart = (f'--{boundary}\r\nContent-Disposition: form-data; name="@jsonPayload"\r\n'
+                             f'\r\n{json.dumps(batch)}\r\n--{boundary}--\r\n').encode()
+                s, _, b = gw.host(host, "POST", "/api/batch", body=multipart,
+                                  headers={"Authorization": token,
+                                           "Content-Type": f"multipart/form-data; boundary={boundary}"})
+                self.assertEqual((s, b[0]["body"]["title"]), (200, "batch fixture"))
+                record_path = f'/api/collections/tasks/records/{b[0]["body"]["id"]}'
+                changes = {"requests": [
+                    {"method": "PATCH", "url": record_path, "body": {"title": "updated fixture"}},
+                    {"method": "DELETE", "url": record_path},
+                ]}
+                s, _, b = gw.host(host, "POST", "/api/batch", body=changes,
+                                  headers={"Authorization": token})
+                self.assertEqual((s, [r["status"] for r in b]), (200, [200, 204]))
 
                 # Forwarding headers are removed before the worker sees them, trusted or not.
                 s, _, echo = gw.host(host, path="/api/test/echo",

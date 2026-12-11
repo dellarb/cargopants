@@ -693,18 +693,26 @@ routing) depends on it.
   6. Everything under `/api/collections/_superusers/` and under its fixed ID
      `/api/collections/pbc_3142635823/` (superuser auth, refresh, password
      reset, records).
-- **Not** controlled: ordinary record CRUD, `auth-*`/`request-*`/`confirm-*`
-  of ordinary collections, `files`, `realtime`, `batch`, `health`, and any
-  route an app's own hooks add. Native app authentication keeps working.
+- **Native batch** (`POST /api/batch`): PocketBase applies the outer
+  `Authorization` credential to every batch item. A credential identifying
+  the superuser collection, or a credential whose collection cannot be
+  classified unambiguously, requires the same dashboard access as other
+  superuser requests. This applies to the entire batch. The gateway uses
+  the token's collection claim for the access check. PocketBase still
+  validates the credential and applies collection rules. Anonymous and
+  ordinary native credentials keep access to rule-governed JSON and
+  multipart batches when enabled in PocketBase.
+- Ordinary direct record CRUD, `auth-*`/`request-*`/`confirm-*` of ordinary
+  collections, `files`, `realtime`, `health`, and routes added by the app's own
+  hooks retain their native permissions.
 - **Normalisation** before matching: split the path on `/`, percent-decode
   each segment (an encoded `/`, `\`, NUL or an invalid escape makes the
   request match the policy, i.e. it is treated as the controlled surface),
   drop empty and `.` segments, resolve `..`, and compare ASCII-lowercase.
   Matching is deliberately a superset of what PocketBase serves.
-- Residual: a superuser token minted while the policy allowed it keeps
-  working on ordinary record routes; the policy governs the superuser *route
-  surface*, not token lifetime. The route list must be re-verified (test
-  `admin_route_surface`) on every PocketBase version bump.
+- A superuser token minted while the policy allowed it keeps working on
+  ordinary direct record routes. Re-verify the route list and batch
+  authentication semantics on every PocketBase version bump.
 
 ### D30 — Lifecycle durability, mode changes, restart, eviction, cooldown
 

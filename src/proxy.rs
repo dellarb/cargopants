@@ -107,8 +107,15 @@ fn admin_blocked(
     peer: Option<std::net::IpAddr>,
     req: &Request<Body>,
 ) -> bool {
-    if !crate::access::is_admin_surface(req.uri().path()) {
-        return false;
+    use crate::access::{NativeSurface, batch_requires_admin, native_surface};
+    match native_surface(req.uri().path()) {
+        NativeSurface::Ordinary => return false,
+        NativeSurface::Batch
+            if req.method() != Method::POST || !batch_requires_admin(req.headers()) =>
+        {
+            return false;
+        }
+        NativeSurface::Admin | NativeSurface::Batch => {}
     }
     let lines: Vec<&str> = req
         .headers()

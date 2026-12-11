@@ -46,7 +46,7 @@ Each must be backed by a test in the phase named.
 | I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |
 | I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`) and only to find the client address for the dashboard allow-list; every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). Vanilla HTTPS needs no setting. | 3 |
-| I13 | Native `/_/` and the superuser API routes of the pinned PocketBase are blocked on app hosts unless the per-app policy allows the client address; ordinary app auth is untouched; the management host never serves them (D29). | 3 |
+| I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address. PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). | 3 |
 | I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values), and a slow reader or disk never blocks a worker (D31). | 3 |
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |

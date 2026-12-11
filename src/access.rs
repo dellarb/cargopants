@@ -1,9 +1,11 @@
 //! Client address and native-dashboard policy (D28, D29; invariants I12, I13).
 //!
-//! Pure functions: the proxy layer feeds them the TCP peer, the `X-Forwarded-For` lines
-//! and the request path, and they never read the environment or any other header.
+//! The proxy supplies the peer address, the forwarding chain, the request path and
+//! authorization headers for the native batch check.
 
 use crate::config::Cidr;
+use axum::http::{HeaderMap, header};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::net::IpAddr;
 
 /// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is the same host as the IPv4 address.
@@ -142,16 +144,23 @@ fn decode_segment(s: &str) -> Option<String> {
 
 const SUPERUSERS: [&str; 2] = ["_superusers", "pbc_3142635823"];
 
-/// D29: does this request path belong to the superuser route surface of the pinned
-/// PocketBase? Deliberately a superset: anything ambiguous counts as controlled.
-pub fn is_admin_surface(path: &str) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub enum NativeSurface {
+    Ordinary,
+    Admin,
+    Batch,
+}
+
+/// D29: classify the pinned PocketBase routes before forwarding to a worker.
+pub fn native_surface(path: &str) -> NativeSurface {
+    use NativeSurface::*;
     let mut segs: Vec<String> = Vec::new();
     for raw in path.split('/') {
         let Some(seg) = decode_segment(raw) else {
-            return true;
+            return Admin;
         };
         if seg.contains(['/', '\\', '\0']) {
-            return true;
+            return Admin;
         }
         match seg.as_str() {
             "" | "." => {}
@@ -163,18 +172,65 @@ pub fn is_admin_surface(path: &str) -> bool {
     }
     let s: Vec<&str> = segs.iter().map(String::as_str).collect();
     match s.as_slice() {
-        ["_", ..] => true,
-        ["api", "settings" | "logs" | "backups" | "crons" | "sql", ..] => true,
+        ["_", ..] => Admin,
+        ["api", "settings" | "logs" | "backups" | "crons" | "sql", ..] => Admin,
+        ["api", "batch"] => Batch,
         ["api", "collections", rest @ ..] => match rest {
-            [] | [_] => true,
-            [c, ..] if SUPERUSERS.contains(c) => true,
-            ["meta", "oauth2-providers" | "dry-run-view", ..] => true,
-            [_, "truncate" | "scaffolds", ..] => true,
-            [_, "impersonate", ..] => true,
-            _ => false,
+            [] | [_] => Admin,
+            [c, ..] if SUPERUSERS.contains(c) => Admin,
+            ["meta", "oauth2-providers" | "dry-run-view", ..] => Admin,
+            [_, "truncate" | "scaffolds", ..] => Admin,
+            [_, "impersonate", ..] => Admin,
+            _ => Ordinary,
         },
-        _ => false,
+        _ => Ordinary,
     }
+}
+
+/// D29: PocketBase binds every batch item to the outer Authorization header.
+/// Claims can only classify the policy check. PocketBase authenticates the token.
+pub fn batch_requires_admin(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(value) = values.next() else {
+        return false;
+    };
+    if values.next().is_some() {
+        return true;
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        #[serde(rename = "collectionId")]
+        collection_id: String,
+    }
+
+    let ordinary_collection = || {
+        let raw = value.to_str().ok()?.trim_matches([' ', '\t']);
+        if raw.is_empty() {
+            return Some(true);
+        }
+        let token = match raw.get(..7) {
+            Some(prefix) if prefix.eq_ignore_ascii_case("Bearer ") => &raw[7..],
+            _ => raw,
+        };
+        let mut segments = token.split('.');
+        let (header, payload, signature) = (segments.next()?, segments.next()?, segments.next()?);
+        if header.is_empty() || signature.is_empty() || segments.next().is_some() {
+            return None;
+        }
+        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let id = serde_json::from_slice::<Claims>(&payload)
+            .ok()?
+            .collection_id;
+        // PocketBase also resolves collection names case-insensitively. Require ASCII
+        // so Unicode case folding cannot affect our comparison with the reserved name.
+        Some(
+            !id.is_empty()
+                && id.is_ascii()
+                && !SUPERUSERS.iter().any(|s| s.eq_ignore_ascii_case(&id)),
+        )
+    };
+    ordinary_collection() != Some(true)
 }
 
 #[cfg(test)]
@@ -355,7 +411,7 @@ mod tests {
             "/api\\settings",
         ] {
             assert!(
-                is_admin_surface(controlled),
+                native_surface(controlled) == NativeSurface::Admin,
                 "{controlled} must be controlled"
             );
         }
@@ -364,7 +420,6 @@ mod tests {
             "/index.html",
             "/api/health",
             "/api/realtime",
-            "/api/batch",
             "/api/files/token",
             "/api/files/users/abc/f.png",
             "/api/collections/users/records",
@@ -384,7 +439,36 @@ mod tests {
             "/api/hooks/echo",
             "/a/_/",
         ] {
-            assert!(!is_admin_surface(ordinary), "{ordinary} must stay ordinary");
+            assert_eq!(
+                native_surface(ordinary),
+                NativeSurface::Ordinary,
+                "{ordinary}"
+            );
         }
+        assert_eq!(native_surface("/api/batch"), NativeSurface::Batch);
+    }
+
+    #[test]
+    fn batch_credentials_are_classified_without_authenticating_them() {
+        let mut headers = HeaderMap::new();
+        assert!(!batch_requires_admin(&headers));
+        headers.insert(header::AUTHORIZATION, "".parse().unwrap());
+        assert!(!batch_requires_admin(&headers));
+        for (id, requires_admin) in [
+            ("pbc_123", false),
+            ("pbc_3142635823", true),
+            ("_SUPERUSERS", true),
+            ("", true),
+        ] {
+            let payload =
+                URL_SAFE_NO_PAD.encode(serde_json::json!({"collectionId": id}).to_string());
+            let token = format!("header.{payload}.signature");
+            for auth in [token.clone(), format!("Bearer {token}")] {
+                headers.insert(header::AUTHORIZATION, auth.parse().unwrap());
+                assert_eq!(batch_requires_admin(&headers), requires_admin, "{id}");
+            }
+        }
+        headers.insert(header::AUTHORIZATION, "unclassified".parse().unwrap());
+        assert!(batch_requires_admin(&headers));
     }
 }

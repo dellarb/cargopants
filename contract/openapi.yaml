@@ -25,9 +25,11 @@ info:
     dashboard can see the real client address.
 
     **App hostnames (not management API).** `/_/` and PocketBase's
-    superuser routes (including native SQL and collection metadata actions)
+    superuser routes and native batches with superuser or unclassifiable credentials
     answer `403 admin_ui_blocked` unless the app's
-    `PLATFORM_ADMIN_UI` policy allows the client address (D29, I13). A start
+    `PLATFORM_ADMIN_UI` policy allows the client address (D29, I13).
+    Anonymous and ordinary native batches remain subject to PocketBase's
+    own settings and collection rules. A start
     that is cooling down after failures answers `503 app_unavailable` with
     `Retry-After` (D30). One early worker exit by signal permits an immediate
     respawn. Further early exits count toward cooldown until the worker

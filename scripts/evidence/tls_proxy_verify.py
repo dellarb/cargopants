@@ -176,10 +176,24 @@ def main():
         s, _, settings = tls(tls_port, "GET", "/api/settings", HOST, ca=ca, sni=HOST, token=su)
         results["native_settings_with_superuser_token"] = s
         assert s == 200, (s, settings)
+        s, _, b = tls(tls_port, "PATCH", "/api/settings", HOST, ca=ca, sni=HOST, token=su,
+                      body={"batch": {"enabled": True, "maxRequests": 10, "timeout": 5}})
+        assert s == 200, (s, b)
+        batch = {"requests": [{"method": "POST", "url": "/api/collections/notes/records",
+                               "body": {"title": "batch over real TLS"}}]}
+        s, _, b = tls(tls_port, "POST", "/api/batch", HOST, ca=ca, sni=HOST, token=su, body=batch)
+        results["superuser_batch_allowed"] = s
+        assert s == 200 and b[0]["status"] == 200, (s, b)
         gw.set_vars(APP, {"PLATFORM_ADMIN_UI": {"value": "off"}})
         s, _, b = tls(tls_port, "GET", "/api/settings", HOST, ca=ca, sni=HOST, token=su)
         results["native_off_again_with_same_token"] = (s, (b or {}).get("error", {}).get("code"))
         assert s == 403, (s, b)
+        s, _, b = tls(tls_port, "POST", "/api/batch", HOST, ca=ca, sni=HOST, token=su, body=batch)
+        results["superuser_batch_blocked"] = s
+        assert s == 403 and b["error"]["code"] == "admin_ui_blocked", (s, b)
+        s, _, b = tls(tls_port, "POST", "/api/batch", HOST, ca=ca, sni=HOST, body=batch)
+        results["ordinary_batch_allowed"] = s
+        assert s == 200 and b[0]["body"]["title"] == "batch over real TLS", (s, b)
         # App traffic (unaffected by the dashboard policy) still works.
         s, _, items = tls(tls_port, "GET", "/api/collections/notes/records", HOST, ca=ca, sni=HOST)
         assert s == 200 and items["items"], (s, items)
