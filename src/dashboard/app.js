@@ -1217,16 +1217,18 @@
 
   /* ---------- Variables & platform settings tab ---------- */
 
+  // `hint` is one short line under the row; `more` is the full rule, shown on
+  // hover (title) so a row stays one line tall.
   var PLATFORM_FIELDS = {
-    PLATFORM_HOSTNAME: { label: "Hostname", kind: "text", hint: "Full FQDN, or a template whose last label is #, e.g. notes.#. Blank resets to the default {id}.# against the host base domain.", reset: "" },
-    PLATFORM_MODE: { label: "Mode", kind: "select", options: ["on-demand", "always-on", "disabled"], hint: "disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
-    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout (seconds)", kind: "number", min: 1, max: 86400, hint: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
-    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout (seconds)", kind: "number", min: 1, max: 600, hint: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
-    PLATFORM_ADMIN_UI: { label: "Native PocketBase admin (/_/)", kind: "text", hint: "off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart.", reset: "off" },
-    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
-    PLATFORM_EGRESS: { label: "Outbound network (egress)", kind: "select", options: ["off", "on"], hint: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused.", reset: "off" },
-    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
-    PLATFORM_NOTIFY: { label: "Event notifications to the host", kind: "select", options: ["on", "off"], hint: "on (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
+    PLATFORM_HOSTNAME: { label: "Hostname", kind: "text", hint: "FQDN, or a template whose last label is #. Blank = {id}.#", more: "Full FQDN, or a template whose last label is #, e.g. notes.#. Blank resets to the default {id}.# against the host base domain.", reset: "" },
+    PLATFORM_MODE: { label: "Mode", kind: "select", options: ["on-demand", "always-on", "disabled"], hint: "disabled drains and stops the worker; the hostname then answers 503.", more: "disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
+    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout (s)", kind: "number", min: 1, max: 86400, hint: "No activity for this long stops an on-demand worker.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
+    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout (s)", kind: "number", min: 1, max: 600, hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
+    PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "text", hint: "off, on, or an IP/CIDR allow-list.", more: "off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart.", reset: "off" },
+    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "Bytes or unlimited; hard for uploads, reactive for app writes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
+    PLATFORM_EGRESS: { label: "Outbound network", kind: "select", options: ["off", "on"], hint: "on: public TCP + DNS via container resolvers; LAN/metadata refused.", more: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused.", reset: "off" },
+    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "Bytes or unlimited; reactive, not a hard quota.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
+    PLATFORM_NOTIFY: { label: "Event notifications", kind: "select", options: ["on", "off"], hint: "off suppresses this app's events; host-wide events still apply.", more: "on (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
   };
 
   async function renderVariablesTab(app, slot, alertSlot) {
@@ -1395,7 +1397,7 @@
     /* --- Platform settings (host only; dashboard is host-only) --- */
     var platformCard = el("div", { class: "card" });
     platformCard.appendChild(el("h2", null, "Platform settings"));
-    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings. Only host keys can change these (app keys get 403 reserved_variable). Saving sends one atomic patch with just the changed fields; blank/reset restores the documented default. Platform-only changes do not restart the app, except egress and memory-limit changes on a running worker."));
+    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank/reset restores the documented default. No app restart, except egress and memory-limit changes on a running worker."));
     var editors = {};
     var settingList = el("div", { class: "setting-list" });
     platformCard.appendChild(settingList);
@@ -1410,16 +1412,19 @@
       if (spec.kind === "select") control = selectInput(spec.options.map(function (o) { return { value: o, label: o }; }), current || spec.reset);
       else if (spec.kind === "number") control = textInput({ type: "number", value: current || spec.reset });
       else control = textInput({ value: current });
-      var resetBtn = el("button", { type: "button", class: "button ghost small" }, "Reset to default");
+      var resetBtn = el("button", { type: "button", class: "button ghost small" }, "Reset");
+      resetBtn.title = "Restore the default: " + (spec.reset === "" ? "blank" : spec.reset);
       resetBtn.addEventListener("click", function () {
-        if (spec.kind === "select") control.value = spec.reset;
-        else control.value = spec.reset;
+        control.value = spec.reset;
       });
       var shownCurrent = current;
       if (spec.kind === "limit" && current && /^\d+$/.test(current)) shownCurrent = current + " bytes (" + api.formatBytes(Number(current)) + ")";
-      var label = el("label", { class: "field" }, el("span", null, spec.label + " ", el("span", { class: "mono var-name" }, variable.name)), control,
-        el("span", { class: "hint" }, spec.hint + " Current: " + (shownCurrent || "(default)")));
-      var rowBlock = el("div", { class: "setting" }, label, el("div", null, resetBtn));
+      var nameSpan = el("span", { class: "var-name" }, spec.label, el("span", { class: "mono" }, variable.name));
+      var label = el("label", { class: "field setting-label" }, nameSpan, control);
+      var currentHint = el("span", { class: "small muted setting-current" }, shownCurrent || "(default)");
+      var rowBlock = el("div", { class: "setting", title: spec.more || spec.hint },
+        label, currentHint, resetBtn,
+        el("span", { class: "hint" }, spec.hint));
       settingList.appendChild(rowBlock);
       editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable };
     });
