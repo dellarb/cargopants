@@ -13,6 +13,11 @@ product name is a working title (see `docs/naming.md`).
 - Phase 6 (D41): host notifications (webhook/ntfy, Telegram, SMTP) from sealed
   settings with bounded delivery.
 - Phase 7: management dashboard with browser sessions and CSRF.
+- Dashboard UI refinement: page headers with primary actions, a labelled host
+  summary strip, one-line app list with clickable rows and labelled status
+  chips, underline tabs, grouped settings, single-reading local timestamps
+  with the zone named, and a real mobile layout (two-row top bar, stacked
+  table records, bottom-sheet dialogs). No API or behaviour change.
 - Phase 9 (optional): ARM64 packaging is code-ready; **ARM64 support is not
   claimed**.
 - Phase 10 (optional, **default off**): delegated PocketBase administration

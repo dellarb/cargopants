@@ -35,6 +35,13 @@
   var toastsEl = document.getElementById("toasts");
   var modalRoot = document.getElementById("modal-root");
 
+  // Views render asynchronously; label table cells whenever rows arrive.
+  if (window.MutationObserver) {
+    new MutationObserver(function () {
+      labelTables(mainEl);
+    }).observe(mainEl, { childList: true, subtree: true });
+  }
+
   /* ---------- DOM helpers (text nodes only for server data) ---------- */
 
   function el(tag, attrs) {
@@ -86,14 +93,46 @@
     return "warn";
   }
 
+  function titled(node, title) {
+    node.title = title;
+    return node;
+  }
+
+  /* Status chips in reading order: is it running, is it deployed, how does it
+   * wake, and how did its last start go. Each carries a tooltip naming the field. */
   function stateBadges(appState) {
     if (!appState) return [];
+    var runtimeBadge = badge(appState.runtime, appState.runtime === "running" ? "ok" : "");
+    runtimeBadge.classList.add("dot");
     return [
-      badge(appState.lifecycle, appState.lifecycle === "maintenance" ? "warn" : "info"),
-      badge(appState.mode, appState.mode === "disabled" ? "bad" : ""),
-      badge(appState.health, healthKind(appState.health)),
-      badge(appState.runtime, appState.runtime === "running" ? "ok" : ""),
+      titled(runtimeBadge, "Runtime"),
+      titled(badge(appState.lifecycle, appState.lifecycle === "maintenance" ? "warn" : appState.lifecycle === "deployed" ? "info" : ""), "Lifecycle"),
+      titled(badge(appState.mode, appState.mode === "disabled" ? "bad" : ""), "Mode (PLATFORM_MODE)"),
+      titled(badge("health " + appState.health, healthKind(appState.health)), "Health of the last start"),
     ];
+  }
+
+  function pageHeader(title, lede, actions) {
+    var titles = el("div", { class: "titles" }, el("h1", null, title), lede ? el("p", { class: "lede" }, lede) : null);
+    return el("header", { class: "page-head" }, titles, actions && actions.length ? el("div", { class: "actions" }, actions) : null);
+  }
+
+  /* Tables collapse into stacked records on narrow screens; each cell carries
+   * its column heading so the label can be shown beside the value. */
+  function labelTables(root) {
+    root.querySelectorAll(".table-wrap table").forEach(function (table) {
+      var rows = table.querySelectorAll("tr");
+      if (!rows.length) return;
+      var heads = Array.prototype.map.call(rows[0].querySelectorAll("th"), function (th) {
+        return th.textContent.trim();
+      });
+      if (!heads.length) return;
+      Array.prototype.forEach.call(rows, function (tr) {
+        Array.prototype.forEach.call(tr.children, function (cell, i) {
+          if (cell.tagName === "TD" && !cell.hasAttribute("data-label")) cell.setAttribute("data-label", heads[i] || "");
+        });
+      });
+    });
   }
 
   function alertBox(kind, title, body) {
@@ -354,14 +393,17 @@
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
     var card = el("div", { class: "card" });
-    card.appendChild(el("h1", null, state.productName ? state.productName + " dashboard" : "Management dashboard"));
+    card.appendChild(
+      el("div", { class: "brand" }, el("span", { class: "brand-mark", "aria-hidden": "true" }), el("span", null, state.productName || "Management"))
+    );
+    card.appendChild(el("h1", null, "Sign in to the dashboard"));
     if (transport.mode === "session") {
       card.appendChild(
-        el("p", { class: "muted" }, "Sign in with a host key. It is exchanged for a browser session (8 hours at most, ended after 30 minutes idle); the key itself is not stored.")
+        el("p", { class: "muted small" }, "Use a host key. It is exchanged for a browser session (8 hours at most, ended after 30 minutes idle); the key itself is not stored.")
       );
     } else {
       card.appendChild(
-        el("p", { class: "muted" }, "Sign in with a host key. It is kept only in this tab's memory — closing the tab signs you out. Nothing is saved in the browser and the key never appears in a URL.")
+        el("p", { class: "muted small" }, "Use a host key. It is kept only in this tab's memory — closing the tab signs you out. Nothing is saved in the browser and the key never appears in a URL.")
       );
     }
     var errorSlot = el("div", null);
@@ -369,7 +411,7 @@
     var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "host key token" });
     keyInput.setAttribute("aria-label", "Host key");
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Sign in");
-    var form = el("form", null, field("Host key", keyInput), el("div", { class: "row" }, submitBtn));
+    var form = el("form", null, field("Host key", keyInput), submitBtn);
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
@@ -402,7 +444,7 @@
         "Dashboard access is host-only: app keys are refused here (they can still use the API directly). "
       )
     );
-    var links = el("p", { class: "small" });
+    var links = el("p", { class: "small footer-links" });
     links.appendChild(el("a", { href: "/openapi.json" }, "API contract (JSON)"));
     links.appendChild(document.createTextNode(" · "));
     links.appendChild(el("a", { href: "/SKILL.md" }, "Agent guide"));
@@ -419,8 +461,8 @@
   async function renderApps() {
     markNav("apps");
     var page = el("div", null);
-    page.appendChild(el("h1", null, "Apps"));
-    page.appendChild(el("p", { class: "muted" }, "Every app on this host. Open one to manage releases, variables, logs and settings."));
+    var newAppBtn = el("button", { type: "button", class: "button primary" }, "New app");
+    page.appendChild(pageHeader("Apps", "Every app on this host. Open one to manage releases, variables, logs and settings.", [newAppBtn]));
     var statusSlot = el("div", null);
     var listSlot = el("div", null);
     var alertSlot = el("div", null);
@@ -428,16 +470,22 @@
     page.appendChild(statusSlot);
 
     var searchInput = textInput({ type: "search", placeholder: "Filter by ID or hostname…" });
+    searchInput.setAttribute("aria-label", "Filter apps");
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
-    var toolbar = el("div", { class: "row" }, el("span", { class: "inline-field" }, searchInput), refreshBtn);
+    var countEl = el("span", { class: "small muted count" });
+    var toolbar = el("div", { class: "toolbar" }, searchInput, refreshBtn, countEl);
     page.appendChild(toolbar);
     page.appendChild(listSlot);
-    page.appendChild(el("div", { class: "spacer-1" }));
-    page.appendChild(buildCreateAppCard(function () {
+    var createCard = buildCreateAppCard(function () {
       loadApps();
-    }));
-    page.appendChild(el("div", { class: "spacer-1" }));
-    page.appendChild(buildImportCard());
+    });
+    page.appendChild(el("div", { class: "panel-group" }, createCard, buildImportCard()));
+    newAppBtn.addEventListener("click", function () {
+      createCard.open = true;
+      createCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      var first = createCard.querySelector("input");
+      if (first) first.focus({ preventScroll: true });
+    });
     replaceMain(page);
 
     var allApps = [];
@@ -447,6 +495,7 @@
       var shown = allApps.filter(function (app) {
         return !q || app.id.toLowerCase().indexOf(q) >= 0 || app.hostname.toLowerCase().indexOf(q) >= 0;
       });
+      countEl.textContent = allApps.length ? (q ? shown.length + " of " : "") + allApps.length + " app" + (allApps.length === 1 ? "" : "s") : "";
       if (shown.length === 0) {
         listSlot.appendChild(
           alertBox("warning", null, allApps.length === 0 ? "No apps yet. Create the first one below — an empty app runs no worker until a release is activated." : "No apps match the filter.")
@@ -479,17 +528,22 @@
     async function loadStatusStrip() {
       try {
         var status = await transport.request("/api/v1/host/status");
-        var card = el("div", { class: "card" });
-        var bits = [
-          badge(status.active_workers + " / " + status.max_active_workers + " workers", status.active_workers >= status.max_active_workers ? "warn" : "info"),
-          badge(status.apps + " apps", ""),
-          badge("free space " + api.formatBytes(status.free_bytes) + " of " + api.formatBytes(status.total_bytes), ""),
-        ];
-        if (status.below_floor) bits.push(badge("below storage floor — uploads and activations may be refused", "bad"));
-        else bits.push(badge("storage floor " + api.formatBytes(status.storage_floor_bytes), "ok"));
-        card.appendChild(el("div", { class: "row" }, bits));
-        card.appendChild(el("p", { class: "small muted" }, "Live host summary. Details and honest limit kinds are on the Host page."));
-        statusSlot.appendChild(card);
+        function stat(label, value, of, kind) {
+          return el("div", { class: kind ? "is-" + kind : null },
+            el("dt", null, label),
+            el("dd", null, value, of ? el("span", { class: "of" }, " " + of) : null));
+        }
+        var strip = el("dl", { class: "stats", "aria-label": "Live host summary (details on the Host page)" },
+          stat("Active workers", String(status.active_workers), "of " + status.max_active_workers, status.active_workers >= status.max_active_workers ? "warn" : null),
+          stat("Apps", String(status.apps)),
+          stat("Free space", api.formatBytes(status.free_bytes), "of " + api.formatBytes(status.total_bytes), status.below_floor ? "bad" : null),
+          stat("Storage floor", api.formatBytes(status.storage_floor_bytes), status.below_floor ? "below" : null, status.below_floor ? "bad" : null)
+        );
+        statusSlot.appendChild(strip);
+        if (status.below_floor) {
+          statusSlot.appendChild(el("div", { class: "spacer-07" }));
+          statusSlot.appendChild(alertBox("error", "Below the storage floor", "Uploads and activations may be refused until free space recovers."));
+        }
       } catch (err) {
         statusSlot.appendChild(alertBox("warning", "Host summary unavailable", api.messageOf(err)));
       }
@@ -501,25 +555,24 @@
   function buildAppRow(app) {
     var main = el("div", { class: "main" });
     var idLink = el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "id" }, app.id);
-    main.appendChild(idLink);
-    main.appendChild(el("div", { class: "mono muted small" }, app.hostname));
-    var badges = el("div", { class: "row" }, stateBadges(app.state));
-    if (app.state && app.state.active_version) badges.appendChild(badge("v" + app.state.active_version, "info"));
+    main.appendChild(el("div", { class: "title-line" }, idLink, el("span", { class: "mono host" }, app.hostname)));
+    var badges = el("div", { class: "badges" }, stateBadges(app.state));
+    if (app.state && app.state.active_version) badges.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
     else badges.appendChild(badge("no active release", "warn"));
     main.appendChild(badges);
     var meta = [];
     if (app.resources && app.resources.storage_bytes) {
-      meta.push("data " + api.formatBytes(app.resources.storage_bytes.data));
+      meta.push(api.formatBytes(app.resources.storage_bytes.data) + " data");
     }
     meta.push("created " + api.formatDateTime(app.created_at));
-    main.appendChild(el("div", { class: "small muted" }, meta.join(" · ")));
-    var manage = el("a", { class: "button", href: "#/apps/" + encodeURIComponent(app.id) }, "Manage");
-    return el("div", { class: "app-row" }, main, manage);
+    main.appendChild(el("div", { class: "meta" }, meta.join(" · ")));
+    var manage = el("a", { class: "button small manage", href: "#/apps/" + encodeURIComponent(app.id), tabindex: "-1", "aria-hidden": "true" }, "Manage");
+    return el("div", { class: "app-row" }, main, manage, el("span", { class: "chevron", "aria-hidden": "true" }));
   }
 
   function buildCreateAppCard(onCreated) {
     var details = el("details", { class: "card", id: "create-app" });
-    details.appendChild(el("summary", null, el("strong", null, "Provision a new empty app")));
+    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Provision a new empty app"), el("span", null, "Create an app and its first superuser; deploy a release afterwards."))));
     var body = el("div", null);
     body.appendChild(el("p", { class: "muted small" }, "Creates the app and its first PocketBase superuser through the API. No worker runs afterwards; the hostname answers 503 until a release is activated. The superuser password is sent once and never stored or shown again."));
     var alertSlot = el("div", null);
@@ -538,13 +591,14 @@
       "form",
       null,
       alertSlot,
-      field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter.") ,
-      field("Hostname (optional)", hostInput, "Leave blank for the default {id}.# against the host base domain."),
-      field("Mode", modeSelect),
-      field("Initial superuser email", emailInput),
-      field("Initial superuser password", pwInput),
-      field("Repeat password", pw2Input),
-      el("div", { class: "row" }, submitBtn)
+      el("div", { class: "form-grid" },
+        field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
+        field("Hostname (optional)", hostInput, "Leave blank for the default {id}.# against the host base domain."),
+        el("div", { class: "full" }, field("Mode", modeSelect)),
+        el("div", { class: "full" }, field("Initial superuser email", emailInput)),
+        field("Initial superuser password", pwInput),
+        field("Repeat password", pw2Input)),
+      el("div", { class: "form-actions" }, submitBtn)
     );
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
@@ -583,7 +637,7 @@
 
   function buildImportCard() {
     var details = el("details", { class: "card", id: "import-app" });
-    details.appendChild(el("summary", null, el("strong", null, "Import an exported app")));
+    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Import an exported app"), el("span", null, "Restore a portable export ZIP as a new, undeployed app."))));
     var body = el("div", null);
     body.appendChild(el("p", { class: "muted small" }, "Imports a portable export ZIP produced by this platform (host only). The app is published undeployed with fresh keys to issue; activate its stored release when ready. Import never overwrites an existing app."));
     var alertSlot = el("div", null);
@@ -600,11 +654,13 @@
       alertSlot,
       field("Export archive (.zip)", fileInput),
       field("Export passphrase", passInput, "16–1024 UTF-8 bytes, as used at export. Sent in the JSON options part, never in a URL."),
-      field("New app ID (optional)", idInput),
-      field("New hostname (optional)", hostInput),
-      field("Additional superuser email (optional)", suEmail),
-      field("Additional superuser password (optional)", suPw, "Either both fields or neither. The exported native superusers are preserved; this adds one more."),
-      el("div", { class: "row" }, submitBtn)
+      el("div", { class: "form-grid" },
+        field("New app ID (optional)", idInput),
+        field("New hostname (optional)", hostInput),
+        field("Additional superuser email (optional)", suEmail),
+        field("Additional superuser password (optional)", suPw)),
+      el("p", { class: "small muted" }, "Give both superuser fields or neither. The exported native superusers are preserved; this adds one more."),
+      el("div", { class: "form-actions" }, submitBtn)
     );
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
@@ -671,15 +727,21 @@
   async function renderApp(id, requestedTab) {
     markNav("app");
     var page = el("div", null);
-    page.appendChild(el("p", { class: "small" }, el("a", { href: "#/apps" }, "← All apps")));
-    var titleRow = el("div", { class: "card-head" });
-    titleRow.appendChild(el("h1", null, id));
-    page.appendChild(titleRow);
+    page.appendChild(el("a", { href: "#/apps", class: "back-link" }, "All apps"));
+    var head = el("header", { class: "app-head" });
+    var titleRow = el("div", { class: "title-line" }, el("h1", null, id));
+    var hostLine = el("div", { class: "mono host" });
+    var badgeRow = el("div", { class: "badges" });
+    head.appendChild(titleRow);
+    head.appendChild(hostLine);
+    head.appendChild(badgeRow);
+    page.appendChild(head);
     var alertSlot = el("div", null);
     var bodySlot = el("div", null);
+    var loadingNote = el("p", { class: "muted" }, "Loading…");
     page.appendChild(alertSlot);
     page.appendChild(bodySlot);
-    page.appendChild(el("p", { class: "muted" }, "Loading…"));
+    page.appendChild(loadingNote);
     replaceMain(page);
 
     var app;
@@ -687,6 +749,7 @@
     try {
       app = await transport.request("/api/v1/apps/" + encodeURIComponent(id));
     } catch (err) {
+      loadingNote.remove();
       while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
       alertSlot.appendChild(errorAlert(err));
       return;
@@ -696,12 +759,14 @@
     } catch (err) {
       activeView = null; // overview still renders; activation card notes it
     }
+    loadingNote.remove();
     while (bodySlot.firstChild) bodySlot.removeChild(bodySlot.firstChild);
-    titleRow.appendChild(el("span", { class: "mono muted" }, app.hostname));
+    hostLine.textContent = app.hostname;
     stateBadges(app.state).forEach(function (b) {
-      titleRow.appendChild(b);
+      badgeRow.appendChild(b);
     });
-    if (app.state && app.state.active_version) titleRow.appendChild(badge("v" + app.state.active_version, "info"));
+    if (app.state && app.state.active_version) badgeRow.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
+    else badgeRow.appendChild(badge("no active release", "warn"));
 
     var restartBtn = el("button", { type: "button", class: "button" }, "Restart app");
     restartBtn.addEventListener("click", function () {
@@ -717,9 +782,7 @@
         if (done) renderApp(app.id, requestedTab);
       });
     });
-    var actionRow = el("div", { class: "row" }, restartBtn);
-    bodySlot.appendChild(actionRow);
-    bodySlot.appendChild(el("div", { class: "spacer-06" }));
+    titleRow.appendChild(el("div", { class: "actions row" }, restartBtn));
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
     APP_TABS.forEach(function (tab) {
@@ -938,7 +1001,6 @@
     var wrap = el("div", { class: "stack" });
     var uploadAlert = el("div", null);
     var listSlot = el("div", null);
-    wrap.appendChild(el("p", { class: "muted small" }, "Releases are immutable ZIPs containing manifest.json plus pb_hooks/, pb_migrations/ and pb_public/ (no pb_data). Upload never activates. Packaging help: see the agent guide (/SKILL.md)."));
     wrap.appendChild(uploadAlert);
     wrap.appendChild(listSlot);
     slot.appendChild(wrap);
@@ -952,7 +1014,8 @@
     var uploadBtn = el("button", { type: "submit", class: "button primary" }, "Upload release ZIP");
     var uploadForm = el("div", { class: "card" });
     uploadForm.appendChild(el("h2", null, "Upload a release"));
-    var form = el("form", null, field("Release ZIP", fileInput), el("div", { class: "row" }, uploadBtn, fileInfo));
+    uploadForm.appendChild(el("p", { class: "muted small" }, "Releases are immutable ZIPs containing manifest.json plus pb_hooks/, pb_migrations/ and pb_public/ (no pb_data). Uploading never activates. Packaging help is in the agent guide (/SKILL.md)."));
+    var form = el("form", null, field("Release ZIP", fileInput), el("div", { class: "form-actions" }, uploadBtn, fileInfo));
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (uploadAlert.firstChild) uploadAlert.removeChild(uploadAlert.firstChild);
@@ -1012,7 +1075,7 @@
   }
 
   function buildReleaseRow(app, rel, alertSlot, reload) {
-    var versionCell = el("td", null);
+    var versionCell = el("td", { class: "hash-cell" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
     if (rel.active) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
@@ -1030,7 +1093,7 @@
       manifestCell.appendChild(chips);
     }
     var sizeCell = el("td", null, el("div", null, api.formatBytes(rel.size_bytes)), el("div", { class: "small muted" }, api.formatDateTime(rel.uploaded_at)));
-    var actions = el("td", null);
+    var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (!rel.active) {
       var activateBtn = el("button", { type: "button", class: "button primary small" }, "Activate");
@@ -1171,7 +1234,6 @@
     var ordinaryCard = el("div", { class: "card" });
     ordinaryCard.appendChild(el("h2", null, "Ordinary variables"));
     ordinaryCard.appendChild(el("p", { class: "muted small" }, "Read by app code via the environment ($os.getenv). Secret values are write-only: reads always return null, so secrets show masked here and must be re-entered to change. Saving applies atomically; a running app restarts at most once and only if an ordinary value changed."));
-    ordinaryCard.appendChild(el("div", { class: "spacer-04" }));
     var dirty = new Map();
     var stagedDeletes = new Set();
     var adds = [];
@@ -1222,7 +1284,7 @@
       if (variable.secret) nameCell.appendChild(document.createTextNode(" "));
       if (variable.secret) nameCell.appendChild(badge("secret · write-only", "warn"));
       var updatedCell = el("td", { class: "small muted" }, api.formatDateTime(variable.updated_at));
-      var actionsCell = el("td", null, deleteBtn);
+      var actionsCell = el("td", { "data-label": "" }, deleteBtn);
       tr.appendChild(nameCell);
       tr.appendChild(el("td", null, rowState.input));
       tr.appendChild(el("td", null, rowState.secretBox));
@@ -1286,10 +1348,10 @@
         el("span", { class: "inline-field" }, el("label", null, "Value"), newValue),
         el("label", { class: "checkbox-line" }, newSecret, document.createTextNode("Secret (write-only)")))
     );
-    ordinaryCard.appendChild(addBtn);
+    ordinaryCard.appendChild(el("div", { class: "form-actions" }, addBtn));
     ordinaryCard.appendChild(addList);
-    ordinaryCard.appendChild(el("div", { class: "spacer-07" }));
-    ordinaryCard.appendChild(el("div", { class: "row" }, saveBtn, changeCounter));
+    ordinaryCard.appendChild(el("div", { class: "spacer-1" }));
+    ordinaryCard.appendChild(el("div", { class: "form-actions" }, saveBtn, changeCounter));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
       adds.forEach(function (a) { patch[a.name] = { value: a.value, secret: a.secret }; });
@@ -1319,29 +1381,30 @@
     platformCard.appendChild(el("h2", null, "Platform settings"));
     platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings. Only host keys can change these (app keys get 403 reserved_variable). Saving sends one atomic patch with just the changed fields; blank/reset restores the documented default. Platform-only changes do not restart the app, except egress and memory-limit changes on a running worker."));
     var editors = {};
+    var settingList = el("div", { class: "setting-list" });
+    platformCard.appendChild(settingList);
     reserved.forEach(function (variable) {
       var spec = PLATFORM_FIELDS[variable.name];
       var current = variable.value === null || variable.value === undefined ? "" : String(variable.value);
       if (!spec) {
-        platformCard.appendChild(el("div", { class: "row" }, el("span", { class: "mono" }, variable.name), badge("reserved", "info"), el("span", { class: "small" }, current || "(default)"), el("span", { class: "small muted" }, "No dashboard editor for this setting yet — use the API.")));
+        settingList.appendChild(el("div", { class: "row setting" }, el("span", { class: "mono" }, variable.name), badge("reserved", "info"), el("span", { class: "small" }, current || "(default)"), el("span", { class: "small muted" }, "No dashboard editor for this setting yet — use the API.")));
         return;
       }
       var control;
       if (spec.kind === "select") control = selectInput(spec.options.map(function (o) { return { value: o, label: o }; }), current || spec.reset);
       else if (spec.kind === "number") control = textInput({ type: "number", value: current || spec.reset });
       else control = textInput({ value: current });
-      var resetBtn = el("button", { type: "button", class: "button small" }, "Reset to default");
+      var resetBtn = el("button", { type: "button", class: "button ghost small" }, "Reset to default");
       resetBtn.addEventListener("click", function () {
         if (spec.kind === "select") control.value = spec.reset;
         else control.value = spec.reset;
       });
       var shownCurrent = current;
       if (spec.kind === "limit" && current && /^\d+$/.test(current)) shownCurrent = current + " bytes (" + api.formatBytes(Number(current)) + ")";
-      var rowBlock = el("div", null,
-        field(spec.label + " — " + variable.name, control, spec.hint + " Current: " + (shownCurrent || "(default)"))
-      );
-      rowBlock.appendChild(el("div", { class: "row" }, resetBtn));
-      platformCard.appendChild(rowBlock);
+      var label = el("label", { class: "field" }, el("span", null, spec.label + " ", el("span", { class: "mono var-name" }, variable.name)), control,
+        el("span", { class: "hint" }, spec.hint + " Current: " + (shownCurrent || "(default)")));
+      var rowBlock = el("div", { class: "setting" }, label, el("div", null, resetBtn));
+      settingList.appendChild(rowBlock);
       editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable };
     });
     var platformSave = el("button", { type: "button", class: "button primary" }, "Save platform settings");
@@ -1396,8 +1459,7 @@
         setBusy(platformSave, false);
       }
     });
-    platformCard.appendChild(el("div", { class: "spacer-06" }));
-    platformCard.appendChild(platformSave);
+    platformCard.appendChild(el("div", { class: "form-actions" }, platformSave));
     wrap.appendChild(platformCard);
   }
 
@@ -1433,7 +1495,7 @@
         field("Source", sourceSelect),
         field("Page size (1–1000)", limitInput))
     );
-    card.appendChild(el("div", { class: "row" }, fetchBtn, clearBtn));
+    card.appendChild(el("div", { class: "form-actions" }, fetchBtn, el("span", { class: "spacer" }), clearBtn));
     wrap.appendChild(card);
     var results = el("div", null);
     wrap.appendChild(results);
@@ -1552,20 +1614,22 @@
 
     /* Event selection */
     body.appendChild(el("h3", null, "Subscribed events"));
+    var eventGrid = el("div", { class: "event-grid" });
+    body.appendChild(eventGrid);
     var eventBoxes = {};
     NOTIFICATION_EVENTS.forEach(function (kind) {
       var box = el("input", { type: "checkbox" });
       box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
       eventBoxes[kind.value] = box;
-      body.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(" " + kind.label)));
+      eventGrid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
     });
 
     function channelSection(title, enabled) {
       var heading = el("h3", null, title);
       var toggle = el("input", { type: "checkbox" });
       toggle.checked = enabled;
-      var section = el("div", null,
-        el("div", { class: "row" }, heading, el("label", { class: "checkbox-line" }, toggle, document.createTextNode(" enabled")))
+      var section = el("div", { class: "channel" },
+        el("div", { class: "row" }, heading, el("label", { class: "checkbox-line" }, toggle, document.createTextNode("Enabled")))
       );
       body.appendChild(section);
       return { section: section, toggle: toggle };
@@ -1646,7 +1710,7 @@
       });
       testRow.appendChild(btn);
     });
-    body.appendChild(el("div", { class: "spacer-06" }));
+    body.appendChild(el("h3", null, "Test delivery"));
     body.appendChild(testRow);
     body.appendChild(el("p", { class: "small muted" }, "Test buttons send one synthetic message on the saved channel settings. Save first, then test."));
 
@@ -1670,8 +1734,8 @@
     }
 
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save notification settings");
-    body.appendChild(el("div", { class: "spacer-06" }));
-    body.appendChild(saveBtn);
+    body.appendChild(el("div", { class: "spacer-1" }));
+    body.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = { events: NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return eventBoxes[v].checked; }) };
       if (!hook.toggle.checked) {
@@ -1735,8 +1799,7 @@
   async function renderHost() {
     markNav("host");
     var page = el("div", null);
-    page.appendChild(el("h1", null, "Host"));
-    page.appendChild(el("p", { class: "muted" }, "Host-wide settings apply immediately to every app. Limits below are labelled exactly as the API reports them — nothing here is a hard quota unless it says so."));
+    page.appendChild(pageHeader("Host", "Host-wide settings apply immediately to every app. Limits below are labelled exactly as the API reports them — nothing here is a hard quota unless it says so."));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -1776,12 +1839,13 @@
       log_max_bytes: String(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
     };
-    settingsCard.appendChild(field("Base domain", baseInput, "Used to expand # hostname templates. Blank unsets it. A change that would collide any app hostname is refused wholesale (409) with the affected apps listed."));
-    settingsCard.appendChild(field("Max active workers (1–256)", workersInput));
-    settingsCard.appendChild(field("Storage floor — free bytes to preserve (0 disables)", floorInput, "Uploads, activations and portability operations must leave at least this many free bytes. Current: " + api.formatBytes(settings.storage_floor_bytes) + "."));
-    settingsCard.appendChild(field("Per-app retained log bytes", logBytesInput, "Current: " + api.formatBytes(settings.log_max_bytes) + "."));
-    settingsCard.appendChild(field("Log retention (days)", logAgeInput));
-    settingsCard.appendChild(saveBtn);
+    settingsCard.appendChild(el("div", { class: "form-grid" },
+      el("div", { class: "full" }, field("Base domain", baseInput, "Used to expand # hostname templates. Blank unsets it. A change that would collide any app hostname is refused wholesale (409) with the affected apps listed.")),
+      field("Max active workers (1–256)", workersInput),
+      field("Storage floor — free bytes to preserve (0 disables)", floorInput, "Uploads, activations and portability operations must leave at least this many free bytes. Current: " + api.formatBytes(settings.storage_floor_bytes) + "."),
+      field("Per-app retained log bytes", logBytesInput, "Current: " + api.formatBytes(settings.log_max_bytes) + "."),
+      field("Log retention (days)", logAgeInput)));
+    settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
       var formState = {
@@ -1853,7 +1917,7 @@
           var bits = [];
           if (cap && cap.mode) bits.push(badge(cap.mode, cap.mode === "unsupported" ? "bad" : "info"));
           if (cap && cap.reason) bits.push(el("span", { class: "small muted" }, cap.reason));
-          capWrap.appendChild(el("div", { class: "row" }, el("strong", null, name), bits));
+          capWrap.appendChild(el("div", { class: "capability" }, el("div", { class: "row" }, el("strong", { class: "mono" }, name), bits.slice(0, 1)), bits.slice(1)));
         });
         statusCard.appendChild(capWrap);
       }
@@ -1866,8 +1930,7 @@
   async function renderKeys() {
     markNav("keys");
     var page = el("div", null);
-    page.appendChild(el("h1", null, "API keys"));
-    page.appendChild(el("p", { class: "muted" }, "Host keys manage everything; app keys are scoped to one app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored."));
+    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored."));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -1907,7 +1970,7 @@
         var scopeCell = el("td", null);
         if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
         else scopeCell.appendChild(badge("app: " + (scope.app || "?"), ""));
-        var actionCell = el("td", null);
+        var actionCell = el("td", { "data-label": "" });
         if (key.revoked_at) {
           actionCell.appendChild(badge("revoked", "bad"));
         } else {
@@ -1930,7 +1993,7 @@
         }
         table.appendChild(
           el("tr", null,
-            el("td", null, key.name),
+            el("td", null, el("strong", null, key.name)),
             el("td", { class: "mono small" }, key.id),
             scopeCell,
             el("td", { class: "small" }, api.formatDateTime(key.created_at)),
@@ -1968,7 +2031,7 @@
     var expiryWrap = el("div", null, field("Expiry date/time", expiryInput, "Must be in the future and at most 10 years out (the API validates)."));
     expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
-    var form = el("form", null, field("Name", nameInput), field("Scope", scopeSelect), appFieldWrap, field("Expiry", expirySelect), expiryWrap, el("div", { class: "row" }, createBtn));
+    var form = el("form", null, el("div", { class: "form-grid" }, field("Name", nameInput), field("Scope", scopeSelect), appFieldWrap, field("Expiry", expirySelect), expiryWrap), el("div", { class: "form-actions" }, createBtn));
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);

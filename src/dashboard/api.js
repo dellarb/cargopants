@@ -402,7 +402,16 @@
     if (!iso) return "—";
     var d = new Date(iso);
     if (isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString() + " (" + d.toISOString().slice(0, 19).replace("T", " ") + "Z)";
+    // Local time with its zone named, so a single reading is unambiguous.
+    try {
+      return d.toLocaleString(undefined, {
+        year: "numeric", month: "short", day: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+        timeZoneName: "short",
+      });
+    } catch (e) {
+      return d.toISOString().slice(0, 19).replace("T", " ") + "Z";
+    }
   }
 
   /* Hash routes: "#/apps", "#/apps/<id>?tab=logs", "#/host", "#/keys". */
