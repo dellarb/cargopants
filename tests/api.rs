@@ -2061,6 +2061,95 @@ async fn configured_management_key_is_applied_on_every_start() {
 }
 
 #[tokio::test]
+async fn the_configured_management_key_is_marked_supplied_and_cannot_be_revoked() {
+    const CONFIGURED: &str = "configured-management-key-0123456789-abc";
+    let dir = tempfile::tempdir().unwrap();
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", CONFIGURED.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(
+        &router,
+        "POST",
+        MGMT,
+        "/api/v1/keys",
+        Some(CONFIGURED),
+        Some((
+            "application/json",
+            br#"{"name":"operator","scope":{"type":"host"}}"#.to_vec(),
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let rows = b["keys"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{b}");
+    let supplied: Vec<&serde_json::Value> = rows.iter().filter(|k| k["supplied"] == true).collect();
+    assert_eq!(
+        supplied.len(),
+        1,
+        "exactly the management row is marked supplied: {b}"
+    );
+    assert_eq!(supplied[0]["name"], "management");
+    for k in rows {
+        assert!(
+            k["supplied"].is_boolean(),
+            "supplied is always present: {k}"
+        );
+    }
+    let management = b["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["supplied"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // D45: revoking it is refused; the next start would re-apply the variable anyway.
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        &format!("/api/v1/keys/{management}"),
+        Some(CONFIGURED),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"), "{b}");
+    // Still authenticates after the refused revoke.
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drop((p, router));
+    // Without the variable the row becomes an ordinary host key and can be revoked.
+    let p = start(dir.path(), &[], prov()).await.unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        b["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|k| k["supplied"] == false),
+        "nothing is supplied once the variable is unset: {b}"
+    );
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        &format!("/api/v1/keys/{management}"),
+        Some(CONFIGURED),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(b["revoked_at"].is_string(), "{b}");
+}
+
+#[tokio::test]
 async fn unsafe_or_colliding_management_key_refuses_startup() {
     let dir = tempfile::tempdir().unwrap();
     let prov = || std::sync::Arc::new(FakeProvisioner::default());

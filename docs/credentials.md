@@ -68,12 +68,14 @@ hash. The value is never stored, logged or returned.
   nothing about encryption or stored data changes. Sessions minted from the
   previous value stop working, like any session of a revoked key (D10).
 - **Same value**: nothing is written; the same row keeps working.
-- **Revoked through the API**: revoking it is an ordinary key revocation, but
-  the next start re-applies the variable. Remove or change the variable to
-  stop that.
-- **Unset**: the platform does not manage any key for it. An existing
-  `management` row stays a normal host key until it is revoked or expires, so
-  removing the variable never locks you out silently.
+- **Not revocable through the API**: `DELETE /api/v1/keys/{key_id}` on that
+  row is refused with `409 supplied_key`, because the variable would re-apply
+  it on the next start. `GET /api/v1/keys` marks it `supplied: true` and the
+  dashboard shows a read-only "Docker supplied" pill in place of a Revoke
+  button. Remove or change the variable and restart to stop using it.
+- **Unset**: the platform stops owning the row. An existing `management` row
+  stays as an ordinary host key (no longer marked `supplied`, revocable like
+  any other) so removing the variable never locks you out silently.
 - **Unsafe values are refused**: empty, shorter than 32 characters, longer
   than 256 or containing whitespace fails startup. So does a value that is
   already the token of another key (for example a key issued through the API):

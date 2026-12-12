@@ -495,6 +495,40 @@ async function main() {
     await page.locator("tr", { hasText: "browser agent" }).filter({ hasText: "revoked" }).waitFor();
   });
 
+  if (process.env.SUPPLIED_KEY_NAME) {
+    await step("an environment-supplied key shows a read-only pill, never a Revoke button", async () => {
+      const suppliedName = process.env.SUPPLIED_KEY_NAME;
+      await page.goto(baseUrl + "/#/keys");
+      await page.getByRole("heading", { name: "API keys" }).waitFor();
+      const row = page.locator("tr", { hasText: suppliedName }).first();
+      await row.waitFor();
+      const pill = row.getByText("Docker supplied", { exact: true });
+      await pill.waitFor();
+      assert.equal(
+        await row.getByRole("button", { name: "Revoke" }).count(),
+        0,
+        "a supplied key must not offer a Revoke button"
+      );
+      assert.match(
+        (await pill.getAttribute("title")) || "",
+        /environment|management key/i,
+        "the pill explains where the key comes from"
+      );
+      // Every other live row keeps its button: the pill is the exception, not the rule.
+      const buttons = await page.getByRole("button", { name: "Revoke" }).count();
+      assert.ok(buttons >= 1, "independently issued keys still offer Revoke");
+      // The API refuses a revoke of the supplied row out of band too (409 supplied_key).
+      const caller = await page.evaluate(async () => {
+        const res = await fetch("/api/v1/keys", { credentials: "same-origin" });
+        return res.json();
+      });
+      const supplied = (caller.keys || []).filter((k) => k.supplied);
+      assert.equal(supplied.length, 1, "exactly one supplied key: " + JSON.stringify(caller.keys));
+      assert.equal(supplied[0].name, suppliedName);
+      await page.screenshot({ path: path.join(evidenceDir, "keys-supplied-pill.png") });
+    });
+  }
+
   await step("host settings save and limits show their true kinds", async () => {
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Host" }).waitFor();

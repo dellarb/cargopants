@@ -2077,7 +2077,16 @@
         if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
         else scopeCell.appendChild(badge("app: " + (scope.app || "?"), ""));
         var actionCell = el("td", { "data-label": "" });
-        if (key.revoked_at) {
+        if (key.supplied) {
+          // The token comes from the operator's environment, so the API refuses a
+          // revoke (409 supplied_key) and the next start would re-apply it anyway.
+          actionCell.appendChild(
+            el("span", {
+              class: "badge supplied",
+              title: "Supplied by the environment (the configured management key). Change or remove that variable and restart the platform instead of revoking it here.",
+            }, "Docker supplied")
+          );
+        } else if (key.revoked_at) {
           actionCell.appendChild(badge("revoked", "bad"));
         } else {
           var revokeBtn = el("button", { type: "button", class: "button danger small" }, "Revoke");

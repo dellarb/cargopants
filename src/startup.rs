@@ -150,6 +150,16 @@ pub async fn build(
         }
     }
 
+    // Unset: stop owning the row. It stays a normal host key (revocable, not marked
+    // supplied) so removing the variable never silently revokes access (D45).
+    if cfg.management_key.is_none() && db.with(|c| db::release_management_key(c))? {
+        eprintln!(
+            "{} is not set: the previously configured management key row is now an \
+             ordinary host key",
+            naming::env_name("MANAGEMENT_KEY")
+        )
+    }
+
     // Bootstrap (D3): once, ever. The management key does not consume this seed, so both
     // apply on a first start and the bootstrap variable is ignored from then on.
     let bootstrap_done = db.with(|c| db::bootstrap_done(c))?;

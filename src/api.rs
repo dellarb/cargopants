@@ -1170,7 +1170,7 @@ fn app_key_scope(app: &str, permissions: u8) -> Value {
     scope
 }
 
-fn key_json(k: &db::KeyRow) -> Value {
+fn key_json(k: &db::KeyRow, supplied: bool) -> Value {
     let scope = match &k.app_id {
         Some(a) => app_key_scope(a, k.app_permissions),
         None => json!({"type": "host"}),
@@ -1178,6 +1178,7 @@ fn key_json(k: &db::KeyRow) -> Value {
     json!({
         "id": k.id, "name": k.name, "scope": scope, "created_at": k.created_at,
         "expires_at": k.expires_at, "revoked_at": k.revoked_at, "last_used_at": k.last_used_at,
+        "supplied": supplied,
     })
 }
 
@@ -1193,12 +1194,18 @@ async fn list_keys(
     if let Some(app) = &q.app {
         validate::app_id(app).map_err(ApiError::bad_request)?;
     }
-    let rows =
-        p.db.run(move |c| db::list_keys(c, q.app.as_deref()))
-            .await?;
-    Ok(ok(
-        json!({"keys": rows.iter().map(key_json).collect::<Vec<_>>()}),
-    ))
+    let (rows, supplied) =
+        p.db.run(move |c| {
+            let supplied = db::supplied_key_id(c)?;
+            Ok::<_, rusqlite::Error>((db::list_keys(c, q.app.as_deref())?, supplied))
+        })
+        .await?;
+    Ok(ok(json!({
+        "keys": rows
+            .iter()
+            .map(|k| key_json(k, supplied.as_deref() == Some(k.id.as_str())))
+            .collect::<Vec<_>>()
+    })))
 }
 
 #[derive(serde::Deserialize)]
@@ -1301,7 +1308,7 @@ async fn create_key(
     if !inserted {
         return Err(ApiError::app_not_found());
     }
-    let mut v = key_json(&row);
+    let mut v = key_json(&row, false);
     v["token"] = Value::String(token);
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
@@ -1318,11 +1325,17 @@ async fn revoke_key(
         ));
     }
     match p.db.run(move |c| db::revoke_key(c, &key_id)).await? {
-        db::RevokeOutcome::Revoked(k) => Ok(ok(key_json(&k))),
+        // `Supplied` is refused above, so this row is never the environment-owned one.
+        db::RevokeOutcome::Revoked(k) => Ok(ok(key_json(&k, false))),
         db::RevokeOutcome::NotFound => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "key_not_found",
             "no such key",
+        )),
+        db::RevokeOutcome::Supplied => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "supplied_key",
+            "this key is supplied by the environment (the configured management key); change or remove that variable and restart the platform instead",
         )),
         db::RevokeOutcome::LastHostKey => Err(ApiError::new(
             StatusCode::CONFLICT,

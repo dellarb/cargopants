@@ -301,6 +301,24 @@ pub const MANAGEMENT_KEY_NAME: &str = "management";
 /// Meta row holding the id of that key, so a start knows which row it owns.
 const MANAGEMENT_KEY_META: &str = "management_key";
 
+/// D45: the id of the row the management-key variable owns, if it has been applied. A
+/// supplied key is not revocable through the API: the next start would re-apply it anyway.
+pub fn supplied_key_id(c: &Connection) -> rusqlite::Result<Option<String>> {
+    Ok(meta_get(c, MANAGEMENT_KEY_META)?.and_then(|v| String::from_utf8(v).ok()))
+}
+
+/// True when `id` is the row the management-key variable owns (D45).
+pub fn is_supplied_key(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(supplied_key_id(c)?.as_deref() == Some(id))
+}
+
+/// D45: stop owning the row when the variable is unset. The row itself is left in place
+/// as an ordinary host key (`GET /keys` stops marking it `supplied`, and it becomes
+/// revocable again); only the pointer that made it environment-supplied goes away.
+pub fn release_management_key(c: &Connection) -> rusqlite::Result<bool> {
+    Ok(c.execute("DELETE FROM meta WHERE key = ?1", [MANAGEMENT_KEY_META])? > 0)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ManagementKeyOutcome {
     /// A key row was created for the configured value.
@@ -500,6 +518,9 @@ pub enum RevokeOutcome {
     Revoked(Box<KeyRow>),
     NotFound,
     LastHostKey,
+    /// D45: the configured management key's row; the variable would re-apply it on the
+    /// next start, so revoking it is refused rather than silently undone.
+    Supplied,
 }
 
 /// D3/D4: immediate, idempotent, and never the last live non-expiring host key.
@@ -510,6 +531,9 @@ pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcom
     };
     if key.revoked_at.is_some() {
         return Ok(RevokeOutcome::Revoked(Box::new(key)));
+    }
+    if is_supplied_key(&tx, &key.id)? {
+        return Ok(RevokeOutcome::Supplied);
     }
     if key.scope_type == "host" && key.expires_at.is_none() {
         let live: i64 = tx.query_row(
@@ -1755,11 +1779,19 @@ mod tests {
         let mut c = mem();
         apply_management_key(&mut c, "h1", "k_aaaaaaaaaaaaaaaa").unwrap();
         insert_key(&mut c, &host_key("k_bbbbbbbbbbbbbbbb", "other", None)).unwrap();
+        // D45: the API refuses to revoke the row the variable owns.
         assert!(matches!(
             revoke_key(&mut c, "k_aaaaaaaaaaaaaaaa").unwrap(),
-            RevokeOutcome::Revoked(_)
+            RevokeOutcome::Supplied
         ));
-        // The variable still names the value, so the next start re-applies it.
+        assert!(key_by_hash(&c, "h1").unwrap().unwrap().revoked_at.is_none());
+        // A row revoked out of band (direct SQL) is still restored by the next start,
+        // because the variable names the value.
+        c.execute(
+            "UPDATE keys SET revoked_at='2020-01-01T00:00:00Z' WHERE id='k_aaaaaaaaaaaaaaaa'",
+            [],
+        )
+        .unwrap();
         assert_eq!(
             apply_management_key(&mut c, "h1", "k_cccccccccccccccc").unwrap(),
             ManagementKeyOutcome::Applied {
@@ -1767,6 +1799,20 @@ mod tests {
             }
         );
         assert!(key_by_hash(&c, "h1").unwrap().unwrap().revoked_at.is_none());
+        // Once the variable is gone the row is an ordinary key again.
+        c.execute("DELETE FROM meta WHERE key='management_key'", [])
+            .unwrap();
+        assert!(matches!(
+            revoke_key(&mut c, "k_aaaaaaaaaaaaaaaa").unwrap(),
+            RevokeOutcome::Revoked(_)
+        ));
+        c.execute(
+            "UPDATE keys SET revoked_at=NULL WHERE id='k_aaaaaaaaaaaaaaaa'",
+            [],
+        )
+        .unwrap();
+        // Restore the meta row so the recreate-reuses-the-id path is exercised.
+        meta_set(&c, MANAGEMENT_KEY_META, b"k_aaaaaaaaaaaaaaaa").unwrap();
         c.execute("DELETE FROM keys WHERE id='k_aaaaaaaaaaaaaaaa'", [])
             .unwrap();
         assert_eq!(

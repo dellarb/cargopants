@@ -656,7 +656,7 @@
           "keys"
         ],
         "operationId": "revokeKey",
-        "summary": "Revoke a key immediately (idempotent; lockout rule D3).",
+        "summary": "Revoke a key immediately (idempotent; lockout rule D3). Not for a supplied key (D45).",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -2914,7 +2914,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
         "content": {
           "application/json": {
             "schema": {
@@ -4028,7 +4028,8 @@
           "scope",
           "created_at",
           "expires_at",
-          "revoked_at"
+          "revoked_at",
+          "supplied"
         ],
         "properties": {
           "id": {
@@ -4065,6 +4066,10 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "supplied": {
+            "type": "boolean",
+            "description": "True for the one row the configured management key owns (D45): its token comes\nfrom the operator environment, so it cannot be revoked through the API\n(`409 supplied_key`) and the next start re-applies it.\n"
           }
         }
       },

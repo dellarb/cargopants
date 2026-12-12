@@ -1550,11 +1550,16 @@ decision instead of being built.
   permissions, encryption state and stored data are not touched, and the
   configured key grants nothing but the ordinary `host` scope. Setting a
   different management key is not an encryption-key rotation.
-- The same value is idempotent: nothing is written. Revoking the row through
-  the API works like any revocation, but the next start re-applies the
-  variable; removing the variable stops management and leaves the existing row
-  in place, so an operator is never locked out silently. A `management` row
-  counts toward the ≥ 1 live non-expiring host key rule (D3).
+- The same value is idempotent: nothing is written. The row is **not revocable
+  through the API**: `DELETE /keys/{key_id}` on it is refused with `409
+  supplied_key`, because the variable would re-apply it on the next start and
+  a revoke would only appear to work until then. `GET /keys` marks the row with
+  `supplied: true` (the only row that is) and the dashboard renders that as a
+  read-only "Docker supplied" pill instead of a Revoke button, so the key
+  cannot be revoked by accident. To stop using it, change or remove the
+  variable and restart. Removing the variable releases the row: it stays as an
+  ordinary host key (`supplied: false`, revocable, still counting toward D3's
+  rule), so an operator is never locked out silently.
 - A value that is already the token of another key is a startup error naming
   that key id and display name (never the value); nothing is changed, so a
   token can never silently become two keys, and an API-issued key is never
@@ -1563,9 +1568,9 @@ decision instead of being built.
   both apply and the bootstrap variable is ignored afterwards. Applying the
   management key also satisfies the `503 not_bootstrapped` precondition,
   because a live host key exists.
-- No new endpoint, no new error code and no new CLI command. There is no
-  rotation machinery, no live key access and no recovery endpoint: the
-  operator-held credentials are the recovery path (see
+- No new endpoint and no new CLI command; `409 supplied_key` is the only new
+  error code. There is no rotation machinery, no live key access and no
+  recovery endpoint: the operator-held credentials are the recovery path (see
   [credentials.md](credentials.md)).
 
 *Rationale:* Compose already manages the environment on every start, so a
