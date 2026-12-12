@@ -28,6 +28,13 @@ async fn main() -> Result<()> {
             if args.len() != 1 {
                 anyhow::bail!("usage: gateway healthcheck");
             }
+            // The Compose healthcheck execs as the container user (root, so
+            // the serve path can bootstrap); drop to the runtime pair first
+            // so even this probe process is non-root for its HTTP request.
+            if let Err(e) = platform_gateway::bootstrap::drop_root_for_probe() {
+                eprintln!("healthcheck: {e}");
+                std::process::exit(1);
+            }
             match platform_gateway::healthcheck::run_from_env() {
                 Ok(()) => return Ok(()),
                 Err(e) => {
@@ -43,6 +50,10 @@ async fn main() -> Result<()> {
     }
     set_process_title();
     let cfg = Config::from_env()?;
+    // Before any listener binds or worker can launch: initialize a fresh
+    // empty data directory if needed, then drop root (when started as root)
+    // and verify no capabilities remain. Fails closed (see bootstrap.rs).
+    platform_gateway::bootstrap::prepare_for_serve(&cfg.data_dir)?;
     let paths = startup::default_paths(&cfg.data_dir)?;
     let p = startup::build(cfg, paths, startup::production_provisioner()).await?;
     if !p.cfg.cookie_secure {

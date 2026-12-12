@@ -45,13 +45,19 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir /data && chown 10001:10001 /data
+    && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
 # Public CA roots for workers with egress on (D35): the single bundle file only.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY build/${TARGETARCH}/pocketbase /usr/local/bin/pocketbase
-USER 10001:10001
+# The entry point starts as root ONLY for the gateway's early bootstrap
+# (src/bootstrap.rs): it initializes a fresh empty /data, drops to
+# 10001:10001, clears every capability set (bounding included) and verifies
+# the drop before any listener binds or worker launches. Compose grants
+# exactly those early-boot capabilities and drops all others; the
+# long-running gateway and every worker are non-root. Never widen this.
+USER 0:0
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/gateway"]
 

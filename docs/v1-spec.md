@@ -56,9 +56,16 @@ Known gaps:
 ## 1. Architecture and persistence
 
 - One long-running Docker container and one persistent bind mount, `./data`.
-  The approved Compose exception is an offline, one-shot `data-init` using
-  the same image, with only CHOWN, FOWNER and DAC_READ_SEARCH as root to
-  prepare empty storage. The gateway remains non-root and drops all capabilities.
+  First-boot storage preparation is native to the gateway binary: the
+  image entry point starts as root only for a strictly local early
+  bootstrap (exactly CHOWN, DAC_READ_SEARCH, FOWNER, SETPCAP, SETGID and
+  SETUID) that initializes a fresh empty data directory to the runtime
+  `10001:10001` pair at mode `0700`, then drops to that user, clears every
+  capability set and verifies the drop before any listener binds or any
+  worker launches. Populated data is never chowned or chmodded and
+  misowned populated data fails closed; the serving gateway and workers
+  are non-root with all capabilities dropped, Landlock/seccomp and the
+  read-only rootfs unchanged.
   No Docker socket, required sidecar, external database, nested runtime
   or build service.
 - One shared, pinned, unmodified PocketBase executable, and one worker process

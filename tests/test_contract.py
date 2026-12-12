@@ -107,9 +107,15 @@ class RealFilesPass(unittest.TestCase):
             self.assertNotIn("app", ops[key]["x-scopes"], key)
 
 
-class ComposeDataInit(unittest.TestCase):
-    """Both Compose files gate the platform on a one-shot data-init that
-    initializes only a missing/empty /data (see docs/production.md)."""
+class ComposeNativeBootstrap(unittest.TestCase):
+    """Both Compose files are a single platform service whose gateway binary
+    initializes a missing/empty /data natively in its early bootstrap and
+    drops to the runtime user before serving (see docs/production.md)."""
+
+    # The bootstrap's complete capability set: chown/chmod/list a
+    # verified-empty /data, drop the bounding set, setgid/setuid. Nothing
+    # else may be added; all of it is dropped before serving.
+    BOOTSTRAP_CAPS = {"CHOWN", "DAC_READ_SEARCH", "FOWNER", "SETPCAP", "SETGID", "SETUID"}
 
     @classmethod
     def setUpClass(cls):
@@ -122,63 +128,49 @@ class ComposeDataInit(unittest.TestCase):
     def _both(self):
         return (self.local["services"], self.prod["services"])
 
-    def test_platform_depends_on_completed_data_init(self):
-        for name, services in (("local", self.local["services"]), ("prod", self.prod["services"])):
-            with self.subTest(file=name):
-                dep = services["platform"]["depends_on"]["data-init"]
-                self.assertEqual(dep["condition"], "service_completed_successfully")
-
-    def test_init_blocks_identical_and_narrowly_privileged(self):
-        local_init = self.local["services"]["data-init"]
-        prod_init = self.prod["services"]["data-init"]
-        self.assertEqual(local_init["entrypoint"], prod_init["entrypoint"])
-        for init in (local_init, prod_init):
-            self.assertEqual(init["user"], "0:0")
-            self.assertEqual(init["cap_drop"], ["ALL"])
-            self.assertLessEqual(set(init["cap_add"]), {"CHOWN", "FOWNER", "DAC_READ_SEARCH"})
-            self.assertTrue(init["read_only"])
-            self.assertEqual(init["network_mode"], "none")
-            self.assertIn("no-new-privileges:true", init["security_opt"])
-            # No credentials, ports or restart loop reach the initializer.
-            for forbidden in ("env_file", "environment", "ports", "restart", "privileged"):
-                self.assertNotIn(forbidden, init)
-        script = local_init["entrypoint"][2]
-        self.assertEqual(local_init["entrypoint"][:2], ["/bin/sh", "-c"])
-        for required in ("/data", "10001:10001", "chmod 0700", "-L", "ls -A", "/proc/mounts"):
-            self.assertIn(required, script)
-        # Single-directory operations only: never recursive.
-        self.assertNotIn("chown -R", script)
-        self.assertNotIn("chmod -R", script)
-        self.assertNotIn("docker.sock", script)
-
-    def test_same_image_and_same_bind_for_init_and_platform(self):
+    def test_exactly_one_service_no_initializer(self):
         for services in self._both():
-            init, platform = services["data-init"], services["platform"]
-            self.assertEqual(init["image"], platform["image"])
-            self.assertIn("PLATFORM_IMAGE", init["image"])
-            self.assertEqual(init["volumes"], platform["volumes"])
+            self.assertEqual(set(services), {"platform"})
+        for text in ("compose.yaml", "compose.production.yaml"):
+            body = (cc.ROOT / text).read_text()
+            self.assertNotIn("data-init", body, text)
+            self.assertNotIn("depends_on", body, text)
+
+    def test_no_custom_entrypoint_or_shell(self):
+        # The image ENTRYPOINT (the gateway binary, which bootstraps) is
+        # used as-is: no Compose entrypoint override, no shell snippet.
+        for services in self._both():
+            self.assertNotIn("entrypoint", services["platform"])
+
+    def test_bind_mount_and_image(self):
+        for services in self._both():
+            platform = services["platform"]
+            self.assertIn("PLATFORM_IMAGE", platform["image"])
             (bind,) = platform["volumes"]
             self.assertEqual(bind["target"], "/data")
             self.assertEqual(bind["source"], "${PLATFORM_DATA_PATH:-./data}")
             self.assertIs(bind["bind"]["create_host_path"], True)
 
-    def test_platform_hardening_unchanged(self):
+    def test_early_bootstrap_privileges_are_exact_and_narrow(self):
         for services in self._both():
             platform = services["platform"]
-            self.assertEqual(platform["user"], "10001:10001")
-            self.assertTrue(platform["read_only"])
+            # Root only so the binary's bootstrap can run; it drops to
+            # 10001:10001 and clears all capabilities before serving.
+            self.assertEqual(platform["user"], "0:0")
             self.assertEqual(platform["cap_drop"], ["ALL"])
-            self.assertNotIn("cap_add", platform)
+            self.assertEqual(set(platform["cap_add"]), self.BOOTSTRAP_CAPS)
+            self.assertTrue(platform["read_only"])
             self.assertNotIn("privileged", platform)
             self.assertIn("no-new-privileges:true", platform["security_opt"])
             (port,) = platform["ports"]
             self.assertTrue(port.startswith("127.0.0.1:"), port)
 
     def test_docs_cover_registry_and_userns_caveat(self):
-        for required in ("data-init", "PLATFORM_IMAGE", "Registry-image installs",
+        for required in ("early bootstrap", "PLATFORM_IMAGE", "Registry-image installs",
                          "docker compose -f compose.production.yaml up -d",
-                         "No image\nrebuild is needed", "untested"):
+                         "image and\nthe Compose file must move together", "untested"):
             self.assertIn(required, self.docs)
+        self.assertNotIn("data-init", self.docs)
 
 
 class ChecksCatchDefects(unittest.TestCase):

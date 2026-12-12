@@ -2,11 +2,14 @@
 # Minimal production quickstart for the single-container platform.
 #
 # Checks the kernel prerequisites, data-directory ownership and env file
-# before starting anything, builds the runtime image, probes that the
-# image user can actually write the data directory (this is what catches
-# user-namespace UID mapping mistakes), starts the stack from
-# compose.production.yaml, and waits until the management hostname
-# answers. It never prints the bootstrap key.
+# before starting anything, builds the runtime image, writes the env
+# file, starts the single platform service from compose.production.yaml
+# (the gateway's native early bootstrap initializes a missing or
+# verified-empty ./data and drops to the runtime user before serving),
+# probes that the runtime user can actually write the data directory
+# (this is what catches user-namespace UID mapping mistakes), and waits
+# until the management hostname answers. It never prints the bootstrap
+# key.
 #
 # Inputs (all environment variables; no prompts):
 #   MANAGEMENT_HOST      required, e.g. manage.example.com
@@ -80,16 +83,16 @@ case "$MANAGEMENT_HOST" in
     die "MANAGEMENT_HOST contains characters or labels a hostname cannot have (got: $MANAGEMENT_HOST)" ;;
 esac
 
-# --- Data directory: create it here when we can; otherwise the Compose --
-# data-init service initializes a missing or verified-empty directory
-# on `up` (see docs/production.md). It never changes non-empty data.
+# --- Data directory: create it here when we can; otherwise the gateway's --
+# native early bootstrap initializes a missing or verified-empty directory
+# on first start (see docs/production.md). It never changes non-empty data.
 if [ ! -d "$PLATFORM_DATA_PATH" ]; then
   if install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH" 2>/dev/null; then
     note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
   elif command -v sudo >/dev/null 2>&1 && sudo install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH"; then
     note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
   else
-    note "leaving creation of $PLATFORM_DATA_PATH to the Compose data-init service (it initializes only a missing or empty directory)"
+    note "leaving creation of $PLATFORM_DATA_PATH to the gateway bootstrap on first start (it initializes only a missing or empty directory)"
   fi
 fi
 actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
@@ -109,17 +112,11 @@ mgmt_var="${prefix}_MANAGEMENT_HOST"
 boot_var="${prefix}_BOOTSTRAP_KEY"
 mgmt_key_var="${prefix}_MANAGEMENT_KEY"
 
-# --- Run the one-shot initializer, then probe writability ----------------
-# data-init fixes a missing/empty directory (owner/mode) and is a no-op
-# for correct existing data; it fails closed for non-empty data with the
-# wrong owner or an unsupported user-namespace mapping.
-if ! compose run --rm data-init; then
-  die "data-init failed for $PLATFORM_DATA_PATH (see output above). Fix ownership on the host to the UID/GID that maps to 10001:10001 inside the container, or restore into a fresh empty directory (see docs/production.md)"
-fi
-actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
-if ! compose run --rm --no-deps --entrypoint /bin/sh platform -c 'test -w /data' >/dev/null 2>&1; then
-  die "the container user cannot write $PLATFORM_DATA_PATH (host owner: $actual_owner, expected $DATA_UID:$DATA_GID). On user-namespace-remapped or rootless Docker the host owner must be the UID/GID that maps to 10001:10001 inside the container; set PLATFORM_DATA_UID/PLATFORM_DATA_GID accordingly and fix ownership (see docs/production.md)"
-fi
+# No initializer step: the gateway binary bootstraps a missing/empty
+# directory itself on first start (and fails closed, with the reason in
+# its logs, for non-empty data with the wrong owner or an unsupported
+# user-namespace mapping). The writability probe runs after `up` below,
+# once that bootstrap has had its chance.
 
 # --- Env file: create with a fresh bootstrap key on first run ------------
 if [ ! -f "$PLATFORM_ENV_FILE" ]; then
@@ -139,7 +136,8 @@ fi
 # --- Start and wait for the management hostname to answer ----------------
 compose up -d >/dev/null || die "docker compose up failed (see output above)"
 ready=0
-for _ in $(seq 1 90); do
+exited=0
+for i in $(seq 1 90); do
   if command -v curl >/dev/null 2>&1; then
     code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $MANAGEMENT_HOST" \
       "http://127.0.0.1:$PLATFORM_HTTP_PORT/api/v1/info" 2>/dev/null || true)
@@ -147,11 +145,27 @@ for _ in $(seq 1 90); do
   else
     compose exec -T platform /usr/local/bin/gateway healthcheck >/dev/null 2>&1 && { ready=1; break; }
   fi
+  # A bootstrap refusal (misowned populated data, unsupported mapping)
+  # exits the container at once; surface its logs now instead of timing out.
+  if [ "$i" -gt 5 ] && [ -z "$(compose ps --status running -q platform 2>/dev/null)" ]; then
+    exited=1; break
+  fi
   sleep 1
 done
 if [ "$ready" != 1 ]; then
   compose logs --tail 50 >&2 || true
+  if [ "$exited" = 1 ]; then
+    actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
+    die "the platform exited during first start (see logs above; host owner of $PLATFORM_DATA_PATH: $actual_owner). If it refused the data directory, fix ownership on the host to the UID/GID that maps to 10001:10001 inside the container, or restore into a fresh empty directory (see docs/production.md)"
+  fi
   die "gateway did not answer on http://127.0.0.1:$PLATFORM_HTTP_PORT with Host: $MANAGEMENT_HOST within 90s (see logs above)"
+fi
+
+# Probe writability as the runtime user (authoritative on every host,
+# including user-namespace-remapped ones).
+actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
+if ! compose run --rm --no-deps --user 10001:10001 --entrypoint /bin/sh platform -c 'test -w /data' >/dev/null 2>&1; then
+  die "the runtime user cannot write $PLATFORM_DATA_PATH (host owner: $actual_owner, expected $DATA_UID:$DATA_GID). On user-namespace-remapped or rootless Docker the host owner must be the UID/GID that maps to 10001:10001 inside the container; set PLATFORM_DATA_UID/PLATFORM_DATA_GID accordingly and fix ownership (see docs/production.md)"
 fi
 
 note "gateway is answering on the management hostname via the loopback port"

@@ -4,6 +4,7 @@
 pub mod access;
 pub mod activation;
 pub mod api;
+pub mod bootstrap;
 pub mod config;
 pub mod cron;
 pub mod crypto;
