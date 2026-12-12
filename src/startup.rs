@@ -202,6 +202,8 @@ pub async fn build(
             match &skipped.reason {
                 db::ConflictReason::Management => "it is the management hostname".to_string(),
                 db::ConflictReason::Owned(o) => format!("it is already routed to app {o:?}"),
+                db::ConflictReason::LimitReached =>
+                    format!("the app already has {} hostnames", db::MAX_APP_HOSTNAMES),
                 db::ConflictReason::Invalid(m) => m.clone(),
             }
         );

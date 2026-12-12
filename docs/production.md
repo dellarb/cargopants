@@ -62,8 +62,9 @@ establish compatibility with all container profiles.
    copies every app's existing hostname into the routing table as its primary,
    so no URL stops working, then adds each app's generated
    `<app-id>.<app base>` name (the management hostname is the base when no
-   app base is set) unless another app already owns it; a skipped name is
-   printed at start. Check `GET /api/v1/apps`: `hostnames` lists every name,
+   app base is set). Startup reports skipped names, including conflicts
+   with another app and additions that would exceed 16 names. To make
+   room, remove an unused alias and reapply the app base. Check `GET /api/v1/apps`: `hostnames` lists every name,
    and retained or custom names you no longer want go with
    `DELETE /api/v1/apps/{id}/hostnames/{hostname}` (see
    [reverse-proxy.md](reverse-proxy.md)). New generated names need DNS and

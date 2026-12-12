@@ -71,7 +71,8 @@ redirect, PocketBase settings untouched). First saved wins: a name another app
 already routes is `409 hostname_taken`, and `details.conflicts` names the
 owner. Changing the app base adds the new generated name and keeps the old one
 as `retained` until you remove it, or refuses with `409 hostname_conflict`
-and changes nothing. DNS and certificates for every name are yours to provide.
+and changes nothing. At 16 distinct names, remove an unused alias before
+adding another (`hostname_limit` on a base move). DNS and certificates for every name are yours to provide.
 Deleting an app is permanent
 and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 

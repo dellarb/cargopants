@@ -513,7 +513,7 @@ impl Platform {
         let routes = self.route_snapshot();
         let now = time::OffsetDateTime::now_utc();
         let mut candidates: Vec<(Instant, Arc<AppRoute>)> = Vec::new();
-        for r in routes.values() {
+        for r in crate::platform::app_routes(&routes) {
             let rt = &r.runtime;
             if std::ptr::eq(&**rt, requester)
                 || r.mode != Mode::OnDemand
@@ -1141,7 +1141,7 @@ impl Platform {
     /// Always-on starts, idle stops and cleanup of dead or no-longer-routable workers.
     pub async fn reconcile_once(&self) {
         let routes = self.route_snapshot();
-        for route in routes.values() {
+        for route in crate::platform::app_routes(&routes) {
             let rt = &route.runtime;
             // D30: an operation (activation, restart, mode change, deletion) owns the worker;
             // the reconciler never stops or starts one underneath it.
@@ -1471,7 +1471,7 @@ impl Platform {
         }
         let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
         let mut hits: Vec<Hit> = Vec::new();
-        for route in self.route_snapshot().values() {
+        for route in crate::platform::app_routes(&self.route_snapshot()) {
             if route.mode != Mode::OnDemand || route.lifecycle != "deployed" {
                 continue;
             }

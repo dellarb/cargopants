@@ -34,6 +34,8 @@ last start attempt's result.
 
 ## Traffic outcome by state
 
+All hostnames for an app share one worker and one resource sample per interval (D51).
+
 What a request to the app's hostname gets:
 
 | `lifecycle` | `mode` | Result |

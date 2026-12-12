@@ -65,6 +65,10 @@ MGMT_HOST="manage.example.test"
 start_gateway() { # extra docker args (env, ports) are passed through
   cleanup
   docker network create "$NET" >/dev/null
+  run_gateway "$@"
+}
+
+run_gateway() {
   docker volume create "$VOLUME" >/dev/null
   docker run -d --name "$GATEWAY" --network "$NET" --network-alias gw \
     --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
@@ -141,15 +145,9 @@ for lane in $LANES; do
       echo "== lane clientip: trusted stock proxy, two synthetic client addresses"
       cleanup
       docker network create --subnet "${CP}.0/24" "$NET" >/dev/null
-      docker volume create "$VOLUME" >/dev/null
-      docker run -d --name "$GATEWAY" --network "$NET" --ip "${CP}.10" --network-alias gw \
-        --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-        -v "$VOLUME:/data" \
-        -e "${prefix}_MANAGEMENT_HOST=${MGMT_HOST}" \
-        -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \
+      run_gateway --ip "${CP}.10" \
         -e "${prefix}_COOKIE_SECURE=false" \
-        -e "${prefix}_TRUSTED_PROXIES=${CP}.11/32" \
-        --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
+        -e "${prefix}_TRUSTED_PROXIES=${CP}.11/32"
       docker run -d --name "$PROXY" --network "$NET" --ip "${CP}.11" --network-alias proxy \
         -p "127.0.0.1:${CPORT}:80" \
         caddy:2-alpine caddy reverse-proxy --from :80 --to http://gw:8080 >/dev/null

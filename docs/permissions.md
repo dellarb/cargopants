@@ -29,7 +29,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused | |
 | DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
-| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | app-base move per D51 | |
+| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | atomic app-base move, 16 names per app (D51) | |
 | GET | /api/v1/host/status | – | ✓ | – | 3 | | |
 | GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked | |
 | PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
@@ -56,7 +56,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) | |
-| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app (D18) | |
+| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app, names checked before provisioning and at publication (D18, D51) | |
 | PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
 | GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |

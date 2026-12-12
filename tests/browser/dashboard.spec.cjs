@@ -318,6 +318,23 @@ async function main() {
     await assertNoPersistentCredentials();
   });
 
+  await step("hostnames: add an alias, move primary twice and remove the alias", async () => {
+    const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
+    const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
+    const dialog = page.getByRole("dialog");
+    await page.getByPlaceholder("notes.example.org").fill("extra.example.test");
+    await page.getByRole("button", { name: "Add hostname" }).click();
+    for (const row of [alias, original]) {
+      await row.getByRole("button", { name: "Make primary" }).click();
+      await dialog.getByRole("button", { name: "Make primary" }).click();
+      await row.getByText("primary", { exact: true }).waitFor();
+    }
+    await alias.getByRole("button", { name: "Remove" }).click();
+    await dialog.getByRole("button", { name: "Remove hostname" }).click();
+    await alias.waitFor({ state: "detached" });
+    await original.getByText("primary", { exact: true }).waitFor();
+  });
+
   await step("variables: staged save, secret stays masked after reload", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
     await page.locator('input[placeholder="SMTP_HOST"]').waitFor();
@@ -382,6 +399,13 @@ async function main() {
   await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {
     await page.getByRole("link", { name: "All apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
+    const filter = page.getByPlaceholder(/Filter by ID or hostname/);
+    await row.waitFor();
+    await filter.fill("missing.example.test");
+    await row.waitFor({ state: "hidden" });
+    await filter.fill("NOTES.EXAMPLE.TEST");
+    await row.waitFor();
+    await filter.clear();
     const start = row.getByRole("button", { name: "Start notes" });
     const stop = row.getByRole("button", { name: "Stop notes" });
     await start.click();

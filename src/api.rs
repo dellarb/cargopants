@@ -1428,6 +1428,12 @@ struct AppCreateReq {
 
 /// A hostname given by the caller: normalised, or `422 invalid_hostname`.
 pub(crate) fn custom_hostnames(names: &[String]) -> Result<Vec<String>, ApiError> {
+    if names.len() > db::MAX_APP_HOSTNAMES {
+        return Err(ApiError::validation(format!(
+            "supply at most {} hostname entries",
+            db::MAX_APP_HOSTNAMES
+        )));
+    }
     let mut out: Vec<String> = Vec::new();
     for n in names {
         let h = validate::normalise_fqdn(n).map_err(|m| {
@@ -1448,6 +1454,7 @@ pub(crate) fn conflicts_json(conflicts: &[db::NameConflict]) -> Value {
         let (reason, owner) = match &c.reason {
             db::ConflictReason::Management => ("management_host", None),
             db::ConflictReason::Owned(o) => ("owned_by_app", Some(o.clone())),
+            db::ConflictReason::LimitReached => ("hostname_limit", None),
             db::ConflictReason::Invalid(_) => ("invalid_hostname", None),
         };
         json!({"app": c.app, "hostname": c.hostname, "reason": reason, "owner": owner})
@@ -1464,6 +1471,7 @@ fn conflict_message(conflicts: &[db::NameConflict]) -> String {
             db::ConflictReason::Owned(o) => {
                 format!("{} is already routed to app {o:?}", c.hostname)
             }
+            db::ConflictReason::LimitReached => format!("{} would exceed the {}-hostname limit for app {:?}; remove an unused hostname first", c.hostname, db::MAX_APP_HOSTNAMES, c.app),
             db::ConflictReason::Invalid(m) => format!("{}: {m}", c.hostname),
         })
         .collect();
@@ -1520,6 +1528,26 @@ async fn create_app(
         .map_err(|e| ApiError::internal("create app task", e))?
 }
 
+/// Reject known conflicts before spending a non-reusable D49 identity on
+/// provisioning. Publication rechecks every claim inside its transaction.
+pub(crate) async fn reserve_new_app_uid(
+    p: &Platform,
+    id: &str,
+    hostnames: &[String],
+) -> Result<u32, ApiError> {
+    let (id, names, mgmt) = (
+        id.to_owned(),
+        hostnames.to_vec(),
+        p.cfg.management_host.clone(),
+    );
+    p.db.run(move |c| {
+        db::check_available(c, &id, &names, &mgmt)?;
+        db::reserve_app_uid(c)?.ok_or(db::CreateError::NoIdentity)
+    })
+    .await
+    .map_err(create_error)
+}
+
 async fn create_app_inner(
     p: Arc<Platform>,
     id: String,
@@ -1528,15 +1556,7 @@ async fn create_app_inner(
     su: Option<SuperuserReq>,
 ) -> Result<Response, ApiError> {
     let _serial = p.create_lock.lock().await;
-    let (idc, hc, mgmt) = (id.clone(), hostnames.clone(), p.cfg.management_host.clone());
-    p.db.run(move |c| db::check_available(c, &idc, &hc, &mgmt))
-        .await
-        .map_err(create_error)?;
-    // D49: the app's own identity, reserved (never reused) before anything runs as it.
-    let uid =
-        p.db.run(|c| db::reserve_app_uid(c))
-            .await?
-            .ok_or_else(|| create_error(db::CreateError::NoIdentity))?;
+    let uid = reserve_new_app_uid(&p, &id, &hostnames).await?;
     // Nothing owns this directory: no DB row exists (checked above, under the creation lock),
     // so a leftover is debris of a crashed creation and is moved aside.
     if let Err(e) = p.create_app_dirs(&id, uid) {

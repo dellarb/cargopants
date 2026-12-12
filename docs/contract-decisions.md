@@ -569,10 +569,13 @@ On start, the platform resumes any `deleting` row and removes leftover
 ### D18 — Import collisions
 
 `POST /api/v1/imports`, `multipart/form-data` with parts `archive`
-(`application/zip`) and `options` (`application/json`: optional `id`,
-`hostname`, `passphrase`, `superuser`). Defaults: the exported ID and
-hostname template. If the resulting ID exists → `409 app_exists`; if the
-hostname is taken → `409 hostname_taken`. Never overwrite or merge.
+(`application/zip`) and `options` (`application/json` with the export
+`passphrase` and optional `id`, `hostnames` and `superuser`). The ID defaults
+to the exported ID. The destination derives its own generated name and adds
+only the custom names supplied in `hostnames` (D51). Archived names are
+never claimed implicitly. An existing ID returns `409 app_exists`. A name
+owned by another app or reserved for management returns `409 hostname_taken`.
+Import never overwrites or merges apps.
 
 The imported app arrives **`undeployed`** with its release stored but not
 active, and its exported mode preserved. The caller then runs the normal
@@ -1785,7 +1788,9 @@ A worker and its provisioning step use a persistent app UID and matching
 GID, without supplementary groups or usable capabilities. Schema 7 assigns
 existing apps in creation order (ID breaks ties). The unique counter
 allocates 30000–59999 before provisioning and never recycles a reservation,
-including after failure or deletion. Exhaustion stops new allocations.
+including after failure or deletion. Exhaustion or a malformed stored counter
+stops new allocations. Creation and import check for known ID and hostname
+conflicts before reserving an identity and check again at publication.
 Back up the entire stopped data tree before upgrading. See
 [production](production.md#isolation-and-upgrades) for recovery.
 
@@ -1885,14 +1890,18 @@ See [I7 and residual exposure](threat-model.md) and the mode matrix in
   already owns is skipped (reported at start). Retained and custom names are
   removed with `DELETE /apps/{id}/hostnames/{hostname}`; they are never
   removed implicitly. A custom name that the app base later derives for the
-  same app becomes its `generated` name.
+  same app becomes its `generated` name. All three kinds count toward 16.
+  A base move requiring a seventeenth name fails with `409 hostname_conflict`
+  (reason `hostname_limit`). Startup skips that new name with a warning and
+  preserves the stored routes.
 - **Upgrade and rollback**: the migration creates `app_hostnames`, copies each
   `apps.hostname` into it and deletes the superseded `PLATFORM_HOSTNAME`
-  variable rows. An older binary refuses a newer database, so rollback is
-  restoring the `platform.db` copy taken before upgrading (new names, primary
-  moves and removals made since are lost; app data is unaffected). Archives
-  keep their hostname fields, now carrying the primary name, so an older
-  gateway still imports them; import never claims the exported names.
+  variable rows. An older binary refuses a newer database. For rollback,
+  preserve post-upgrade writes separately and restore the complete stopped
+  pre-upgrade snapshot with matching credentials, image and Compose file
+  ([upgrade instructions](production.md#isolation-and-upgrades)). Restoring
+  only `platform.db` can leave app data and ownership out of sync. Archives
+  keep their legacy hostname fields, now carrying the primary name (D18).
 - *Rationale*: the app ID is already unique, immutable and a valid label, so
   it is the only name an app needs; a table keyed by hostname gives atomic,
   first-writer-wins ownership without a second source of truth.

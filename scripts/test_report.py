@@ -32,6 +32,7 @@ Crash rules implemented here:
 import json
 import re
 import sys
+from collections import deque
 from pathlib import Path
 
 BEGIN = re.compile(r"^@@SUITE-BEGIN@@ (\S+)$")
@@ -157,7 +158,7 @@ def parse_rust(seg):
     # Per-binary walk.
     binaries = []  # dicts: label, expected, parsed [(name,status)], result tuple
     cur = None
-    pending = None
+    pending = deque()
     finished_total = 0.0
     for idx, (lineno, text) in enumerate(lines):
         if RUST_BINARY.match(text) or text.startswith("   Doc-tests"):
@@ -171,19 +172,11 @@ def parse_rust(seg):
                    "lineno": lineno, "order": []}
             binaries.append(b)
             if cur is not None and cur["result"] is None:
-                # Cargo prints the unbuffered "Running" lines ahead of the buffered test
-                # output, so two of them can arrive back to back — a zero-test binary
-                # (src/main.rs) sits between two others in the real log. Queue on the
-                # missing result alone, never on `expected`: the queued binary has not
-                # printed "running N tests" yet. The in-flight lines still belong to
-                # `cur`, and its result line activates the queued binary. If the previous
-                # binary truly crashed (no result ever arrives), the following binary's
-                # result closes it here and the count guard below reports the mismatch —
-                # a loud failure, never a silent pass.
-                pending = b
+                # Cargo can announce several binaries before buffered libtest
+                # output catches up. Consume their results in announcement order.
+                pending.append(b)
             else:
                 cur = b
-                pending = None
             continue
         m = RUST_RUNNING.match(text)
         if m and cur is not None:
@@ -208,9 +201,8 @@ def parse_rust(seg):
             fm = RUST_FINISHED.search(text)
             if fm:
                 finished_total += float(fm.group(1))
-            if pending is not None:
-                cur = pending
-                pending = None
+            if pending:
+                cur = pending.popleft()
             continue
     seg.engine_s = finished_total
 

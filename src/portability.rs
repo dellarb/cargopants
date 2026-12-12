@@ -685,10 +685,7 @@ async fn import_app(
         .as_ref()
         .map(|su| (su.email.as_str(), su.password.as_str()));
     // D49: the imported app's own identity, reserved before its data is handed to it.
-    let uid =
-        p.db.run(|c| db::reserve_app_uid(c))
-            .await?
-            .ok_or_else(|| crate::api::create_error(db::CreateError::NoIdentity))?;
+    let uid = crate::api::reserve_new_app_uid(&p, &id, &hostnames).await?;
     let provisioned = provision_superuser(&p, &id, uid, app.path(), credentials, true).await;
     if let Some(mut su) = options.superuser {
         su.password.zeroize();

@@ -210,9 +210,10 @@ paths:
         hostname again, `<app-id>.<app base>`; with no base set the
         management hostname is the base. The old generated names keep routing
         as `retained`. A base that would derive a name that is invalid, the
-        management hostname or already routed to another app is
+        management hostname, already routed to another app, or a seventeenth
+        distinct name for the app is
         `409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,
-        `reason` of `owned_by_app`, `management_host` or `invalid_hostname`,
+        `reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,
         and `owner`); nothing is changed and every current route is kept.
         Null unsets the app base.
       x-status: implemented
@@ -1046,7 +1047,9 @@ paths:
         (`<id>.<app base>`) plus any `hostnames` given in the options; the
         exported hostnames are never claimed. A name that is reserved or
         routed to another app is `409 hostname_taken` with
-        `details.conflicts` listing every offender, and nothing is imported. Publishes an undeployed app
+        `details.conflicts` listing every offender, and nothing is imported.
+        Names are checked before provisioning and again at publication.
+        Publishes an undeployed app
         with the preserved mode, egress and native admin access off, and no
         keys or derived schedules. The destination floor and the imported
         storage allowance are enforced before publication. If the archive has

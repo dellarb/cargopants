@@ -699,6 +699,7 @@ pub enum ConflictReason {
     Management,
     /// Already routed to this other app (first saved wins).
     Owned(String),
+    LimitReached,
     /// Not a valid FQDN.
     Invalid(String),
 }
@@ -803,6 +804,15 @@ fn judge(
     })
 }
 
+fn hostname_limit_reached(c: &Connection, app: &str) -> rusqlite::Result<bool> {
+    let count: usize = c.query_row(
+        "SELECT COUNT(*) FROM app_hostnames WHERE app_id = ?1",
+        [app],
+        |r| r.get(0),
+    )?;
+    Ok(count >= MAX_APP_HOSTNAMES)
+}
+
 /// One app's change when the generated name moves.
 struct GeneratedStep {
     app: String,
@@ -837,6 +847,11 @@ fn plan_generated(
                 reason: ConflictReason::Invalid(m),
             }),
             Ok(name) => match judge(c, &id, &name, management_host)? {
+                Ok(true) if hostname_limit_reached(c, &id)? => plan.conflicts.push(NameConflict {
+                    app: id,
+                    hostname: name,
+                    reason: ConflictReason::LimitReached,
+                }),
                 Ok(_) => plan.steps.push(GeneratedStep { app: id, name }),
                 Err(conflict) => plan.conflicts.push(conflict),
             },
@@ -923,12 +938,7 @@ pub fn add_hostname(
         Err(conflict) => return Err(HostnameOpError::Conflict(conflict)),
         Ok(false) => {}
         Ok(true) => {
-            let n: usize = tx.query_row(
-                "SELECT COUNT(*) FROM app_hostnames WHERE app_id = ?1",
-                [app_id],
-                |r| r.get(0),
-            )?;
-            if n >= MAX_APP_HOSTNAMES {
+            if hostname_limit_reached(&tx, app_id)? {
                 return Err(HostnameOpError::TooMany);
             }
             tx.execute(
@@ -1086,13 +1096,23 @@ const NEXT_UID: &str = "next_app_uid";
 /// D49: reserve the next app identity. Monotonic and never reused (a deleted or failed
 /// app's id is not handed out again, so leftover files or processes can never meet a new
 /// app), collision-checked against every row, and bounded by the identity range. Call in a
-/// write transaction (or alone: it is one read-modify-write under SQLite's lock).
+/// write transaction or under the gateway database mutex.
 pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
     use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
-    let next: u32 = meta_get(c, NEXT_UID)?
-        .and_then(|v| String::from_utf8(v).ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(APP_ID_MIN);
+    let next = match meta_get(c, NEXT_UID)? {
+        None => APP_ID_MIN,
+        Some(bytes) => std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&n| n >= APP_ID_MIN)
+            .ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Blob,
+                    "invalid app identity counter".into(),
+                )
+            })?,
+    };
     let used: Option<u32> = c.query_row("SELECT MAX(uid) FROM apps", [], |r| r.get(0))?;
     let uid = next.max(used.map_or(APP_ID_MIN, |u| u + 1)).max(APP_ID_MIN);
     if uid > APP_ID_MAX {
@@ -1863,6 +1883,12 @@ mod tests {
             c.execute("UPDATE apps SET uid = ?1 WHERE id = 'delta'", [APP_ID_MIN])
                 .is_err()
         );
+        // An unreadable reservation must never silently reset to the first free UID.
+        for bad in [b"broken".as_slice(), b"0", &[0xff]] {
+            meta_set(&c, NEXT_UID, bad).unwrap();
+            assert!(reserve_app_uid(&c).is_err());
+            assert_eq!(meta_get(&c, NEXT_UID).unwrap().unwrap(), bad);
+        }
         // The range is bounded.
         meta_set(&c, "next_app_uid", (APP_ID_MAX + 1).to_string().as_bytes()).unwrap();
         assert_eq!(reserve_app_uid(&c).unwrap(), None);

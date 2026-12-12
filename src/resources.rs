@@ -101,7 +101,8 @@ impl Platform {
     }
 
     /// The contract's `AppResources` from the latest samples.
-    pub fn resources_json(&self, id: &str, allowance: Option<u64>) -> Value {
+    pub fn resources_json(&self, row: &crate::db::AppRow, allowance: Option<u64>) -> Value {
+        let id = &row.id;
         let Some(rt) = self.existing_runtime(id) else {
             return Value::Null;
         };
@@ -126,12 +127,18 @@ impl Platform {
         // internal wake gate off, a known-scheduled on-demand app is kept
         // awake rather than woken, so its reason says so instead of implying
         // a planned wake (`next_wake_at` is then null).
-        let route = self.route_snapshot().values().find(|r| r.id == id).cloned();
-        let next_wake = route.as_ref().and_then(|r| self.next_wake(r));
-        let memory_limit = route.as_ref().and_then(|r| r.memory_limit);
+        // The list is polled every five seconds. Use the primary key for each
+        // row, with an ID lookup only if a concurrent route change raced the read.
+        let routes = self.route_snapshot();
+        let route = routes
+            .get(&row.hostname)
+            .filter(|r| r.id == row.id)
+            .or_else(|| routes.values().find(|r| r.id == row.id));
+        let next_wake = route.and_then(|r| self.next_wake(r));
+        let memory_limit = route.and_then(|r| r.memory_limit);
         let cron = {
             let c = rt.cron.lock().expect("cron");
-            let active = route.as_ref().and_then(|r| r.active_version.clone());
+            let active = route.and_then(|r| r.active_version.clone());
             match c
                 .discovery
                 .as_ref()
@@ -142,7 +149,6 @@ impl Platform {
                         (!self.cfg.scheduled_wake
                             && d.status == crate::cron::Status::Scheduled
                             && route
-                                .as_ref()
                                 .is_some_and(|r| r.mode == Mode::OnDemand))
                         .then(|| {
                             "scheduled-job wake is gated off; kept awake so PocketBase can run its jobs"
@@ -224,7 +230,7 @@ impl Platform {
     pub async fn sample_resources(self: &std::sync::Arc<Self>, tick: u64) {
         let routes = self.route_snapshot();
         let mut due_storage = Vec::new();
-        for route in routes.values() {
+        for route in crate::platform::app_routes(&routes) {
             let rt = &route.runtime;
             if let Ok(mut slot) = rt.worker.try_lock()
                 && let Some(w) = slot.as_ref()

@@ -533,7 +533,9 @@
       var q = searchInput.value.trim().toLowerCase();
       var matches = 0;
       rows.forEach(function (row) {
-        var shown = !q || row.app.id.toLowerCase().includes(q) || row.app.hostname.toLowerCase().includes(q);
+        var shown = !q || row.app.id.toLowerCase().includes(q) || row.app.hostnames.some(function (h) {
+          return h.hostname.toLowerCase().includes(q);
+        });
         row.node.hidden = !shown;
         if (shown) matches++;
       });

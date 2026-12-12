@@ -292,6 +292,13 @@ pub struct AppRoute {
 }
 pub type Routes = HashMap<String, Arc<AppRoute>>;
 
+/// Each alias shares the same worker. Visit it once via its primary name.
+pub fn app_routes(routes: &Routes) -> impl Iterator<Item = &Arc<AppRoute>> {
+    routes
+        .iter()
+        .filter_map(|(name, route)| (name == &route.hostname).then_some(route))
+}
+
 pub struct Capacity {
     pub active: AtomicUsize,
     pub max: AtomicUsize,
@@ -535,7 +542,7 @@ impl Platform {
             })).collect::<Vec<_>>(),
             "created_at": row.created_at,
             "state": self.state_json(row, &mode),
-            "resources": self.resources_json(&row.id, allowance),
+            "resources": self.resources_json(row, allowance),
         })
     }
 

@@ -302,6 +302,50 @@ async fn the_management_hostname_is_reserved() {
 }
 
 #[tokio::test]
+async fn hostname_input_limit_applies_before_deduplication() {
+    let h = Harness::new().await;
+    let (s, b) = h
+        .create(json!({"id":"alpha","hostnames":vec!["same.test"; 17]}))
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
+    );
+    let (s, b) = h
+        .create(json!({"id":"alpha","hostnames":vec!["same.test"; 16]}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(names(&b).len(), 2);
+}
+
+#[tokio::test]
+async fn base_moves_count_distinct_names_and_background_work_counts_apps() {
+    let h = Harness::new().await;
+    h.base(json!("one.test")).await;
+    let names: Vec<_> = (0..15).map(|i| format!("alpha.alias{i}.test")).collect();
+    let (s, body) = h.create(json!({"id":"alpha", "hostnames": names})).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    h.create(json!({"id":"beta"})).await;
+    let (s, b) = h.base(json!("two.test")).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_conflict"));
+    assert_eq!(
+        b["error"]["details"]["conflicts"][0]["reason"],
+        "hostname_limit"
+    );
+    assert_unknown(&h, "beta.two.test").await;
+    assert_routes(&h, "alpha.one.test").await;
+    // An existing alias fits even at the limit. Beta retains its old name.
+    assert_eq!(h.base(json!("alias0.test")).await.0, StatusCode::OK);
+    let routes = h.p.route_snapshot();
+    assert_eq!(routes.len(), 18);
+    let mut ids: Vec<_> = platform_gateway::platform::app_routes(&routes)
+        .map(|r| r.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["alpha", "beta"]);
+}
+
+#[tokio::test]
 async fn a_conflicting_base_change_keeps_every_current_route() {
     let h = Harness::new().await;
     h.base(json!("one.test")).await;
