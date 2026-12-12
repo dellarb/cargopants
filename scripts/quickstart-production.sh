@@ -106,6 +106,7 @@ prefix=$(compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform
 [ -n "$prefix" ] || die "could not read ENV_PREFIX from the built gateway binary"
 mgmt_var="${prefix}_MANAGEMENT_HOST"
 boot_var="${prefix}_BOOTSTRAP_KEY"
+mgmt_key_var="${prefix}_MANAGEMENT_KEY"
 
 # --- Probe: can the container user write the mounted data directory? -----
 if ! compose run --rm --no-deps --entrypoint /bin/sh platform -c 'test -w /data' >/dev/null 2>&1; then
@@ -146,5 +147,6 @@ if [ "$ready" != 1 ]; then
 fi
 
 note "gateway is answering on the management hostname via the loopback port"
+note "alternative to the one-time bootstrap key: keep $mgmt_key_var in the env file instead; it is applied on every start (see docs/credentials.md)"
 note "next: put an HTTPS reverse proxy in front of 127.0.0.1:$PLATFORM_HTTP_PORT (see docs/production.md); do not expose the plain-HTTP port"
 note "after saving the bootstrap key from $PLATFORM_ENV_FILE, remove its $boot_var line and run: docker compose -f compose.production.yaml up -d --force-recreate"

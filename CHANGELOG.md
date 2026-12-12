@@ -25,3 +25,11 @@ product name is a working title (see `docs/naming.md`).
   against authenticated plain SMTP (behaviour and defaults unchanged); release
   Compose UAT asserts the upload/rollback responses; the dashboard client-IP
   allow-list has browser coverage.
+- Operator credentials (D45): a standalone management key
+  (`<ENV>_MANAGEMENT_KEY`) configured from the environment and re-applied on
+  every start replaces only the key row it owns. Encryption-key handling keeps
+  the existing format and data compatibility, treats a non-empty supplied key
+  as authoritative, an empty one as absent, publishes a generated key
+  atomically and refuses missing or wrong keys over existing encrypted data
+  without regenerating or rewriting anything. No recovery command or endpoint;
+  operator handling, backup and replacement are in `docs/credentials.md`.

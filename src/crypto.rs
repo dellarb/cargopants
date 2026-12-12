@@ -1,6 +1,9 @@
 //! Secret-variable encryption (D12): XChaCha20-Poly1305, random 24-byte nonce,
-//! AAD = `app_id || 0x00 || name`. The key is supplied by the operator or generated
-//! once into the data dir; it is never regenerated while encrypted values exist.
+//! AAD = `app_id || 0x00 || name`. A non-empty operator-supplied key wins; otherwise
+//! the key persisted in the data dir is loaded, or generated exactly once on a
+//! genuinely fresh install. Existing key material is never regenerated or
+//! overwritten, and a wrong or missing key fails the start before anything is read,
+//! written or rewritten (see docs/credentials.md).
 
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -84,14 +87,25 @@ impl Crypto {
 }
 
 /// Where the key came from; decides what a missing key means.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
     Env,
     File,
 }
 
+impl KeySource {
+    /// How the key is named in operator-facing messages, never its value.
+    pub fn describe(&self, file: &Path) -> String {
+        match self {
+            KeySource::Env => format!("the {} value", crate::naming::env_name("ENCRYPTION_KEY")),
+            KeySource::File => format!("the {} file", file.display()),
+        }
+    }
+}
+
 /// Resolve the key. `secrets_exist` is true when the DB holds a key check value or any
 /// encrypted value: then a missing key file is a hard error and nothing is generated.
+/// A supplied key is authoritative and is never written anywhere.
 pub fn load_or_create_key(
     env_key: Option<[u8; 32]>,
     file: &Path,
@@ -102,30 +116,74 @@ pub fn load_or_create_key(
     }
     match std::fs::read_to_string(file) {
         Ok(text) => {
-            let k = parse_key(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+            let k = parse_key(&text).map_err(|e| {
+                anyhow::anyhow!(
+                    "{} holds a malformed key ({e}); it must be 32 bytes of base64url text. \
+                     Restore the file from your private backup or supply the key through the \
+                     operator variable. Nothing was changed.",
+                    file.display()
+                )
+            })?;
             Ok((k, KeySource::File))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if secrets_exist {
                 bail!(
-                    "the encryption key is missing ({}) but the platform DB holds encrypted values; \
-                     restore the key or supply it through the operator variable. Nothing was changed.",
-                    file.display()
+                    "the encryption key is missing ({}) but the platform DB holds encrypted \
+                     values. Restore that file from your private backup, or supply the matching \
+                     key through {}. Nothing was changed: no key was generated and no data was \
+                     rewritten.",
+                    file.display(),
+                    crate::naming::env_name("ENCRYPTION_KEY")
                 );
             }
             let key: [u8; 32] = random();
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(file)?;
-            f.write_all(B64.encode(key).as_bytes())?;
-            f.write_all(b"\n")?;
-            f.sync_all()?;
+            write_new_key(file, &key)?;
             Ok((key, KeySource::File))
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Publish a freshly generated key atomically: write and fsync a mode-0600 temporary
+/// file in the same directory, then link it into place as `file`. `link` never replaces
+/// an existing file, so a concurrent or interrupted start cannot overwrite key material;
+/// a crash leaves at most an unreferenced temporary file, never a truncated key.
+fn write_new_key(file: &Path, key: &[u8; 32]) -> Result<()> {
+    let dir = file.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = dir.join(format!(
+        ".{}.new-{}",
+        file.file_name().and_then(|n| n.to_str()).unwrap_or("key"),
+        B64.encode(random::<12>())
+    ));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let written = f
+        .write_all(B64.encode(key).as_bytes())
+        .and_then(|()| f.write_all(b"\n"))
+        .and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow::anyhow!("writing {}: {e}", tmp.display()));
+    }
+    let linked = std::fs::hard_link(&tmp, file);
+    let _ = std::fs::remove_file(&tmp);
+    linked.map_err(|e| {
+        anyhow::anyhow!(
+            "publishing the generated encryption key as {}: {e}. Nothing was overwritten.",
+            file.display()
+        )
+    })?;
+    // Make the new directory entry durable; not every filesystem accepts fsync on a
+    // directory, so a failure here is not fatal once the key itself is on disk.
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -184,17 +242,50 @@ mod tests {
     fn key_file_is_created_once_and_never_regenerated_over_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("platform.key");
-        let (k1, _) = load_or_create_key(None, &f, false).unwrap();
+        let (k1, source) = load_or_create_key(None, &f, false).unwrap();
+        assert_eq!(source, KeySource::File);
         let (k2, _) = load_or_create_key(None, &f, true).unwrap();
         assert_eq!(k1, k2);
         let mode =
             std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&f).unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
+        // Atomic publication leaves no temporary file behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().contains(".new-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
         let missing = dir.path().join("nope.key");
         let err = load_or_create_key(None, &missing, true)
             .unwrap_err()
             .to_string();
         assert!(err.contains("missing"), "{err}");
+        assert!(err.contains("Nothing was changed"), "{err}");
         assert!(!missing.exists(), "nothing generated when secrets exist");
+    }
+
+    #[test]
+    fn a_supplied_key_is_authoritative_and_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("platform.key");
+        let supplied: [u8; 32] = random();
+        let (k, source) = load_or_create_key(Some(supplied), &f, false).unwrap();
+        assert_eq!((k, source), (supplied, KeySource::Env));
+        assert!(!f.exists(), "the supplied key is not persisted");
+        // A key file that exists stays untouched, even when its content cannot be parsed.
+        std::fs::write(&f, "not a key").unwrap();
+        assert_eq!(
+            load_or_create_key(Some(supplied), &f, false).unwrap().0,
+            supplied
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "not a key");
+        let err = load_or_create_key(None, &f, false).unwrap_err().to_string();
+        assert!(err.contains("malformed"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "not a key",
+            "a malformed key file is never overwritten"
+        );
     }
 }

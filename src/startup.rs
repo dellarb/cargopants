@@ -3,7 +3,7 @@
 use crate::{
     api,
     config::Config,
-    crypto::{self, Crypto, KeySource},
+    crypto::{self, Crypto},
     db::{self, Db},
     docs, keys,
     lifecycle::Sandboxed,
@@ -84,22 +84,19 @@ pub async fn build(
     let db = Db::new(conn);
 
     // Encryption key (D12): a wrong or missing key must fail before anything is written.
+    let key_file = data.join(naming::ENCRYPTION_KEY_FILE);
     let exist = db.with(|c| db::secrets_exist(c))?;
-    let (key, source) = crypto::load_or_create_key(
-        cfg.encryption_key,
-        &data.join(naming::ENCRYPTION_KEY_FILE),
-        exist,
-    )?;
+    let (key, source) = crypto::load_or_create_key(cfg.encryption_key, &key_file, exist)?;
     let crypto = Arc::new(Crypto::new(&key));
     let stored = db.with(|c| db::meta_get(c, "key_check"))?;
     match stored {
         Some(check) => ensure!(
             crypto.verify_check_value(&check),
-            "the encryption key does not match this platform DB (wrong {}); refusing to start. Nothing was changed.",
-            match source {
-                KeySource::Env => format!("{} value", naming::env_name("ENCRYPTION_KEY")),
-                KeySource::File => format!("{} file", naming::ENCRYPTION_KEY_FILE),
-            }
+            "{} does not match this platform DB (wrong key), which holds encrypted values; \
+             refusing to start. Restore the key that encrypted this data or start the image \
+             that produced it. Setting a different key is not a rotation and nothing was \
+             changed; see docs/credentials.md.",
+            source.describe(&key_file)
         ),
         None => {
             ensure!(
@@ -111,25 +108,57 @@ pub async fn build(
         }
     }
 
-    // Bootstrap (D3): once, ever.
-    let mut bootstrapped = db.with(|c| db::bootstrap_done(c))?;
-    match (&cfg.bootstrap_key, bootstrapped) {
+    // Configured management key (D45): applied on every start, never a one-time seed.
+    // It owns exactly one key row; unrelated host and app keys are left alone.
+    if let Some(value) = &cfg.management_key {
+        let outcome =
+            db.with(|c| db::apply_management_key(c, &keys::hash(value), &keys::new_key_id()))?;
+        match outcome {
+            db::ManagementKeyOutcome::Created { id } => {
+                eprintln!("management key registered as host key {id}")
+            }
+            db::ManagementKeyOutcome::Applied { id } => eprintln!(
+                "management key applied to host key {id}: the previously configured value \
+                 (and its sessions) no longer authenticates"
+            ),
+            db::ManagementKeyOutcome::Unchanged { id } => {
+                eprintln!("management key matches host key {id}")
+            }
+            db::ManagementKeyOutcome::Collision { id, name } => bail!(
+                "{} is already the token of existing key {id} ({name:?}); set a different \
+                 value or revoke that key first. Nothing was changed.",
+                naming::env_name("MANAGEMENT_KEY")
+            ),
+        }
+    }
+
+    // Bootstrap (D3): once, ever. The management key does not consume this seed, so both
+    // apply on a first start and the bootstrap variable is ignored from then on.
+    let bootstrap_done = db.with(|c| db::bootstrap_done(c))?;
+    match (&cfg.bootstrap_key, bootstrap_done) {
         (Some(k), false) => {
             let (hash, id) = (keys::hash(k), keys::new_key_id());
             db.with(|c| db::bootstrap(c, &hash, &id))?;
-            bootstrapped = true;
             eprintln!("bootstrap host key registered as {id}");
         }
         (Some(_), true) => eprintln!(
             "warning: {} is still set but is ignored: bootstrap already happened. Remove it from the environment.",
             naming::env_name("BOOTSTRAP_KEY")
         ),
-        (None, false) => eprintln!(
-            "warning: no key exists and {} is not set: the management API answers 503 not_bootstrapped",
-            naming::env_name("BOOTSTRAP_KEY")
-        ),
+        (None, false) => {
+            if cfg.management_key.is_none() {
+                eprintln!(
+                    "warning: no key exists and neither {} nor {} is set: the management API answers 503 not_bootstrapped",
+                    naming::env_name("BOOTSTRAP_KEY"),
+                    naming::env_name("MANAGEMENT_KEY")
+                )
+            }
+        }
         (None, true) => {}
     }
+    // Any key row (live or an audit stub) makes the API authenticatable; without one the
+    // management API answers 503 not_bootstrapped to anonymous callers (D3).
+    let bootstrapped = bootstrap_done || db.with(|c| db::any_key(c))?;
 
     // A management-hostname collision in stored data is a configuration error, not something to route around.
     let apps = db.with(|c| db::list_apps(c))?;

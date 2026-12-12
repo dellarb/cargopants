@@ -55,6 +55,13 @@ the container (`docker compose -f compose.production.yaml up -d
 --force-recreate`). After first boot the gateway ignores the bootstrap
 variable and logs a warning while it is still set.
 
+If you would rather not do that one-time save-and-remove dance, use the
+standalone management key instead: put `<ENV>_MANAGEMENT_KEY` in the env
+file and keep it (no bootstrap variable at all). It is applied on every
+start, and changing it later replaces only that one key. Both credentials —
+the encryption key and the management key, including precedence, refusals and
+private backup — are described in [credentials.md](credentials.md).
+
 Useful overrides are environment variables, so the same commands work
 unattended (CI, a disposable test host, a fresh VPS):
 
@@ -100,7 +107,12 @@ when nothing changed.
 - Back the directory up before upgrading and treat it as the asset to
   protect; the backup, upgrade and rollback procedure (both for images that
   keep the bundled PocketBase version and for ones that change it) is in
-  [release-checklist.md](release-checklist.md). Nothing upgrades itself, and
+  [release-checklist.md](release-checklist.md). The encryption key
+  (`<data>/platform.key`, or the `<ENV>_ENCRYPTION_KEY` value you supplied) is
+  deliberately not in `platform.db`, so keep the key itself in your credential
+  store, separate from the data backups: restoring a data backup without the
+  matching key does not start, and no key is ever regenerated over existing
+  data. See [credentials.md](credentials.md). Nothing upgrades itself, and
   a rollback is always the previous image plus the matching data backup. Never print the resolved
   Compose configuration of a live deployment (`docker compose config`
   includes env-file values) in bug reports or logs.

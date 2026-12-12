@@ -1884,6 +1884,256 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
     );
 }
 
+#[tokio::test]
+async fn configured_management_key_is_applied_on_every_start() {
+    const CONFIGURED: &str = "configured-management-key-0123456789-abc";
+    const REPLACED: &str = "replacement-management-key-0123456789-ab";
+    let dir = tempfile::tempdir().unwrap();
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    // Cold start: the configured key alone authenticates. No bootstrap seed, no 503.
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", CONFIGURED.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNAUTHORIZED, "unauthorized"),
+        "a host key exists, so this is not not_bootstrapped: {b}"
+    );
+    let (s, _, b) = raw(
+        &router,
+        "PATCH",
+        MGMT,
+        "/api/v1/host/settings",
+        Some(CONFIGURED),
+        Some((
+            "application/json",
+            br#"{"base_domain":"example.test"}"#.to_vec(),
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, b) = raw(
+        &router,
+        "POST",
+        MGMT,
+        "/api/v1/apps",
+        Some(CONFIGURED),
+        Some((
+            "application/json",
+            json!({"id": "alpha", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})
+                .to_string()
+                .into_bytes(),
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let mut tokens = Vec::new();
+    for (name, scope) in [
+        ("operator", json!({"type": "host"})),
+        ("app agent", json!({"type": "app", "app": "alpha"})),
+    ] {
+        let (s, _, b) = raw(
+            &router,
+            "POST",
+            MGMT,
+            "/api/v1/keys",
+            Some(CONFIGURED),
+            Some((
+                "application/json",
+                json!({"name": name, "scope": scope})
+                    .to_string()
+                    .into_bytes(),
+            )),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        tokens.push(b["token"].as_str().unwrap().to_string());
+    }
+    let (operator, app_key) = (tokens[0].clone(), tokens[1].clone());
+    let inventory = |router: &axum::Router, key: &str| {
+        let router = router.clone();
+        let key = key.to_string();
+        async move {
+            let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(&key), None).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            let mut rows: Vec<(String, String)> = b["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| {
+                    (
+                        k["id"].as_str().unwrap().to_string(),
+                        k["name"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        }
+    };
+    let before = inventory(&router, CONFIGURED).await;
+    assert_eq!(before.len(), 3, "{before:?}");
+    let management = before
+        .iter()
+        .find(|(_, n)| n == "management")
+        .expect("the configured key is a normal host key named management")
+        .0
+        .clone();
+    drop((p, router));
+    // Same value on the next start: the same rows, and the row is reused (not re-created).
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", CONFIGURED.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    assert_eq!(inventory(&router, CONFIGURED).await, before);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(&operator), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drop((p, router));
+    // A new value replaces only the configured key; every other key keeps working.
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", REPLACED.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(CONFIGURED), None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNAUTHORIZED, "invalid_key"),
+        "the previous value stops authenticating: {b}"
+    );
+    for key in [REPLACED, operator.as_str(), app_key.as_str()] {
+        let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(key), None).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    // The app key keeps its scope: no new host privileges.
+    let (s, _, b) = raw(
+        &router,
+        "GET",
+        MGMT,
+        "/api/v1/apps/alpha",
+        Some(&app_key),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(&app_key), None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "{b}"
+    );
+    let after = inventory(&router, REPLACED).await;
+    assert_eq!(after, before, "row ids are unchanged");
+    assert_eq!(
+        after.iter().find(|(_, n)| n == "management").unwrap().0,
+        management,
+        "the configured key row is reused"
+    );
+    drop((p, router));
+    // Unset: the row is no longer managed, so it keeps working like any host key.
+    let p = start(dir.path(), &[], prov()).await.unwrap();
+    let router = Harness::shared_router(&p);
+    for key in [REPLACED, operator.as_str(), app_key.as_str()] {
+        let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(key), None).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    // Key rows still exist, so an anonymous caller is told unauthorized, not not_bootstrapped.
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", None, None).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNAUTHORIZED, "unauthorized"),
+        "{b}"
+    );
+    drop((p, router));
+    // No secret ever lands in the data dir: only hashes are stored.
+    for (path, bytes) in walk_bytes(dir.path()) {
+        for key in [CONFIGURED, REPLACED, operator.as_str(), app_key.as_str()] {
+            assert!(
+                !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
+                "{}: the key value is stored in clear",
+                path.display()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unsafe_or_colliding_management_key_refuses_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    for (value, needle) in [
+        (String::new(), "must not be empty"),
+        ("short".to_string(), "32-256"),
+        (format!("{} {}", "a".repeat(20), "b".repeat(20)), "32-256"),
+    ] {
+        let echoed = value.clone();
+        let err = start(dir.path(), &[("MANAGEMENT_KEY", value)], prov())
+            .await
+            .err()
+            .expect("refuses")
+            .to_string();
+        assert!(err.contains(needle), "{err}");
+        if !echoed.is_empty() {
+            assert!(!err.contains(&echoed), "never echoes the value: {err}");
+        }
+    }
+    assert!(
+        !dir.path().join(naming::PLATFORM_DB_FILE).exists(),
+        "a rejected value never reaches the data dir"
+    );
+    // A value that already belongs to an API-issued key is refused, and nothing changes.
+    let p = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(
+        &router,
+        "POST",
+        MGMT,
+        "/api/v1/keys",
+        Some(BOOTSTRAP),
+        Some((
+            "application/json",
+            json!({"name": "existing", "scope": {"type": "host"}})
+                .to_string()
+                .into_bytes(),
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let existing = b["token"].as_str().unwrap().to_string();
+    drop((p, router));
+    let err = start(dir.path(), &[("MANAGEMENT_KEY", existing.clone())], prov())
+        .await
+        .err()
+        .expect("refuses")
+        .to_string();
+    assert!(err.contains("already the token of existing key"), "{err}");
+    assert!(!err.contains(&existing), "never echoes key material: {err}");
+    // The inventory is unchanged and both keys still work.
+    let p = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+        .await
+        .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(&existing), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["keys"].as_array().unwrap().len(), 2, "{b}");
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drop((p, router));
+}
+
+/// Every regular file under `root`, with its bytes (small temp data dirs only).
+fn walk_bytes(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    walk(root)
+        .into_iter()
+        .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b)))
+        .collect()
+}
+
 fn base64_key(seed: u8) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([seed; 32])

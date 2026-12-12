@@ -11,7 +11,8 @@ sandbox allows and never claims more.
 | --- | --- |
 | Host keys, app keys, session tokens | hashes in `platform.db` |
 | Secret variables | sealed in `platform.db` (D12) |
-| Encryption key | `<data>/platform.key` or `<ENV>_ENCRYPTION_KEY` |
+| Encryption key | `<data>/platform.key` or `<ENV>_ENCRYPTION_KEY` (D12) |
+| Configured management key | `<ENV>_MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
 | Release code | `apps/<id>/releases/<version>` (immutable) |

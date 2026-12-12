@@ -1,9 +1,11 @@
 """Phase 1 gate flows over real HTTP with the real gateway, sandbox and PocketBase:
 bootstrap, empty apps and keys, 503 on undeployed hosts, host separation, secrets,
 persistence, deletion, fail-closed startup."""
+import base64
 import hashlib
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import threading
@@ -396,6 +398,119 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(len(children(gw.proc.pid)), 1)
             self.assertEqual(gw.stop(), 0)
             self.assertEqual(pids_by_cmdline([str(POCKETBASE).encode()]), [])
+
+    def test_configured_credentials_replace_restore_and_continue(self):
+        """D45/D12: the two operator credentials are independent. A new configured
+        management key replaces only its own key row, the encryption key keeps the
+        data readable, and a clean restore needs that exact key."""
+        with Workdir() as root:
+            data = root / "data"
+            m1 = "management-key-one-0123456789-0123456789abcdef"
+            m2 = "management-key-two-9876543210-9876543210fedcba"
+            secret = "synthetic-secret-for-credential-test-0123456789"
+            gw = Gateway(data, env={env_name("MANAGEMENT_KEY"): m1}, bootstrap=None)
+            gw.start()
+            self.addCleanup(gw.stop)
+            # Cold start from the configured key alone: authenticated, and not 503.
+            self.assertEqual(gw.api("GET", "/api/v1/apps", key=m1)[0], 200)
+            s, _, b = gw.api("GET", "/api/v1/apps", key=None)
+            self.assertEqual((s, code(b)), (401, "unauthorized"), "a host key exists")
+            gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE}, key=m1)
+            s, _, b = gw.api("POST", "/api/v1/apps", {"id": "alpha", "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD}}, key=m1)
+            self.assertEqual(s, 201, b)
+            independent = gw.api("POST", "/api/v1/keys", {"name": "operator", "scope": {"type": "host"}}, key=m1)[2]["token"]
+            app_key = gw.api("POST", "/api/v1/keys", {"name": "agent", "scope": {"type": "app", "app": "alpha"}}, key=m1)[2]["token"]
+            s, _, b = gw.api("PATCH", "/api/v1/apps/alpha/variables", {"variables": {"TOKEN": {"value": secret, "secret": True}}}, key=m1)
+            self.assertEqual(s, 200, b)
+            keyfile = data / NAMES["ENCRYPTION_KEY_FILE"]
+            self.assertEqual(oct(keyfile.stat().st_mode & 0o777), "0o600")
+            key_before = keyfile.read_bytes()
+            rows_before = {k["name"]: k["id"] for k in gw.api("GET", "/api/v1/keys", key=m1)[2]["keys"]}
+            self.assertEqual(sorted(rows_before), ["agent", "management", "operator"])
+            gw.stop()
+            # Recreating the container with a new value replaces only that key.
+            gw = Gateway(data, port=free_port(), env={env_name("MANAGEMENT_KEY"): m2}, bootstrap=None)
+            gw.start()
+            self.addCleanup(gw.stop)
+            self.assertEqual(code(gw.api("GET", "/api/v1/apps", key=m1)[2]), "invalid_key")
+            for key in (m2, independent):
+                self.assertEqual(gw.api("GET", "/api/v1/apps", key=key)[0], 200, key == m2)
+            self.assertEqual(gw.api("GET", "/api/v1/apps/alpha", key=app_key)[0], 200)
+            self.assertEqual(code(gw.api("GET", "/api/v1/keys", key=app_key)[2]), "forbidden_scope")
+            rows_after = {k["name"]: k["id"] for k in gw.api("GET", "/api/v1/keys", key=m2)[2]["keys"]}
+            self.assertEqual(rows_after, rows_before, "only the configured row's value changed")
+            # Encryption is untouched: same key material and the sealed secret still reads.
+            self.assertEqual(keyfile.read_bytes(), key_before)
+            s, _, b = gw.api("GET", "/api/v1/apps/alpha/variables", key=app_key)
+            self.assertEqual(s, 200, b)
+            self.assertNotIn(secret, json.dumps(b))
+            # No credential value is on disk or in the log; only hashes are stored.
+            for p, content in tree_bytes(data):
+                for value in (m1, m2, independent, app_key):
+                    self.assertNotIn(value.encode(), content, p)
+            log = gw.log.read_text(errors="replace")
+            for value in (m1, m2, independent, app_key):
+                self.assertNotIn(value, log)
+            gw.stop()
+            # A clean restore with the matching key file starts and keeps working.
+            restored = root / "restored"
+            shutil.copytree(data, restored)
+            gw = Gateway(restored, port=free_port(), env={env_name("MANAGEMENT_KEY"): m2}, bootstrap=None)
+            gw.start()
+            self.addCleanup(gw.stop)
+            self.assertEqual(gw.api("GET", "/api/v1/apps/alpha", key=app_key)[0], 200)
+            self.assertEqual(gw.api("GET", "/api/v1/apps", key=m2)[0], 200)
+            gw.stop()
+            # Without the key: refuse, name the file, generate nothing.
+            (restored / NAMES["ENCRYPTION_KEY_FILE"]).unlink()
+            g = Gateway(restored, port=free_port(), env={env_name("MANAGEMENT_KEY"): m2}, bootstrap=None)
+            rc, log = g.start(expect_failure=True)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("encryption key is missing", log)
+            self.assertFalse((restored / NAMES["ENCRYPTION_KEY_FILE"]).exists(), "nothing generated")
+            # A different key is a mismatch, not a rotation: refuse and keep the file as it is.
+            wrong = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+            (restored / NAMES["ENCRYPTION_KEY_FILE"]).write_text(wrong + "\n")
+            g = Gateway(restored, port=free_port(), env={env_name("MANAGEMENT_KEY"): m2}, bootstrap=None)
+            rc, log = g.start(expect_failure=True)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("does not match this platform DB", log)
+            self.assertNotIn(wrong, log)
+            self.assertEqual((restored / NAMES["ENCRYPTION_KEY_FILE"]).read_text(), wrong + "\n")
+            # The supplied matching key through the variable is authoritative over the wrong file.
+            matching = key_before.decode().strip()
+            g = Gateway(restored, port=free_port(), env={env_name("MANAGEMENT_KEY"): m2, env_name("ENCRYPTION_KEY"): matching}, bootstrap=None)
+            g.start()
+            self.addCleanup(g.stop)
+            self.assertEqual(g.api("GET", "/api/v1/apps/alpha", key=app_key)[0], 200)
+            self.assertEqual((restored / NAMES["ENCRYPTION_KEY_FILE"]).read_text(), wrong + "\n", "a supplied key never rewrites the file")
+            g.stop()
+
+    def test_unsafe_configured_management_key_refuses_startup(self):
+        with Workdir() as root:
+            data = root / "data"
+            for value, needle in (("", "must not be empty"), ("too-short", "32-256")):
+                g = Gateway(data, port=free_port(), env={env_name("MANAGEMENT_KEY"): value}, bootstrap=None)
+                rc, log = g.start(expect_failure=True)
+                self.assertNotEqual(rc, 0, needle)
+                self.assertIn(needle, log)
+                if value:
+                    self.assertNotIn(value, log)
+            self.assertFalse((data / NAMES["PLATFORM_DB_FILE"]).exists(), "nothing created")
+            # A value that is already an API key's token collides: refuse and change nothing.
+            gw = Gateway(data)
+            gw.start()
+            self.addCleanup(gw.stop)
+            existing = gw.api("POST", "/api/v1/keys", {"name": "existing", "scope": {"type": "host"}})[2]["token"]
+            gw.stop()
+            g = Gateway(data, port=free_port(), env={env_name("MANAGEMENT_KEY"): existing}, bootstrap=None)
+            rc, log = g.start(expect_failure=True)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("already the token of existing key", log)
+            self.assertNotIn(existing, log)
+            gw.start()
+            self.assertEqual(gw.api("GET", "/api/v1/apps", key=existing)[0], 200)
+            self.assertEqual(len(gw.api("GET", "/api/v1/keys")[2]["keys"]), 2, "no management row was added")
 
 
 if __name__ == "__main__":

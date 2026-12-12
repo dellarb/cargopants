@@ -84,8 +84,11 @@ an atomic swap avoids a half-moved host.
   that has no expiry (`409 last_host_key`). Creating a host key with an
   expiry never satisfies this rule. The bootstrap key is non-expiring, so the
   rule holds from the first start.
-- **Lost keys** (all secrets lost, not revoked): not solved by an API. See
-  the handoff: operator decision on an offline recovery command.
+- **Lost keys** (all secrets lost, not revoked): not solved by an API. The
+  operator-held credentials are the recovery path: the configured management
+  key (D45) for authentication and the private encryption-key backup (D12).
+  There is no offline recovery command or endpoint; the earlier proposal for
+  one is parked and superseded by D45.
 
 *Rationale:* one numeric invariant ("≥ 1 live non-expiring host key") needs
 no second auth system and makes lockout through the API impossible.
@@ -376,16 +379,24 @@ and no directory.
 
 ### D12 — Encryption key
 
-32-byte key: from `<ENV>_ENCRYPTION_KEY` (base64url) or else generated once
-into `<data>/platform.key` (`0600`, written with `O_EXCL`). Generation requires
-the setting to be absent. A supplied empty, non-UTF-8 or malformed value fails
-startup. Values are sealed
+32-byte key, resolved at every start in this order: a **non-empty**
+`<ENV>_ENCRYPTION_KEY` (base64url) is authoritative and is never written to
+disk; otherwise `<data>/platform.key` (`0600`) is loaded; otherwise, on a
+genuinely fresh install, a key is generated from the OS CSPRNG once and
+published atomically (a `0600` temporary file in the same directory, fsynced,
+then linked into place, so nothing can truncate or overwrite key material).
+Generation requires the setting to be absent *and* the DB to hold no key check
+value and no encrypted value. An empty variable means "not supplied" (what a
+Compose file interpolating an unset variable produces); a supplied non-UTF-8
+or malformed value fails startup. Values are sealed
 with XChaCha20-Poly1305, random nonce, AAD = `app_id || 0x00 || name`. The
 platform DB stores a key check value (an encrypted constant); a start with a
 different key while encrypted values exist fails with a clear error and
 never rewrites anything. The key is never regenerated or overwritten while any
-encrypted value exists. A local key protects against leaking `platform.db`
-alone, not against theft of the whole mount.
+encrypted value exists, and a different key is not a rotation: nothing in the
+platform rotates key material. A local key protects against leaking
+`platform.db` alone, not against theft of the whole mount. Operator handling,
+backup and restore are in [credentials.md](credentials.md).
 
 ### D21 — Host settings, not free-form host variables
 
@@ -1507,3 +1518,49 @@ platform runs the release's hooks from its own composed copy
 - Recommended hook pattern: `$os.getenv("PLATFORM_APP_PUBLIC_DIR") ||
   (__hooks + "/../pb_public")`, the fallback only for running stock
   PocketBase locally.
+
+### D45 — A configured management key, applied on every start
+
+D3's first-start bootstrap is a one-time seed: the operator saves the key,
+removes the line and recreates the container, and afterwards the only
+credentials that exist are the ones the API issued. When those are lost, D3
+has no answer; the parked offline recovery command is superseded by this
+decision instead of being built.
+
+- `<ENV>_MANAGEMENT_KEY` (32–256 printable ASCII characters without
+  whitespace; an explicitly empty, short, long or whitespace value is a
+  startup error) is a standalone host key. Every start, after the encryption
+  key is resolved, the platform makes exactly one non-expiring `host` key row
+  named `management` (visible in `GET /keys` like any other name) carry that
+  value's SHA-256. The value is never stored, logged or returned.
+- The row is owned by the variable, not seeded once: a changed value replaces
+  only that row's `token_hash` (same row id, same name), clears any revocation
+  or expiry state on it, and deletes the sessions minted from the old value
+  (D10). Independently issued host keys, app keys, their sessions, app
+  permissions, encryption state and stored data are not touched, and the
+  configured key grants nothing but the ordinary `host` scope. Setting a
+  different management key is not an encryption-key rotation.
+- The same value is idempotent: nothing is written. Revoking the row through
+  the API works like any revocation, but the next start re-applies the
+  variable; removing the variable stops management and leaves the existing row
+  in place, so an operator is never locked out silently. A `management` row
+  counts toward the ≥ 1 live non-expiring host key rule (D3).
+- A value that is already the token of another key is a startup error naming
+  that key id and display name (never the value); nothing is changed, so a
+  token can never silently become two keys, and an API-issued key is never
+  repurposed as the configured one.
+- `<ENV>_BOOTSTRAP_KEY` is unchanged (D3): if both are set on a first start,
+  both apply and the bootstrap variable is ignored afterwards. Applying the
+  management key also satisfies the `503 not_bootstrapped` precondition,
+  because a live host key exists.
+- No new endpoint, no new error code and no new CLI command. There is no
+  rotation machinery, no live key access and no recovery endpoint: the
+  operator-held credentials are the recovery path (see
+  [credentials.md](credentials.md)).
+
+*Rationale:* Compose already manages the environment on every start, so a
+credential that is re-applied from it is the smallest mechanism that makes
+the operator's own env file authoritative without a one-time secret or offline
+tool. Touching only the row the variable owns keeps independently issued keys
+(and everything else) out of scope, and refusing collisions and unsafe values
+keeps a typo from silently widening or breaking access.

@@ -19,6 +19,7 @@ The product name is a working title; see [naming.md](naming.md).
 | [permissions.md](permissions.md) | Caller × operation permission matrix (checked against the contract). |
 | [state-machine.md](state-machine.md) | App lifecycle × mode state machine and failure cases. |
 | [naming.md](naming.md) | Naming constants and operator env vars. |
+| [credentials.md](credentials.md) | The two operator credentials (encryption key and configured management key): precedence, startup refusals, Compose/env-file setup, private key backup and restore, replacing only the management key (D12, D45). |
 | [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
 | [porting-plan.md](porting-plan.md) | What is ported from the spike, with which tests. |
 | [engineering-policy.md](engineering-policy.md) | Fixtures, CI gates, dependency and lockfile policy. |

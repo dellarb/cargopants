@@ -34,7 +34,7 @@ symbolic names below, never the literal values.
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
 | `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | Phase 3 follow-up |
-| `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir | Phase 0 |
+| `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | Phase 0 |
 | `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Phase 0 |
 | `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Phase 0 |
 | `API_BASE` | `/api/v1` | Management API base path | Spec (fixed) |
@@ -55,8 +55,9 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 | `<ENV>_LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `<ENV>_MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
 | `<ENV>_MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
-| `<ENV>_BOOTSTRAP_KEY` | unset | First-start host key; ignored once any key exists (D3). |
-| `<ENV>_ENCRYPTION_KEY` | unset = generated file | Operator-supplied 32-byte key, base64url (D12). |
+| `<ENV>_BOOTSTRAP_KEY` | unset | First-start host key; ignored after that first registration (D3), regardless of other keys. |
+| `<ENV>_MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. |
+| `<ENV>_ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
 | `<ENV>_TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
 | `<ENV>_COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
 | `<ENV>_SCHEDULED_WAKE` | `false` | Internal gate only (D36): `true` enables the retained wake-before-due branch for future hardening. Not a supported end-user feature; the default kept-awake behaviour is the supported V1 behaviour. |

@@ -117,6 +117,19 @@ pub fn bootstrap_key(k: &str) -> Result<(), String> {
     }
 }
 
+/// D45: a configured management key. Same shape rule as the bootstrap key, but an
+/// explicitly empty value is refused instead of being treated as absent: an empty
+/// bearer token must never authenticate, and silently ignoring the variable would
+/// leave the operator believing it is in force.
+pub fn management_key(k: &str) -> Result<(), String> {
+    if k.is_empty() {
+        return Err(
+            "must not be empty; remove the variable instead of setting an empty value".into(),
+        );
+    }
+    bootstrap_key(k)
+}
+
 pub fn email(e: &str) -> Result<(), String> {
     let ok = e.len() <= 254
         && e.split_once('@').is_some_and(|(l, d)| {
@@ -328,6 +341,15 @@ mod tests {
         assert!(bootstrap_key(&"x".repeat(32)).is_ok());
         assert!(bootstrap_key(&"x".repeat(31)).is_err());
         assert!(bootstrap_key(&"x".repeat(257)).is_err());
+        assert!(management_key(&"x".repeat(32)).is_ok());
+        assert!(
+            management_key("")
+                .unwrap_err()
+                .contains("must not be empty"),
+            "an explicit empty management key is refused, not ignored"
+        );
+        assert!(management_key(&"x".repeat(31)).is_err());
+        assert!(management_key("a b").is_err());
         assert!(email("a@example.test").is_ok());
         for bad in ["a", "@x.com", "a@x", "a b@x.com", "a@.com", "a@x.com\n"] {
             assert!(email(bad).is_err(), "{bad}");

@@ -3,6 +3,11 @@ services:
     build:
       context: .
       target: runtime
+    # Operator settings and credentials come from the optional env file
+    # (mode 0600, default .env; PLATFORM_ENV_FILE to change it). Never put a
+    # key value in this checked-in file. The two operator credentials
+    # (<ENV>_ENCRYPTION_KEY and the standalone <ENV>_MANAGEMENT_KEY) and how
+    # they are backed up and replaced are described in docs/credentials.md.
     env_file:
       - path: ${PLATFORM_ENV_FILE:-.env}
         required: false

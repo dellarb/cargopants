@@ -268,6 +268,12 @@ pub fn bootstrap_done(c: &Connection) -> rusqlite::Result<bool> {
     Ok(meta_get(c, "bootstrap_done")?.is_some())
 }
 
+/// True when any key row exists (live or an audit stub): the API is authenticatable, so
+/// anonymous callers get `401 unauthorized` rather than `503 not_bootstrapped` (D3, D45).
+pub fn any_key(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM keys)", [], |r| r.get(0))
+}
+
 /// D3: register the operator-supplied key exactly once, ever.
 pub fn bootstrap(c: &mut Connection, token_hash: &str, key_id: &str) -> rusqlite::Result<bool> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -281,6 +287,101 @@ pub fn bootstrap(c: &mut Connection, token_hash: &str, key_id: &str) -> rusqlite
     meta_set(&tx, "bootstrap_done", b"1")?;
     tx.commit()?;
     Ok(true)
+}
+
+/// D45: the name of the host key the management-key variable owns. It is visible in
+/// `GET /keys` like any other key name; the value is never stored, only its hash.
+pub const MANAGEMENT_KEY_NAME: &str = "management";
+/// Meta row holding the id of that key, so a start knows which row it owns.
+const MANAGEMENT_KEY_META: &str = "management_key";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagementKeyOutcome {
+    /// A key row was created for the configured value.
+    Created { id: String },
+    /// The row this variable owns now carries the configured value (or was restored).
+    Applied { id: String },
+    /// The row already carries the configured value; nothing was written.
+    Unchanged { id: String },
+    /// The value is the token of a key this variable does not own: refuse, change nothing.
+    Collision { id: String, name: String },
+}
+
+/// D45: apply the operator-configured management key on every start. Only the one row
+/// this variable owns is touched: the value, its revocation/temporary-expiry state and
+/// its own sessions (D10). Independently issued host and app keys are never modified and
+/// no app permission, encryption state or other key material changes.
+pub fn apply_management_key(
+    c: &mut Connection,
+    token_hash: &str,
+    new_id: &str,
+) -> rusqlite::Result<ManagementKeyOutcome> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let owned: Option<String> = match meta_get(&tx, MANAGEMENT_KEY_META)? {
+        Some(v) => String::from_utf8(v).ok(),
+        None => None,
+    };
+    // A token hash is unique: either it is our row already, or the value collides with a
+    // key the operator manages through the API. Refuse rather than shadow or repurpose it.
+    if let Some(other) = key_by_hash(&tx, token_hash)? {
+        if owned.as_deref() != Some(other.id.as_str()) {
+            return Ok(ManagementKeyOutcome::Collision {
+                id: other.id,
+                name: other.name,
+            });
+        }
+        if other.revoked_at.is_none()
+            && other.expires_at.is_none()
+            && other.scope_type == "host"
+            && other.name == MANAGEMENT_KEY_NAME
+        {
+            return Ok(ManagementKeyOutcome::Unchanged { id: other.id });
+        }
+        tx.execute(
+            "UPDATE keys SET revoked_at=NULL, expires_at=NULL, scope_type='host', app_id=NULL, name=?2 WHERE id=?1",
+            params![other.id, MANAGEMENT_KEY_NAME],
+        )?;
+        let id = other.id;
+        tx.commit()?;
+        return Ok(ManagementKeyOutcome::Applied { id });
+    }
+    match owned {
+        Some(id) => {
+            if key_by_id(&tx, &id)?.is_some() {
+                // A different configured value replaces this row's only credential. Sessions
+                // minted from the previous value do not survive the change (D10).
+                tx.execute(
+                    "UPDATE keys SET token_hash=?2, revoked_at=NULL, expires_at=NULL, scope_type='host', app_id=NULL, name=?3 WHERE id=?1",
+                    params![id, token_hash, MANAGEMENT_KEY_NAME],
+                )?;
+                tx.execute("DELETE FROM sessions WHERE key_id=?1", [&id])?;
+            } else {
+                // The row is gone (deleted with its app, or removed out of band); recreate
+                // it under the id this variable owns so the meta row stays valid.
+                insert_management_key(&tx, &id, token_hash)?;
+                tx.commit()?;
+                return Ok(ManagementKeyOutcome::Created { id });
+            }
+            tx.commit()?;
+            Ok(ManagementKeyOutcome::Applied { id })
+        }
+        None => {
+            insert_management_key(&tx, new_id, token_hash)?;
+            tx.commit()?;
+            Ok(ManagementKeyOutcome::Created {
+                id: new_id.to_string(),
+            })
+        }
+    }
+}
+
+fn insert_management_key(tx: &Transaction, id: &str, token_hash: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO keys(id,name,token_hash,scope_type,created_at) VALUES(?1,?2,?3,'host',?4)",
+        params![id, MANAGEMENT_KEY_NAME, token_hash, now_string()],
+    )?;
+    meta_set(tx, MANAGEMENT_KEY_META, id.as_bytes())?;
+    Ok(())
 }
 
 pub fn insert_key(c: &mut Connection, k: &KeyRow) -> rusqlite::Result<()> {
@@ -1415,8 +1516,10 @@ mod tests {
     fn bootstrap_registers_once_and_never_again_even_after_revocation() {
         let mut c = mem();
         assert!(!bootstrap_done(&c).unwrap());
+        assert!(!any_key(&c).unwrap());
         assert!(bootstrap(&mut c, "hash1", "k_aaaaaaaaaaaaaaaa").unwrap());
         assert!(bootstrap_done(&c).unwrap());
+        assert!(any_key(&c).unwrap());
         assert!(!bootstrap(&mut c, "hash2", "k_bbbbbbbbbbbbbbbb").unwrap());
         // Add a second host key so the bootstrap key can be revoked, then revoke it.
         insert_key(
@@ -1444,6 +1547,119 @@ mod tests {
             "no silent re-bootstrap"
         );
         assert_eq!(list_keys(&c, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn management_key_is_applied_to_its_own_row_only() {
+        let mut c = mem();
+        let operator = host_key("k_bbbbbbbbbbbbbbbb", "operator-hash", None);
+        insert_key(&mut c, &operator).unwrap();
+        // First start with the variable: one row, named "management".
+        assert_eq!(
+            apply_management_key(&mut c, "h1", "k_aaaaaaaaaaaaaaaa").unwrap(),
+            ManagementKeyOutcome::Created {
+                id: "k_aaaaaaaaaaaaaaaa".into()
+            }
+        );
+        let row = key_by_hash(&c, "h1").unwrap().unwrap();
+        assert_eq!(
+            (row.name.as_str(), row.scope_type.as_str()),
+            (MANAGEMENT_KEY_NAME, "host")
+        );
+        assert!(row.expires_at.is_none());
+        // Re-applying the same value writes nothing and keeps the row id.
+        assert_eq!(
+            apply_management_key(&mut c, "h1", "k_cccccccccccccccc").unwrap(),
+            ManagementKeyOutcome::Unchanged {
+                id: "k_aaaaaaaaaaaaaaaa".into()
+            }
+        );
+        // A different value replaces the same row; sessions from the old value die (D10),
+        // sessions from independent keys do not.
+        insert_session(
+            &c,
+            "s1",
+            "session-mgmt",
+            "k_aaaaaaaaaaaaaaaa",
+            "2999-01-01T00:00:00Z",
+        )
+        .unwrap();
+        insert_session(
+            &c,
+            "s2",
+            "session-op",
+            "k_bbbbbbbbbbbbbbbb",
+            "2999-01-01T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(
+            apply_management_key(&mut c, "h2", "k_dddddddddddddddd").unwrap(),
+            ManagementKeyOutcome::Applied {
+                id: "k_aaaaaaaaaaaaaaaa".into()
+            }
+        );
+        assert!(
+            key_by_hash(&c, "h1").unwrap().is_none(),
+            "old value is gone"
+        );
+        assert_eq!(
+            key_by_hash(&c, "h2").unwrap().unwrap().id,
+            "k_aaaaaaaaaaaaaaaa"
+        );
+        assert!(session_by_hash(&c, "session-mgmt").unwrap().is_none());
+        assert!(session_by_hash(&c, "session-op").unwrap().is_some());
+        // The independently issued key is untouched.
+        let op = key_by_hash(&c, "operator-hash").unwrap().unwrap();
+        assert_eq!(
+            (op.id.as_str(), op.name.as_str()),
+            ("k_bbbbbbbbbbbbbbbb", "n")
+        );
+        assert!(op.revoked_at.is_none() && op.expires_at.is_none());
+        assert_eq!(list_keys(&c, None).unwrap().len(), 2);
+        // A value that belongs to an API key is refused, changing nothing.
+        assert_eq!(
+            apply_management_key(&mut c, "operator-hash", "k_eeeeeeeeeeeeeeee").unwrap(),
+            ManagementKeyOutcome::Collision {
+                id: "k_bbbbbbbbbbbbbbbb".into(),
+                name: "n".into()
+            }
+        );
+        assert_eq!(
+            key_by_hash(&c, "h2").unwrap().unwrap().id,
+            "k_aaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(list_keys(&c, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn management_key_restores_a_revoked_row_and_recreates_a_deleted_one() {
+        let mut c = mem();
+        apply_management_key(&mut c, "h1", "k_aaaaaaaaaaaaaaaa").unwrap();
+        insert_key(&mut c, &host_key("k_bbbbbbbbbbbbbbbb", "other", None)).unwrap();
+        assert!(matches!(
+            revoke_key(&mut c, "k_aaaaaaaaaaaaaaaa").unwrap(),
+            RevokeOutcome::Revoked(_)
+        ));
+        // The variable still names the value, so the next start re-applies it.
+        assert_eq!(
+            apply_management_key(&mut c, "h1", "k_cccccccccccccccc").unwrap(),
+            ManagementKeyOutcome::Applied {
+                id: "k_aaaaaaaaaaaaaaaa".into()
+            }
+        );
+        assert!(key_by_hash(&c, "h1").unwrap().unwrap().revoked_at.is_none());
+        c.execute("DELETE FROM keys WHERE id='k_aaaaaaaaaaaaaaaa'", [])
+            .unwrap();
+        assert_eq!(
+            apply_management_key(&mut c, "h1", "k_dddddddddddddddd").unwrap(),
+            ManagementKeyOutcome::Created {
+                id: "k_aaaaaaaaaaaaaaaa".into()
+            }
+        );
+        assert_eq!(
+            key_by_hash(&c, "h1").unwrap().unwrap().name,
+            MANAGEMENT_KEY_NAME
+        );
     }
 
     fn host_key(id: &str, hash: &str, expires: Option<&str>) -> KeyRow {

@@ -23,6 +23,11 @@ pub struct Config {
     pub management_listen: Option<SocketAddr>,
     pub management_host: String,
     pub bootstrap_key: Option<String>,
+    /// D45: a standalone host key taken from the environment on every start, not a
+    /// one-time seed. Replaces only the key row it owns; other keys are untouched.
+    pub management_key: Option<String>,
+    /// D12: authoritative only when supplied non-empty; otherwise the key file in the
+    /// data directory is loaded (or generated once on a genuinely fresh install).
     pub encryption_key: Option<[u8; 32]>,
     /// D28: peers whose `X-Forwarded-For` is read, only to find the client address for the
     /// per-app dashboard allow-list. Optional; never needed for HTTPS or routing.
@@ -42,6 +47,7 @@ const KNOWN: &[&str] = &[
     "MANAGEMENT_LISTEN",
     "MANAGEMENT_HOST",
     "BOOTSTRAP_KEY",
+    "MANAGEMENT_KEY",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -125,7 +131,17 @@ impl Config {
                 Some(k)
             }
         };
-        let encryption_key = match get("ENCRYPTION_KEY") {
+        let management_key = match get("MANAGEMENT_KEY") {
+            None => None,
+            Some(k) => {
+                validate::management_key(&k)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("MANAGEMENT_KEY")))?;
+                Some(k)
+            }
+        };
+        // An empty value is "not supplied": a Compose file that interpolates an
+        // unset variable must fall back to the persisted key, not fail or overwrite it.
+        let encryption_key = match get("ENCRYPTION_KEY").filter(|v| !v.is_empty()) {
             None => None,
             Some(k) => Some(
                 crate::crypto::parse_key(&k)
@@ -158,6 +174,7 @@ impl Config {
             management_listen,
             management_host,
             bootstrap_key,
+            management_key,
             encryption_key,
             trusted_proxies,
             cookie_secure,
@@ -217,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_encryption_key_must_be_valid() {
+    fn supplied_encryption_key_must_be_valid_but_empty_means_unset() {
         use std::os::unix::ffi::OsStringExt;
 
         let name = env_name("ENCRYPTION_KEY");
@@ -231,13 +248,51 @@ mod tests {
         let err = Config::from_os_pairs(vars).unwrap_err();
         assert_eq!(err.to_string(), format!("{name} must be valid UTF-8"));
 
+        // An empty value is treated as absent (Compose interpolation of an unset
+        // variable), so the persisted key file stays authoritative.
         let mut vars = base();
         vars.push((name.clone(), String::new()));
-        let err = Config::from_pairs(&vars).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            format!("{name}: must decode to exactly 32 bytes")
+        assert!(Config::from_pairs(&vars).unwrap().encryption_key.is_none());
+
+        let mut vars = base();
+        vars.push((name.clone(), "not-a-key".into()));
+        let err = Config::from_pairs(&vars).unwrap_err().to_string();
+        assert!(err.contains(&name), "{err}");
+        assert!(!err.contains("not-a-key"), "never echoes the value: {err}");
+    }
+
+    #[test]
+    fn configured_management_key_is_optional_but_never_empty() {
+        let name = env_name("MANAGEMENT_KEY");
+        assert!(
+            Config::from_pairs(&base())
+                .unwrap()
+                .management_key
+                .is_none()
         );
+        let mut v = base();
+        v.push((name.clone(), "m".repeat(40)));
+        assert_eq!(
+            Config::from_pairs(&v).unwrap().management_key.as_deref(),
+            Some("m".repeat(40).as_str())
+        );
+        let mut v = base();
+        v.push((name.clone(), String::new()));
+        let err = Config::from_pairs(&v).unwrap_err().to_string();
+        assert!(
+            err.contains(&name) && err.contains("must not be empty"),
+            "{err}"
+        );
+        for bad in [
+            "short".to_string(),
+            format!("{} {}", "a".repeat(20), "b".repeat(20)),
+        ] {
+            let mut v = base();
+            v.push((name.clone(), bad.clone()));
+            let err = Config::from_pairs(&v).unwrap_err().to_string();
+            assert!(err.contains(&name), "{err}");
+            assert!(!err.contains(&bad), "never echoes the value: {err}");
+        }
     }
 
     #[test]
@@ -249,6 +304,7 @@ mod tests {
         assert!(c.cookie_secure);
         assert!(!c.scheduled_wake, "the internal gate defaults off");
         assert!(c.bootstrap_key.is_none());
+        assert!(c.management_key.is_none());
     }
 
     #[test]
@@ -342,6 +398,8 @@ mod tests {
             ("TRUSTED_PROXIES", "0.0.0.0/0"),
             ("TRUSTED_PROXIES", "10.0.0.1, ::/0"),
             ("ENCRYPTION_KEY", "AAAA"),
+            ("MANAGEMENT_KEY", ""),
+            ("MANAGEMENT_KEY", "too-short"),
             ("DATA_DIR", "relative"),
         ] {
             let mut v = base();

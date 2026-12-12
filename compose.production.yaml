@@ -18,6 +18,10 @@ services:
     build:
       context: .
       target: runtime
+    # Credentials are operator settings in the env file (mode 0600), not in
+    # this file: a non-empty <ENV>_ENCRYPTION_KEY is authoritative over the
+    # persisted key file, and <ENV>_MANAGEMENT_KEY is re-applied on every
+    # start. Precedence, backup and replacement: docs/credentials.md.
     env_file:
       - path: ${PLATFORM_ENV_FILE:-.env}
         required: false

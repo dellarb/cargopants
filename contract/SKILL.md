@@ -21,16 +21,20 @@ runs for it. Read what happened with `GET /api/v1/apps/$APP/logs`
 (section 7), and watch `resources` on `GET /api/v1/apps/$APP`.
 
 First start (operator, once): run the container with
-`<ENV>_MANAGEMENT_HOST` (the management hostname) and `<ENV>_BOOTSTRAP_KEY`
-(32-256 printable characters; this becomes your first host key). The variable
-is ignored on every later start, and revoking all keys never re-enables it.
-The platform refuses to revoke the last non-expiring host key
-(`409 last_host_key`), so create a second one before rotating.
-Leave `<ENV>_ENCRYPTION_KEY` unset to generate a local key. If you supply it,
-it must encode a 32-byte key in base64url. An invalid value prevents startup.
+`<ENV>_MANAGEMENT_HOST` (the management hostname) and either
+`<ENV>_BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
+ignored on every later start and never re-enabled by revoking all keys) or
+`<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
+so changing it later replaces only that one key). The platform refuses to
+revoke the last non-expiring host key (`409 last_host_key`), so create a
+second one before rotating.
+Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
+directory. If you supply it, it must encode a 32-byte key in base64url. An
+invalid value prevents startup, as does a key that does not match the
+existing encrypted data.
 
 ```sh
-API=https://manage.example.com KEY=<bootstrap key>
+API=https://manage.example.com KEY=<bootstrap or management key>
 # Set the base domain once, so `{id}.#` hostnames resolve.
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
