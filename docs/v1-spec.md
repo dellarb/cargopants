@@ -385,6 +385,11 @@ GET    /api/v1/apps/{id}/logs
   defaults to on.
   - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
     logging.
+  - Reliability (D48): a conservative bounded retry for failures that
+    happened before the provider accepted a message, never for permanent
+    errors or uncertain acceptances; delivered and finally failed counts are
+    visible with counts only (no payloads or destinations); SMTP messages
+    carry a `Date`, a per-delivery-stable `Message-ID` and UTF-8 content.
   - No persistent queue or provider framework.
   - Credentials are protected and templating is safe (no shell). There are no
     recursive failure notifications, and delivery concurrency is bounded.

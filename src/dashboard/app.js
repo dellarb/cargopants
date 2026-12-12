@@ -1650,6 +1650,24 @@
     body.appendChild(testRow);
     body.appendChild(el("p", { class: "small muted" }, "Test buttons send one synthetic message on the saved channel settings. Save first, then test."));
 
+    /* Delivery health (D48): counters only, never a payload or destination. */
+    var delivery = cfg && cfg.delivery;
+    if (delivery) {
+      body.appendChild(el("h3", null, "Delivery health"));
+      body.appendChild(
+        kvList([
+          ["Dropped (queue or concurrency full)", String(delivery.dropped)],
+          ["Failed for good", String(delivery.failed)],
+          ["Retried attempts", String(delivery.retried)],
+          ["Recovered by a retry", String(delivery.retry_succeeded)],
+          ["Queue / concurrency", delivery.queue_capacity + " queued capacity, " + delivery.concurrency + " at once"],
+          ["Attempts per channel", "up to " + delivery.max_attempts_per_channel + " (D48)"],
+        ])
+      );
+      body.appendChild(el("p", { class: "small muted", "data-testid": "delivery-health-note" },
+        "Counters for this gateway process only, and they reset on restart. A drop or a final failure means that notification was not delivered. Retries are bounded and only for transient failures that happened before a provider accepted the message, so a retry never duplicates an accepted one."));
+    }
+
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save notification settings");
     body.appendChild(el("div", { class: "spacer-06" }));
     body.appendChild(saveBtn);

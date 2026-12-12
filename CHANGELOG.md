@@ -34,6 +34,20 @@ product name is a working title (see `docs/naming.md`).
   non-system auth collection, including its own schema-defined scalar fields
   (for example a required role), validated by stock PocketBase. Manage users,
   deploy-only keys and the default (off) are unchanged.
+- Notification reliability (D48): background delivery retries a channel at
+  most twice more (1 s, 4 s backoff, unchanged 10 s per-attempt timeout and
+  4-way concurrency) and only for failures that happened before a provider
+  accepted the message — refused connections, HTTP/Telegram 429 or 5xx, SMTP
+  4xx. Permanent rejections and uncertain acceptances (timeouts, a connection
+  lost around end-of-data) are never retried, so a retry cannot deliver a
+  duplicate; there is still no persistent queue. The notification settings
+  read reports bounded `delivery` counters (dropped, failed, retried,
+  recovered — never payloads, addresses or URLs) and the dashboard shows them.
+  SMTP messages now carry an RFC 5322 `Date`, a `Message-ID` that is stable
+  across retries of one delivery, and a UTF-8 body with an RFC 2047 Subject
+  when non-ASCII; CR/LF refusal, dot-stuffing, the DATA bound, the TLS modes
+  and the trust configuration are unchanged. The test endpoint stays
+  single-attempt.
 - Compose first start: both Compose files gain a one-shot `data-init`
   service (same image, container root with only `CHOWN`/`FOWNER`/
   `DAC_READ_SEARCH`) that initializes a missing or verified-empty

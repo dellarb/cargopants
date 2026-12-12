@@ -44,6 +44,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 const COOLDOWN: Duration = Duration::from_secs(600);
+/// D48: bounded retries for background delivery only — at most two extra
+/// attempts, each still under `ATTEMPT_TIMEOUT` and the shared semaphore,
+/// with short backoff between them. The operator test endpoint stays
+/// single-attempt (D41). Only failures that clearly happened *before* the
+/// provider accepted the message are retried (see `DeliveryError::retryable`).
+const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_WEBHOOK_BODY: usize = 16 * 1024;
 const MAX_SMTP_DATA: usize = 32 * 1024;
@@ -292,11 +298,44 @@ pub enum DeliveryError {
     Tls,
     Http(u16),
     Rejected(String),
+    /// The provider explicitly rejected the message *before* accepting it
+    /// with a transient code (HTTP 429 or 5xx, Telegram error 429/5xx, or an
+    /// SMTP 4xx reply). Safe to retry: nothing was accepted.
+    TransientRejected(String),
+    /// The message may already have been accepted (a connection dropped
+    /// after the SMTP DATA terminator, or an attempt timed out mid-flight).
+    /// Never retried: a retry could deliver a duplicate.
+    Ambiguous,
     NotConfigured,
 }
 impl DeliveryError {
     fn rejected(msg: &str) -> DeliveryError {
         DeliveryError::Rejected(truncate(msg, 120))
+    }
+    fn transient(msg: &str) -> DeliveryError {
+        DeliveryError::TransientRejected(truncate(msg, 120))
+    }
+    /// D48: true only when the failure clearly happened before the provider
+    /// accepted the message and may clear on its own — a refused or failed
+    /// connection, or an explicit transient rejection (HTTP 429/5xx,
+    /// Telegram error 429/5xx, SMTP 4xx before acceptance). Timeouts and
+    /// `Ambiguous` are excluded (acceptance is uncertain), as are permanent
+    /// rejections (other HTTP codes, SMTP 5xx, TLS trust, bad config).
+    fn retryable(&self) -> bool {
+        match self {
+            DeliveryError::Connect | DeliveryError::TransientRejected(_) => true,
+            DeliveryError::Http(code) => *code == 429 || (500..=599).contains(code),
+            _ => false,
+        }
+    }
+    /// An SMTP negative reply (D48): 4xx is transient (not accepted,
+    /// retryable), anything else is a permanent rejection.
+    fn smtp_reply(code: u16) -> DeliveryError {
+        if (400..=499).contains(&code) {
+            DeliveryError::transient(&format!("server replied {code}"))
+        } else {
+            DeliveryError::rejected(&format!("server replied {code}"))
+        }
     }
 }
 impl std::fmt::Display for DeliveryError {
@@ -307,6 +346,12 @@ impl std::fmt::Display for DeliveryError {
             DeliveryError::Tls => write!(f, "tls handshake failed"),
             DeliveryError::Http(code) => write!(f, "provider replied http {code}"),
             DeliveryError::Rejected(msg) => write!(f, "provider rejected: {msg}"),
+            DeliveryError::TransientRejected(msg) => {
+                write!(f, "provider temporarily rejected: {msg}")
+            }
+            DeliveryError::Ambiguous => {
+                write!(f, "delivery outcome uncertain (not retried)")
+            }
             DeliveryError::NotConfigured => write!(f, "channel not configured"),
         }
     }
@@ -333,6 +378,16 @@ impl Channel {
     }
 }
 
+/// D48: the domain part of an SMTP sender address, used only as the
+/// `Message-ID` right hand side. Never a destination; an absent or unusable
+/// sender falls back to the reserved `.invalid` domain.
+fn sender_domain_of(cfg: &SmtpCfg) -> Option<String> {
+    cfg.from
+        .rsplit_once('@')
+        .map(|(_, d)| d.to_ascii_lowercase())
+        .filter(|d| !d.is_empty() && d.len() <= 253 && !d.contains(['\r', '\n', '<', '>']))
+}
+
 fn configured_channels(cfg: &NotificationConfig) -> Vec<Channel> {
     let mut out = Vec::new();
     if cfg.webhook.is_some() {
@@ -357,6 +412,9 @@ pub struct Notification {
     pub message: String,
     pub fields: Value,
     pub at: String,
+    /// D48: a random per-delivery id, stable across retries of this delivery
+    /// (so a retried SMTP message keeps the same `Message-ID`).
+    pub id: u64,
 }
 
 impl Notification {
@@ -374,6 +432,7 @@ impl Notification {
             message: truncate(message, MAX_MESSAGE_CHARS),
             fields,
             at: db::now_string(),
+            id: delivery_id(),
         })
     }
 
@@ -401,6 +460,7 @@ impl Notification {
             message: "test notification sent from notification settings".to_string(),
             fields: json!({"event": Event::WorkerStarted.as_str(), "test": true}),
             at: db::now_string(),
+            id: delivery_id(),
         }
     }
 
@@ -436,6 +496,17 @@ impl Notification {
         }
         s
     }
+}
+
+/// D48: a fresh random per-delivery id (OS CSPRNG, `getrandom` as elsewhere);
+/// a test-only fallback keeps this infallible without weakening anything.
+fn delivery_id() -> u64 {
+    let mut buf = [0u8; 8];
+    if getrandom::fill(&mut buf).is_ok() {
+        return u64::from_le_bytes(buf);
+    }
+    static FALLBACK: AtomicU64 = AtomicU64::new(1);
+    FALLBACK.fetch_add(1, Ordering::Relaxed)
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
@@ -1115,9 +1186,15 @@ impl Transport for RealTransport {
                 let code = body
                     .get("error_code")
                     .and_then(Value::as_i64)
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| status.as_u16().to_string());
-                return Err(DeliveryError::rejected(&format!("telegram error {code}")));
+                    .unwrap_or(status.as_u16() as i64);
+                // D48: the Bot API rate limit (429) and provider-side 5xx
+                // are transient — the message was not sent.
+                let msg = format!("telegram error {code}");
+                return Err(if code == 429 || (500..=599).contains(&code) {
+                    DeliveryError::transient(&msg)
+                } else {
+                    DeliveryError::rejected(&msg)
+                });
             }
             Ok(())
         })
@@ -1128,7 +1205,7 @@ impl Transport for RealTransport {
         cfg: &'a SmtpCfg,
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
-        Box::pin(async move { self.smtp_send(cfg, &msg.title(), &msg.body_text()).await })
+        Box::pin(async move { self.smtp_send(cfg, msg).await })
     }
 }
 
@@ -1204,7 +1281,9 @@ impl SmtpConn {
         if want.contains(&code) {
             Ok(lines)
         } else {
-            Err(DeliveryError::rejected(&format!("server replied {code}")))
+            // D48: a 4xx reply is a transient rejection (nothing accepted);
+            // every other unexpected code is permanent for this attempt.
+            Err(DeliveryError::smtp_reply(code))
         }
     }
 
@@ -1259,43 +1338,129 @@ fn auth_mechanisms(ehlo_lines: &[String]) -> Vec<String> {
     out
 }
 
+/// RFC 5322 `Date` header value for an instant (D48): `Mon, 05 Jan 2026
+/// 12:34:56 +0000`. Always UTC, computed with the existing `time` crate.
+fn smtp_date(t: time::OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::UTC);
+    let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        [t.weekday().number_days_from_sunday() as usize];
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(t.month() as u8).max(1) as usize - 1];
+    format!(
+        "{weekday}, {:02} {month} {:04} {:02}:{:02}:{:02} +0000",
+        t.day(),
+        t.year(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+    )
+}
+
+/// A stable per-delivery `Message-ID` (D48): derived from the delivery's
+/// random id, the event and the delivery timestamp, so every attempt of the
+/// same delivery presents the same id and a receiving server can deduplicate
+/// a retried message. The domain part is the sender's, never a configurable
+/// destination.
+fn message_id(n: &Notification, id: u64, domain: Option<&str>) -> String {
+    let domain = domain
+        .filter(|d| !d.is_empty())
+        .unwrap_or("platform.invalid");
+    let stamp = n.at.trim_matches(|c: char| !c.is_ascii_digit());
+    format!("<{stamp}.{}.{id}@{domain}>", n.event.as_str())
+}
+
+/// Encode one header value (D48). Pure ASCII without `?` passes through;
+/// anything else becomes RFC 2047 encoded-words over UTF-8 bytes, split on
+/// character boundaries so every word stays within the 75-character limit
+/// and never splits a multi-byte sequence. CR/LF or other control characters
+/// are refused outright: a header value may never start a new line.
+fn header_value(s: &str) -> Result<String, DeliveryError> {
+    if s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(DeliveryError::rejected("header injection refused"));
+    }
+    if s.is_ascii() && !s.contains('?') {
+        return Ok(s.to_string());
+    }
+    // 75 chars total: "=?UTF-8?B?" (10) + base64 + "?=" (2) => 63 data chars
+    // => 45 bytes per word (multiple of 3, so no internal padding).
+    const CHUNK: usize = 45;
+    let mut words = Vec::new();
+    let mut buf = String::new();
+    let mut len = 0usize;
+    for ch in s.chars() {
+        let n = ch.len_utf8();
+        if len + n > CHUNK && !buf.is_empty() {
+            words.push(std::mem::take(&mut buf));
+            len = 0;
+        }
+        buf.push(ch);
+        len += n;
+    }
+    if !buf.is_empty() {
+        words.push(buf);
+    }
+    Ok(words
+        .iter()
+        .map(|w| format!("=?UTF-8?B?{}?=", B64.encode(w.as_bytes())))
+        .collect::<Vec<_>>()
+        .join("\r\n "))
+}
+
+fn header_value_or_invalid(s: &str) -> Result<String, DeliveryError> {
+    header_value(s).map_err(|_| DeliveryError::rejected("header injection refused"))
+}
+
+/// Build the SMTP DATA payload (headers, blank line, dot-stuffed body, and
+/// the terminating line) for one notification (D48). `Date` and a stable
+/// `Message-ID` are added, the body is sent as UTF-8, and the subject is
+/// RFC 2047-encoded when it is not plain ASCII. Header/address fields still
+/// refuse CR/LF (header injection) before anything touches the network, and
+/// the whole payload stays under `MAX_SMTP_DATA`.
+fn smtp_message(
+    cfg: &SmtpCfg,
+    n: &Notification,
+    now: time::OffsetDateTime,
+) -> Result<String, DeliveryError> {
+    let subject = header_value_or_invalid(&n.title())?;
+    let mut headerish = [cfg.from.as_str()]
+        .into_iter()
+        .chain(cfg.to.iter().map(String::as_str))
+        .chain(std::iter::once(cfg.username.as_str()));
+    if headerish.any(|s| s.contains(['\r', '\n'])) {
+        return Err(DeliveryError::rejected("header injection refused"));
+    }
+    let normalized = n.body_text().replace("\r\n", "\n").replace('\r', "\n");
+    let stuffed: Vec<String> = normalized
+        .split('\n')
+        .map(|line| {
+            if line.starts_with('.') {
+                format!(".{line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    let data = format!(
+        "From: {}\r\nTo: {}\r\nSubject: {subject}\r\nDate: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{}",
+        cfg.from,
+        cfg.to.join(", "),
+        smtp_date(now),
+        message_id(n, n.id, sender_domain_of(cfg).as_deref()),
+        stuffed.join("\r\n"),
+    );
+    if data.len() > MAX_SMTP_DATA {
+        return Err(DeliveryError::rejected("payload too large"));
+    }
+    Ok(data)
+}
+
 impl RealTransport {
-    async fn smtp_send(
-        &self,
-        cfg: &SmtpCfg,
-        subject: &str,
-        body: &str,
-    ) -> Result<(), DeliveryError> {
+    async fn smtp_send(&self, cfg: &SmtpCfg, msg: &Notification) -> Result<(), DeliveryError> {
         if cfg.from.is_empty() || cfg.to.is_empty() {
             return Err(DeliveryError::NotConfigured);
         }
-        let mut headerish = [&cfg.from, subject]
-            .into_iter()
-            .chain(cfg.to.iter().map(String::as_str))
-            .chain(std::iter::once(cfg.username.as_str()));
-        if headerish.any(|s| s.contains(['\r', '\n'])) {
-            return Err(DeliveryError::rejected("header injection refused"));
-        }
-        let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
-        let stuffed: Vec<String> = normalized
-            .split('\n')
-            .map(|line| {
-                if line.starts_with('.') {
-                    format!(".{line}")
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect();
-        let data_body = stuffed.join("\r\n");
-        let data = format!(
-            "From: {}\r\nTo: {}\r\nSubject: {subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{data_body}\r\n.\r\n",
-            cfg.from,
-            cfg.to.join(", ")
-        );
-        if data.len() > MAX_SMTP_DATA {
-            return Err(DeliveryError::rejected("payload too large"));
-        }
+        let data = smtp_message(cfg, msg, db::now())?;
         let server_name = smtp_server_name(&cfg.host)?;
         let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port))
             .await
@@ -1354,7 +1519,17 @@ impl RealTransport {
         }
         conn.cmd("DATA", &[354]).await?;
         conn.write_all(data.as_bytes()).await?;
-        conn.expect(&[250]).await?;
+        // D48: from here the server may already have accepted the message, so
+        // a transport failure or timeout is `Ambiguous` (never retried) rather
+        // than a plain connection error. Only an explicit 4xx reply counts as
+        // a transient, non-accepted outcome.
+        conn.write_all(b"\r\n.\r\n")
+            .await
+            .map_err(|_| DeliveryError::Ambiguous)?;
+        conn.expect(&[250]).await.map_err(|e| match e {
+            DeliveryError::Connect => DeliveryError::Ambiguous,
+            other => other,
+        })?;
         let _ = conn.write_all(b"QUIT\r\n").await;
         Ok(())
     }
@@ -1369,7 +1544,12 @@ pub struct NotifyHandle {
     rx: std::sync::Mutex<Option<mpsc::Receiver<Notification>>>,
     transport: StdRwLock<Arc<dyn Transport>>,
     dropped: AtomicU64,
+    /// D48: deliveries that failed for good (after any allowed retries).
     failed: AtomicU64,
+    /// D48: extra attempts spent on transient failures, and the deliveries
+    /// that succeeded on one of them.
+    retried: AtomicU64,
+    retry_succeeded: AtomicU64,
 }
 
 impl NotifyHandle {
@@ -1381,6 +1561,8 @@ impl NotifyHandle {
             transport: StdRwLock::new(transport),
             dropped: AtomicU64::new(0),
             failed: AtomicU64::new(0),
+            retried: AtomicU64::new(0),
+            retry_succeeded: AtomicU64::new(0),
         })
     }
 
@@ -1404,6 +1586,33 @@ impl NotifyHandle {
 
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    pub fn retried(&self) -> u64 {
+        self.retried.load(Ordering::Relaxed)
+    }
+
+    pub fn retry_succeeded(&self) -> u64 {
+        self.retry_succeeded.load(Ordering::Relaxed)
+    }
+
+    /// The bounded delivery health summary (D48): counters only, never
+    /// payloads, addresses, URLs or credentials. They are cumulative for
+    /// this gateway process and reset when it restarts (no persistent queue).
+    pub fn stats_json(&self) -> Value {
+        let dropped = self.dropped();
+        let failed = self.failed();
+        let retried = self.retried();
+        json!({
+            "queued": self.tx.capacity(),
+            "queue_capacity": QUEUE,
+            "concurrency": CONCURRENCY,
+            "max_attempts_per_channel": RETRY_BACKOFFS.len() as u64 + 1,
+            "dropped": dropped,
+            "failed": failed,
+            "retried": retried,
+            "retry_succeeded": self.retry_succeeded(),
+        })
     }
 
     fn take_receiver(&self) -> Option<mpsc::Receiver<Notification>> {
@@ -1496,10 +1705,10 @@ impl NotifyService {
         }
     }
 
-    fn fail(&self, n: &Notification, channel: Channel, err: &DeliveryError) {
+    fn fail(&self, n: &Notification, channel: Channel, err: &DeliveryError, attempts: u64) {
         self.handle.failed.fetch_add(1, Ordering::Relaxed);
         eprintln!(
-            "notification delivery failed: channel={} category={} event={} app={}: {err}",
+            "notification delivery failed: channel={} category={} event={} app={} attempts={attempts}: {err}",
             channel.as_str(),
             n.category.as_str(),
             n.event.as_str(),
@@ -1510,26 +1719,66 @@ impl NotifyService {
                 app,
                 Level::Warn,
                 format!(
-                    "notification delivery to {} failed ({err})",
-                    channel.as_str()
+                    "notification delivery to {} failed after {} attempt(s) ({err})",
+                    channel.as_str(),
+                    attempts,
                 ),
                 json!({
                     "event": "notification.delivery_failed",
                     "channel": channel.as_str(),
                     "category": n.category.as_str(),
+                    "attempts": attempts,
                 }),
             );
         }
     }
 
-    async fn deliver(&self, cfg: &NotificationConfig, channel: Channel, n: &Notification) {
+    /// One delivery to one channel under the per-attempt timeout (D41).
+    async fn attempt(
+        &self,
+        cfg: &NotificationConfig,
+        channel: Channel,
+        n: &Notification,
+    ) -> Result<(), DeliveryError> {
         let transport = self.handle.transport();
         let fut = send_on(transport.as_ref(), cfg, channel, n);
         match tokio::time::timeout(ATTEMPT_TIMEOUT, fut).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => self.fail(n, channel, &e),
-            Err(_) => self.fail(n, channel, &DeliveryError::Timeout),
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(DeliveryError::Timeout),
         }
+    }
+
+    /// Background delivery to one channel: the first attempt, then at most
+    /// `RETRY_BACKOFFS.len()` more attempts with backoff, and only while the
+    /// failure is `retryable` (D48). The caller already holds a semaphore
+    /// permit for the whole chain, so retries never add concurrency and never
+    /// block the app or API path. The delivery keeps its id across attempts,
+    /// so a retried SMTP message carries the same `Message-ID`.
+    async fn deliver(&self, cfg: &NotificationConfig, channel: Channel, n: &Notification) {
+        let mut attempts = 1u64;
+        let err = loop {
+            match self.attempt(cfg, channel, n).await {
+                Ok(()) => {
+                    if attempts > 1 {
+                        self.handle.retry_succeeded.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                Err(e) => {
+                    let backoff = RETRY_BACKOFFS.get((attempts - 1) as usize);
+                    match backoff {
+                        Some(d) if e.retryable() => {
+                            self.handle.retried.fetch_add(1, Ordering::Relaxed);
+                            tokio::time::sleep(*d).await;
+                            attempts += 1;
+                        }
+                        _ => break e,
+                    }
+                }
+            }
+        };
+        self.fail(n, channel, &err, attempts);
     }
 
     async fn handle_notification(self: Arc<Self>, n: Notification) {
@@ -1559,6 +1808,7 @@ impl NotifyService {
                         &n,
                         channel,
                         &DeliveryError::rejected("local concurrency limit"),
+                        0,
                     );
                 }
             }
@@ -1591,7 +1841,12 @@ impl Platform {
     }
 
     pub async fn notifications_json(&self) -> Result<Value, ApiError> {
-        Ok(masked_json(&self.notification_config().await?))
+        // D48: the read also carries bounded delivery health counters (never
+        // payloads, addresses, URLs or credentials), so an operator can see a
+        // dropped or finally failed delivery instead of only a log line.
+        let mut body = masked_json(&self.notification_config().await?);
+        body["delivery"] = self.notify.stats_json();
+        Ok(body)
     }
 
     /// Merge one PATCH body into the stored settings and persist atomically
@@ -2007,6 +2262,141 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("..dotline"), "dot-stuffed: {text}");
+    }
+
+    // ---------------------------------------------------------- D48 message shape
+
+    #[test]
+    fn smtp_message_carries_date_utf8_subject_and_a_stable_message_id() {
+        let cfg = smtp_cfg(25, TlsMode::None);
+        let app = "notes-\u{e9}\u{e8}".to_string(); // non-ASCII app id
+        let n = Notification::from_event(
+            &app,
+            Event::Crashed,
+            "worker exited \u{2014} boom",
+            &json!({}),
+        )
+        .unwrap();
+        let at = db::parse_time("2026-01-05T12:34:56Z").unwrap();
+        let data = smtp_message(&cfg, &n, at).unwrap();
+        // A well-formed RFC 5322 Date, always UTC.
+        assert!(
+            data.contains("\r\nDate: Mon, 05 Jan 2026 12:34:56 +0000\r\n"),
+            "{data}"
+        );
+        // The Subject is RFC 2047-encoded when it is not plain ASCII, and a
+        // folded encoded-word header never contains a raw newline.
+        let subject = data
+            .split("\r\n")
+            .find(|l| l.starts_with("Subject: "))
+            .expect("subject header");
+        assert!(subject.starts_with("Subject: =?UTF-8?B?"), "{subject}");
+        // A stable Message-ID for this delivery: stable, and never derived from
+        // a destination address.
+        let id_line = data
+            .split("\r\n")
+            .find(|l| l.starts_with("Message-ID: "))
+            .expect("message-id header");
+        assert!(
+            id_line.ends_with("@example.test>"),
+            "message id uses the sender domain: {id_line}"
+        );
+        assert!(!id_line.contains("ops@"), "{id_line}");
+        assert!(
+            data.contains("Content-Type: text/plain; charset=utf-8"),
+            "{data}"
+        );
+        // Rebuilding the same delivery yields the same Message-ID.
+        let again = smtp_message(&cfg, &n, at).unwrap();
+        assert_eq!(
+            again.split("\r\n").find(|l| l.starts_with("Message-ID: ")),
+            Some(id_line)
+        );
+        // Different deliveries get different ids.
+        let other = Notification::from_event(&app, Event::Crashed, "x", &json!({})).unwrap();
+        let other_data = smtp_message(&cfg, &other, at).unwrap();
+        assert_ne!(
+            other_data
+                .split("\r\n")
+                .find(|l| l.starts_with("Message-ID: ")),
+            Some(id_line)
+        );
+    }
+
+    #[test]
+    fn header_encoding_refuses_injection_and_splits_on_char_boundaries() {
+        // CR/LF (and NUL) never reach a header, in either encoding path.
+        for bad in ["a\r\nb", "a\nb", "a\u{0}b", "\u{e9}\r\nBcc: x@example.test"] {
+            assert!(header_value(bad).is_err(), "{bad:?} must be refused");
+        }
+        // Plain ASCII passes through unchanged; a '?' triggers encoding.
+        assert_eq!(
+            header_value("notification: crash (notes)").unwrap(),
+            "notification: crash (notes)"
+        );
+        assert!(header_value("a?b").unwrap().starts_with("=?UTF-8?B?"));
+        // A long non-ASCII value becomes several encoded-words, each within
+        // 75 characters and never splitting a multi-byte character.
+        let long = "gr\u{00fc}\u{00df}e ".repeat(20) + "\u{1f600}\u{1f600}";
+        let encoded = header_value(&long).unwrap();
+        for word in encoded.split("\r\n ") {
+            assert!(word.len() <= 75, "word too long: {}", word.len());
+            assert!(
+                word.starts_with("=?UTF-8?B?") && word.ends_with("?="),
+                "{word}"
+            );
+            let b64 = &word[10..word.len() - 2];
+            let bytes = B64.decode(b64).unwrap();
+            assert!(std::str::from_utf8(&bytes).is_ok(), "split a character");
+        }
+        let decoded: String = encoded
+            .split("\r\n ")
+            .map(|w| {
+                let bytes = B64.decode(&w[10..w.len() - 2]).unwrap();
+                String::from_utf8(bytes).unwrap()
+            })
+            .collect();
+        assert_eq!(decoded, long);
+    }
+
+    #[test]
+    fn smtp_message_refuses_header_injection_before_connecting() {
+        let mut cfg = smtp_cfg(25, TlsMode::None);
+        cfg.to = vec!["ops@example.test\r\nBcc: leak@example.test".into()];
+        let n = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
+        let err =
+            smtp_message(&cfg, &n, db::parse_time("2026-01-05T12:34:56Z").unwrap()).unwrap_err();
+        assert!(
+            err.to_string().contains("header injection refused"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn smtp_mock_sees_date_message_id_and_a_utf8_body() {
+        let msg = Notification::from_event(
+            "caf\u{e9}".to_string().as_str(),
+            Event::Crashed,
+            "\u{fc}mlaut boom \u{1f680}",
+            &json!({}),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            smtp_dialogue(sock, &["AUTH LOGIN"], true).await
+        });
+        RealTransport::new()
+            .unwrap()
+            .send_smtp(&smtp_cfg(port, TlsMode::None), &msg)
+            .await
+            .unwrap();
+        let seen = server.await.unwrap();
+        let text = seen.join("\n");
+        assert!(text.contains("Date: "), "{text}");
+        assert!(text.contains("Message-ID: <"), "{text}");
+        assert!(text.contains("=?UTF-8?B?"), "encoded subject: {text}");
     }
 
     #[tokio::test]

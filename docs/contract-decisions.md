@@ -1673,3 +1673,63 @@ PocketBase and the platform without weakening isolation; links to
 directories the worker could already reach were the smallest change that
 does it.
 
+
+### D48 — Notification delivery reliability: bounded retry, honest counters, standards-compliant mail
+
+A reliability fix for D41 delivery that changes no destination, no TLS
+setting and no trust behaviour.
+
+- **Retry classification.** Background delivery makes at most three attempts
+  per channel (the first, then backoff delays of 1 s and 4 s), under the
+  unchanged per-attempt timeout (10 s), the unchanged 4-way semaphore and the
+  unchanged 256-deep queue. A permit is held for the whole chain, so a retry
+  never adds concurrency and a producer still only `try_send`s, so retries
+  can never block app or API work (I16). Only failures that clearly happened
+  *before* the provider accepted the message are retried: a refused or failed
+  connection, and explicit transient rejections — HTTP 429 or 5xx, Telegram
+  `error_code` 429 or 5xx, and SMTP 4xx replies (`DeliveryError::retryable`).
+  **Never retried:** permanent rejections (other HTTP codes, SMTP 5xx, TLS
+  trust failures, malformed configuration) and **uncertain acceptance** — a
+  timeout, or a transport failure at or after the SMTP end-of-data
+  terminator, which is classified `Ambiguous` and reported as "delivery
+  outcome uncertain". Retrying those could deliver a message twice, so they
+  are reported once and counted as failed. There is still no persistent queue
+  and no silent fallback: a delivery that is not attempted is a counted drop.
+  The operator test endpoint keeps D41's single-attempt semantics and its
+  `{delivered, error}` shape.
+- **Visible final-failure and drop counts.** `GET /api/v1/host/notifications`
+  additionally returns `delivery`, a bounded summary of counters only —
+  `queued`, `queue_capacity`, `concurrency`, `max_attempts_per_channel`,
+  `dropped`, `failed`, `retried`, `retry_succeeded`. It never contains a
+  message, an address, a URL, a header value or a credential, and it is
+  ignored on PATCH. The counters are in memory and cumulative for the
+  running gateway, so they reset with a restart (there is no persistent
+  state); they supplement, and do not replace, the existing
+  `notification.delivery_failed` lifecycle entry, which now records
+  `fields.attempts`, and the sanitized stderr line, which now records
+  `attempts=`. The dashboard's Notifications card shows the counters with an
+  explicit note that a drop or a final failure means that notification was
+  not delivered.
+- **Standards-compliant message shape.** The SMTP DATA payload is built by
+  one function from the existing notification (no template engine, no shell):
+  a generated `Subject`, then `Date` (RFC 5322, always UTC, from the `time`
+  crate already used for timestamps), `Message-ID`, `MIME-Version: 1.0`,
+  `Content-Type: text/plain; charset=utf-8` and
+  `Content-Transfer-Encoding: 8bit`. The `Message-ID` is
+  `<timestamp>.<event>.<delivery-id>@<sender-domain>`, where the delivery id
+  is random per delivery and therefore identical on every attempt of the same
+  delivery, so a receiving server can deduplicate a retried message; its
+  domain comes from the configured sender address (never from a destination)
+  and falls back to the reserved `.invalid` domain. A non-ASCII Subject is
+  encoded as RFC 2047 `UTF-8` base64 encoded-words folded at character
+  boundaries, so no multi-byte character is split and every encoded-word stays
+  within 75 characters. CR/LF (and NUL) in any header or address field are
+  still refused — in either encoding path — before a socket is opened
+  (`Rejected("header injection refused")`), dot-stuffing and the 32 KiB DATA
+  bound are unchanged, and both the TLS modes (`starttls` still fails closed
+  when not advertised, `tls`, `none`) and the WebPKI trust configuration are
+  untouched.
+- **Scope.** No new endpoint, no new setting, no change to `NotificationSettings`
+  PATCH semantics, no durable queue, no new network destination, and no
+  change to app egress (D35) or to the sandbox. All evidence is produced with
+  offline and loopback mocks; no real message is sent.

@@ -2047,6 +2047,10 @@ components:
         body can be patched back unchanged); an empty credential string is
         rejected. Whole settings are stored sealed (D41) and validated as
         one unit before commit.
+
+        A read also carries `delivery`, a bounded, payload-free summary of
+        in-memory delivery health (D48). It is counters only — never a
+        message, address, URL or credential — and is ignored on PATCH.
       properties:
         events:
           type: array
@@ -2083,3 +2087,23 @@ components:
             from: {type: string, maxLength: 254}
             to: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 254}}
             tls: {type: string, enum: [starttls, tls, none], default: starttls, description: "starttls/tls encrypt and (for starttls) fail closed when not advertised. none sends in cleartext - LAN relays only."}
+        delivery:
+          $ref: "#/components/schemas/NotificationDelivery"
+          readOnly: true
+          description: "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
+    NotificationDelivery:
+      type: object
+      additionalProperties: false
+      description: |
+        In-memory notification delivery health (D48), counters only and never
+        a payload, address, URL or credential. Cumulative for the running
+        gateway and reset by a restart (there is no persistent queue, D41).
+      properties:
+        queued: {type: integer, minimum: 0, description: "Items that can still enter the in-memory queue."}
+        queue_capacity: {type: integer, minimum: 0}
+        concurrency: {type: integer, minimum: 0, description: "Concurrent delivery attempts allowed (D41)."}
+        max_attempts_per_channel: {type: integer, minimum: 1, description: "First attempt plus the bounded retries of D48."}
+        dropped: {type: integer, minimum: 0, description: "Notifications or channel deliveries not attempted because the in-memory queue or the delivery concurrency ceiling was full."}
+        failed: {type: integer, minimum: 0, description: "Deliveries that finally failed (after any allowed retry)."}
+        retried: {type: integer, minimum: 0, description: "Extra attempts spent on transient failures."}
+        retry_succeeded: {type: integer, minimum: 0, description: "Deliveries that succeeded on a retry."}

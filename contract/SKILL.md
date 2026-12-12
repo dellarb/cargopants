@@ -326,9 +326,12 @@ operation on the same app is running: wait and re-read state.
 
 Host-level event notifications go to three channels you configure once;
 the gateway delivers in the background (timeouts, bounded concurrency, a
-per-channel/kind/app cooldown, no retries, no persistent queue), so a dead
-destination never blocks deploys or API calls. Failures are logged in the
-affected app's lifecycle log as `notification.delivery_failed`.
+per-channel/kind/app cooldown, a bounded retry for clearly transient
+failures, no persistent queue), so a dead destination never blocks deploys
+or API calls. Failures are logged in the affected app's lifecycle log as
+`notification.delivery_failed`. The settings read also reports `delivery`
+counters (dropped, failed, retried, recovered) — no payloads, addresses or
+URLs — so an undelivered notification is visible without reading logs.
 
 ```sh
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -371,8 +374,25 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   (bypassing subscriptions, cooldowns and toggles): `200` with
   `{delivered: true|false, error}` for provider outcomes, `422` when the
   channel is not configured. Errors are sanitized (no URLs or secrets).
-- Delivery drops queued items on gateway restart and tells you nowhere
-  else: watch the app lifecycle log for `notification.delivery_failed`.
+- **Retries (D48) are bounded and conservative.** Background delivery
+  makes at most three attempts per channel (1 s and 4 s backoff) and only
+  when the failure clearly happened before a provider accepted the
+  message: refused connections and explicit transient rejections (HTTP
+  429/5xx, Telegram error 429/5xx, SMTP 4xx replies). Permanent rejections
+  (other HTTP codes, SMTP 5xx, TLS trust failures, bad configuration) and
+  uncertain outcomes (a timeout, or a connection lost around the SMTP end
+  of data) are never retried, so a retry can never duplicate a delivered
+  message. The test endpoint stays single-attempt.
+- SMTP messages carry a standards-compliant `Date`, a `Message-ID` that is
+  stable across retries of the same delivery (its domain is the sender's,
+  never a destination), and a UTF-8 body with an RFC 2047-encoded Subject
+  when it is not plain ASCII. CR/LF in header or address fields is still
+  refused before anything is sent; TLS modes and trust behavior are
+  unchanged.
+- Delivery drops queued items on gateway restart: queued work does not
+  survive a restart, and the `delivery` counters reset with it. A
+  `notification.delivery_failed` lifecycle entry (or a non-zero `dropped`
+  counter) means that notification was not delivered.
   Provider limits: Telegram text is capped at 4096 chars, webhook bodies
   at 16 KiB, SMTP DATA at 32 KiB (D41).
 
