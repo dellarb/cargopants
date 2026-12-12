@@ -195,6 +195,22 @@
     return label;
   }
 
+  // Byte-valued host settings are stored in bytes but entered as whole MiB. The
+  // input shows MiB, the hint shows both, and the patch converts back.
+  var BYTES_PER_MIB = 1024 * 1024;
+
+  function toMibString(bytes) {
+    var n = Number(bytes);
+    if (!isFinite(n)) return "0";
+    return n % BYTES_PER_MIB === 0 ? String(n / BYTES_PER_MIB) : String(Math.round(n / BYTES_PER_MIB));
+  }
+
+  function mibHint(bytes, extra) {
+    var n = Number(bytes);
+    var exact = isFinite(n) && n % BYTES_PER_MIB === 0 ? "" : " (stored as " + (isFinite(n) ? n : 0) + " bytes)";
+    return extra + " Currently " + api.formatBytes(bytes) + ", i.e. " + toMibString(bytes) + " MiB" + exact + " — saving as a whole MiB rounds to the nearest one.";
+  }
+
   function textInput(opts) {
     opts = opts || {};
     var input = el("input", {
@@ -1894,22 +1910,22 @@
     settingsCard.appendChild(el("h2", null, "Host settings"));
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "apps.example.com (blank = none)" });
     var workersInput = textInput({ type: "number", value: String(settings.max_active_workers) });
-    var floorInput = textInput({ type: "number", value: String(settings.storage_floor_bytes) });
-    var logBytesInput = textInput({ type: "number", value: String(settings.log_max_bytes) });
+    var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
+    var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
     var initial = {
       base_domain: settings.base_domain,
       max_active_workers: String(settings.max_active_workers),
-      storage_floor_bytes: String(settings.storage_floor_bytes),
-      log_max_bytes: String(settings.log_max_bytes),
+      storage_floor_bytes: toMibString(settings.storage_floor_bytes),
+      log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
     };
     settingsCard.appendChild(el("div", { class: "form-grid" },
       el("div", { class: "full" }, field("Base domain", baseInput, "Used to expand # hostname templates. Blank unsets it. A change that would collide any app hostname is refused wholesale (409) with the affected apps listed.")),
       field("Max active workers (1–256)", workersInput),
-      field("Storage floor — free bytes to preserve (0 disables)", floorInput, "Uploads, activations and portability operations must leave at least this many free bytes. Current: " + api.formatBytes(settings.storage_floor_bytes) + "."),
-      field("Per-app retained log bytes", logBytesInput, "Current: " + api.formatBytes(settings.log_max_bytes) + "."),
+      field("Storage floor (MiB free to preserve, 0 disables)", floorInput, mibHint(settings.storage_floor_bytes, "Uploads, activations and portability operations must leave at least this much free space.")),
+      field("Per-app retained logs (MiB)", logBytesInput, mibHint(settings.log_max_bytes, "Older log data is pruned once an app exceeds this.")),
       field("Log retention (days)", logAgeInput)));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
@@ -1928,7 +1944,7 @@
           if (!/^\d+$/.test(formState[key]) || !isFinite(n)) {
             patch[key] = formState[key]; // let the API produce the authoritative error
           } else {
-            patch[key] = n;
+            patch[key] = key === "storage_floor_bytes" || key === "log_max_bytes" ? n * BYTES_PER_MIB : n;
           }
         }
       });
