@@ -1,14 +1,19 @@
 # Production deployment (single-container Compose example)
 
 This guide describes the production-shaped deployment of the platform: the
-same one container and one `./data` bind mount as the local example in
-[`../compose.yaml`](../compose.yaml), hardened in
+same one long-running platform container and one `./data` bind mount as
+the local example in [`../compose.yaml`](../compose.yaml), hardened in
 [`../compose.production.yaml`](../compose.production.yaml) and started by
 [`../scripts/quickstart-production.sh`](../scripts/quickstart-production.sh).
-Nothing here adds a second container, a Docker socket, an external
-database or extra privileges: the Compose model stays one service. The
-local example remains the loopback development/testing setup; this file is
-for a long-running host.
+The only addition is `data-init`, a one-shot service that runs before the
+platform and makes a missing or empty data directory usable (see [Data
+directory](#data-directory-ownership-and-user-namespaces)). It uses the
+*same image* as the platform and only the shell/coreutils already in it.
+Nothing here adds a database, a Docker socket, a privileged container or
+other extra privileges: the Compose model stays one long-running service
+plus that one-shot initializer, with one bind mount. The local example
+remains the loopback development/testing setup; this file is for a
+long-running host.
 
 Operator variables are written `<ENV>_NAME` below (see
 [naming.md](naming.md)); the quickstart derives the real prefix from the
@@ -43,14 +48,16 @@ scripts/fetch-pocketbase.sh
 MANAGEMENT_HOST=manage.example.com scripts/quickstart-production.sh
 ```
 
-The script builds the runtime image, creates the data directory if it is
-missing (mode `0700`, see below), writes an env file (default `.env`,
-mode `0600`) holding the management hostname and a freshly generated
-bootstrap key, probes that the container user can write the data
-directory, starts the stack detached, and waits until the management
-hostname answers on the loopback port. It never prints the bootstrap
-key: save the `<ENV>_BOOTSTRAP_KEY` value from the env file in your
-credential store, then remove that line from the env file and recreate
+The script builds the runtime image, creates the data directory itself
+when it is missing and permitted (mode `0700`, see below; otherwise it
+leaves creation to the Compose `data-init` service), writes an env file
+(default `.env`, mode `0600`) holding the management hostname and a
+freshly generated bootstrap key, runs `data-init`, probes that the
+container user can write the data directory, starts the stack detached,
+and waits until the management hostname answers on the loopback port.
+It never prints the bootstrap key: save the `<ENV>_BOOTSTRAP_KEY` value
+from the env file in your credential store, then remove that line from
+the env file and recreate
 the container (`docker compose -f compose.production.yaml up -d
 --force-recreate`). After first boot the gateway ignores the bootstrap
 variable and logs a warning while it is still set.
@@ -69,7 +76,8 @@ unattended (CI, a disposable test host, a fresh VPS):
 | --- | --- | --- |
 | `MANAGEMENT_HOST` | *(required)* | Dedicated management hostname. |
 | `PLATFORM_DATA_PATH` | `./data` | Host data directory bind-mounted at `/data`. |
-| `PLATFORM_DATA_UID` / `PLATFORM_DATA_GID` | `10001` | Host owner the data directory must have (see user namespaces below). |
+| `PLATFORM_DATA_UID` / `PLATFORM_DATA_GID` | `10001` | Host owner the quickstart tries for a data directory it creates itself, and the owner it warns about (see user namespaces below). `docker compose up` on its own initializes a missing/empty directory to the in-container `10001:10001` regardless. |
+| `PLATFORM_IMAGE` | `platform:runtime` | Image reference for *both* the platform and `data-init`. The default is the locally built tag; for a registry install set it to the published reference (see Registry-image installs below). |
 | `PLATFORM_ENV_FILE` | `.env` | Env file with the management hostname and (first boot only) the bootstrap key. |
 | `PLATFORM_HTTP_PORT` | `8080` | Host loopback port the container publishes. |
 | `PLATFORM_MEM_LIMIT`, `PLATFORM_CPUS`, `PLATFORM_PIDS_LIMIT` | see Resource limits | Passed through to Compose interpolation. |
@@ -82,28 +90,97 @@ when nothing changed.
 ## Data directory, ownership and user namespaces
 
 - The data directory is the only persistent state (platform DB, app
-  data, releases, logs). It must already exist: the Compose file sets
-  `create_host_path: false` so a missing or mistyped path fails
-  immediately instead of being created root-owned by the daemon.
+  data, releases, logs). Point `PLATFORM_DATA_PATH` (default `./data`)
+  at a real directory — not a symlink: Docker resolves the configured
+  host path when mounting, and `data-init` refuses a symlink at
+  `/data` and never chases links inside the data directory.
+- `docker compose up` alone now handles first start. The Compose files
+  let the daemon create a missing host path (`create_host_path: true`,
+  which creates it root-owned and empty), and the platform is gated on
+  the one-shot `data-init` service (`depends_on:
+  condition: service_completed_successfully`). `data-init` runs the
+  same image as the platform as container root with `cap_drop: [ALL]`
+  plus exactly `CHOWN`, `FOWNER` and `DAC_READ_SEARCH`, a read-only
+  root filesystem, `no-new-privileges`, no network and no env file;
+  its only writable mount is that same `/data` bind. It applies
+  exactly these rules — and nothing else:
+
+  | `/data` as mounted | `data-init` behaviour |
+  | --- | --- |
+  | Missing (daemon-created), or an existing **empty** directory | Set owner `10001:10001` (the runtime user) and mode `0700` on that one directory. No recursion: there is nothing inside an empty directory to touch. |
+  | **Non-empty** and owned by `10001:10001` | Leave owner, mode and every file exactly as they are. Idempotent across restarts and recreations; backups restored with their ownership/modes are compatible. |
+  | **Non-empty** but owned by anything else | **Fail**, before changing anything, with the actual owner and host-side recovery guidance. Existing data is never silently `chown`ed/`chmod`ed (recursively or otherwise). |
+  | A symlink, not a directory, or not a mount point | **Fail** with guidance; the image-owned `/data` is never modified instead. |
+  | Ownership cannot be read or changed (unsupported mapping, read-only mount, …) | **Fail** with the mapping recovery guidance below. The platform does not start. |
+
+  So a fresh checkout needs no `sudo install …` step, and an existing
+  install keeps working unchanged. If initialization fails, fix it on
+  the host *outside* the container — on a plain Docker host, for
+  example `sudo install -d -m 0700 -o 10001 -g 10001 ./data` for a new
+  directory, or `sudo chown 10001:10001 ./data` (the directory only;
+  you are fixing the top-level owner of your own restored backup) —
+  then re-run `docker compose up -d`. Never make the directory
+  world-writable to work around an ownership error.
 - Inside the container the platform runs as `10001:10001` (the image
   default, also pinned with `user:` in the Compose file) and the image
-  ships `/data` owned by that pair. On a plain Docker host the host
-  directory must therefore be owned by `10001:10001`, mode `0700`:
+  ships `/data` owned by that pair.
+- **User namespaces change which host UID that is — untested here.**
+  With daemon user-namespace remapping or rootless Docker, container
+  UID `10001` is mapped to a host UID from the subordinate range, so
+  `10001:10001` on the host is *wrong* — the directory must be owned
+  by the mapped host UID/GID. Automatic initialization is **not
+  claimed** for rootless/user-namespace hosts: if the mapping does not
+  cover `10001`, `data-init` fails closed as above. For such hosts,
+  pre-create the host directory owned by the mapped pair (mode
+  `0700`; from inside the container that appears as `10001:10001`, so
+  `data-init` is then a no-op), set
+  `PLATFORM_DATA_UID`/`PLATFORM_DATA_GID` to the mapped pair for the
+  quickstart's creation and ownership check, and rely on the
+  quickstart's writability probe (it runs the image user against the
+  actual mount) as the authoritative test.
 
-  ```sh
-  sudo install -d -m 0700 -o 10001 -g 10001 ./data
-  ```
+### Registry-image installs (no build)
 
-- **User namespaces change which host UID that is.** With daemon
-  user-namespace remapping or rootless Docker, container UID `10001` is
-  mapped to a host UID from the subordinate range, so `10001:10001` on
-  the host is *wrong* — the directory must be owned by the mapped host
-  UID/GID. Set `PLATFORM_DATA_UID`/`PLATFORM_DATA_GID` to that mapped
-  pair for the quickstart's creation and ownership check, fix ownership
-  accordingly (`sudo chown <mapped-uid>:<mapped-gid> ./data`), and rely
-  on the quickstart's writability probe (it runs the image user against
-  the actual mount) as the authoritative test. Do not work around an
-  ownership error by making the directory world-writable.
+Both Compose files take the image reference from `PLATFORM_IMAGE`
+(default `platform:runtime`, the locally built tag) for the platform
+*and* `data-init`, so both always run the same image. To install from
+a published registry image instead of building, copy the standalone
+production file to the deployment directory, point `PLATFORM_IMAGE`
+at the published reference, and remove the `build:` block from **both**
+services (with no build context present, a leftover `build:` would be
+asked to build):
+
+```sh
+mkdir -p /srv/platform && cd /srv/platform
+cp </path/to/checkout>/compose.production.yaml .
+export PLATFORM_IMAGE=<registry>/<image>:<tag>   # both services read this
+# In the copied file, delete these three lines under BOTH data-init
+# and platform (leave their image: ${PLATFORM_IMAGE:-platform:runtime} lines):
+#     build:
+#       context: .
+#       target: runtime
+docker compose -f compose.production.yaml pull
+prefix=$(docker run --rm --entrypoint /usr/local/bin/gateway "$PLATFORM_IMAGE" names \
+  | sed -n 's/^ENV_PREFIX=//p')
+(umask 077; printf '%s_MANAGEMENT_HOST=%s\n%s_BOOTSTRAP_KEY=%s\n' \
+  "$prefix" "manage.example.com" "$prefix" "$(openssl rand -hex 32)" > .env)
+docker compose -f compose.production.yaml up -d
+```
+
+Save the `<ENV>_BOOTSTRAP_KEY` value written to `.env` in your
+credential store (see [credentials.md](credentials.md)), then remove
+that line and recreate. If first start fails, the reason is in
+`docker compose -f compose.production.yaml logs data-init`.
+
+Pin `PLATFORM_IMAGE` to a digest in real deployments. **No image
+rebuild is needed for this first-start fix**: `data-init` uses only
+`/bin/sh` and coreutils (`stat`, `ls`, `chown`, `chmod`, `grep`)
+already present in the runtime image, so an already-published image
+works with the updated Compose file as-is. The disposable-workspace
+UAT (`scripts/evidence/compose-data-init-uat.sh`) exercises exactly
+this shape — a copied standalone file with `build:` removed and only
+a prebuilt image tag present, no Dockerfile or source tree — for the
+missing-default case.
 - Back the directory up before upgrading and treat it as the asset to
   protect; the backup, upgrade and rollback procedure (both for images that
   keep the bundled PocketBase version and for ones that change it) is in the operator-held release checklist. The encryption key

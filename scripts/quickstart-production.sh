@@ -80,19 +80,20 @@ case "$MANAGEMENT_HOST" in
     die "MANAGEMENT_HOST contains characters or labels a hostname cannot have (got: $MANAGEMENT_HOST)" ;;
 esac
 
-# --- Data directory: must pre-exist (Compose will not create it) ---------
+# --- Data directory: create it here when we can; otherwise the Compose --
+# data-init service initializes a missing or verified-empty directory
+# on `up` (see docs/production.md). It never changes non-empty data.
 if [ ! -d "$PLATFORM_DATA_PATH" ]; then
-  if ! install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH" 2>/dev/null; then
-    if command -v sudo >/dev/null 2>&1 && sudo install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH"; then
-      :
-    else
-      die "create the data directory first with: sudo install -d -m 0700 -o $DATA_UID -g $DATA_GID $PLATFORM_DATA_PATH"
-    fi
+  if install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH" 2>/dev/null; then
+    note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
+  elif command -v sudo >/dev/null 2>&1 && sudo install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH"; then
+    note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
+  else
+    note "leaving creation of $PLATFORM_DATA_PATH to the Compose data-init service (it initializes only a missing or empty directory)"
   fi
-  note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
 fi
 actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
-if [ "$actual_owner" != "$DATA_UID:$DATA_GID" ]; then
+if [ -d "$PLATFORM_DATA_PATH" ] && [ "$actual_owner" != "$DATA_UID:$DATA_GID" ]; then
   echo "quickstart: warning: $PLATFORM_DATA_PATH is owned by $actual_owner, not $DATA_UID:$DATA_GID" >&2
   echo "quickstart: if a user-namespace/rootless mapping applies, set PLATFORM_DATA_UID/PLATFORM_DATA_GID to the host UID/GID mapped to the container user; the writability probe below is authoritative" >&2
 fi
@@ -108,7 +109,14 @@ mgmt_var="${prefix}_MANAGEMENT_HOST"
 boot_var="${prefix}_BOOTSTRAP_KEY"
 mgmt_key_var="${prefix}_MANAGEMENT_KEY"
 
-# --- Probe: can the container user write the mounted data directory? -----
+# --- Run the one-shot initializer, then probe writability ----------------
+# data-init fixes a missing/empty directory (owner/mode) and is a no-op
+# for correct existing data; it fails closed for non-empty data with the
+# wrong owner or an unsupported user-namespace mapping.
+if ! compose run --rm data-init; then
+  die "data-init failed for $PLATFORM_DATA_PATH (see output above). Fix ownership on the host to the UID/GID that maps to 10001:10001 inside the container, or restore into a fresh empty directory (see docs/production.md)"
+fi
+actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
 if ! compose run --rm --no-deps --entrypoint /bin/sh platform -c 'test -w /data' >/dev/null 2>&1; then
   die "the container user cannot write $PLATFORM_DATA_PATH (host owner: $actual_owner, expected $DATA_UID:$DATA_GID). On user-namespace-remapped or rootless Docker the host owner must be the UID/GID that maps to 10001:10001 inside the container; set PLATFORM_DATA_UID/PLATFORM_DATA_GID accordingly and fix ownership (see docs/production.md)"
 fi

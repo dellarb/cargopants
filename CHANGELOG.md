@@ -34,6 +34,18 @@ product name is a working title (see `docs/naming.md`).
   non-system auth collection, including its own schema-defined scalar fields
   (for example a required role), validated by stock PocketBase. Manage users,
   deploy-only keys and the default (off) are unchanged.
+- Compose first start: both Compose files gain a one-shot `data-init`
+  service (same image, container root with only `CHOWN`/`FOWNER`/
+  `DAC_READ_SEARCH`) that initializes a missing or verified-empty
+  `./data` bind mount to `10001:10001` mode `0700`, so
+  `docker compose up` alone works from a fresh checkout and from a
+  registry image (no image rebuild: it uses the shell/coreutils
+  already in the runtime image). Existing correctly-owned data is
+  left untouched; non-empty data with the wrong owner, a symlink
+  `/data`, or an unsupported user-namespace mapping fails closed
+  with host-side recovery guidance. The gateway/workers stay
+  non-root with the read-only rootfs, capability drop,
+  `no-new-privileges` and loopback listener unchanged.
 - Operator credentials (D45): a standalone management key
   (`<ENV>_MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps

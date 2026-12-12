@@ -38,9 +38,9 @@ API="http://127.0.0.1:$PORT"
 OLD=v1 # the bundled runtime: the normal release build
 NEW=v2 # the same tree with a re-badged PocketBase version
 compose() { compose_for "$OLD" "$@"; }
-compose_for() { # compose_for TAG [compose args...]: the production file with its image replaced by TAG
+compose_for() { # compose_for TAG [compose args...]: the production file pinned to TAG via PLATFORM_IMAGE
   local tag=$1; shift
-  PLATFORM_DATA_PATH="$T/data" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
+  PLATFORM_IMAGE="runtime-uat:$tag" PLATFORM_DATA_PATH="$T/data" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
     docker compose -p runtimeuat -f "$T/compose-$tag.yaml" "$@"
 }
 cleanup() {
@@ -178,9 +178,9 @@ PY
 
 # Throwaway copies of the production file pinned to locally built images; the
 # production Compose file itself is not edited. Nothing is pushed or tagged remotely.
-tagged_file() { # tagged_file TAG
-  sed "s|^    build:|    image: runtime-uat:$1\n    build:|" compose.production.yaml > "$T/compose-$1.yaml"
-  grep -q "^    image: runtime-uat:$1$" "$T/compose-$1.yaml" || die "could not pin image $1"
+tagged_file() { # tagged_file TAG: a plain copy; compose_for pins the image via PLATFORM_IMAGE
+  cp compose.production.yaml "$T/compose-$1.yaml"
+  grep -q 'image: ${PLATFORM_IMAGE:-platform:runtime}' "$T/compose-$1.yaml" || die "could not pin image $1"
 }
 tagged_file "$OLD"
 tagged_file "$NEW"

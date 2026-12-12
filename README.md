@@ -31,12 +31,17 @@ host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 ## Local Compose bootstrap
 
 On a Linux host with Docker Compose and Landlock ABI 6 or later (Linux 6.12+), run these
-commands from a fresh checkout. The data directory is owned by the container
-UID and the management hostname is selected by the HTTP `Host` header.
+commands from a fresh checkout. The management hostname is selected by the
+HTTP `Host` header. The data directory needs no manual setup: on
+`docker compose up`, a one-shot `data-init` service using the same image
+initializes a missing or empty `./data` to the container UID/GID
+(`10001:10001`, mode `0700`) before the platform starts, and leaves
+existing correctly-owned data untouched (non-empty data with the wrong
+owner fails closed with recovery guidance — see
+[`docs/production.md`](docs/production.md)).
 
 ```sh
 scripts/fetch-pocketbase.sh
-sudo install -d -m 0700 -o 10001 -g 10001 ./data
 docker compose build
 prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
   | sed -n 's/^ENV_PREFIX=//p')
@@ -145,6 +150,7 @@ scripts/e2e.sh
 python3 scripts/contract_checks.py render   # after editing openapi.yaml
 scripts/browser-test.sh               # real-Chromium dashboard run (plain-HTTP, stock HTTPS-proxy and trusted-proxy client-IP lanes) vs local gateway containers (needs node + Docker; screenshots to build/browser-evidence/)
 scripts/evidence/phase10-compose-uat.sh   # disposable release Compose UAT (direct plain HTTP, no proxy); saves build/evidence/compose-uat-<sha>.txt
+scripts/evidence/compose-data-init-uat.sh # disposable Compose first-start UAT: missing/custom ./data, registry shape, restart/data preservation, fail-closed cases
 scripts/evidence/phase10-static-scan.sh   # exit 0 clean, 1 findings, 2 inputs missing (not a pass)
 ```
 

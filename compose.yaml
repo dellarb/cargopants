@@ -1,8 +1,74 @@
 services:
+  # One-shot first-start initialization for the bind-mounted data
+  # directory. It uses the same image as the platform (no extra image to
+  # trust or pull) and runs only /bin/sh + coreutils already in that
+  # image, so an existing registry image needs no rebuild for this; see
+  # docs/production.md. It runs as container root only to fix ownership
+  # of a *verified empty* /data: cap_drop ALL plus exactly CHOWN (chown
+  # the empty directory), FOWNER (chmod it) and DAC_READ_SEARCH (list a
+  # 0700 directory owned by another host user). No network, no env file
+  # or credentials, no socket, and the only writable mount is the same
+  # /data bind the platform uses. Non-empty data is never chowned or
+  # chmodded: correct ownership is left untouched and wrong ownership
+  # fails with recovery guidance. Keep this block in sync with
+  # compose.production.yaml; tests/test_contract.py enforces that.
+  data-init:
+    build:
+      context: .
+      target: runtime
+    image: ${PLATFORM_IMAGE:-platform:runtime}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        target=/data
+        want=10001:10001
+        fail() { echo "data-init: $$*" >&2; exit 1; }
+        if [ -L "$$target" ]; then fail "/data is a symlink; replace it with a real directory (see docs/production.md)"; fi
+        if [ ! -d "$$target" ]; then fail "/data is missing or is not a directory; point PLATFORM_DATA_PATH at a directory (see docs/production.md)"; fi
+        if ! grep -q ' /data ' /proc/mounts; then fail "/data is not a mount point; refusing to modify the image-owned directory"; fi
+        owner=$$(stat -c '%u:%g' "$$target") || fail "cannot stat /data; unsupported ownership or user-namespace mapping; pre-create the host data directory owned by the host UID/GID that maps to $$want with mode 0700 (see docs/production.md)"
+        if ! entries=$$(ls -A "$$target" 2>/dev/null); then fail "cannot list /data (owner $$owner); unsupported ownership or user-namespace mapping; pre-create the host data directory owned by the host UID/GID that maps to $$want with mode 0700 (see docs/production.md)"; fi
+        if [ "$$owner" = "$$want" ]; then
+          if [ -z "$$entries" ]; then
+            chmod 0700 "$$target" || fail "cannot set mode 0700 on empty /data owned by $$owner; unsupported ownership or user-namespace mapping (see docs/production.md)"
+            echo "data-init: empty /data already owned by $$want; mode set to 0700"
+          else
+            echo "data-init: existing /data owned by $$want; left unchanged"
+          fi
+          exit 0
+        fi
+        if [ -n "$$entries" ]; then
+          fail "existing /data contains data but is owned by $$owner, not $$want; refusing to change it. On the host, make the directory owned by the host UID/GID that maps to $$want inside the container (plain Docker host: sudo chown $$want <data-dir>), or restore the backup into a fresh empty directory. See docs/production.md."
+        fi
+        chown "$$want" "$$target" || fail "cannot chown empty /data from $$owner to $$want; unsupported ownership or user-namespace mapping. Pre-create the host data directory owned by the host UID/GID that maps to $$want with mode 0700 (plain Docker host: sudo install -d -m 0700 -o 10001 -g 10001 <data-dir>). Rootless or user-namespace mapping is not covered by automatic initialization. See docs/production.md."
+        chmod 0700 "$$target" || fail "cannot set mode 0700 on empty /data after chown to $$want; unsupported ownership or user-namespace mapping (see docs/production.md)"
+        echo "data-init: initialized empty /data from $$owner to $$want mode 0700"
+    user: "0:0"
+    network_mode: "none"
+    volumes:
+      - type: bind
+        source: ${PLATFORM_DATA_PATH:-./data}
+        target: /data
+        bind:
+          # The daemon may create a missing host path here (root-owned,
+          # empty); data-init above then fixes that empty directory.
+          # The platform only starts after data-init succeeds.
+          create_host_path: true
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH]
+    security_opt: [no-new-privileges:true]
+
   platform:
     build:
       context: .
       target: runtime
+    image: ${PLATFORM_IMAGE:-platform:runtime}
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     # Operator settings and credentials come from the optional env file
     # (mode 0600, default .env; PLATFORM_ENV_FILE to change it). Never put a
     # key value in this checked-in file. The two operator credentials
@@ -18,7 +84,10 @@ services:
         source: ${PLATFORM_DATA_PATH:-./data}
         target: /data
         bind:
-          create_host_path: false
+          create_host_path: true
+    # Pin the non-root runtime user explicitly; the image default is the
+    # same pair. Only the one-shot data-init above ever runs as root.
+    user: "10001:10001"
     read_only: true
     init: true
     cap_drop: [ALL]
