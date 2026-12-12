@@ -180,7 +180,7 @@ test("session restore after a reload recovers the CSRF token from discovery", as
   }
 });
 
-test("a mid-session session_expired 401 clears the session and notifies the shell", async () => {
+test("a rejected session clears credentials and notifies the shell after local expiry", async () => {
   let hits = 0;
   const fetchImpl = stubFetch(async (path, init) => {
     if (path === "/api/v1/sessions" && init.method === "POST") {
@@ -194,7 +194,15 @@ test("a mid-session session_expired 401 clears the session and notifies the shel
     hits++;
   };
   await transport.login("host-token");
-  await assert.rejects(transport.request("/api/v1/apps"), (err) => err.code === "session_expired");
+  transport.expiresAt = "2000-01-01T00:00:00Z";
+  await assert.rejects(transport.request("/api/v1/apps", {
+    headers: { "X-Session-Activity": "passive" },
+    signal: new AbortController().signal,
+    cache: "no-store",
+  }), (err) => err.code === "session_expired");
+  assert.equal(fetchImpl.calls.at(-1).init.headers["X-Session-Activity"], "passive");
+  assert.equal(fetchImpl.calls.at(-1).init.cache, "no-store");
+  assert.ok(fetchImpl.calls.at(-1).init.signal instanceof AbortSignal);
   assert.equal(hits, 1);
   assert.equal(transport.isAuthenticated(), false);
 });

@@ -443,12 +443,27 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
         });
     };
 
-    // Idle: 30 minutes without a request ends it; a request just inside the window keeps it.
+    // Passive app-list reads check expiry without resetting the idle timer.
     let (a, _) = login(&h, BOOTSTRAP).await;
+    let mut passive = a.headers(false);
+    passive.push(("X-Session-Activity", "passive".into()));
     set("last_seen_at", -(29 * 60));
+    let last_seen = || {
+        h.p.db.with(|c| {
+            c.query_row("SELECT last_seen_at FROM sessions", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        })
+    };
+    let before = last_seen();
+    let (s, _, _) = req(&h.shared, MGMT, "GET", "/api/v1/apps", &passive, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(last_seen(), before);
     assert_eq!(get(&a).await.0, StatusCode::OK);
+    assert_ne!(last_seen(), before);
     set("last_seen_at", -(31 * 60));
-    let (s, _, b) = get(&a).await;
+    let (s, _, b) = req(&h.shared, MGMT, "GET", "/api/v1/apps", &passive, None).await;
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "session_expired"));
     assert_eq!(
         get(&a).await.0,

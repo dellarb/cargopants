@@ -73,7 +73,13 @@
     return node;
   }
 
+  var leaveApps = null;
+
   function replaceMain() {
+    if (leaveApps) {
+      leaveApps();
+      leaveApps = null;
+    }
     while (mainEl.firstChild) mainEl.removeChild(mainEl.firstChild);
     for (var i = 0; i < arguments.length; i++) {
       if (arguments[i]) mainEl.appendChild(arguments[i]);
@@ -275,7 +281,10 @@
   }
 
   function modalEscape(event) {
-    if (event.key === "Escape") closeModal();
+    if (event.key !== "Escape") return;
+    var cancel = modalRoot.querySelector("[data-confirm-cancel]");
+    if (cancel) cancel.click();
+    else closeModal();
   }
 
   /* Confirm dialog. `action` (async) runs on confirm; a thrown error is shown
@@ -284,7 +293,7 @@
     return new Promise(function (resolve) {
       closeModal();
       var errorSlot = el("div", null);
-      var cancelBtn = el("button", { type: "button", class: "button" }, opts.cancelLabel || "Cancel");
+      var cancelBtn = el("button", { type: "button", class: "button", "data-confirm-cancel": true }, opts.cancelLabel || "Cancel");
       var confirmBtn = el(
         "button",
         { type: "button", class: "button " + (opts.danger ? "danger" : "primary") },
@@ -300,10 +309,7 @@
       modal.appendChild(actions);
       var backdrop = el("div", { class: "modal-backdrop" }, modal);
       backdrop.addEventListener("click", function (event) {
-        if (event.target === backdrop) {
-          closeModal();
-          resolve(false);
-        }
+        if (event.target === backdrop) cancelBtn.click();
       });
       cancelBtn.addEventListener("click", function () {
         closeModal();
@@ -316,7 +322,7 @@
         while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
         try {
           if (opts.action) await opts.action();
-          closeModal();
+          if (backdrop.isConnected) closeModal();
           resolve(true);
         } catch (err) {
           errorSlot.appendChild(errorAlert(err));
@@ -406,6 +412,7 @@
   /* ---------- Login ---------- */
 
   function renderLogin(message) {
+    closeModal();
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
     var card = el("div", { class: "card" });
@@ -474,13 +481,14 @@
 
   /* ---------- Apps home ---------- */
 
-  async function renderApps() {
+  var APP_REFRESH_MS = 5000;
+
+  function renderApps() {
     markNav("apps");
-    var page = el("div", null);
+    var page = el("div", { class: "apps-page" });
     var newAppBtn = el("button", { type: "button", class: "button primary" }, "New app");
-    page.appendChild(pageHeader("Apps", "Every app on this host. Open one to manage releases, variables, logs and settings.", [newAppBtn]));
+    page.appendChild(pageHeader("Apps", null, [newAppBtn]));
     var statusSlot = el("div", null);
-    var listSlot = el("div", null);
     var alertSlot = el("div", null);
     page.appendChild(alertSlot);
     page.appendChild(statusSlot);
@@ -489,12 +497,21 @@
     searchInput.setAttribute("aria-label", "Filter apps");
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
     var countEl = el("span", { class: "small muted count" });
-    var toolbar = el("div", { class: "toolbar" }, searchInput, refreshBtn, countEl);
-    page.appendChild(toolbar);
-    page.appendChild(listSlot);
-    var createCard = buildCreateAppCard(function () {
-      loadApps();
+    var liveNote = el("span", { class: "small muted", role: "status" });
+    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl));
+
+    var columns = ["App", "Status", "Mode", "Release", "CPU", "Memory", "Data", "Actions"];
+    var heads = columns.map(function (label) {
+      var hint = { CPU: "Sampled worker CPU. 100% equals one logical core.", Memory: "Worker resident memory (RSS).", Data: "Last sampled size of PocketBase data." }[label];
+      return el("th", { scope: "col", role: "columnheader", title: hint }, label);
     });
+    var tbody = el("tbody", { role: "rowgroup" });
+    var table = el("div", { class: "app-list", hidden: true }, el("table", { "aria-label": "Apps", role: "table" },
+      el("thead", { role: "rowgroup" }, el("tr", { role: "row" }, heads)), tbody));
+    var empty = el("p", { class: "muted app-list-empty" }, "Loading apps…");
+    page.appendChild(table);
+    page.appendChild(empty);
+    var createCard = buildCreateAppCard(function () { refreshApps(false); });
     page.appendChild(el("div", { class: "panel-group" }, createCard, buildImportCard()));
     newAppBtn.addEventListener("click", function () {
       createCard.open = true;
@@ -504,42 +521,133 @@
     });
     replaceMain(page);
 
-    var allApps = [];
-    function drawList() {
-      while (listSlot.firstChild) listSlot.removeChild(listSlot.firstChild);
-      var q = searchInput.value.trim().toLowerCase();
-      var shown = allApps.filter(function (app) {
-        return !q || app.id.toLowerCase().indexOf(q) >= 0 || app.hostname.toLowerCase().indexOf(q) >= 0;
-      });
-      countEl.textContent = allApps.length ? (q ? shown.length + " of " : "") + allApps.length + " app" + (allApps.length === 1 ? "" : "s") : "";
-      if (shown.length === 0) {
-        listSlot.appendChild(
-          alertBox("warning", null, allApps.length === 0 ? "No apps yet. Create the first one below — an empty app runs no worker until a release is activated." : "No apps match the filter.")
-        );
-        return;
-      }
-      var list = el("div", { class: "app-list" });
-      shown.forEach(function (app) {
-        list.appendChild(buildAppRow(app));
-      });
-      listSlot.appendChild(list);
-    }
-    searchInput.addEventListener("input", drawList);
+    var rows = new Map();
+    var loaded = false;
+    var summaryRequested = false;
+    var workersStat;
+    var appsStat;
+    var controller = null;
+    var timer;
 
-    async function loadApps() {
-      setBusy(refreshBtn, true, "Loading…");
-      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+    function applyFilter() {
+      var q = searchInput.value.trim().toLowerCase();
+      var matches = 0;
+      rows.forEach(function (row) {
+        var shown = !q || row.app.id.toLowerCase().includes(q) || row.app.hostname.toLowerCase().includes(q);
+        row.node.hidden = !shown;
+        if (shown) matches++;
+      });
+      updateText(countEl, loaded ? (q ? matches + " of " : "") + rows.size + (rows.size === 1 ? " app" : " apps") : "");
+      table.hidden = !matches;
+      empty.hidden = !loaded || matches > 0;
+      updateText(empty, rows.size ? "No apps match the filter." : "No apps yet. Create an app to get started.");
+    }
+
+    function updateRows(apps) {
+      var next = new Map();
+      apps.forEach(function (app) {
+        var row = rows.get(app.id) || buildAppRow(app.id, function () { refreshApps(false); });
+        row.update(app, true);
+        next.set(app.id, row);
+      });
+      rows.forEach(function (row, id) { if (!next.has(id)) row.node.remove(); });
+      var current = tbody.firstElementChild;
+      next.forEach(function (row) {
+        if (row.node === current) current = current.nextElementSibling;
+        else tbody.insertBefore(row.node, current);
+      });
+      rows = next;
+      loaded = true;
+      applyFilter();
+      updateSummaryCounts();
+    }
+
+    function updateSummaryCounts() {
+      if (!loaded || !workersStat) return;
+      var running = 0;
+      var apps = 0;
+      rows.forEach(function (row) {
+        if (row.app.state.runtime === "running") running++;
+        if (row.app.state.lifecycle !== "deleting") apps++;
+      });
+      updateText(workersStat, String(running));
+      updateText(appsStat, String(apps));
+    }
+
+    function canRefresh() {
+      return state.authenticated && page.isConnected && document.visibilityState === "visible"
+        && api.parseRoute(location.hash).view === "apps";
+    }
+
+    function cancelRefresh() {
+      clearTimeout(timer);
+      if (controller) controller.abort();
+      controller = null;
+      setBusy(refreshBtn, false);
+    }
+
+    async function refreshApps(passive) {
+      if (!canRefresh()) return;
+      if (!summaryRequested) {
+        summaryRequested = true;
+        loadStatusStrip();
+      }
+      cancelRefresh();
+      var request = new AbortController();
+      controller = request;
+      var deadline = setTimeout(function () { request.abort(); }, 10000);
+      if (!passive) {
+        setBusy(refreshBtn, true, "Loading…");
+        alertSlot.replaceChildren();
+      }
       try {
-        var body = await transport.request("/api/v1/apps");
-        allApps = (body && body.apps) || [];
-        drawList();
+        var body = await transport.request("/api/v1/apps", {
+          headers: passive ? { "X-Session-Activity": "passive" } : undefined,
+          signal: request.signal,
+          cache: "no-store",
+        });
+        if (controller !== request || request.signal.aborted || !canRefresh()) return;
+        updateRows(body.apps);
+        alertSlot.replaceChildren();
+        updateText(liveNote, rows.size ? "Live usage" : "");
       } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
+        if (controller !== request || !canRefresh()) return;
+        rows.forEach(function (row) { row.update(row.app, false); });
+        updateText(liveNote, "Live usage unavailable");
+        if (!loaded) updateText(empty, "Could not load apps.");
+        if (!passive) alertSlot.appendChild(request.signal.aborted
+          ? alertBox("error", null, "The apps list took too long to load. Try Refresh.")
+          : errorAlert(err));
       } finally {
-        setBusy(refreshBtn, false);
+        clearTimeout(deadline);
+        if (controller === request) {
+          controller = null;
+          setBusy(refreshBtn, false);
+          if (canRefresh()) timer = setTimeout(function () { refreshApps(true); }, APP_REFRESH_MS);
+        }
       }
     }
-    refreshBtn.addEventListener("click", loadApps);
+
+    function visibilityChanged() {
+      if (canRefresh()) refreshApps(true);
+      else cancelRefresh();
+    }
+
+    function restorePage(event) {
+      if (event.persisted) visibilityChanged();
+    }
+
+    refreshBtn.addEventListener("click", function () { refreshApps(false); });
+    searchInput.addEventListener("input", function () { if (loaded) applyFilter(); });
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", cancelRefresh);
+    window.addEventListener("pageshow", restorePage);
+    leaveApps = function () {
+      cancelRefresh();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("pagehide", cancelRefresh);
+      window.removeEventListener("pageshow", restorePage);
+    };
 
     async function loadStatusStrip() {
       try {
@@ -549,13 +657,16 @@
             el("dt", null, label),
             el("dd", null, value, of ? el("span", { class: "of" }, " " + of) : null));
         }
-        var strip = el("dl", { class: "stats", "aria-label": "Live host summary (details on the Host page)" },
-          stat("Active workers", String(status.active_workers), "of " + status.max_active_workers, status.active_workers >= status.max_active_workers ? "warn" : null),
-          stat("Apps", String(status.apps)),
+        workersStat = el("span", null, "—");
+        appsStat = el("span", null, "—");
+        var strip = el("dl", { class: "stats", "aria-label": "Host summary" },
+          stat("Running workers", workersStat, "of " + status.max_active_workers + " slots"),
+          stat("Apps", appsStat),
           stat("Free space", api.formatBytes(status.free_bytes), "of " + api.formatBytes(status.total_bytes), status.below_floor ? "bad" : null),
           stat("Storage floor", api.formatBytes(status.storage_floor_bytes), status.below_floor ? "below" : null, status.below_floor ? "bad" : null)
         );
         statusSlot.appendChild(strip);
+        updateSummaryCounts();
         if (status.below_floor) {
           statusSlot.appendChild(el("div", { class: "spacer-07" }));
           statusSlot.appendChild(alertBox("error", "Below the storage floor", "Uploads and activations may be refused until free space recovers."));
@@ -564,26 +675,106 @@
         statusSlot.appendChild(alertBox("warning", "Host summary unavailable", api.messageOf(err)));
       }
     }
-    loadApps();
-    loadStatusStrip();
+    refreshApps(false);
   }
 
-  function buildAppRow(app) {
-    var main = el("div", { class: "main" });
-    var idLink = el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "id" }, app.id);
-    main.appendChild(el("div", { class: "title-line" }, idLink, el("span", { class: "mono host" }, app.hostname)));
-    var badges = el("div", { class: "badges" }, stateBadges(app.state));
-    if (app.state && app.state.active_version) badges.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
-    else badges.appendChild(badge("no active release", "warn"));
-    main.appendChild(badges);
-    var meta = [];
-    if (app.resources && app.resources.storage_bytes) {
-      meta.push(api.formatBytes(app.resources.storage_bytes.data) + " data");
+  function updateText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  function gearIcon() {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", "M10.3 3h3.4l.6 2.2 1.5.9 2.2-.6 1.7 2.9-1.6 1.6v1.8l1.6 1.6-1.7 2.9-2.2-.6-1.5.9-.6 2.4h-3.4l-.6-2.4-1.5-.9-2.2.6-1.7-2.9 1.6-1.6V10L4.3 8.4 6 5.5l2.2.6 1.5-.9Z M12 8.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function buildAppRow(id, refresh) {
+    var href = "#/apps/" + encodeURIComponent(id);
+    var host = el("span", { class: "mono app-host" });
+    var runtime = badge("", "dot");
+    var status = el("span", { class: "app-status-detail" });
+    var mode = el("span", null);
+    var release = el("span", { class: "mono" });
+    var cpu = el("span", null);
+    var memory = el("span", null);
+    var data = el("span", null);
+    var toggle = el("button", { class: "button small", type: "button" });
+    var manage = el("a", {
+      class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
+    }, gearIcon());
+    var appCell = el("th", { scope: "row", role: "rowheader", class: "app-name" },
+      el("a", { href: href }, id), host);
+    function cell(label, value, className) {
+      return el("td", { role: "cell", "data-label": label, class: className }, value);
     }
-    meta.push("created " + api.formatDateTime(app.created_at));
-    main.appendChild(el("div", { class: "meta" }, meta.join(" · ")));
-    var manage = el("a", { class: "button small manage", href: "#/apps/" + encodeURIComponent(app.id), tabindex: "-1", "aria-hidden": "true" }, "Manage");
-    return el("div", { class: "app-row" }, main, manage, el("span", { class: "chevron", "aria-hidden": "true" }));
+    var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
+      cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
+      cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
+      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, manage))) };
+
+    function shouldStop(st) {
+      return st.mode !== "disabled" && (st.mode === "always-on" || st.runtime === "running");
+    }
+
+    row.update = function (app, fresh) {
+      row.app = app;
+      var st = app.state;
+      var res = fresh && st.runtime === "running" && app.resources ? app.resources : {};
+      updateText(host, app.hostname);
+      updateText(runtime, st.runtime);
+      runtime.classList.toggle("ok", st.runtime === "running" && st.health === "ok");
+      var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
+      if (st.health === "start_failed" || st.health === "degraded") {
+        detail = [detail, st.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
+      }
+      updateText(status, detail);
+      updateText(mode, st.mode);
+      updateText(release, st.active_version || "—");
+      updateText(cpu, res.cpu_percent == null ? "—" : res.cpu_percent.toFixed(1) + "%");
+      updateText(memory, res.rss_bytes == null ? "—" : api.formatBytes(res.rss_bytes));
+      var storage = app.resources && app.resources.storage_bytes;
+      updateText(data, storage ? api.formatBytes(storage.data) : "—");
+
+      var label = shouldStop(st) ? "Stop" : "Start";
+      updateText(toggle, label);
+      toggle.setAttribute("aria-label", label + " " + id);
+      toggle.disabled = st.lifecycle !== "deployed" || !st.active_version
+        || st.runtime === "starting" || st.runtime === "stopping";
+      toggle.title = toggle.disabled
+        ? (st.lifecycle === "undeployed" ? "Activate a release to start this app." : "App operation in progress.")
+        : label + " " + id;
+    };
+
+    toggle.addEventListener("click", function () {
+      var stop = shouldStop(row.app.state);
+      var label = stop ? "Stop" : "Start";
+      confirmDialog({
+        title: label + " " + id + "?",
+        body: stop
+          ? "This switches the app to Disabled, stops its worker and blocks incoming traffic until you enable it again."
+          : "This switches the app to Always-on. The platform will start the worker and keep it available.",
+        confirmLabel: label + " app",
+        danger: stop,
+        action: async function () {
+          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/variables", {
+            method: "PATCH",
+            body: { variables: { PLATFORM_MODE: { value: stop ? "disabled" : "always-on" } } },
+          });
+          if (row.node.isConnected) {
+            row.update(Object.assign({}, row.app, { state: result.state }), false);
+            toast("success", stop ? id + " is disabled." : id + " is set to always-on.");
+            refresh();
+          }
+        },
+      }).then(function () {
+        if (toggle.isConnected) (toggle.disabled ? manage : toggle).focus();
+      });
+    });
+    return row;
   }
 
   function buildCreateAppCard(onCreated) {

@@ -139,6 +139,8 @@
 
       var body = options.body;
       var init = { method: method, headers: headers };
+      if (options.signal) init.signal = options.signal;
+      if (options.cache) init.cache = options.cache;
       if (body !== undefined && body !== null) {
         if (options.rawBody !== undefined) {
           init.body = options.rawBody;
@@ -162,16 +164,18 @@
       try {
         res = await fetchImpl(path, init);
       } catch (e) {
+        if (options.signal && options.signal.aborted) throw e;
         throw new ApiError(0, "network_error", "could not reach the management API");
       }
       try {
         return await readResponse(res, options);
       } catch (err) {
         if (
+          !(options.signal && options.signal.aborted) &&
           err instanceof ApiError &&
           err.status === 401 &&
           UNAUTHORIZED_CODES[err.code] &&
-          transport.isAuthenticated()
+          (transport.caller || transport.isAuthenticated())
         ) {
           onAuthLost(err);
         }

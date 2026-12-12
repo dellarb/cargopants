@@ -499,7 +499,13 @@ async fn auth(
     mut req: Request,
     next: Next,
 ) -> Response {
-    match authorize(&st, &params, req.method(), req.headers()).await {
+    let passive = req.method() == Method::GET
+        && req.uri().path() == "/api/v1/apps"
+        && req
+            .headers()
+            .get("x-session-activity")
+            .is_some_and(|v| v == "passive");
+    match authorize(&st, &params, req.method(), req.headers(), passive).await {
         Ok(caller) => {
             req.extensions_mut().insert(caller);
             next.run(req).await
@@ -513,6 +519,7 @@ async fn authorize(
     params: &RawPathParams,
     method: &Method,
     headers: &HeaderMap,
+    passive: bool,
 ) -> Result<Caller, ApiError> {
     let p = &st.p;
     let allows = |s: Scope| st.scopes.contains(&s);
@@ -524,7 +531,7 @@ async fn authorize(
     let caller = match headers.get(header::AUTHORIZATION) {
         Some(h) => resolve_key(p, h.to_str().unwrap_or("")).await?,
         None => match sessions::token_from_cookies(headers, p.cfg.cookie_secure) {
-            Some(token) => resolve_session(p, &token, method, headers).await?,
+            Some(token) => resolve_session(p, &token, method, headers, passive).await?,
             None => Caller::Anonymous,
         },
     };
@@ -636,6 +643,7 @@ async fn resolve_session(
     token: &str,
     method: &Method,
     headers: &HeaderMap,
+    passive: bool,
 ) -> Result<Caller, ApiError> {
     if !sessions::plausible_token(token) {
         return Err(session_gone(p));
@@ -682,7 +690,7 @@ async fn resolve_session(
     }
     let stale = last_seen
         .is_none_or(|t| now - t >= time::Duration::seconds(sessions::TOUCH_INTERVAL_SECONDS));
-    if stale {
+    if stale && !passive {
         let id = row.id.clone();
         let _ =
             p.db.run(move |c| db::touch_session(c, &id, &db::now_string()))

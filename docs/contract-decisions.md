@@ -139,6 +139,10 @@ transaction as the write. See [permissions.md](permissions.md).
   cookie is ignored.
 - A session dies when it expires, on `DELETE /api/v1/sessions/current`, or
   when its key is revoked or expires.
+- Automatic dashboard refreshes use `GET /api/v1/apps` with
+  `X-Session-Activity: passive`. The request checks session and key validity
+  without resetting the idle timeout. Interactive requests refresh the idle
+  timestamp as usual.
 - TLS: the platform speaks plain HTTP behind a TLS-terminating proxy. Secure
   cookies are still set by default because browsers see HTTPS. Plain-HTTP
   local testing needs `<ENV>_COOKIE_SECURE=false`, which is logged as a

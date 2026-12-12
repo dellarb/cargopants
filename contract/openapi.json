@@ -700,6 +700,7 @@
         ],
         "operationId": "listApps",
         "summary": "List apps. App keys see only their own app.",
+        "description": "Includes the latest sampled worker CPU and resident memory when available (D33).",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -707,6 +708,20 @@
           "app"
         ],
         "x-app-permission": "deploy",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Session-Activity",
+            "required": false,
+            "description": "Set to `passive` for automatic refreshes that must not extend a dashboard session's idle timeout. Session and key validity are still checked (D10).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "passive"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Apps visible to the caller.",
@@ -3562,13 +3577,15 @@
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "description": "Resident worker memory in bytes. Null when no current sample is available."
           },
           "cpu_percent": {
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "description": "Sampled worker CPU use. 100 percent is one logical core. Null when no current sample is available."
           },
           "uptime_seconds": {
             "type": [

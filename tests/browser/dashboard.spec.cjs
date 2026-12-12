@@ -379,6 +379,67 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "app-detail.png") });
   });
 
+  await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {
+    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
+    const start = row.getByRole("button", { name: "Start notes" });
+    const stop = row.getByRole("button", { name: "Stop notes" });
+    await start.click();
+    await page.keyboard.press("Escape");
+    assert.equal(await start.evaluate((button) => button === document.activeElement), true);
+    await start.click();
+    await page.getByRole("button", { name: "Start app", exact: true }).click();
+    await row.getByText("running", { exact: true }).waitFor();
+    await row.locator('[data-label="CPU"]').getByText(/\d+\.\d+%/).waitFor();
+    await row.locator('[data-label="Memory"]').getByText(/\d.*[KMGT]iB/).waitFor();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    assert.ok((await page.getByRole("table", { name: "Apps" }).boundingBox()).width > 1700);
+    await page.screenshot({ path: path.join(evidenceDir, "apps-live-wide.png") });
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    const isPoll = (request) => new URL(request.url()).pathname === "/api/v1/apps"
+      && request.headers()["x-session-activity"] === "passive";
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    let pollCount = 0;
+    const countPoll = (request) => { if (isPoll(request)) pollCount++; };
+    page.on("request", countPoll);
+    await page.waitForTimeout(5200);
+    assert.equal(pollCount, 0, "the hidden Apps page sends no polls");
+    await Promise.all([
+      page.waitForRequest(isPoll, { timeout: 3000 }),
+      page.evaluate(() => {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event("visibilitychange"));
+      }),
+    ]);
+
+    await stop.click();
+    await page.getByRole("button", { name: "Stop app", exact: true }).click();
+    await row.getByText("disabled", { exact: true }).waitFor();
+    await row.getByText("stopped", { exact: true }).waitFor();
+    assert.equal(await row.locator('[data-label="CPU"]').innerText(), "—");
+    assert.equal(await row.locator('[data-label="Memory"]').innerText(), "—");
+    await row.getByRole("link", { name: "Manage notes" }).click();
+    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+    const before = pollCount;
+    await page.waitForTimeout(5200);
+    page.off("request", countPoll);
+    assert.equal(pollCount, before, "another dashboard route sends no app polls");
+    const restored = await page.evaluate(async (csrfHeader) => {
+      const info = await (await fetch("/api/v1/info")).json();
+      const response = await fetch("/api/v1/apps/notes/variables", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", [csrfHeader]: info.caller.csrf_token },
+        body: JSON.stringify({ variables: { PLATFORM_MODE: { value: "on-demand" } } }),
+      });
+      return response.status;
+    }, csrfHeader);
+    assert.equal(restored, 200);
+  });
+
   await step("delegated settings work through the management origin", async () => {
     const settings = await page.evaluate(async ({ csrfHeader }) => {
       const discovery = await (await fetch("/api/v1/info")).json();
