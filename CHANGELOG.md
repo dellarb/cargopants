@@ -25,6 +25,11 @@ product name is a working title (see `docs/naming.md`).
   against authenticated plain SMTP (behaviour and defaults unchanged); release
   Compose UAT asserts the upload/rollback responses; the dashboard client-IP
   allow-list has browser coverage.
+- Account administration (D46): an app key with the explicitly enabled
+  Administer this app switch can create and update ordinary accounts in a
+  non-system auth collection, including its own schema-defined scalar fields
+  (for example a required role), validated by stock PocketBase. Manage users,
+  deploy-only keys and the default (off) are unchanged.
 - Operator credentials (D45): a standalone management key
   (`<ENV>_MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps

@@ -62,6 +62,10 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
 | PATCH | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
 | DELETE | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
+| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
+| POST | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
+| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
+| PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 | PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 

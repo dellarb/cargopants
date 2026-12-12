@@ -191,6 +191,86 @@ class DelegatedAdministration(unittest.TestCase):
                 finally:
                     process.terminate()
 
+    def test_account_administration_with_required_custom_field(self):
+        """D46: an explicit app admin provisions the first user of an unmodified bundle."""
+        from harness import zip_release
+        users, host = "_pb_users_auth_", f"roster.{BASE}"
+        with Workdir() as root:
+            gw = self.gateway(root / "source")
+            gw.create_app("roster", hostname=host)
+            gw.create_app("sibling", hostname=f"sibling.{BASE}")
+            self.assertEqual(gw.upload("roster", zip_release("users-required-role"))[0], 201)
+            self.assertEqual(gw.activate("roster", "1.0.0")[0], 200)
+            self.assertEqual(gw.host(host)[0], 200)
+
+            def issue(label, **permissions):
+                status, _, result = gw.api("POST", "/api/v1/keys", {
+                    "name": label, "scope": {"type": "app", "app": "roster", "permissions": permissions}})
+                self.assertEqual(status, 201)
+                return result["token"]
+
+            def call(method, path, status, body=None, key=BOOTSTRAP, app="roster"):
+                return self.request(gw, method, path, status, body, key=key, app=app)
+
+            admin = issue("admin", administer_app=True)
+            manager = issue("manager", manage_users=True)
+            others = [issue("deploy", deploy=True), issue("read", read_records=True),
+                      issue("edit", edit_records=True), issue("none")]
+            legacy = gw.api("POST", "/api/v1/keys", {"name": "legacy", "scope": {"type": "app", "app": "roster"}})[2]["token"]
+            call("PUT", "/policy", 204, {"collections": {}})
+            gw.host(host)
+
+            account = f"/accounts/{users}"
+            password = "synthetic-first-admin-pw-1"
+            body = {"email": "first-admin@example.test", "password": password, "role": "admin"}
+            # Not enabled by default, and not implied by any other switch.
+            for key in (manager, legacy, *others):
+                call("POST", account, 403, body, key=key)
+                call("GET", account, 403, key=key)
+            # Manage users keeps its fixed allowlist: no custom fields, so no broadening.
+            call("POST", "/users", 422, {"email": "m@example.test", "password": password, "role": "admin"}, key=manager)
+            call("POST", "/users", 422, {"email": "m@example.test", "password": password}, key=manager)
+            # The admin switch reaches its own app only, and never a system collection.
+            call("POST", account, 404, body, key=admin, app="sibling")
+            call("GET", "/accounts/_superusers", 403, key=admin)
+            call("POST", "/accounts/_superusers", 403, {"email": "x@example.test", "password": password}, key=admin)
+            call("GET", "/accounts/_pb_users_auth_x", 404, key=admin)
+            # Credential-shaped and unknown fields stay outside the field set.
+            for extra in ({"tokenKey": "x"}, {"unknown": "x"}, {"passwordHash": "x"}):
+                call("POST", account, 422, {**body, **extra}, key=admin)
+            # Stock PocketBase validation: required and select constraints.
+            call("POST", account, 422, {"email": "first-admin@example.test", "password": password}, key=admin)
+            call("POST", account, 422, {**body, "role": "owner"}, key=admin)
+            call("POST", account, 204, body, key=admin)
+            call("POST", account, 422, body, key=admin)  # duplicate email, refused natively
+            listed = call("GET", account, 200, key=admin)
+            row = next(row for row in listed["items"] if row["email"] == body["email"])
+            self.assertEqual(row["role"], "admin")
+            for secret in (password, "tokenKey", "passwordHash"):
+                self.assertNotIn(secret, json.dumps(listed))
+            call("PATCH", f"{account}/{row['id']}", 204, {"role": "member", "verified": True}, key=admin)
+            fetched = call("GET", f"{account}/{row['id']}", 200, key=admin)
+            self.assertEqual((fetched["role"], fetched["verified"]), ("member", True))
+            call("PATCH", f"{account}/{row['id']}", 422, {"role": "owner"}, key=admin)
+            call("PATCH", f"{account}/{row['id']}", 204, {"role": "admin"}, key=admin)
+            self.assertNotIn(password, gw.log_tail(10**6))
+
+            def login():
+                status, _, auth = gw.host(host, "POST", "/api/collections/users/auth-with-password",
+                                          body={"identity": body["email"], "password": password})
+                self.assertEqual(status, 200)
+                return auth["token"]
+
+            token = login()
+            self.assertEqual(gw.host(host, "POST", "/api/collections/entries/records",
+                                     body={"title": "kept"}, headers={"Authorization": token})[0], 200)
+            gw.stop()
+            gw.start()
+            status, _, page = gw.host(host, path="/api/collections/entries/records", headers={"Authorization": login()})
+            self.assertEqual(status, 200)
+            self.assertEqual([item["title"] for item in page["items"]], ["kept"])
+            self.request(gw, "GET", account, 200, key=admin, app="roster")
+
     def test_revoked_expired_and_disabled_dispatch(self):
         with Workdir() as root:
             source = self.gateway(root / "source")

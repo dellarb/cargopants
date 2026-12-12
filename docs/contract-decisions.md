@@ -1572,3 +1572,42 @@ the operator's own env file authoritative without a one-time secret or offline
 tool. Touching only the row the variable owns keeps independently issued keys
 (and everything else) out of scope, and refusing collisions and unsafe values
 keeps a typo from silently widening or breaking access.
+
+### D46 — Account administration with a schema-defined user model
+
+Orca UAT showed that an app whose users collection requires a custom field
+(for example a required `role`) could not get its first administrator through
+Manage users, whose D42 allowlist is only email, name, verified and a
+write-only password.
+
+**What is added.** Four operations under
+`/api/v1/apps/{id}/pocketbase/accounts/{collection}` (list, create, read,
+update; no delete) for a non-system PocketBase *auth* collection of the app,
+by collection ID. They need the existing **Administer this app**
+(`administer_app`) switch, which is off by default, app-bound and issued only
+by a host (D4). Manage users keeps its D42 allowlist unchanged; neither
+switch implies the other.
+
+**Fields.** The gateway reads the collection schema from the pinned worker
+and admits `email`, `verified`, `emailVisibility`, a write-only `password`,
+and the collection's own visible, non-system scalar fields (text, number,
+bool, date, email, URL, single select). Hidden, system, file, relation, JSON,
+multi-select and credential-named fields are neither writable nor returned.
+The values of custom fields are not interpreted by the platform: stock
+PocketBase validates required fields, select values and constraints, and its
+refusal is returned as `422` without copying response text. The platform
+contains no field names of any particular application.
+
+**Unchanged limits.** The same managed per-app identity, request-local
+tokens, 25-per-page lists, 204 writes, no expand/filter/multipart/batch, app
+operation lock, key revalidation before each native call, enabled-and-running
+requirement and audit event (operations `accounts.read` / `accounts.write`;
+never bodies, passwords or tokens) as D42. `_superusers` and every other
+system collection are refused (`403 forbidden_scope`), so there is no route to
+service or superuser identities. This is not a generic proxy: the paths,
+methods and field set are fixed.
+
+*Rationale:* the existing switch for administering the app is the narrowest
+existing authority that already implies control of how the app's own accounts
+work; widening Manage users would have given every user-manager key
+schema-defined writes it was never granted.

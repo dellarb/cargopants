@@ -2401,6 +2401,287 @@
         }
       }
     },
+    "/api/v1/apps/{id}/pocketbase/accounts/{collection}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "collection",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listDelegatedAccounts",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDelegatedAccount",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedUser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "collection",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}$"
+          }
+        },
+        {
+          "name": "record",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{15}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDelegatedAccount",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegatedFields"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editDelegatedAccount",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegatedUser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/pocketbase/settings": {
       "parameters": [
         {
@@ -3635,6 +3916,26 @@
             "type": "string"
           },
           "verified": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DelegatedAccount": {
+        "description": "Email, verified, emailVisibility, write-only password and the collection's own visible scalar fields; PocketBase validates the values.",
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "emailVisibility": {
             "type": "boolean"
           }
         }

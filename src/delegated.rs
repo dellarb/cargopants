@@ -360,6 +360,8 @@ fn field_name(text: &str) -> bool {
 pub enum Target {
     Records,
     Users,
+    /// Any non-system auth collection, with native validation (administer_app only).
+    Accounts,
     Settings,
 }
 
@@ -377,6 +379,8 @@ pub async fn handle(
         (Target::Records, _) => "records.write",
         (Target::Users, &Method::GET) => "users.read",
         (Target::Users, _) => "users.write",
+        (Target::Accounts, &Method::GET) => "accounts.read",
+        (Target::Accounts, _) => "accounts.write",
         (Target::Settings, &Method::GET) => "settings.read",
         (Target::Settings, _) => "settings.write",
     };
@@ -469,6 +473,14 @@ async fn execute(
             Some((name.as_str(), Some(fields)))
         }
         Target::Users => Some((USERS, None)),
+        Target::Accounts => Some((
+            params
+                .get("collection")
+                .filter(|name| identifier(name))
+                .ok_or_else(ApiError::forbidden_scope)?
+                .as_str(),
+            None,
+        )),
         Target::Settings => None,
     };
     // The worker lock is held only to bind this operation to one live generation of the
@@ -521,9 +533,16 @@ async fn execute(
                 None,
             )
             .await?;
-        let projection = collection_fields(collection, fields, &schema)?;
+        let accounts = matches!(target, Target::Accounts);
+        let projection = collection_fields(collection, fields, &schema, accounts)?;
         if let Some(input) = &mut input {
-            validate_record(input, &projection, fields.is_none(), method == Method::POST)?;
+            validate_record(
+                input,
+                &projection,
+                fields.is_none(),
+                accounts,
+                method == Method::POST,
+            )?;
         }
         let mut path = format!("/api/collections/{collection}/records");
         if let Some(record) = record {
@@ -638,10 +657,36 @@ fn collection_fields(
     collection: &str,
     allowed: Option<&BTreeSet<String>>,
     schema: &Value,
+    accounts: bool,
 ) -> Result<BTreeSet<String>, ApiError> {
     let expected_type = if allowed.is_some() { "base" } else { "auth" };
     if schema["id"] != collection || schema["type"] != expected_type || schema["system"] != false {
         return Err(ApiError::forbidden_scope());
+    }
+    let scalar_type = |field: &Value| match field["type"].as_str() {
+        Some("text" | "number" | "bool" | "date" | "email" | "url") => true,
+        Some("select") => field["maxSelect"] == 1,
+        _ => false,
+    };
+    if accounts {
+        // Stock PocketBase validates the values; the gateway only bounds which
+        // fields exist: the schema's visible, non-system scalar fields.
+        let fields = schema["fields"].as_array().ok_or_else(failed)?;
+        let mut names: BTreeSet<String> = ["email", "verified", "emailVisibility"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for field in fields {
+            if let Some(name) = field["name"].as_str()
+                && field["hidden"] == false
+                && field["system"] == false
+                && scalar_type(field)
+                && field_name(name)
+            {
+                names.insert(name.to_owned());
+            }
+        }
+        return Ok(names);
     }
     let Some(allowed) = allowed else {
         return Ok(["email", "name", "verified"]
@@ -655,11 +700,7 @@ fn collection_fields(
             field["name"] == name.as_str()
                 && field["hidden"] == false
                 && field["system"] == false
-                && match field["type"].as_str() {
-                    Some("text" | "number" | "bool" | "date" | "email" | "url") => true,
-                    Some("select") => field["maxSelect"] == 1,
-                    _ => false,
-                }
+                && scalar_type(field)
         })
     });
     if !valid {
@@ -677,6 +718,7 @@ fn validate_record(
     input: &mut Map<String, Value>,
     fields: &BTreeSet<String>,
     users: bool,
+    custom: bool,
     create: bool,
 ) -> Result<(), ApiError> {
     if input.is_empty()
@@ -697,9 +739,10 @@ fn validate_record(
                 "password" => value
                     .as_str()
                     .is_some_and(|v| crate::validate::superuser_password(v).is_ok()),
-                "name" => value.as_str().is_some_and(|v| v.len() <= 255),
-                "verified" => value.is_boolean(),
-                _ => false,
+                "name" if !custom => value.as_str().is_some_and(|v| v.len() <= 255),
+                "verified" | "emailVisibility" => value.is_boolean(),
+                // Schema-defined fields: PocketBase's own validation decides.
+                _ => custom,
             };
             if !valid {
                 return Err(ApiError::validation("invalid ordinary user field"));
