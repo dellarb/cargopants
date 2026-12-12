@@ -451,7 +451,7 @@ mod tests {
         }
     }
 
-    /// The pinned PocketBase 0.40.6 superuser surface (D29). Re-verify on a version bump.
+    /// The pinned PocketBase 0.43.1 superuser surface (D29). Re-verify on a version bump.
     #[test]
     fn admin_route_surface() {
         for controlled in [

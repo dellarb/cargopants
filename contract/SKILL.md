@@ -81,7 +81,7 @@ pb_public/       # built static frontend
 `manifest.json`:
 
 ```json
-{"version": "1.0.0", "pocketbase": "0.40.6", "required_variables": ["SMTP_PASSWORD"]}
+{"version": "1.0.0", "pocketbase": "0.43.1", "required_variables": ["SMTP_PASSWORD"]}
 ```
 
 - `version` is any safe tag (`[A-Za-z0-9][A-Za-z0-9._+-]*`, ≤ 64, no `..`). It

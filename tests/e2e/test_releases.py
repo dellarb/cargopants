@@ -119,10 +119,10 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual((s, code(b)), (409, "version_conflict"), b)
             # Incompatible runtime and malicious archives are refused at upload and leave nothing.
             s, _, b = gw.upload("notes", zip_release("notes-wrong-runtime"), key)
-            self.assertEqual((s, code(b), b["error"]["details"]["available"]), (422, "incompatible_runtime", "0.40.6"), b)
+            self.assertEqual((s, code(b), b["error"]["details"]["available"]), (422, "incompatible_runtime", "0.43.1"), b)
             evil = io.BytesIO()
             with zipfile.ZipFile(evil, "w") as z:
-                z.writestr("manifest.json", json.dumps({"version": "6.6.6", "pocketbase": "0.40.6"}))
+                z.writestr("manifest.json", json.dumps({"version": "6.6.6", "pocketbase": "0.43.1"}))
                 link = zipfile.ZipInfo("pb_public/passwd")
                 link.create_system = 3
                 link.external_attr = 0o120777 << 16
@@ -130,7 +130,7 @@ class ReleaseFlows(unittest.TestCase):
             s, _, b = gw.upload("notes", evil.getvalue(), key)
             self.assertEqual((s, code(b), b["error"]["details"]["path"]), (422, "archive_invalid", "pb_public/passwd"), b)
             for name in ("../../escape", "pb_data/data.db"):
-                s, _, b = gw.upload("notes", zip_release("notes-v1", {name: "x", "manifest.json": json.dumps({"version": "6.6.7", "pocketbase": "0.40.6"})}), key)
+                s, _, b = gw.upload("notes", zip_release("notes-v1", {name: "x", "manifest.json": json.dumps({"version": "6.6.7", "pocketbase": "0.43.1"})}), key)
                 self.assertEqual((s, code(b)), (422, "archive_invalid"), (name, b))
             app_dir = gw.data / "apps" / "notes"
             self.assertEqual(sorted(p.name for p in (app_dir / "releases").iterdir()), ["1.0.0"])

@@ -11,7 +11,7 @@ import time
 import unittest
 import zipfile
 
-from harness import (BOOTSTRAP, MGMT_HOST, POCKETBASE, SUPERUSER_PASSWORD, Gateway, Workdir,
+from harness import (BOOTSTRAP, pocketbase_rejected_auth, MGMT_HOST, POCKETBASE, SUPERUSER_PASSWORD, Gateway, Workdir,
                      code, free_port, http, note, tree_hash, wait_for, worker_pid, zip_release)
 from test_releases import multipart as file_upload
 
@@ -180,7 +180,10 @@ class Portability(unittest.TestCase):
             for method, path in [("POST", EXPORT), ("POST", IMPORT)]:
                 self.assertEqual(src.api(method, path, key=src_key)[0], 403)
                 self.assertEqual(src.api(method, path, key=None)[0], 401)
-                self.assertEqual(src.host(HOST, method, path, key=BOOTSTRAP, headers=FORWARDED)[0], 404)
+                s, _, b = src.host(HOST, method, path, key=BOOTSTRAP, headers=FORWARDED)
+                self.assertTrue(pocketbase_rejected_auth(s, b), (s, b))  # the app's own PocketBase answers (0.42+: 401 on a foreign token)
+                s, _, b = src.host(HOST, method, path, headers=FORWARDED)
+                self.assertEqual((s, b.get("status")), (404, 404), "without a token the 404 comes from PocketBase")
             started = time.monotonic()
             s, h, blob = export(src)
             note(self, f"export {len(blob)} bytes in {time.monotonic() - started:.3f} s")

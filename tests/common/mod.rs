@@ -405,7 +405,7 @@ pub fn release_zip(version: &str, extra_manifest: &str, files: &[(&str, &[u8])])
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
-    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.40.6"{extra_manifest}}}"#);
+    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.43.1"{extra_manifest}}}"#);
     w.start_file("manifest.json", o).unwrap();
     w.write_all(manifest.as_bytes()).unwrap();
     for (name, data) in files {

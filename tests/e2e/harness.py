@@ -109,6 +109,17 @@ def http(port, method, path, host, body=None, key=None, headers=None, timeout=20
         conn.close()
 
 
+def pocketbase_rejected_auth(status, body):
+    """True for PocketBase's own answer to an unrecognised `Authorization` header.
+
+    Since PocketBase 0.42.0 a global middleware answers 401 to any such token on
+    every route, in PocketBase's JSON shape (never the gateway's `error` envelope),
+    so it proves the request reached the app's PocketBase and nothing of ours.
+    """
+    return (status == 401 and isinstance(body, dict) and "error" not in body
+            and body.get("message") == "Missing or invalid authentication.")
+
+
 def code(body):
     return body["error"]["code"] if isinstance(body, dict) and "error" in body else None
 
@@ -298,7 +309,7 @@ def zip_release(fixture, overrides=None, compression=zipfile.ZIP_DEFLATED):
 
 
 def _seed_row(c, app_id, version, root):
-    manifest = json.dumps({"version": version, "pocketbase": "0.40.6"})
+    manifest = json.dumps({"version": version, "pocketbase": "0.43.1"})
     size = sum(p.stat().st_size for p in Path(root).rglob("*") if p.is_file())
     c.execute(
         "INSERT OR REPLACE INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?,?,?,?,?,'2026-01-01T00:00:00Z')",

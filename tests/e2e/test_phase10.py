@@ -10,7 +10,7 @@ import time
 import unittest
 import zipfile
 
-from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, children, free_port, http, wait_for, worker_pid
+from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, children, pocketbase_rejected_auth, free_port, http, wait_for, worker_pid
 from test_phase5 import BASE, DEST, DEST_BASE, DEST_KEY, HOST, USER, USER_PASSWORD
 import test_phase5
 from test_phase5 import export, import_app
@@ -141,8 +141,11 @@ class DelegatedAdministration(unittest.TestCase):
                                          body={"identity": USER, "password": USER_PASSWORD})[0], 200)
             self.assertEqual(source.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "off"}})[0], 200)
             self.assertEqual(source.host(HOST, path="/_/")[0], 403)
-            _, headers, body = source.host(HOST, path="/api/v1/apps/notes/pocketbase/settings", key=BOOTSTRAP)
-            self.assertTrue(headers.get("content-type", "").startswith("text/html"))
+            status, _, body = source.host(HOST, path="/api/v1/apps/notes/pocketbase/settings", key=BOOTSTRAP)
+            self.assertTrue(pocketbase_rejected_auth(status, body), (status, body))  # PocketBase's own 401 (0.42+), never ours
+            self.assertNotIn("Synthetic display name", json.dumps(body))
+            status, headers, body = source.host(HOST, path="/api/v1/apps/notes/pocketbase/settings")
+            self.assertTrue(headers.get("content-type", "").startswith("text/html"), (status, headers))
             self.assertNotIn("Synthetic display name", body)
             status, _, blob = export(source)
             self.assertEqual(status, 200, blob[:300] if status != 200 else None)

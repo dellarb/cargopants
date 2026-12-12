@@ -38,7 +38,7 @@ class PlatformFlows(unittest.TestCase):
         with Workdir() as root:
             gw = self.new_gateway(root)
             s, _, info = gw.api("GET", "/api/v1/info", key=None)
-            self.assertEqual((s, info["product"], info["pocketbase_version"], "caller" in info), (200, NAMES["PRODUCT_NAME"], "0.40.6", False))
+            self.assertEqual((s, info["product"], info["pocketbase_version"], "caller" in info), (200, NAMES["PRODUCT_NAME"], "0.43.1", False))
             self.assertEqual(gw.api("GET", "/api/v1/apps", key=None)[0], 401)
             s, _, spec = gw.api("GET", "/openapi.json", key=None)
             self.assertEqual((s, spec["openapi"]), (200, "3.1.0"))
@@ -83,7 +83,10 @@ class PlatformFlows(unittest.TestCase):
                 self.assertNotIn("api_version", text)
                 self.assertNotIn(NAMES["PRODUCT_NAME"], text)
                 self.assertNotIn("openapi", text)
-                self.assertIn(s, (200, 404), (path, s))  # PocketBase's own answer (static file or 404), never ours
+                # PocketBase's own answer, never ours: static file or 404, or (0.42+) its 401 for the foreign token.
+                self.assertTrue(s in (200, 404) or pocketbase_rejected_auth(s, b), (path, s))
+                if s == 401:
+                    continue
                 if s == 200:
                     self.assertIn("Vanilla PocketBase frontend", text)
                 else:
@@ -360,13 +363,18 @@ class PlatformFlows(unittest.TestCase):
             host = f"alpha.{BASE}"
             s, _, echo = gw.host(host, path="/api/test/echo", headers={
                 "X-Forwarded-For": "6.6.6.6", "X-Forwarded-Host": "evil.test", "Forwarded": "for=6.6.6.6", "X-Real-IP": "6.6.6.6",
-                "Connection": "keep-alive, X-Hop", "X-Hop": "1", "Keep-Alive": "timeout=5", "Authorization": "Bearer app-level-token", "X-App": "kept"})
+                "Connection": "keep-alive, X-Hop", "X-Hop": "1", "Keep-Alive": "timeout=5", "X-App": "kept"})
             self.assertEqual(s, 200, echo)
             seen = echo["headers"]
             for h in ("x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "x-hop", "keep-alive"):
                 self.assertNotIn(h, seen, h)
-            self.assertEqual((seen["authorization"], seen["x-app"]), ("Bearer app-level-token", "kept"))
+            self.assertEqual((seen.get("authorization"), seen["x-app"]), (None, "kept"))
             self.assertEqual(echo["host"], host)
+            # An app-level Authorization header is forwarded untouched: the app's own PocketBase
+            # (0.42+) rejects the unrecognised token in its own JSON shape, which only happens
+            # if the header arrived, and nothing of the gateway's management auth ran.
+            s, _, b = gw.host(host, path="/api/test/echo", headers={"Authorization": "Bearer app-level-token"})
+            self.assertTrue(pocketbase_rejected_auth(s, b), (s, b))
             # Request bodies are bounded (8 MiB).
             s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (1024 * 1024))
             self.assertEqual((s, b["bytes"]), (200, 1024 * 1024))

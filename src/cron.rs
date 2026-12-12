@@ -7,7 +7,7 @@
 //! worker's temp directory on the first request a new worker serves (the gateway's readiness
 //! check), and again every minute while it runs. It also wraps each app job so a run leaves a
 //! `run-*` marker while it executes. Expressions are evaluated here with PocketBase's own
-//! grammar and semantics (`tools/cron`, v0.40.6) in UTC, the worker's and PocketBase's default.
+//! grammar and semantics (`tools/cron`, v0.43.1) in UTC, the worker's and PocketBase's default.
 
 use serde::Deserialize;
 use std::{
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn grammar_matches_pocketbase() {
-        // Accepted by PocketBase v0.40.6 tools/cron (schedule_test.go cases and Atoi quirks).
+        // Accepted by PocketBase v0.43.1 tools/cron (schedule_test.go cases and Atoi quirks).
         for ok in [
             "* * * * *",
             "*/2 * * * *",

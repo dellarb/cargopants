@@ -72,7 +72,7 @@ async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
     );
     assert_eq!(r["manifest"]["name"], "Notes");
     // D8: the hash is over the normalised tree, recomputable independently.
-    let manifest = r#"{"version":"1.0.0","pocketbase":"0.40.6","name":"Notes"}"#;
+    let manifest = r#"{"version":"1.0.0","pocketbase":"0.43.1","name":"Notes"}"#;
     let mut tree: Vec<(&str, &[u8])> = files.to_vec();
     tree.push(("manifest.json", manifest.as_bytes()));
     assert_eq!(r["content_hash"], release::content_hash(&tree));
@@ -195,7 +195,7 @@ async fn bad_uploads_leave_nothing_behind() {
     );
     let wrong = {
         let mut z = release_zip("1", "", &[]);
-        let i = z.windows(6).position(|w| w == b"0.40.6").unwrap();
+        let i = z.windows(6).position(|w| w == b"0.43.1").unwrap();
         z[i..i + 6].copy_from_slice(b"0.39.0");
         z
     };
@@ -916,7 +916,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
             b["error"]["details"]["required"].as_str(),
             b["error"]["details"]["available"].as_str()
         ),
-        (Some("0.39.0"), Some("0.40.6"))
+        (Some("0.39.0"), Some("0.43.1"))
     );
     let v = h.p.active_view("notes").await.unwrap();
     assert_eq!(
@@ -955,7 +955,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         "the refusal names the release and the start stage: {errors:?}"
     );
     assert!(
-        message.contains("0.39.0") && message.contains("0.40.6"),
+        message.contains("0.39.0") && message.contains("0.43.1"),
         "the refusal names both runtimes: {message}"
     );
     let v = h.p.active_view("notes").await.unwrap();
@@ -1027,7 +1027,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
     assert_eq!(s, StatusCode::OK);
     let text = log.to_string();
     assert!(
-        text.contains("requires PocketBase 0.39.0") && text.contains("bundles 0.40.6"),
+        text.contains("requires PocketBase 0.39.0") && text.contains("bundles 0.43.1"),
         "the failed wake logged the compatibility refusal: {text}"
     );
     // A start also refuses when the stored manifest itself is unreadable.
@@ -1056,7 +1056,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
     h.p.db.with(|c| {
         c.execute(
             "UPDATE releases SET manifest=?2 WHERE app_id=?1 AND version='1'",
-            rusqlite::params!["notes", r#"{"version":"1","pocketbase":"v0.40.6"}"#],
+            rusqlite::params!["notes", r#"{"version":"1","pocketbase":"v0.43.1"}"#],
         )
         .unwrap()
     });

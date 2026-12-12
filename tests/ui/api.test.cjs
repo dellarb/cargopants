@@ -35,7 +35,7 @@ function hostInfo(callerExtra) {
     product: "Example",
     api_version: "1",
     platform_version: "0",
-    pocketbase_version: "0.40.6",
+    pocketbase_version: "0.43.1",
     links: { openapi: "/openapi.json", skill: "/SKILL.md" },
     caller: { key_id: "k_aaaaaaaaaaaaaaaa", scope: { type: "host" }, expires_at: null, via: "bearer" },
   };

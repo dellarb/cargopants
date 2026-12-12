@@ -709,7 +709,7 @@ pub mod tests {
     use super::*;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
-    pub const PB: &str = "0.40.6";
+    pub const PB: &str = "0.43.1";
 
     pub fn manifest(version: &str) -> String {
         format!(r#"{{"version":"{version}","pocketbase":"{PB}"}}"#)
@@ -1050,29 +1050,29 @@ pub mod tests {
     #[test]
     fn manifest_rules() {
         let parse = |s: &str| parse_manifest(s.as_bytes(), PB);
-        let m = parse(r#"{"version":"1.2.0","pocketbase":" v0.40.6 ","required_variables":["SMTP_PASSWORD"],"name":"Notes"}"#).unwrap();
+        let m = parse(r#"{"version":"1.2.0","pocketbase":" v0.43.1 ","required_variables":["SMTP_PASSWORD"],"name":"Notes"}"#).unwrap();
         assert_eq!((m.version.as_str(), m.pocketbase.as_str()), ("1.2.0", PB));
         assert_eq!(
-            parse(r#"{"version":"1","pocketbase":"0.40.7"}"#),
+            parse(r#"{"version":"1","pocketbase":"0.43.2"}"#),
             Err(ArchiveError::Runtime {
-                required: "0.40.7".into(),
+                required: "0.43.2".into(),
                 available: PB.into()
             })
         );
         assert!(matches!(
-            parse(r#"{"version":"1","pocketbase":">=0.40"}"#),
+            parse(r#"{"version":"1","pocketbase":">=0.43"}"#),
             Err(ArchiveError::Runtime { .. })
         ));
         for bad in [
-            r#"{"version":"1","pocketbase":"0.40.6","extra":1}"#,
-            r#"{"version":"1","version":"2","pocketbase":"0.40.6"}"#,
-            r#"{"version":"../x","pocketbase":"0.40.6"}"#,
-            r#"{"version":"a..b","pocketbase":"0.40.6"}"#,
-            r#"{"pocketbase":"0.40.6"}"#,
-            r#"{"version":"1","pocketbase":"0.40.6","required_variables":["PLATFORM_MODE"]}"#,
-            r#"{"version":"1","pocketbase":"0.40.6","required_variables":["HOME"]}"#,
-            r#"{"version":"1","pocketbase":"0.40.6","required_variables":["A","A"]}"#,
-            r#"{"version":"1","pocketbase":"0.40.6","required_variables":["lower"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","extra":1}"#,
+            r#"{"version":"1","version":"2","pocketbase":"0.43.1"}"#,
+            r#"{"version":"../x","pocketbase":"0.43.1"}"#,
+            r#"{"version":"a..b","pocketbase":"0.43.1"}"#,
+            r#"{"pocketbase":"0.43.1"}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["PLATFORM_MODE"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["HOME"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["A","A"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["lower"]}"#,
             "not json",
         ] {
             assert!(
@@ -1081,13 +1081,13 @@ pub mod tests {
             );
         }
         let long = format!(
-            r#"{{"version":"1","pocketbase":"0.40.6","name":"{}"}}"#,
+            r#"{{"version":"1","pocketbase":"0.43.1","name":"{}"}}"#,
             "n".repeat(65)
         );
         assert!(matches!(parse(&long), Err(ArchiveError::Manifest(_))));
         // Icon must exist under pb_public, be a raster type and small.
         let with_icon = |icon: &str, files: &[(&str, &[u8], Option<u32>)]| {
-            let m = format!(r#"{{"version":"1","pocketbase":"0.40.6","icon":"{icon}"}}"#);
+            let m = format!(r#"{{"version":"1","pocketbase":"0.43.1","icon":"{icon}"}}"#);
             let mut e: Vec<(&str, &[u8], Option<u32>)> =
                 vec![("manifest.json", m.as_bytes(), None)];
             e.extend_from_slice(files);

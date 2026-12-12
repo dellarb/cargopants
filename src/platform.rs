@@ -26,7 +26,7 @@ use tokio::{
     sync::{Mutex, Semaphore},
 };
 
-pub const POCKETBASE_VERSION: &str = "0.40.6";
+pub const POCKETBASE_VERSION: &str = "0.43.1";
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
 /// D30: ordinary response deadline, `PLATFORM_EXEC_TIMEOUT`.
 pub const DEFAULT_EXEC_SECONDS: u64 = 30;

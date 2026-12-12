@@ -289,7 +289,7 @@ Phase 2 ships a golden-vector test.
 ```json
 {
   "version": "1.2.0",
-  "pocketbase": "0.40.6",
+  "pocketbase": "0.43.1",
   "required_variables": ["SMTP_PASSWORD"],
   "name": "Notes",
   "description": "Shared notes app",
@@ -303,8 +303,16 @@ Phase 2 ships a golden-vector test.
   Case-sensitive, compared byte-for-byte, no ordering.
 - `pocketbase`: an exact version. Normalisation: trim whitespace, strip one
   leading `v`, then it must equal the bundled version string exactly
-  (`0.40.6`). No ranges. Mismatch is `422 incompatible_runtime` with
+  (`0.43.1`). No ranges. Mismatch is `422 incompatible_runtime` with
   `details.required` and `details.available`.
+  *Bundled-version note (0.43.1):* PocketBase 0.42.0 added a global middleware
+  that answers `401 Missing or invalid authentication.` (PocketBase's own JSON
+  shape) to any request, on any route, whose `Authorization` header it does not
+  recognise. The gateway still forwards `Authorization` to app hosts untouched,
+  so a management key or any foreign token sent to an app host now gets that
+  401 from the app's PocketBase instead of its former 404/static answer. It is
+  still never the gateway's answer and never reaches management; clients must
+  not send a platform key to an app host.
 - **One policy, every start path (2/4 runtime audit follow-up).** The check
   is a single function (`lifecycle::runtime_compatibility`) and it is applied
   at upload, at activation preflight, and inside `launch()` — the one
@@ -765,7 +773,7 @@ routing) depends on it.
   before any worker wake, for every method. A blocked request answers
   `403 admin_ui_blocked` and never reaches PocketBase or wakes it. The
   management host never serves app paths and never applies this policy.
-- **Route surface** of the pinned PocketBase 0.40.6, verified by probing the
+- **Route surface** of the pinned PocketBase 0.43.1, verified by probing the
   unmodified binary (every listed path answered 401/403 unauthenticated; the
   rest of the `/api` surface is ordinary and rule-governed). After the
   normalisation below, these are policy-controlled:
@@ -1076,7 +1084,7 @@ its agreed fallback; D38 is the capability matrix.
   dormant apps; the result is stored in `cron_schedules` and survives
   restarts. The gateway reads these app-writable files bounded (256 KiB),
   without following symlinks. Expressions are evaluated with PocketBase
-  v0.40.6's grammar and semantics (`tools/cron`: macros, 5 fields, all
+  the grammar (derived from v0.40.6; the 0.41-0.43.1 release notes list no `tools/cron` change) and semantics (`tools/cron`: macros, 5 fields, all
   fields must match), in UTC (PocketBase's default; the worker's `TZ` is
   UTC).
 - `__hooks` in the worker points at the copy. A release that already has a
@@ -1417,7 +1425,7 @@ status in the existing bounded app lifecycle log. Native errors are
 translated without copying response text. The existing trusted-release
 boundary still applies to code running inside the PocketBase worker.
 Vanilla reverse proxy and native dashboard policy are unchanged. Native
-dashboard handoff is unsupported on PocketBase 0.40.6.
+dashboard handoff is unsupported on PocketBase 0.43.1.
 
 ## Follow-up decisions
 
@@ -1446,10 +1454,10 @@ nginx) work without one. What changes is only what a worker is told.
   is set at all: the worker keeps its own peer, which is the gateway.
 - A resolved address is stated as one bare IPv4 or IPv6 address (IPv4-mapped
   IPv6 normalised to IPv4). No port, no brackets, no list, never a hostname.
-  Measured on the pinned 0.40.6: `203.0.113.9` and `2001:db8::1` are read as
+  Measured on the pinned 0.43.1: `203.0.113.9` and `2001:db8::1` are read as
   addresses, while a port or bracket form (`1.2.3.4:99`, `[2001:db8::1]:4000`)
   and a token like `unknown` fall back to the TCP peer.
-- PocketBase 0.40.6 is told to read exactly that header through its stock
+- PocketBase 0.43.1 is told to read exactly that header through its stock
   trusted-proxy setting (`trustedProxy.headers = ["Remote-Address"]`,
   `useLeftmostIP = false`). The platform writes it from the image-owned
   provisioning hook `launcher/provision/pb_hooks/client_address.pb.js`, which

@@ -441,7 +441,7 @@ class LifecycleAndResources(unittest.TestCase):
             try:
                 # Uploads: hard at the allowance and at the host floor.
                 set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="1048576")
-                big = zip_release("logs-app", {"manifest.json": json.dumps({"version": "2", "pocketbase": "0.40.6"}),
+                big = zip_release("logs-app", {"manifest.json": json.dumps({"version": "2", "pocketbase": "0.43.1"}),
                                                "pb_public/big.bin": os.urandom(1_500_000)})
                 s, _, b = gw.upload("app-0", big)
                 self.assertEqual((s, code(b)), (507, "storage_allowance_exceeded"), b)

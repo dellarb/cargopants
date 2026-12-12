@@ -62,7 +62,7 @@ The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and (Phase
 7) the dashboard at `/`. Nothing on it falls through to an app. On app hosts
 the platform reserves **no** paths; the only interception is the native
 dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes.
-The route list was verified against PocketBase 0.40.6 and is pinned by the
+The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`; re-verify it on every version bump.
 
 ## Archive path safety

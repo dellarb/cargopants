@@ -84,7 +84,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     let (s, b) = h.get("/api/v1/info", "/api/v1/info", None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(b["product"], naming::PRODUCT_NAME);
-    assert_eq!(b["pocketbase_version"], "0.40.6");
+    assert_eq!(b["pocketbase_version"], "0.43.1");
     assert!(b.get("caller").is_none());
     let text = b.to_string();
     assert!(

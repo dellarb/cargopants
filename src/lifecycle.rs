@@ -2030,31 +2030,31 @@ mod tests {
     fn runtime_compatibility_is_exact_for_the_one_bundled_version() {
         use Compatibility::*;
         // The supported form, and the same version in its documented normalised spellings.
-        for ok in ["0.40.6", " v0.40.6 ", "v0.40.6", "\t0.40.6\n"] {
-            assert_eq!(runtime_compatibility(ok, "0.40.6"), Supported, "{ok:?}");
+        for ok in ["0.43.1", " v0.43.1 ", "v0.43.1", "\t0.43.1\n"] {
+            assert_eq!(runtime_compatibility(ok, "0.43.1"), Supported, "{ok:?}");
         }
         // Anything else is refused: no ranges, no pre-releases, no near misses, no wildcards.
         for bad in [
-            "0.40.5",
-            "0.40.7",
+            "0.43.0",
+            "0.43.2",
             "0.41",
             "0",
             "0.4",
-            ">=0.40",
-            "^0.40.6",
-            "~0.40.6",
-            "0.40.*",
+            ">=0.43",
+            "^0.43.1",
+            "~0.43.1",
+            "0.43.*",
             "*",
             "",
             "v",
-            "0.40.6.0",
-            "0.40.6-rc1",
-            "vv0.40.6",
-            "0.40.6 0.40.6",
+            "0.43.1.0",
+            "0.43.1-rc1",
+            "vv0.43.1",
+            "0.43.1 0.43.1",
             "latest",
         ] {
             assert_eq!(
-                runtime_compatibility(bad, "0.40.6"),
+                runtime_compatibility(bad, "0.43.1"),
                 Incompatible {
                     required: bad.chars().take(64).collect()
                 },
@@ -2064,7 +2064,7 @@ mod tests {
         // A long declaration is truncated in the reported detail, never echoed whole.
         let long = "1".repeat(200);
         assert_eq!(
-            runtime_compatibility(&long, "0.40.6"),
+            runtime_compatibility(&long, "0.43.1"),
             Incompatible {
                 required: "1".repeat(64)
             }

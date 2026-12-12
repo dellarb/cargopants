@@ -23,8 +23,10 @@ support is an optional Phase 9 add-on.
 The spike repo lives locally at `spike/` in the project root, commit `20cf180` (read-only
 archive). It contains:
 
-- **PB1:** stock PocketBase v0.40.6 compatibility and a Linux Landlock/seccomp
-  launcher. Native AMD64/ARM64 verification passed.
+- **PB1:** stock PocketBase compatibility (bundled v0.43.1; PB1 itself was
+  proven on v0.40.6) and a Linux Landlock/seccomp launcher. Native
+  AMD64/ARM64 verification passed on v0.40.6; see the phase-9 handoff and the
+  PocketBase 0.43.1 bump handoff for the current evidence.
 - **PB2:** the Rust gateway, with hostname routing, on-demand workers, idle
   shutdown, SSE-aware leases, restart, worker cap and gateway-death cleanup.
   Passed in [CI 47969332062](https://github.com/dellarb/esky/actions/runs/47969332062).
