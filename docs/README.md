@@ -24,6 +24,7 @@ The product name is a working title; see [naming.md](naming.md).
 | [engineering-policy.md](engineering-policy.md) | Fixtures, CI gates, dependency and lockfile policy. |
 | [release-checklist.md](release-checklist.md) | Phase 8 release checklist, baseline comparison, supported kernels, upgrade notes (see also [../CHANGELOG.md](../CHANGELOG.md)). |
 | [reverse-proxy.md](reverse-proxy.md) | Caddy and Nginx Proxy Manager (untested) setup, shared network, wildcard DNS/TLS. |
+| [production.md](production.md) | Production single-container Compose example and quickstart: kernel preflight, data-dir/user-namespace ownership, HTTPS proxy defaults, resource/PID/log bounds, restart and health. |
 | [handoffs/](handoffs/) | Phase gate handoffs (including the Phase 4 scheduled-sleep gate, the D40 report-only wake monitor and the Phase 10 acceptance run). |
 
 Precedence: the spec wins over everything; contract decisions refine the

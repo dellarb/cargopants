@@ -10,6 +10,11 @@ CIDR list), which otherwise sees the proxy's address (D28).
 
 Do not expose the plain-HTTP listener to other machines directly.
 
+The production Compose example and quickstart
+([production.md](production.md)) use exactly these defaults: the
+container port is published on host loopback only, and the HTTPS proxy
+points at it — no trusted-proxy value is set out of the box.
+
 ## Hostnames and wildcard DNS
 
 - The **management hostname** (`<ENV>_MANAGEMENT_HOST`, for example

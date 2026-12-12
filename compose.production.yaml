@@ -1,0 +1,74 @@
+# Production Compose example: the same single platform container as the
+# local compose.yaml, hardened for a long-running host. This is a standalone
+# file (not an override of compose.yaml): run it with
+#   docker compose -f compose.production.yaml up -d
+# or use scripts/quickstart-production.sh, which checks the kernel, data-dir
+# ownership and env file before starting anything. See docs/production.md
+# for sizing, user-namespace, proxy and bootstrap-key guidance.
+#
+# The listener stays published on loopback only. Put a TLS-terminating
+# HTTPS reverse proxy on the host in front of it (it must forward the
+# original Host header to 127.0.0.1:${PLATFORM_HTTP_PORT:-8080}; see
+# docs/reverse-proxy.md and docs/production.md). No trusted-proxy setting
+# is needed for that — <ENV>_TRUSTED_PROXIES is optional and only matters
+# for the explicitly trusted per-app admin-UI IP allow-list.
+services:
+  platform:
+    build:
+      context: .
+      target: runtime
+    env_file:
+      - path: ${PLATFORM_ENV_FILE:-.env}
+        required: false
+    ports:
+      - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${PLATFORM_DATA_PATH:-./data}
+        target: /data
+        bind:
+          # Fail fast instead of letting the daemon create a root-owned
+          # directory here. The host directory must already exist (mode
+          # 0700), owned by the host UID/GID that maps to 10001:10001 in
+          # the container — see docs/production.md for user namespaces.
+          create_host_path: false
+    # Pin the runtime user explicitly; the image default is the same pair.
+    user: "10001:10001"
+    # Restart after a host reboot or daemon restart, but stay stopped if
+    # an operator stops the container manually.
+    restart: unless-stopped
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Conservative outer bounds for the single container (gateway plus up
+    # to the host worker cap; default 10 workers). Size these with the
+    # worker cap you actually configure — see docs/production.md. The
+    # memory defaults cover roughly 512 MiB of gateway overhead plus
+    # 256 MiB per default worker slot (3 GiB total); raise
+    # PLATFORM_MEM_LIMIT together with the worker cap. Setting the swap
+    # bound equal to the memory bound disables swap growth beyond it.
+    mem_limit: ${PLATFORM_MEM_LIMIT:-3g}
+    memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
+    cpus: ${PLATFORM_CPUS:-2}
+    pids_limit: ${PLATFORM_PIDS_LIMIT:-512}
+    # The gateway's signal handler stops workers before exiting; give it
+    # room instead of the 10s Docker default.
+    stop_grace_period: 30s
+    # Bound retained container logs on disk (10 MiB x 5 files). The
+    # platform's own per-app log retention is separate (host settings).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # Meaningful probe with no new image packages: the gateway binary
+    # already in the image requests its anonymous discovery document on
+    # the management hostname and succeeds only on a 200 answer. The
+    # start period covers first-boot database opening on a slow host.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/gateway", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

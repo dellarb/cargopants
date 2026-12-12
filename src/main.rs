@@ -1,5 +1,6 @@
 //! Gateway entry point: `gateway` serves; `gateway names` prints the naming constants
-//! (`KEY=value`) for packaging scripts and the test harness.
+//! (`KEY=value`) for packaging scripts and the test harness; `gateway healthcheck`
+//! probes the management listener for the production Compose healthcheck.
 
 use anyhow::{Context, Result};
 use platform_gateway::{config::Config, naming, server, startup};
@@ -23,7 +24,21 @@ async fn main() -> Result<()> {
             println!("{} {}", naming::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some(other) => anyhow::bail!("unknown argument {other:?}; run without arguments to serve"),
+        Some("healthcheck") => {
+            if args.len() != 1 {
+                anyhow::bail!("usage: gateway healthcheck");
+            }
+            match platform_gateway::healthcheck::run_from_env() {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    eprintln!("healthcheck: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some(other) => anyhow::bail!(
+            "unknown argument {other:?}; run without arguments to serve, or `gateway healthcheck` to probe"
+        ),
         None => {}
     }
     set_process_title();

@@ -57,6 +57,13 @@ when exposing it to other machines; an ordinary proxy that forwards the
 original `Host` to the normal HTTP listener needs no platform setting, for
 the API or the dashboard.
 
+For a long-running host, use the production example instead: it keeps the
+same single container and data directory, and adds an `unless-stopped`
+restart policy, a dependency-free healthcheck, bounded Docker logs,
+conservative memory/CPU/PID limits and fail-fast kernel/data-directory
+checks in a quickstart script. See [`docs/production.md`](docs/production.md)
+(`compose.production.yaml`, `scripts/quickstart-production.sh`).
+
 ## Management dashboard
 
 Open the management URL root (`/`) in a browser — the same dedicated
