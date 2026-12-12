@@ -66,6 +66,12 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/test/ /usr/local/bin/
+# Give the gateway an alternate sibling launcher for the provisioning failure regression.
+RUN mkdir -p /opt/abi99/bin \
+    && ln /usr/local/bin/gateway /opt/abi99/bin/gateway \
+    && ln -s /usr/local/bin/pocketbase /opt/abi99/bin/pocketbase \
+    && ln -s /usr/local/bin/launcher-abi99 "/opt/abi99/bin/$(gateway names | sed -n 's/^LAUNCHER_NAME=//p')" \
+    && ln -s /usr/local/libexec /opt/abi99/libexec
 COPY tests/e2e /opt/tests/e2e
 COPY tests/fixtures /opt/tests/fixtures
 USER 10001:10001

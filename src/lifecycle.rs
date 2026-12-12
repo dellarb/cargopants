@@ -1782,6 +1782,23 @@ fn time_now_secs() -> u64 {
 pub struct Sandboxed;
 
 const PROVISION_DEADLINE: Duration = Duration::from_secs(15);
+const PROVISION_STDERR_LIMIT: usize = 1024;
+
+async fn drain_provision_stderr(
+    mut stderr: tokio::process::ChildStderr,
+    excerpt: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let mut buffer = [0; 4096];
+    loop {
+        let n = stderr.read(&mut buffer).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        // Keep draining even after the excerpt is full so the pipe cannot block the child.
+        let room = PROVISION_STDERR_LIMIT.saturating_sub(excerpt.len());
+        excerpt.extend_from_slice(&buffer[..n.min(room)]);
+    }
+}
 
 impl Provision for Sandboxed {
     fn provision<'a>(
@@ -1899,7 +1916,7 @@ async fn run_provision(
         .arg(&p.paths.provision_migrations)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
     {
@@ -1910,108 +1927,168 @@ async fn run_provision(
             return Err(fail("could not start the provisioning step"));
         }
     };
-    let deadline = Instant::now() + PROVISION_DEADLINE;
+    let started = Instant::now();
+    let deadline = started + PROVISION_DEADLINE;
+    let timed_out = |stage| {
+        format!(
+            "timed out during {stage} after {} ms",
+            started.elapsed().as_millis()
+        )
+    };
     let payload = zeroize::Zeroizing::new(serde_json::to_vec(&request).expect("json"));
     drop(request);
-    let mut writer = None;
-    while Instant::now() < deadline {
-        match fifo_open_nonblocking(&fifo) {
-            Ok(f) => {
-                writer = Some(f);
-                break;
-            }
-            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    break;
-                }
-                sleep(Duration::from_millis(20)).await;
-            }
-            Err(e) => {
-                eprintln!("provisioning {}: open fifo: {e}", id);
-                break;
-            }
-        }
-    }
-    let mut written = false;
-    if let Some(mut w) = writer {
-        written = w.write_all(&payload).is_ok();
-        drop(w);
-    }
+    let stderr = child.stderr.take().expect("piped launcher stderr");
+    let mut excerpt = Vec::new();
     let mut space_error = None;
-    let status = if written {
-        let wait = async {
-            if !importing {
-                return Ok(child.wait().await);
-            }
-            loop {
-                p.check_space(0)?;
-                tokio::select! {
-                    result = child.wait() => return Ok(result),
-                    _ = sleep(Duration::from_millis(25)) => {}
+    let ((exchange, observed_status, termination), capture_complete) = {
+        let mut exchange = async |child: &mut tokio::process::Child| {
+            let mut writer = loop {
+                if Instant::now() >= deadline {
+                    return Err(timed_out("FIFO open"));
                 }
+                match fifo_open_nonblocking(&fifo) {
+                    Ok(f) => break f,
+                    Err(e) if e.raw_os_error() == Some(libc::ENXIO) => match child.try_wait() {
+                        Ok(Some(_)) => return Err(format!("exited before opening FIFO: {e}")),
+                        Err(e) => return Err(format!("check launcher during FIFO open: {e}")),
+                        Ok(None) => sleep(Duration::from_millis(20)).await,
+                    },
+                    Err(e) => return Err(format!("open FIFO: {e}")),
+                }
+            };
+            if Instant::now() >= deadline {
+                return Err(timed_out("FIFO write"));
+            }
+            writer
+                .write_all(&payload)
+                .map_err(|e| format!("write FIFO: {e}"))?;
+            drop(writer);
+
+            let wait = async {
+                if !importing {
+                    return Ok(child.wait().await);
+                }
+                loop {
+                    p.check_space(0)?;
+                    tokio::select! {
+                        result = child.wait() => return Ok(result),
+                        _ = sleep(Duration::from_millis(25)) => {}
+                    }
+                }
+            };
+            match timeout(deadline.saturating_duration_since(Instant::now()), wait).await {
+                Ok(Ok(result)) => result.map_err(|e| format!("wait for launcher: {e}")),
+                Ok(Err(e)) => {
+                    space_error = Some(e);
+                    Err("storage check failed while waiting for launcher".into())
+                }
+                Err(_) => Err(timed_out("launcher wait")),
             }
         };
-        match timeout(deadline.saturating_duration_since(Instant::now()), wait).await {
-            Ok(Ok(Ok(s))) => Some(s),
-            Ok(Err(e)) => {
-                space_error = Some(e);
-                None
-            }
-            _ => None,
+        // Drain concurrently and allow a short grace period to read buffered stderr after
+        // an exit or kill. Keep the drain in this task so cancellation closes the pipe.
+        let run = async {
+            let exchange = exchange(&mut child).await;
+            let mut termination = String::new();
+            let observed_status = match &exchange {
+                Ok(status) => Some(*status),
+                Err(_) => match child.try_wait() {
+                    Ok(Some(status)) => Some(status),
+                    _ => match child.kill().await {
+                        Ok(()) => {
+                            termination = "; killed".into();
+                            child.try_wait().ok().flatten()
+                        }
+                        Err(e) => {
+                            termination = format!("; kill failed: {e}");
+                            None
+                        }
+                    },
+                },
+            };
+            (exchange, observed_status, termination)
+        };
+        let drain = drain_provision_stderr(stderr, &mut excerpt);
+        tokio::pin!(run, drain);
+        tokio::select! {
+            result = &mut run => (result, matches!(timeout(Duration::from_millis(250), &mut drain).await, Ok(Ok(())))),
+            result = &mut drain => (run.await, result.is_ok()),
         }
-    } else {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        None
     };
-    if status.is_none() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
     let result = std::fs::read(&result_file)
         .ok()
         .and_then(|b| (b.len() <= 4096).then_some(b))
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     cleanup();
-    if let Some(e) = space_error {
-        return Err(ProvisionError::Storage(e));
-    }
-    match (status, result) {
-        (Some(s), Some(r))
-            if s.success()
-                && r["ok"] == true
-                && r["count"]
-                    .as_u64()
-                    .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
-        {
-            Ok(())
-        }
-        (_, Some(r)) if importing && r["code"] == "superuser_exists" => Err(ProvisionError::Exists),
-        (_, Some(r)) if importing && r["code"] == "superuser_required" => {
-            Err(ProvisionError::Required)
-        }
-        (_, Some(r)) if r["ok"] == false => {
-            let mut message = r["message"]
-                .as_str()
-                .unwrap_or("superuser rejected")
-                .to_string();
-            if importing
-                || password.is_some_and(|password| message.contains(password))
-                || message.len() > 512
+    let outcome = if let Some(e) = space_error {
+        Err(ProvisionError::Storage(e))
+    } else {
+        match (exchange.as_ref().ok(), result) {
+            (Some(s), Some(r))
+                if s.success()
+                    && r["ok"] == true
+                    && r["count"]
+                        .as_u64()
+                        .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
             {
-                message = "superuser rejected".into();
+                Ok(())
             }
-            Err(ProvisionError::Rejected(message))
+            (_, Some(r)) if importing && r["code"] == "superuser_exists" => {
+                Err(ProvisionError::Exists)
+            }
+            (_, Some(r)) if importing && r["code"] == "superuser_required" => {
+                Err(ProvisionError::Required)
+            }
+            (_, Some(r)) if r["ok"] == false => {
+                let mut message = r["message"]
+                    .as_str()
+                    .unwrap_or("superuser rejected")
+                    .to_string();
+                if importing
+                    || password.is_some_and(|password| message.contains(password))
+                    || message.len() > 512
+                {
+                    message = "superuser rejected".into();
+                }
+                Err(ProvisionError::Rejected(message))
+            }
+            _ => Err(fail("the provisioning step did not complete")),
         }
-        (s, _) => {
-            eprintln!(
-                "provisioning {}: launcher status {:?}",
-                id,
-                s.map(|s| s.to_string())
-            );
-            Err(fail("the provisioning step did not complete"))
-        }
+    };
+    if outcome.is_err() {
+        let status = observed_status.map_or_else(|| "no exit status".into(), |s| s.to_string());
+        let reason = match &exchange {
+            Err(reason) => reason,
+            Ok(s) if !s.success() => "launcher exited unsuccessfully",
+            Ok(_) => "provisioning result missing, invalid, or rejected",
+        };
+        let secrets: Vec<_> = [password, settings_key]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .map(str::as_bytes)
+            .collect();
+        let truncated = excerpt.len() == PROVISION_STDERR_LIMIT || !capture_complete;
+        let stderr = redact(&scrub(&excerpt, &secrets, false, truncated))
+            .split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let stderr = if stderr.is_empty() {
+            "(empty)"
+        } else {
+            &stderr
+        };
+        let suffix = if truncated {
+            " [excerpt capped or incomplete]"
+        } else {
+            ""
+        };
+        eprintln!(
+            "provisioning {id}: {reason}{termination}; launcher {status}; stderr: {stderr}{suffix}"
+        );
     }
+    outcome
 }
 
 #[cfg(test)]

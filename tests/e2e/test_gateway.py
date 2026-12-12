@@ -44,6 +44,31 @@ def open_stream(gw, host):
 
 
 class GatewayLifecycle(unittest.TestCase):
+    def test_provisioning_logs_launcher_failure_before_fifo_open(self):
+        class Abi99Gateway(Gateway):
+            binary = Path("/opt/abi99/bin/gateway")
+
+        with Workdir() as root:
+            gw = Abi99Gateway(root / "data").start()
+            try:
+                status, _, body = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                self.assertEqual(status, 200, body)
+                status, _, body = gw.api("POST", "/api/v1/apps", {
+                    "id": "probe",
+                    "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD},
+                })
+                self.assertEqual((status, code(body)), (500, "provisioning_failed"))
+                self.assertEqual(body["error"]["message"], "the provisioning step did not complete")
+                lines = [line for line in gw.log_tail().splitlines() if line.startswith("provisioning probe:")]
+                self.assertEqual(len(lines), 1)
+                self.assertIn("exited before opening FIFO", lines[0])
+                self.assertIn("exit status: 125", lines[0])
+                self.assertRegex(lines[0], r"stderr: Landlock ABI \d+; require >=99$")
+                self.assertNotIn(SUPERUSER_PASSWORD, gw.log_tail())
+                note(self, lines[0])
+            finally:
+                gw.stop()
+
     def test_pb2_regressions_through_the_api(self):
         report = {}
         with Workdir() as root:

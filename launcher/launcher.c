@@ -372,8 +372,14 @@ int main(int argc, char **argv) {
         filter(0);
         char *args[] = {binary, "migrate", "up", dataarg, hooksarg, migarg,
                         "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
+        /* Keep the gateway's diagnostic pipe launcher-only. PocketBase can read
+         * credentials, so both of its output streams go to stdout (discarded by
+         * the gateway). On exec failure the diagnostic pipe is still open here. */
+        int diagnostic = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+        if (diagnostic < 0 || dup2(STDOUT_FILENO, STDERR_FILENO) < 0) die("provision stderr");
         execv(binary, args);
-        die("exec PocketBase");
+        dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
+        return 125;
     }
     fprintf(stderr, "usage: launcher serve BINARY RELEASE DATA TMP PORT [HOOKS EGRESS MEMORY] | provision BINARY DATA TMP HOOKS MIGRATIONS\n");
     return 125;

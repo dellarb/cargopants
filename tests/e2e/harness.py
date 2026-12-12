@@ -181,6 +181,8 @@ def pss_kib(pid):
 class Gateway:
     """The real gateway binary on a temp data dir."""
 
+    binary = GATEWAY
+
     def __init__(self, data, port=None, mgmt_port=None, env=None, bootstrap=BOOTSTRAP, mgmt_host=MGMT_HOST, log=None):
         self.data = Path(data)
         self.port = port or free_port()
@@ -208,7 +210,7 @@ class Gateway:
     def start(self, expect_failure=False):
         self.data.mkdir(parents=True, exist_ok=True)
         logf = open(self.log, "ab")
-        self.proc = subprocess.Popen([str(GATEWAY)], env=self.environ(), stdout=logf, stderr=logf, stdin=subprocess.DEVNULL)
+        self.proc = subprocess.Popen([str(self.binary)], env=self.environ(), stdout=logf, stderr=logf, stdin=subprocess.DEVNULL)
         logf.close()
         if expect_failure:
             try:
