@@ -459,22 +459,24 @@ impl Platform {
             let memory_limit = s
                 .and_then(|m| m.get("PLATFORM_MEMORY_LIMIT"))
                 .and_then(|v| v.parse::<u64>().ok());
-            table.insert(
-                app.hostname.clone(),
-                Arc::new(AppRoute {
-                    id: app.id,
-                    hostname: app.hostname,
-                    lifecycle: app.lifecycle,
-                    mode,
-                    idle: Duration::from_secs(idle),
-                    exec_timeout: Duration::from_secs(exec),
-                    admin_ui,
-                    allowance,
-                    memory_limit,
-                    active_version: app.active_version,
-                    runtime: rt,
-                }),
-            );
+            // D51: every name the app answers to shares one route; `hostname` is the primary.
+            let names: Vec<String> = app.hostnames.iter().map(|h| h.hostname.clone()).collect();
+            let route = Arc::new(AppRoute {
+                id: app.id,
+                hostname: app.hostname,
+                lifecycle: app.lifecycle,
+                mode,
+                idle: Duration::from_secs(idle),
+                exec_timeout: Duration::from_secs(exec),
+                admin_ui,
+                allowance,
+                memory_limit,
+                active_version: app.active_version,
+                runtime: rt,
+            });
+            for name in names {
+                table.insert(name, route.clone());
+            }
         }
         self.capacity
             .max
@@ -517,9 +519,6 @@ impl Platform {
     }
 
     pub fn app_json(&self, row: &db::AppRow, settings: Option<&HashMap<String, String>>) -> Value {
-        let template = settings
-            .and_then(|m| m.get("PLATFORM_HOSTNAME").cloned())
-            .unwrap_or_else(|| crate::validate::default_hostname_template(&row.id));
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
             .unwrap_or_else(|| "on-demand".into());
@@ -529,7 +528,11 @@ impl Platform {
         json!({
             "id": row.id,
             "hostname": row.hostname,
-            "hostname_template": template,
+            "hostnames": row.hostnames.iter().map(|h| json!({
+                "hostname": h.hostname,
+                "kind": h.kind,
+                "primary": h.primary,
+            })).collect::<Vec<_>>(),
             "created_at": row.created_at,
             "state": self.state_json(row, &mode),
             "resources": self.resources_json(&row.id, allowance),

@@ -8,8 +8,7 @@ use crate::{
     keys::{self, AppPermission, AppPermissions},
     naming::{CSRF_HEADER, INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
     platform::*,
-    sessions,
-    validate::{self, HostnameError},
+    sessions, validate,
 };
 use axum::{
     Extension, Json, Router,
@@ -227,6 +226,24 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         "/api/v1/apps/{id}",
         &[Host],
         delete(delete_app).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/hostnames",
+        &[Host],
+        post(add_hostname).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/hostnames/{hostname}",
+        &[Host],
+        delete(remove_hostname).with_state(p.clone()),
+    );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/primary-hostname",
+        &[Host],
+        put(set_primary_hostname).with_state(p.clone()),
     );
     r.add(
         "POST",
@@ -904,12 +921,12 @@ async fn patch_host_settings(
                 p.reload_routes().await?;
                 Ok(ok(settings_json(&s)))
             }
-            Err(db::SettingsError::HostnameConflict { apps, reason }) => Err(ApiError::new(
+            Err(db::SettingsError::HostnameConflict(conflicts)) => Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "hostname_conflict",
-                "the new base domain would make an app hostname invalid, duplicated or equal to the management hostname; nothing was changed",
+                "the new app base would derive a hostname that is invalid, reserved or already routed to another app; nothing was changed, every current route is kept",
             )
-            .details(json!({"apps": apps, "reason": reason}))),
+            .details(conflicts_json(&conflicts))),
             Err(db::SettingsError::Db(e)) => Err(e.into()),
         }
     })
@@ -1395,22 +1412,75 @@ pub(crate) struct SuperuserReq {
 #[serde(deny_unknown_fields)]
 struct AppCreateReq {
     id: String,
-    hostname: Option<String>,
+    /// D51: optional custom FQDNs, routed beside the generated name.
+    hostnames: Option<Vec<String>>,
     mode: Option<String>,
     superuser: Option<SuperuserReq>,
 }
 
-pub(crate) fn hostname_error(e: HostnameError) -> ApiError {
-    match e {
-        HostnameError::Invalid(m) => {
+/// A hostname given by the caller: normalised, or `422 invalid_hostname`.
+pub(crate) fn custom_hostnames(names: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let h = validate::normalise_fqdn(n).map_err(|m| {
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname", m)
+                .details(json!({"hostname": n}))
+        })?;
+        if !out.contains(&h) {
+            out.push(h);
         }
-        HostnameError::BaseDomainUnset => ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "base_domain_unset",
-            "the hostname uses the `#` base-domain template but no base domain is configured; set base_domain in the host settings or give a full hostname",
-        ),
     }
+    Ok(out)
+}
+
+/// D51: the conflict list for a host-level caller. Ownership is named here because the
+/// caller is the authorised operator; anonymous callers never reach these responses.
+pub(crate) fn conflicts_json(conflicts: &[db::NameConflict]) -> Value {
+    json!({"conflicts": conflicts.iter().map(|c| {
+        let (reason, owner) = match &c.reason {
+            db::ConflictReason::Management => ("management_host", None),
+            db::ConflictReason::Owned(o) => ("owned_by_app", Some(o.clone())),
+            db::ConflictReason::Invalid(_) => ("invalid_hostname", None),
+        };
+        json!({"app": c.app, "hostname": c.hostname, "reason": reason, "owner": owner})
+    }).collect::<Vec<_>>()})
+}
+
+fn conflict_message(conflicts: &[db::NameConflict]) -> String {
+    let parts: Vec<String> = conflicts
+        .iter()
+        .map(|c| match &c.reason {
+            db::ConflictReason::Management => {
+                format!("{} is reserved for management", c.hostname)
+            }
+            db::ConflictReason::Owned(o) => {
+                format!("{} is already routed to app {o:?}", c.hostname)
+            }
+            db::ConflictReason::Invalid(m) => format!("{}: {m}", c.hostname),
+        })
+        .collect();
+    format!("{}; nothing was changed", parts.join("; "))
+}
+
+/// The error for a name that cannot be claimed (create, import, add).
+pub(crate) fn hostname_conflict_error(conflicts: &[db::NameConflict]) -> ApiError {
+    let invalid = conflicts
+        .iter()
+        .all(|c| matches!(c.reason, db::ConflictReason::Invalid(_)));
+    ApiError::new(
+        if invalid {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::CONFLICT
+        },
+        if invalid {
+            "invalid_hostname"
+        } else {
+            "hostname_taken"
+        },
+        conflict_message(conflicts),
+    )
+    .details(conflicts_json(conflicts))
 }
 
 async fn create_app(
@@ -1432,9 +1502,11 @@ async fn create_app(
             .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
     }
     // Creation is detached: a dropped client connection must not leave a half-built app.
-    let created = tokio::spawn(async move {
-        create_app_inner(p, req.id, req.hostname, mode, req.superuser).await
-    });
+    let hostnames = custom_hostnames(&req.hostnames.unwrap_or_default())?;
+    let created =
+        tokio::spawn(
+            async move { create_app_inner(p, req.id, hostnames, mode, req.superuser).await },
+        );
     created
         .await
         .map_err(|e| ApiError::internal("create app task", e))?
@@ -1443,16 +1515,12 @@ async fn create_app(
 async fn create_app_inner(
     p: Arc<Platform>,
     id: String,
-    hostname: Option<String>,
+    hostnames: Vec<String>,
     mode: String,
     su: Option<SuperuserReq>,
 ) -> Result<Response, ApiError> {
     let _serial = p.create_lock.lock().await;
-    let base = p.db.run(|c| db::host_settings(c)).await?.base_domain;
-    let input = hostname.unwrap_or_else(|| validate::default_hostname_template(&id));
-    let (template, resolved) =
-        validate::resolve_hostname(&input, base.as_deref()).map_err(hostname_error)?;
-    let (idc, hc, mgmt) = (id.clone(), resolved.clone(), p.cfg.management_host.clone());
+    let (idc, hc, mgmt) = (id.clone(), hostnames.clone(), p.cfg.management_host.clone());
     p.db.run(move |c| db::check_available(c, &idc, &hc, &mgmt))
         .await
         .map_err(create_error)?;
@@ -1516,12 +1584,10 @@ async fn create_app_inner(
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
         p.db.run(move |c| {
-            // The base domain may have changed while PocketBase provisioned the app.
-            let base = db::host_settings(c)?.base_domain;
-            let (_, resolved) =
-                validate::resolve_hostname(&template, base.as_deref()).map_err(hostname_error)?;
+            // The app base may have changed, or another app claimed a name, while PocketBase
+            // provisioned the app: the whole routing set is judged again in this transaction.
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let row = db::insert_app_rows(&tx, &idc, &template, &resolved, &mode, &mgmt, uid)
+            let row = db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid)
                 .map_err(create_error)?;
             if let Some(sealed) = managed {
                 crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
@@ -1613,6 +1679,96 @@ async fn create_superuser(
     .map_err(|e| ApiError::internal("superuser task", e))?
 }
 
+// ---------------------------------------------------------------- hostnames (D51)
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostnameReq {
+    hostname: String,
+}
+
+fn hostname_op_error(e: db::HostnameOpError) -> ApiError {
+    use db::HostnameOpError::*;
+    match e {
+        AppNotFound => ApiError::app_not_found(),
+        NotFound => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "hostname_not_found",
+            "this hostname is not one of the app's hostnames",
+        ),
+        Conflict(c) => hostname_conflict_error(&[c]),
+        IsPrimary => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_primary",
+            "the primary hostname cannot be removed; make another hostname primary first",
+        ),
+        IsGenerated => ApiError::new(
+            StatusCode::CONFLICT,
+            "hostname_generated",
+            "the generated hostname always routes; change the app base to move it",
+        ),
+        TooMany => ApiError::validation(format!(
+            "an app routes at most {} hostnames",
+            db::MAX_APP_HOSTNAMES
+        )),
+        Db(e) => ApiError::internal("database", e),
+    }
+}
+
+/// Run one hostname change as a detached task (a dropped client cannot cancel it half
+/// way), swap the routing table, and answer with the app.
+async fn hostname_change<F>(p: Arc<Platform>, id: String, op: F) -> Result<Response, ApiError>
+where
+    F: FnOnce(&mut rusqlite::Connection) -> Result<(), db::HostnameOpError> + Send + 'static,
+{
+    tokio::spawn(async move {
+        p.db.run(op).await.map_err(hostname_op_error)?;
+        p.reload_routes().await?;
+        p.load_app_json(&id)
+            .await?
+            .map(ok)
+            .ok_or_else(ApiError::app_not_found)
+    })
+    .await
+    .map_err(|e| ApiError::internal("hostname task", e))?
+}
+
+async fn add_hostname(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    JsonBody(req): JsonBody<HostnameReq>,
+) -> Result<Response, ApiError> {
+    let host = custom_hostnames(&[req.hostname])?.remove(0);
+    let mgmt = p.cfg.management_host.clone();
+    let idc = id.clone();
+    hostname_change(p, id, move |c| db::add_hostname(c, &idc, &host, &mgmt)).await
+}
+
+async fn remove_hostname(
+    State(p): State<Arc<Platform>>,
+    Path((id, hostname)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let host = validate::normalise_fqdn(&hostname).map_err(|_| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "hostname_not_found",
+            "this hostname is not one of the app's hostnames",
+        )
+    })?;
+    let idc = id.clone();
+    hostname_change(p, id, move |c| db::remove_hostname(c, &idc, &host)).await
+}
+
+async fn set_primary_hostname(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    JsonBody(req): JsonBody<HostnameReq>,
+) -> Result<Response, ApiError> {
+    let host = custom_hostnames(&[req.hostname])?.remove(0);
+    let idc = id.clone();
+    hostname_change(p, id, move |c| db::set_primary_hostname(c, &idc, &host)).await
+}
+
 pub(crate) fn create_error(e: db::CreateError) -> ApiError {
     match e {
         db::CreateError::AppExists => ApiError::new(
@@ -1620,16 +1776,11 @@ pub(crate) fn create_error(e: db::CreateError) -> ApiError {
             "app_exists",
             "an app with this id already exists",
         ),
-        db::CreateError::HostnameTaken => ApiError::new(
-            StatusCode::CONFLICT,
-            "hostname_taken",
-            "this hostname is already used by another app",
-        ),
-        db::CreateError::ManagementHost => ApiError::new(
-            StatusCode::CONFLICT,
-            "hostname_taken",
-            "this hostname is reserved for management",
-        ),
+        db::CreateError::Hostnames(conflicts) => hostname_conflict_error(&conflicts),
+        db::CreateError::TooManyHostnames => ApiError::validation(format!(
+            "an app routes at most {} hostnames",
+            db::MAX_APP_HOSTNAMES
+        )),
         db::CreateError::NoIdentity => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -1695,7 +1846,6 @@ async fn delete_app(
 // ---------------------------------------------------------------- variables
 
 const SETTINGS_NOW: &[&str] = &[
-    "PLATFORM_HOSTNAME",
     "PLATFORM_MODE",
     "PLATFORM_IDLE_TIMEOUT",
     "PLATFORM_EXEC_TIMEOUT",
@@ -1733,7 +1883,6 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
             Some(r) => (r.value.clone().unwrap_or_default(), r.updated_at.clone()),
             None => (
                 match *name {
-                    "PLATFORM_HOSTNAME" => validate::default_hostname_template(&app.id),
                     "PLATFORM_MODE" => "on-demand".into(),
                     "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
                     "PLATFORM_ADMIN_UI" => "off".into(),
@@ -1786,12 +1935,16 @@ fn reserved_err(name: &str, status: StatusCode, code: &'static str, msg: &str) -
 }
 
 /// Validate one `PLATFORM_*` entry and turn it into the stored operation.
-pub(crate) fn reserved_change(
-    app_id: &str,
-    name: &str,
-    entry: &Value,
-) -> Result<db::VarChange, ApiError> {
+pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange, ApiError> {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+    if name == "PLATFORM_HOSTNAME" {
+        return Err(reserved_err(
+            name,
+            unprocessable,
+            "unsupported_setting",
+            "PLATFORM_HOSTNAME no longer exists: hostnames are managed with POST/DELETE /api/v1/apps/{id}/hostnames and PUT /api/v1/apps/{id}/primary-hostname (D51)",
+        ));
+    }
     if !SETTINGS_NOW.contains(&name) {
         return Err(reserved_err(
             name,
@@ -1812,7 +1965,6 @@ pub(crate) fn reserved_change(
     if entry.is_null() {
         // Deleting a platform setting resets it to its default.
         return Ok(match name {
-            "PLATFORM_HOSTNAME" => set(validate::default_hostname_template(app_id)),
             "PLATFORM_MODE" => set("on-demand".into()),
             "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => set("off".into()),
             "PLATFORM_NOTIFY" => set("on".into()),
@@ -1899,12 +2051,6 @@ pub(crate) fn reserved_change(
             "validation_failed",
             "PLATFORM_STORAGE_ALLOWANCE is `unlimited` or a whole number of bytes from 1048576",
         )),
-        "PLATFORM_HOSTNAME" if w.value.is_empty() => Err(reserved_err(
-            name,
-            unprocessable,
-            "invalid_hostname",
-            "PLATFORM_HOSTNAME must not be empty",
-        )),
         _ => Ok(set(w.value)),
     }
 }
@@ -1976,7 +2122,7 @@ async fn patch_variables(
         validate::variable_name(name)
             .map_err(|m| ApiError::validation(m).details(json!({"name": name})))?;
         if name.starts_with(RESERVED_VAR_PREFIX) {
-            changes.push(reserved_change(&id, name, entry)?);
+            changes.push(reserved_change(name, entry)?);
             continue;
         }
         // Deleting is always allowed for a name the platform refuses to set: a
@@ -2113,9 +2259,9 @@ async fn apply_app_variables(
         });
         (mode, runtime_changed)
     };
-    let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
+    let idc = id.clone();
     let applied =
-        p.db.run(move |c| db::apply_variables(c, &idc, &changes, &mgmt, app_key_id.as_deref()))
+        p.db.run(move |c| db::apply_variables(c, &idc, &changes, app_key_id.as_deref()))
             .await;
     if let Err(e) = applied {
         return Err(patch_error(&p, &id, e).await);
@@ -2178,7 +2324,6 @@ async fn apply_app_variables(
 
 async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
     use db::PatchError::*;
-    let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     match e {
         Key(error) => key_error(error),
         AppNotFound => ApiError::app_not_found(),
@@ -2189,18 +2334,6 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
                 .flatten()
                 .and_then(|v| state_for(p, &v)),
         ),
-        HostnameTaken => ApiError::new(
-            StatusCode::CONFLICT,
-            "hostname_taken",
-            "this hostname is already used by another app",
-        ),
-        ManagementHost => ApiError::new(
-            StatusCode::CONFLICT,
-            "hostname_taken",
-            "this hostname is reserved for management",
-        ),
-        HostnameInvalid(m) => ApiError::new(unprocessable, "invalid_hostname", m),
-        BaseDomainUnset => hostname_error(HostnameError::BaseDomainUnset),
         TooLarge(n) => ApiError::validation("the app's variables would exceed 256 KiB in total")
             .details(json!({"total_bytes": n, "limit_bytes": validate::MAX_APP_VARIABLE_BYTES})),
         Db(e) => ApiError::internal("database", e),

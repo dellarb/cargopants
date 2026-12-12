@@ -291,7 +291,7 @@ class Gateway:
     def create_app(self, app_id, hostname=None, mode=None, email="admin@example.test", password=SUPERUSER_PASSWORD):
         body = {"id": app_id, "superuser": {"email": email, "password": password}}
         if hostname:
-            body["hostname"] = hostname
+            body["hostnames"] = [hostname]
         if mode:
             body["mode"] = mode
         s, _, b = self.api("POST", "/api/v1/apps", body)
@@ -384,7 +384,7 @@ def seed_dormant_app(data, app_id, host, port, version="1"):
             "INSERT INTO apps(id,hostname,port,lifecycle,health,active_version,created_at) VALUES(?,?,?,'deployed','unknown',?,'2026-01-01T00:00:00Z')",
             (app_id, host, port, version),
         )
-        for name, value in (("PLATFORM_HOSTNAME", host), ("PLATFORM_MODE", "on-demand")):
+        for name, value in (("PLATFORM_MODE", "on-demand"),):
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?,?,?,0,'2026-01-01T00:00:00Z')", (app_id, name, value))
         _seed_row(c, app_id, version, root / "releases" / version)
     c.close()

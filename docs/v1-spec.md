@@ -206,13 +206,14 @@ GET    /api/v1/apps/{id}/logs
   - Platform settings cover hostname, mode, idle/execution timeouts, egress,
     native dashboard access, the notification toggle and resource limits.
     Host-wide limits always win.
-- **Hostname:** a full FQDN, or `slug.#` expanded against the host base
-  domain.
-  - Hostnames are normalised and unique, and the management hostname is
-    reserved.
-  - The proposed default is `{id}.#`.
-  - Only host-level callers can change hostnames. A base-domain change is
-    validated against every app route before it commits. No DNS/ACME.
+- **Hostnames (D51):** the app ID is the routing name; each app routes
+  `<app-id>.<app base>` (the management hostname is the base when no app base
+  is set) plus optional custom FQDNs, all at once, with one movable primary.
+  - Hostnames are normalised and unique, first saved wins, and the management
+    hostname is reserved.
+  - Only host-level callers change hostnames. Creation, import, custom-name
+    updates and app-base changes validate the complete routing set and apply
+    all or nothing. No DNS/ACME: records and certificates are the operator's.
 - **Secrets:** a secret flag makes a variable write-only through the API
   while keeping it readable inside the runtime.
   - Secrets get authenticated encryption at rest. The key is generated
@@ -377,7 +378,7 @@ GET    /api/v1/apps/{id}/logs
     handled as sensitive data.
   - Import verifies integrity, compatibility, paths and limits, and stages
     before publishing. A collision is rejected unless an explicit new ID or
-    hostname is supplied.
+    custom hostnames are supplied; exported hostnames are never claimed.
   - Imported PocketBase credentials live in native data. Never overwrite them
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.

@@ -1,0 +1,248 @@
+"""D51: generated and custom hostnames against stock PocketBase.
+
+Real workers, real PocketBase, ordinary clients. The HTTPS case uses stock Caddy exactly as
+the documented Caddyfile does (a site per name, `reverse_proxy` to the gateway's plain-HTTP
+port) and, like the client-address lane, is skipped and reported when no Caddy binary is
+supplied. Everything else is hermetic.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import unittest
+
+from harness import (SUPERUSER_PASSWORD, Gateway, Workdir, code, free_port, http, note,
+                     wait_for, worker_pid, zip_release)
+from test_client_address import CADDY, Procs, _Proc
+from test_phase5 import BASE, PASSPHRASE, import_app
+
+HOST = f"notes.{BASE}"
+CUSTOM = "notes.custom.example.org"
+AUTH = "/api/collections/_superusers/auth-with-password"
+CREDENTIALS = {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD}
+
+
+def settings_fingerprint(gw, host):
+    """PocketBase's own settings as its superuser sees them, minus the fields that change
+    on every read. Equal fingerprints mean the platform changed nothing in PocketBase."""
+    s, _, auth = http(gw.port, "POST", AUTH, host, CREDENTIALS)
+    assert s == 200, (s, auth)
+    s, _, body = http(gw.port, "GET", "/api/settings", host, headers={"Authorization": auth["token"]})
+    assert s == 200, (s, body)
+    body.pop("updated", None)
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(), body
+
+
+class Hostnames(unittest.TestCase):
+    def setUp(self):
+        self.work = Workdir()
+        self.root = self.work.__enter__()
+        self.procs = Procs()
+
+    def tearDown(self):
+        self.procs.stop_all()
+        self.work.__exit__()
+
+    def deploy(self, name="gw", env=None, hostnames=None, base=BASE):
+        gw = self.procs.add(Gateway(self.root / name, env=env))
+        gw.start()
+        if base:
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": base})[0], 200)
+        body = {"id": "notes", "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD}}
+        if hostnames:
+            body["hostnames"] = hostnames
+        s, _, app = gw.api("POST", "/api/v1/apps", body)
+        self.assertEqual(s, 201, app)
+        self.assertEqual(gw.upload("notes", zip_release("notes-v1"))[0], 201)
+        self.assertEqual(gw.set_vars("notes", {"NOTES_GREETING": {"value": "hostnames"}, "PLATFORM_ADMIN_UI": {"value": "on"}})[0], 200)
+        s, _, b = gw.activate("notes", "1.0.0")
+        self.assertEqual(s, 200, b)
+        return gw, app
+
+    def test_base_layouts_and_one_app_on_every_name(self):
+        """Without an app base the management hostname is the base; with one, that is."""
+        gw, app = self.deploy(base=None, hostnames=[CUSTOM])
+        generated = "notes." + gw.mgmt_host
+        self.assertEqual((app["hostname"], [h["kind"] for h in app["hostnames"]]),
+                         (generated, ["generated", "custom"]))
+        # Both names reach the same PocketBase: one login works on either.
+        for host in (generated, CUSTOM):
+            s, _, b = http(gw.port, "POST", AUTH, host, CREDENTIALS)
+            self.assertEqual(s, 200, (host, b))
+        # An explicit app base adds its own name beside it; nothing already routed breaks.
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+        for host in (generated, HOST, CUSTOM):
+            self.assertEqual(http(gw.port, "GET", "/api/health", host)[0], 200, host)
+        s, _, app = gw.api("GET", "/api/v1/apps/notes")
+        self.assertEqual([(h["hostname"], h["kind"]) for h in app["hostnames"]],
+                         [(generated, "retained"), (HOST, "generated"), (CUSTOM, "custom")])
+        self.assertEqual(app["hostname"], generated, "the primary does not move on its own")
+        # The documented way to retire a retained name.
+        s, _, b = gw.api("PUT", "/api/v1/apps/notes/primary-hostname", {"hostname": HOST})
+        self.assertEqual((s, b["hostname"]), (200, HOST), b)
+        s, _, b = gw.api("DELETE", f"/api/v1/apps/notes/hostnames/{generated}")
+        self.assertEqual(s, 200, b)
+        s, _, b = http(gw.port, "GET", "/api/health", generated)
+        self.assertEqual((s, code(b)), (404, "unknown_host"))
+
+    def test_primary_switch_leaves_pocketbase_and_the_worker_alone(self):
+        gw, app = self.deploy(hostnames=[CUSTOM])
+        self.assertEqual(app["hostname"], HOST)
+        before, settings = settings_fingerprint(gw, HOST)
+        pid = worker_pid(gw.app_port("notes"))
+        self.assertIsNotNone(pid, "the login woke the worker")
+        s, _, b = gw.api("PUT", "/api/v1/apps/notes/primary-hostname", {"hostname": CUSTOM})
+        self.assertEqual((s, b["hostname"]), (200, CUSTOM), b)
+        self.assertEqual(worker_pid(gw.app_port("notes")), pid, "no restart")
+        # Both names still serve, nothing is redirected, and PocketBase's own settings
+        # (Application URL, hooks, OAuth, mail) are byte-for-byte what they were.
+        for host in (HOST, CUSTOM):
+            s, headers, _ = http(gw.port, "GET", "/api/health", host)
+            self.assertEqual(s, 200, host)
+            self.assertFalse(headers.get("location"), "no redirect")
+            self.assertEqual(settings_fingerprint(gw, host)[0], before, host)
+        s, _, b = gw.api("PUT", "/api/v1/apps/notes/primary-hostname", {"hostname": "unrouted.example.org"})
+        self.assertEqual((s, code(b)), (404, "hostname_not_found"))
+        # Adding and removing another name does not restart it either.
+        self.assertEqual(gw.api("POST", "/api/v1/apps/notes/hostnames", {"hostname": "x.example.org"})[0], 200)
+        self.assertEqual(gw.api("DELETE", "/api/v1/apps/notes/hostnames/x.example.org")[0], 200)
+        self.assertEqual(worker_pid(gw.app_port("notes")), pid)
+        self.assertEqual(settings_fingerprint(gw, HOST)[0], before)
+        note(self, f"appURL stays {settings['meta'].get('appURL')!r}")
+
+    def test_import_reports_every_conflict_and_claims_nothing(self):
+        gw, _ = self.deploy()
+        s, _, other = gw.api("POST", "/api/v1/apps", {"id": "other", "hostnames": ["copy." + BASE, "other.example.org"]})
+        self.assertEqual(s, 201, other)
+        s, _, blob = http(gw.port, "POST", "/api/v1/apps/notes/export", gw.mgmt_host,
+                          {"passphrase": PASSPHRASE}, gw.bootstrap, timeout=60, raw=True)
+        self.assertEqual((s, blob[:2]), (200, b"PK"))
+        before = gw.api("GET", "/api/v1/apps")[2]
+        # The id derives `copy.<base>`, which `other` owns, and a custom name is `other`'s too.
+        s, _, b = import_app(gw, blob, key=gw.bootstrap, id="copy",
+                             hostnames=["other.example.org", gw.mgmt_host])
+        self.assertEqual((s, code(b)), (409, "hostname_taken"), b)
+        conflicts = sorted((c["hostname"], c["reason"], c["owner"]) for c in b["error"]["details"]["conflicts"])
+        self.assertEqual(conflicts, sorted([
+            ("copy." + BASE, "owned_by_app", "other"),
+            ("other.example.org", "owned_by_app", "other"),
+            (gw.mgmt_host, "management_host", None)]), b)
+        self.assertEqual(gw.api("GET", "/api/v1/apps")[2], before, "nothing was imported or claimed")
+        self.assertFalse((gw.data / "apps" / "copy").exists())
+        # The exported names are never claimed: importing under a free id works, and a name
+        # the source app held does not follow it.
+        s, _, b = import_app(gw, blob, key=gw.bootstrap, id="fresh", hostnames=["fresh.example.org"])
+        self.assertEqual((s, b["hostname"]), (201, "fresh." + BASE), b)
+        self.assertEqual([h["hostname"] for h in b["hostnames"]], ["fresh." + BASE, "fresh.example.org"])
+        self.assertEqual(code(http(gw.port, "GET", "/", "ghost." + BASE)[2]), "unknown_host")
+
+    def test_upgrade_keeps_existing_routes(self):
+        """A database written by the previous version (one hostname per app) keeps every route."""
+        gw, _ = self.deploy(hostnames=[CUSTOM])
+        gw.stop()
+        with gw.db() as c:
+            # Put the schema back as the previous version had it: one `apps.hostname`, the old
+            # setting row, no routing table. Everything else is untouched.
+            c.execute("UPDATE apps SET hostname = ? WHERE id = 'notes'", (CUSTOM,))
+            c.execute("DROP TABLE app_hostnames")
+            c.execute("PRAGMA user_version = 7")
+            c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
+        gw.start()
+        s, _, app = gw.api("GET", "/api/v1/apps/notes")
+        self.assertEqual((app["hostname"], [(h["hostname"], h["kind"]) for h in app["hostnames"]]),
+                         (CUSTOM, [(CUSTOM, "custom"), (HOST, "generated")]), app)
+        for host in (CUSTOM, HOST):
+            self.assertEqual(http(gw.port, "POST", AUTH, host, CREDENTIALS)[0], 200, host)
+        s, _, b = gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {"PLATFORM_HOSTNAME": {"value": "x.example.org"}}})
+        self.assertEqual((s, code(b)), (422, "unsupported_setting"))
+
+    def test_stock_caddy_https_generated_and_custom_names(self):
+        """Two HTTPS sites to one app; the generated URL signs in while the custom name is
+        not reachable (no DNS for it) and not yet known to the platform."""
+        if not CADDY or not (os.path.exists(CADDY) or shutil.which(CADDY)):
+            note(self, "no Caddy (E2E_CADDY_BIN): the stock-HTTPS case did not run")
+            raise unittest.SkipTest("no Caddy binary (E2E_CADDY_BIN); the HTTPS case did not run")
+        gw, _ = self.deploy("caddy")
+        port, http_port = free_port(), free_port()
+        # The proxy is configured ahead of the platform: a site per name, as an operator
+        # would have done before the custom name exists anywhere.
+        caddyfile = self.root / "Caddyfile"
+        caddyfile.write_text(
+            "{\n\thttp_port %d\n}\n\n" % http_port
+            + "".join("https://%s:%d {\n\ttls internal\n\treverse_proxy 127.0.0.1:%d\n}\n\n" % (h, port, gw.port)
+                      for h in (HOST, CUSTOM)))
+        log = open(self.root / "caddy.log", "wb")
+        proxy = subprocess.Popen(
+            [CADDY, "run", "--config", str(caddyfile), "--adapter", "caddyfile"], stdout=log, stderr=log,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
+                 "XDG_CONFIG_HOME": str(self.root / "cfg"), "TMPDIR": str(self.root)})
+        self.procs.add(_Proc(proxy))
+
+        def tls_get(sni, method="GET", path="/api/health", body=None):
+            # Only the generated name is ever connected by name: the client reaches the proxy
+            # by address with the site name in SNI and Host, as a browser would after DNS.
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            sock = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15), server_hostname=sni)
+            payload = json.dumps(body).encode() if body is not None else b""
+            head = f"{method} {path} HTTP/1.1\r\nHost: {sni}\r\nConnection: close\r\n"
+            if body is not None:
+                head += f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+            sock.sendall(head.encode() + b"\r\n" + payload)
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+            sock.close()
+            top, _, rest = data.partition(b"\r\n\r\n")
+            status = int(top.split(b" ", 2)[1])
+            if b"transfer-encoding: chunked" in top.lower():
+                body, out = rest, b""
+                while body:
+                    size, _, body = body.partition(b"\r\n")
+                    n = int(size.split(b";")[0] or b"0", 16)
+                    if not n:
+                        break
+                    out, body = out + body[:n], body[n + 2:]
+                rest = out
+            try:
+                return status, json.loads(rest)
+            except ValueError:
+                return status, rest
+
+        def serving():
+            if proxy.poll() is not None:
+                note(self, (self.root / "caddy.log").read_text(errors="replace")[-1500:])
+                self.fail("Caddy exited before serving")
+            try:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5), server_hostname=HOST).close()
+                return True
+            except OSError:
+                return False
+        wait_for(serving, 40, "Caddy is proxying")
+
+        # 1. A fresh sign-in through the generated HTTPS URL, with the custom name unreachable.
+        s, auth = tls_get(HOST, "POST", AUTH, CREDENTIALS)
+        self.assertEqual(s, 200, auth)
+        self.assertTrue(auth.get("token"))
+        # The custom site exists in the proxy but the platform does not route it yet.
+        s, b = tls_get(CUSTOM)
+        self.assertEqual((s, code(b)), (404, "unknown_host"), b)
+        # 2. Add the custom name: the same app now answers on both HTTPS routes.
+        self.assertEqual(gw.api("POST", "/api/v1/apps/notes/hostnames", {"hostname": CUSTOM})[0], 200)
+        for sni in (HOST, CUSTOM):
+            s, b = tls_get(sni)
+            self.assertEqual(s, 200, (sni, b))
+        s, auth2 = tls_get(CUSTOM, "POST", AUTH, CREDENTIALS)
+        self.assertEqual(s, 200, auth2)
+
+
+if __name__ == "__main__":
+    unittest.main()

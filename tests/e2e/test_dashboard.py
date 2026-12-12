@@ -130,7 +130,7 @@ class DashboardServing(unittest.TestCase):
             s, _, blob = http(gw.port, "POST", "/api/v1/apps/notes/export", MGMT_HOST,
                               {"passphrase": PASSPHRASE}, BOOTSTRAP, timeout=60, raw=True)
             self.assertEqual((s, blob[:2]), (200, b"PK"))
-            body, ctype = import_body(blob, id="notes-copy", hostname="notes-copy.apps.example.test")
+            body, ctype = import_body(blob, id="notes-copy", hostnames=["notes-copy.apps.example.test"])
             s, _, b = http(gw.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,
                            {"Content-Type": ctype}, timeout=60)
             self.assertEqual((s, b["id"], b["state"]["lifecycle"]), (201, "notes-copy", "undeployed"), b)

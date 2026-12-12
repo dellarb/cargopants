@@ -58,10 +58,24 @@ establish compatibility with all container profiles.
    and its releases and tmp by its group (0710), and transfers `pb_data`
    and `tmp/worker` to the app (0700). Logs stay private to the gateway.
    Allow time for the first ownership walk. An interrupted transfer
-   resumes on startup. Verify status and wake each app.
+   resumes on startup. Verify status and wake each app. Schema 8 (D51)
+   copies every app's existing hostname into the routing table as its primary,
+   so no URL stops working, then adds each app's generated
+   `<app-id>.<app base>` name (the management hostname is the base when no
+   app base is set) unless another app already owns it; a skipped name is
+   printed at start. Check `GET /api/v1/apps`: `hostnames` lists every name,
+   and retained or custom names you no longer want go with
+   `DELETE /api/v1/apps/{id}/hostnames/{hostname}` (see
+   [reverse-proxy.md](reverse-proxy.md)). New generated names need DNS and
+   certificates of your own before clients can use them; the old names keep
+   working in the meantime.
 3. For rollback stop the new service and restore the complete pre-upgrade
    snapshot and matching credentials before starting the old image with
-   its original Compose file. Schema 6 binaries refuse schema 7. Changing
+   its original Compose file. Schema 7 binaries refuse schema 8, so there is
+   no downgrade in place: names, custom hostnames and primary changes made
+   after the upgrade exist only in the new DB and are lost by the restore
+   (apps then answer on the single hostname they had). Schema 6 binaries
+   refuse schema 7. Changing
    ownership alone cannot roll back the DB. Restoring only the old DB
    also leaves app-owned data inaccessible to the old gateway. Verify
    the restored `apps/*/pb_data` and `apps/*/tmp` trees belong to 10001:10001
@@ -238,7 +252,7 @@ manage.example.com {
 }
 
 # One site per app hostname, or a wildcard with a DNS-01 certificate:
-*.apps.example.com {
+*.example.com {
 	tls {
 		dns <provider> <credentials>
 	}

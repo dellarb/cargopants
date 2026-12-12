@@ -201,17 +201,20 @@ paths:
     patch:
       tags: [host]
       operationId: updateHostSettings
-      summary: Atomically update host settings (base-domain moves per D2).
+      summary: Atomically update host settings (app-base moves per D51).
       description: |
-        `base_domain`, `max_active_workers`, `storage_floor_bytes` (D32) and
-        the log bounds `log_max_bytes` / `log_max_age_days` (D31) are
-        implemented; they apply to every app and take effect immediately.
-        A base-domain change that
-        would make any hostname invalid, duplicated, equal to the management
-        hostname or unresolvable is `409 hostname_conflict` with
-        `details.apps` and `details.reason` (`hostname_invalid`,
-        `hostname_taken`, `management_host` or `base_domain_in_use`); nothing
-        is changed. Null unsets the base domain.
+        `base_domain` (the optional app base, D51), `max_active_workers`,
+        `storage_floor_bytes` (D32) and the log bounds `log_max_bytes` /
+        `log_max_age_days` (D31) are implemented; they apply to every app and
+        take effect immediately. A new app base derives every app's generated
+        hostname again, `<app-id>.<app base>`; with no base set the
+        management hostname is the base. The old generated names keep routing
+        as `retained`. A base that would derive a name that is invalid, the
+        management hostname or already routed to another app is
+        `409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,
+        `reason` of `owned_by_app`, `management_host` or `invalid_hostname`,
+        and `owner`); nothing is changed and every current route is kept.
+        Null unsets the app base.
       x-status: implemented
       x-phase: 1
       x-scopes: [host]
@@ -512,6 +515,111 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/apps/{id}/hostnames:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    post:
+      tags: [apps]
+      operationId: addHostname
+      summary: Route one more custom hostname to the app (D51).
+      description: |
+        Adds one custom FQDN beside the generated name. The name is
+        normalised (D1) and must be free: a name already routed to another
+        app is `409 hostname_taken` with `details.conflicts` naming the owner,
+        and the management hostname is refused. Adding a name the app already
+        routes changes nothing. At most 16 names route to one app. The change
+        is atomic and does not restart the worker, redirect any name or touch
+        PocketBase's settings. DNS and certificates for the name belong to the
+        operator. Responds with the app.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/HostnameRequest"}
+      responses:
+        "200":
+          description: The app with its hostnames.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+  /api/v1/apps/{id}/hostnames/{hostname}:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - name: hostname
+        in: path
+        required: true
+        schema: {type: string, maxLength: 253}
+    delete:
+      tags: [apps]
+      operationId: removeHostname
+      summary: Stop routing one hostname to the app (D51).
+      description: |
+        Removes a `custom` or `retained` name; this is also how retained
+        names left by an app-base change are cleaned up. The primary name
+        (`409 hostname_primary`) and the generated name
+        (`409 hostname_generated`) cannot be removed. A name that is not one
+        of the app's is `404 hostname_not_found`. The freed name may be
+        claimed by any app afterwards. Responds with the app.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app with its remaining hostnames.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/apps/{id}/primary-hostname:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    put:
+      tags: [apps]
+      operationId: setPrimaryHostname
+      summary: Make one of the app's hostnames primary (D51).
+      description: |
+        The primary is the app's preferred name, the one `hostname` reports.
+        Switching is one atomic update: no name is redirected, no worker is
+        restarted and PocketBase's Application URL, hooks, OAuth settings and
+        email links are not changed. A name that is not one of the app's is
+        `404 hostname_not_found`. Responds with the app.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/HostnameRequest"}
+      responses:
+        "200":
+          description: The app with the new primary.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
   /api/v1/apps/{id}/restart:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -776,7 +884,7 @@ paths:
         start_failed`. Deleting a variable the active release lists in
         `required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names
         (`403 reserved_variable`). Host keys may write the supported
-        settings `PLATFORM_HOSTNAME`, `PLATFORM_MODE`,
+        settings `PLATFORM_MODE`,
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
         `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
         `PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated
@@ -926,8 +1034,12 @@ paths:
       operationId: importApp
       summary: Import an export archive as a new app (D18). Never overwrites.
       description: >
-        Supply the export passphrase in the options part. The ID and hostname
-        template default to the exported values. Publishes an undeployed app
+        Supply the export passphrase in the options part. The ID defaults to
+        the exported value. The app routes its generated hostname
+        (`<id>.<app base>`) plus any `hostnames` given in the options; the
+        exported hostnames are never claimed. A name that is reserved or
+        routed to another app is `409 hostname_taken` with
+        `details.conflicts` listing every offender, and nothing is imported. Publishes an undeployed app
         with the preserved mode, egress and native admin access off, and no
         keys or derived schedules. The destination floor and the imported
         storage allowance are enforced before publication. If the archive has
@@ -1514,10 +1626,10 @@ components:
       description: "`forbidden_scope`, `reserved_variable`, `csrf_failed`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     NotFound:
-      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint)."
+      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -1527,7 +1639,7 @@ components:
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unprocessable:
       description: |
-        Validation or operation failure: `validation_failed`, `base_domain_unset`,
+        Validation or operation failure: `validation_failed`,
         `invalid_hostname`, `reserved_variable`, `required_variable`,
         `unsupported_setting`, `missing_variables`, `archive_invalid`,
         `manifest_invalid`, `incompatible_runtime` (also at activation and at
@@ -1580,8 +1692,28 @@ components:
     HostnameInput:
       type: string
       maxLength: 253
-      description: FQDN, or a template whose last label is `#` (base domain), e.g. `notes.#` (D1).
-      pattern: "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?|#)\\.?$"
+      description: A custom FQDN, normalised as D1 says (D51).
+      pattern: "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.?$"
+    HostnameRequest:
+      type: object
+      additionalProperties: false
+      required: [hostname]
+      properties:
+        hostname: {$ref: "#/components/schemas/HostnameInput"}
+    AppHostname:
+      type: object
+      additionalProperties: false
+      required: [hostname, kind, primary]
+      properties:
+        hostname: {type: string}
+        kind:
+          type: string
+          enum: [generated, custom, retained]
+          description: |
+            `generated` is `<app-id>.<app base>` (always routed), `custom` was
+            added by the operator, `retained` is a former generated name kept
+            routing after an app-base change until it is removed.
+        primary: {type: boolean}
     VariableName:
       type: string
       pattern: "^[A-Z_][A-Z0-9_]{0,127}$"
@@ -1619,9 +1751,11 @@ components:
       required: [id]
       properties:
         id: {$ref: "#/components/schemas/AppId"}
-        hostname:
-          $ref: "#/components/schemas/HostnameInput"
-          description: Default `{id}.#`.
+        hostnames:
+          type: array
+          maxItems: 16
+          items: {$ref: "#/components/schemas/HostnameInput"}
+          description: Optional custom FQDNs routed beside the generated `<id>.<app base>` name, which is the primary (D51).
         mode: {$ref: "#/components/schemas/Mode", default: on-demand}
         superuser: {$ref: "#/components/schemas/Superuser"}
     AppState:
@@ -1637,11 +1771,14 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostname_template, created_at, state]
+      required: [id, hostname, hostnames, created_at, state]
       properties:
         id: {$ref: "#/components/schemas/AppId"}
-        hostname: {type: string, description: Resolved FQDN.}
-        hostname_template: {type: string, description: As configured, e.g. `notes.#`.}
+        hostname: {type: string, description: The primary hostname (D51).}
+        hostnames:
+          type: array
+          description: Every name the app answers to, primary first (D51).
+          items: {$ref: "#/components/schemas/AppHostname"}
         created_at: {type: string, format: date-time}
         state: {$ref: "#/components/schemas/AppState"}
         superuser:
@@ -2015,7 +2152,7 @@ components:
       type: object
       required: [base_domain, max_active_workers, storage_floor_bytes, log_max_bytes, log_max_age_days]
       properties:
-        base_domain: {type: [string, "null"]}
+        base_domain: {type: [string, "null"], description: "The optional app base (D51). When null the management hostname is the base."}
         max_active_workers: {type: integer, minimum: 1, maximum: 256}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
         log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
@@ -2111,7 +2248,10 @@ components:
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/AppId"}
-        hostname: {$ref: "#/components/schemas/HostnameInput"}
+        hostnames:
+          type: array
+          maxItems: 16
+          items: {$ref: "#/components/schemas/HostnameInput"}
         passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: Required to open variables.age in a version 1 export. Length is measured in UTF-8 bytes.}
         superuser: {$ref: "#/components/schemas/Superuser"}
     NotificationSettings:

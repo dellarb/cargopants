@@ -26,8 +26,8 @@ class RealFilesPass(unittest.TestCase):
 
     def test_operation_status_matches_served_phases(self):
         for method, path, op, _ in cc.operations(SPEC):
-            # V1 operations and the optional D42 surface are served.
-            served = op["x-phase"] <= 6 or path.startswith("/api/v1/sessions") or op["x-phase"] == 10
+            # V1 operations, the optional D42 surface and the D51 hostname operations are served.
+            served = op["x-phase"] <= 6 or path.startswith("/api/v1/sessions") or op["x-phase"] in (10, 11)
             status = "implemented" if served else "planned"
             self.assertEqual(op["x-status"], status, (method, path))
 

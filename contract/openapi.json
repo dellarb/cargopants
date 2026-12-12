@@ -288,8 +288,8 @@
           "host"
         ],
         "operationId": "updateHostSettings",
-        "summary": "Atomically update host settings (base-domain moves per D2).",
-        "description": "`base_domain`, `max_active_workers`, `storage_floor_bytes` (D32) and\nthe log bounds `log_max_bytes` / `log_max_age_days` (D31) are\nimplemented; they apply to every app and take effect immediately.\nA base-domain change that\nwould make any hostname invalid, duplicated, equal to the management\nhostname or unresolvable is `409 hostname_conflict` with\n`details.apps` and `details.reason` (`hostname_invalid`,\n`hostname_taken`, `management_host` or `base_domain_in_use`); nothing\nis changed. Null unsets the base domain.\n",
+        "summary": "Atomically update host settings (app-base moves per D51).",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32) and the log bounds `log_max_bytes` /\n`log_max_age_days` (D31) are implemented; they apply to every app and\ntake effect immediately. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname or already routed to another app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -892,6 +892,191 @@
         }
       }
     },
+    "/api/v1/apps/{id}/hostnames": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "addHostname",
+        "summary": "Route one more custom hostname to the app (D51).",
+        "description": "Adds one custom FQDN beside the generated name. The name is\nnormalised (D1) and must be free: a name already routed to another\napp is `409 hostname_taken` with `details.conflicts` naming the owner,\nand the management hostname is refused. Adding a name the app already\nroutes changes nothing. At most 16 names route to one app. The change\nis atomic and does not restart the worker, redirect any name or touch\nPocketBase's settings. DNS and certificates for the name belong to the\noperator. Responds with the app.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostnameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The app with its hostnames.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/hostnames/{hostname}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "hostname",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "maxLength": 253
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "removeHostname",
+        "summary": "Stop routing one hostname to the app (D51).",
+        "description": "Removes a `custom` or `retained` name; this is also how retained\nnames left by an app-base change are cleaned up. The primary name\n(`409 hostname_primary`) and the generated name\n(`409 hostname_generated`) cannot be removed. A name that is not one\nof the app's is `404 hostname_not_found`. The freed name may be\nclaimed by any app afterwards. Responds with the app.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app with its remaining hostnames.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/primary-hostname": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "put": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "setPrimaryHostname",
+        "summary": "Make one of the app's hostnames primary (D51).",
+        "description": "The primary is the app's preferred name, the one `hostname` reports.\nSwitching is one atomic update: no name is redirected, no worker is\nrestarted and PocketBase's Application URL, hooks, OAuth settings and\nemail links are not changed. A name that is not one of the app's is\n`404 hostname_not_found`. Responds with the app.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostnameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The app with the new primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/restart": {
       "parameters": [
         {
@@ -1290,7 +1475,7 @@
         ],
         "operationId": "updateVariables",
         "summary": "Atomic bulk update; restarts a running app at most once (D11).",
-        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_HOSTNAME`, `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off`,\ndefault, or `on`: public internet and the container's DNS resolvers\nonly; D35) and `PLATFORM_MEMORY_LIMIT` (bytes from 64 MiB to 1 TiB\nor `unlimited`, default; reactive termination plus a kernel\nbackstop, D37). A change to `PLATFORM_EGRESS` or\n`PLATFORM_MEMORY_LIMIT` restarts a running worker once, like an\nordinary variable. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422\nunsupported_setting` until its phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
+        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off`,\ndefault, or `on`: public internet and the container's DNS resolvers\nonly; D35) and `PLATFORM_MEMORY_LIMIT` (bytes from 64 MiB to 1 TiB\nor `unlimited`, default; reactive termination plus a kernel\nbackstop, D37). A change to `PLATFORM_EGRESS` or\n`PLATFORM_MEMORY_LIMIT` restarts a running worker once, like an\nordinary variable. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422\nunsupported_setting` until its phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -1563,7 +1748,7 @@
         ],
         "operationId": "importApp",
         "summary": "Import an export archive as a new app (D18). Never overwrites.",
-        "description": "Supply the export passphrase in the options part. The ID and hostname template default to the exported values. Publishes an undeployed app with the preserved mode, egress and native admin access off, and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication. If the archive has no native superuser and none is supplied, a fresh private managed superuser is provisioned before publication.\n",
+        "description": "Supply the export passphrase in the options part. The ID defaults to the exported value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the exported hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Publishes an undeployed app with the preserved mode, egress and native admin access off, and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication. If the archive has no native superuser and none is supplied, a fresh private managed superuser is provisioned before publication.\n",
         "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
@@ -2991,7 +3176,7 @@
         }
       },
       "NotFound": {
-        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `not_found` (no such endpoint).",
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `not_found` (no such endpoint).",
         "content": {
           "application/json": {
             "schema": {
@@ -3001,7 +3186,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
         "content": {
           "application/json": {
             "schema": {
@@ -3031,7 +3216,7 @@
         }
       },
       "Unprocessable": {
-        "description": "Validation or operation failure: `validation_failed`, `base_domain_unset`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
+        "description": "Validation or operation failure: `validation_failed`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
         "content": {
           "application/json": {
             "schema": {
@@ -3123,8 +3308,46 @@
       "HostnameInput": {
         "type": "string",
         "maxLength": 253,
-        "description": "FQDN, or a template whose last label is `#` (base domain), e.g. `notes.#` (D1).",
-        "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?|#)\\.?$"
+        "description": "A custom FQDN, normalised as D1 says (D51).",
+        "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.?$"
+      },
+      "HostnameRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hostname"
+        ],
+        "properties": {
+          "hostname": {
+            "$ref": "#/components/schemas/HostnameInput"
+          }
+        }
+      },
+      "AppHostname": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hostname",
+          "kind",
+          "primary"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "generated",
+              "custom",
+              "retained"
+            ],
+            "description": "`generated` is `<app-id>.<app base>` (always routed), `custom` was\nadded by the operator, `retained` is a former generated name kept\nrouting after an app-base change until it is removed.\n"
+          },
+          "primary": {
+            "type": "boolean"
+          }
+        }
       },
       "VariableName": {
         "type": "string",
@@ -3209,9 +3432,13 @@
           "id": {
             "$ref": "#/components/schemas/AppId"
           },
-          "hostname": {
-            "$ref": "#/components/schemas/HostnameInput",
-            "description": "Default `{id}.#`."
+          "hostnames": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/HostnameInput"
+            },
+            "description": "Optional custom FQDNs routed beside the generated `<id>.<app base>` name, which is the primary (D51)."
           },
           "mode": {
             "$ref": "#/components/schemas/Mode",
@@ -3259,7 +3486,7 @@
         "required": [
           "id",
           "hostname",
-          "hostname_template",
+          "hostnames",
           "created_at",
           "state"
         ],
@@ -3269,12 +3496,14 @@
           },
           "hostname": {
             "type": "string",
-            "description": "Resolved FQDN."
+            "description": "The primary hostname (D51)."
           },
-          "hostname_template": {
-            "type": "string",
-            "description": "As configured",
-            "e.g. `notes.#`.": null
+          "hostnames": {
+            "type": "array",
+            "description": "Every name the app answers to, primary first (D51).",
+            "items": {
+              "$ref": "#/components/schemas/AppHostname"
+            }
           },
           "created_at": {
             "type": "string",
@@ -4300,7 +4529,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The optional app base (D51). When null the management hostname is the base."
           },
           "max_active_workers": {
             "type": "integer",
@@ -4592,8 +4822,12 @@
           "id": {
             "$ref": "#/components/schemas/AppId"
           },
-          "hostname": {
-            "$ref": "#/components/schemas/HostnameInput"
+          "hostnames": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/HostnameInput"
+            }
           },
           "passphrase": {
             "type": "string",

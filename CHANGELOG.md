@@ -26,6 +26,15 @@ product name is a working title (see `docs/naming.md`).
   (D42). Per-app opt-in; no app is enrolled and no key has these switches unless
   a host configures it. Unreleased pending an independent review and operator
   go; the native dashboard handoff is not provided.
+- Phase 11 (D51): automatic app hostnames. The app ID is the routing name:
+  every app routes `<app-id>.<app base>` (the management hostname is the base
+  unless an app base is set) plus optional custom FQDNs, all at once, with one
+  movable primary (API and dashboard: add, remove, Make primary). First saved
+  wins across apps, the management hostname is reserved, and creation, import,
+  hostname and app-base changes apply all or nothing and name the owner of any
+  conflict to the operator. `PLATFORM_HOSTNAME` and `#` templates are gone.
+  Schema 8 migrates existing hostnames in place; an older binary refuses the
+  new schema, so rollback is the pre-upgrade backup.
 - Closeout: the Phase 10 static scan fails honestly on missing inputs or
   findings; a slow delegated call no longer holds the worker lock against
   ordinary app traffic (calls for one app stay serialized); the dashboard warns

@@ -5,7 +5,7 @@ mod archive;
 
 use crate::{
     activation::{Attempt, random_hex},
-    api::{JsonBody, SuperuserReq, create_error, hostname_error, ordinary_change, reserved_change},
+    api::{JsonBody, SuperuserReq, create_error, ordinary_change, reserved_change},
     crypto, db,
     error::ApiError,
     lifecycle::provision_superuser,
@@ -53,7 +53,9 @@ pub(crate) struct ExportOptions {
 #[serde(deny_unknown_fields)]
 struct ImportOptions {
     id: Option<String>,
-    hostname: Option<String>,
+    /// D51: custom FQDNs for the imported app, beside its generated name. The exported
+    /// hostnames are never claimed implicitly.
+    hostnames: Option<Vec<String>>,
     passphrase: Option<String>,
     superuser: Option<SuperuserReq>,
 }
@@ -314,10 +316,10 @@ async fn export_app(
             });
         }
     }
-    let template = settings
-        .get("PLATFORM_HOSTNAME")
-        .cloned()
-        .ok_or_else(|| ApiError::internal("export", "missing hostname template"))?;
+    // D51: the archive format keeps its hostname field (an older gateway can still import
+    // it) but only as the primary name at export time; an import never claims it.
+    let template = app.hostname.clone();
+    settings.insert("PLATFORM_HOSTNAME".into(), template.clone());
     let mode = settings
         .get("PLATFORM_MODE")
         .and_then(|mode| Mode::parse(mode.as_str()))
@@ -558,7 +560,7 @@ pub(crate) async fn import(
 
 struct Imported {
     id: String,
-    hostname: String,
+    hostnames: Vec<String>,
     mode: String,
     storage_allowance: Option<u64>,
     changes: Vec<db::VarChange>,
@@ -582,13 +584,10 @@ fn import_settings(
     let mut settings = metadata.platform_settings;
     if settings.remove("PLATFORM_HOSTNAME").as_deref() != Some(&metadata.hostname_template) {
         return Err(invalid(
-            "the hostname template does not match its platform setting",
+            "the archived hostname does not match its platform setting",
         ));
     }
-    let hostname = options
-        .hostname
-        .clone()
-        .unwrap_or(metadata.hostname_template);
+    let hostnames = crate::api::custom_hostnames(options.hostnames.as_deref().unwrap_or_default())?;
     let mode = settings
         .remove("PLATFORM_MODE")
         .filter(|m| Mode::parse(m).is_some())
@@ -599,13 +598,13 @@ fn import_settings(
     let mut changes = Vec::new();
     for (name, value) in settings {
         // Validate the source setting and replace safety settings below.
-        let change = reserved_change(&id, &name, &json!({"value": value}))?;
+        let change = reserved_change(&name, &json!({"value": value}))?;
         if !matches!(name.as_str(), "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS") {
             changes.push(change);
         }
     }
     for name in ["PLATFORM_ADMIN_UI", "PLATFORM_EGRESS"] {
-        changes.push(reserved_change(&id, name, &serde_json::Value::Null)?);
+        changes.push(reserved_change(name, &serde_json::Value::Null)?);
     }
     let mut names = HashSet::new();
     let mut total = 0;
@@ -635,7 +634,7 @@ fn import_settings(
     }
     Ok(Imported {
         id,
-        hostname,
+        hostnames,
         mode,
         storage_allowance,
         changes,
@@ -668,7 +667,7 @@ async fn import_app(
     .map_err(|e| ApiError::internal("import validation task", e))??;
     let Imported {
         id,
-        hostname,
+        hostnames,
         mode,
         storage_allowance,
         changes,
@@ -741,28 +740,15 @@ async fn import_app(
         move |c| -> Result<(), ApiError> {
             let _space = p.reserve_space(commit_headroom)?;
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let base = db::host_settings(&tx)?.base_domain;
-            let (template, resolved) =
-                validate::resolve_hostname(&hostname, base.as_deref()).map_err(hostname_error)?;
-            db::insert_app_rows(
-                &tx,
-                &idc,
-                &template,
-                &resolved,
-                &mode,
-                &p.cfg.management_host,
-                uid,
-            )
-            .map_err(create_error)?;
+            db::insert_app_rows(&tx, &idc, &hostnames, &mode, &p.cfg.management_host, uid)
+                .map_err(create_error)?;
             if let Some(sealed) = managed {
                 crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
             }
-            db::apply_variables_in(&tx, &idc, &changes, &p.cfg.management_host).map_err(
-                |e| match e {
-                    db::PatchError::Db(e) => ApiError::from(e),
-                    _ => invalid("invalid imported app settings"),
-                },
-            )?;
+            db::apply_variables_in(&tx, &idc, &changes).map_err(|e| match e {
+                db::PatchError::Db(e) => ApiError::from(e),
+                _ => invalid("invalid imported app settings"),
+            })?;
             db::insert_release_row(&tx, &idc, &release)?;
             archive::check_deadline(deadline)?;
             p.check_physical_space(commit_headroom)?;

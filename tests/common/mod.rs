@@ -288,7 +288,7 @@ impl Harness {
 
     pub async fn create_app(&self, id: &str) -> Value {
         let (s, b) = self
-            .send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": id, "hostname": format!("{id}.#"), "superuser": {"email": "admin@example.test", "password": "correct-horse-battery"}}))
+            .send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": id, "superuser": {"email": "admin@example.test", "password": "correct-horse-battery"}}))
             .await;
         assert_eq!(s, StatusCode::CREATED, "{b}");
         b

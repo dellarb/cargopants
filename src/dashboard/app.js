@@ -593,7 +593,7 @@
     body.appendChild(el("p", { class: "muted small" }, "No worker runs afterwards; the hostname answers 503 until a release is activated. Optionally supply a PocketBase superuser for native dashboard access."));
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
-    var hostInput = textInput({ placeholder: "optional FQDN or template, e.g. notes.#" });
+    var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
     var modeSelect = selectInput([
       { value: "on-demand", label: "on-demand (wake on request, default)" },
       { value: "always-on", label: "always-on" },
@@ -609,7 +609,7 @@
       alertSlot,
       el("div", { class: "form-grid" },
         field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
-        field("Hostname (optional)", hostInput, "Leave blank for the default {id}.# against the host base domain."),
+        field("Custom hostnames (optional)", hostInput, "The app always routes {id}.<app base>, its primary name. Add FQDNs you have pointed DNS at, separated by commas."),
         el("div", { class: "full" }, field("Mode", modeSelect)),
         el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
         field("Initial superuser password", pwInput),
@@ -636,8 +636,8 @@
         mode: modeSelect.value,
       };
       if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
-      var hostname = hostInput.value.trim();
-      if (hostname) payload.hostname = hostname;
+      var hostnames = splitHostnames(hostInput.value);
+      if (hostnames.length) payload.hostnames = hostnames;
       setBusy(submitBtn, true, "Creating…");
       try {
         var app = await transport.request("/api/v1/apps", { method: "POST", body: payload });
@@ -655,6 +655,13 @@
     return details;
   }
 
+  function splitHostnames(text) {
+    return String(text || "")
+      .split(/[\s,]+/)
+      .map(function (h) { return h.trim(); })
+      .filter(Boolean);
+  }
+
   function buildImportCard() {
     var details = el("details", { class: "card", id: "import-app" });
     details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Import an exported app"), el("span", null, "Restore a portable export ZIP as a new, undeployed app."))));
@@ -664,7 +671,7 @@
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
     var passInput = textInput({ type: "password", autocomplete: "off", placeholder: "export passphrase" });
     var idInput = textInput({ placeholder: "optional new ID (default: exported ID)" });
-    var hostInput = textInput({ placeholder: "optional new hostname/template" });
+    var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
     var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional additional superuser email" });
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Import app");
@@ -676,7 +683,7 @@
       field("Export passphrase", passInput, "16–1024 UTF-8 bytes, as used at export. Sent in the JSON options part, never in a URL."),
       el("div", { class: "form-grid" },
         field("New app ID (optional)", idInput),
-        field("New hostname (optional)", hostInput),
+        field("Custom hostnames (optional)", hostInput),
         field("Additional superuser email (optional)", suEmail),
         field("Additional superuser password (optional)", suPw)),
       el("p", { class: "small muted" }, "Give both superuser fields or neither. The exported native superusers are preserved; this adds one more."),
@@ -702,7 +709,8 @@
       }
       var options = { passphrase: passphrase };
       if (idInput.value.trim()) options.id = idInput.value.trim();
-      if (hostInput.value.trim()) options.hostname = hostInput.value.trim();
+      var importNames = splitHostnames(hostInput.value);
+      if (importNames.length) options.hostnames = importNames;
       var email = suEmail.value.trim();
       if (email || newPw) {
         if (!email || !newPw) {
@@ -833,12 +841,12 @@
         ["Health of last start", st.health || "—"],
         ["Runtime", st.runtime || "—"],
         ["Active release", st.active_version ? "v" + st.active_version : "none (undeployed — hostname answers 503)"],
-        ["Hostname", el("span", { class: "mono" }, app.hostname)],
-        ["Hostname template", app.hostname_template || "—"],
+        ["Primary hostname", el("span", { class: "mono" }, app.hostname)],
         ["Created", api.formatDateTime(app.created_at)],
       ])
     );
     wrap.appendChild(statusCard);
+    wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "overview"); }));
 
     var res = app.resources;
     var resCard = el("div", { class: "card" });
@@ -1219,12 +1227,92 @@
     alertSlot.appendChild(alertBox("warning", "Still in progress", "Polling stopped after about 90 s and the activation has not reported a final outcome yet. Re-open this app and check the Activation card."));
   }
 
+  /* ---------- Hostnames (D51) ---------- */
+
+  var HOSTNAME_KIND_HELP = {
+    generated: "generated: {id}.<app base>, always routed",
+    custom: "custom: added by the operator",
+    retained: "retained: a former generated name kept routing until removed",
+  };
+
+  function buildHostnamesCard(app, refresh) {
+    var card = el("div", { class: "card" });
+    card.appendChild(el("h2", null, "Hostnames"));
+    card.appendChild(el("p", { class: "muted small" }, "Every name below routes to this app at once. Primary is a label only: changing it redirects nothing, restarts no worker and leaves PocketBase's own URL settings alone. DNS and certificates are yours to provide."));
+    var tableWrap = el("div", { class: "table-wrap" });
+    var table = el("table", { class: "table" });
+    table.appendChild(el("thead", null, el("tr", null, el("th", null, "Hostname"), el("th", null, "Kind"), el("th", null, ""))));
+    var tbody = el("tbody", null);
+    (app.hostnames || []).forEach(function (h) {
+      var actions = el("div", { class: "row" });
+      if (!h.primary) {
+        var primaryBtn = el("button", { type: "button", class: "button small" }, "Make primary");
+        primaryBtn.addEventListener("click", function () {
+          confirmDialog({
+            title: "Make " + h.hostname + " primary?",
+            body: "Only the label changes. No name is redirected, no worker restarts and PocketBase's Application URL, hooks, OAuth settings and email links stay as they are.",
+            confirmLabel: "Make primary",
+            action: function () {
+              return transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/primary-hostname", { method: "PUT", body: { hostname: h.hostname } });
+            },
+          }).then(function (done) { if (done) refresh(); });
+        });
+        actions.appendChild(primaryBtn);
+      }
+      if (!h.primary && h.kind !== "generated") {
+        var removeBtn = el("button", { type: "button", class: "button small danger" }, "Remove");
+        removeBtn.addEventListener("click", function () {
+          confirmDialog({
+            title: "Stop routing " + h.hostname + "?",
+            body: "Requests for this name will answer 404 unknown host. Its DNS record and certificate stay yours to clean up.",
+            confirmLabel: "Remove hostname",
+            danger: true,
+            action: function () {
+              return transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/hostnames/" + encodeURIComponent(h.hostname), { method: "DELETE" });
+            },
+          }).then(function (done) { if (done) refresh(); });
+        });
+        actions.appendChild(removeBtn);
+      }
+      var kind = badge(h.kind, h.kind === "generated" ? "info" : h.kind === "retained" ? "warn" : "");
+      kind.title = HOSTNAME_KIND_HELP[h.kind] || h.kind;
+      var nameCell = el("td", { class: "mono" }, h.hostname);
+      if (h.primary) nameCell.appendChild(document.createTextNode(" "));
+      if (h.primary) nameCell.appendChild(badge("primary", "info"));
+      tbody.appendChild(el("tr", null, nameCell, el("td", null, kind), el("td", null, actions)));
+    });
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    card.appendChild(tableWrap);
+    var addSlot = el("div", null);
+    var input = textInput({ placeholder: "notes.example.org" });
+    var addBtn = el("button", { type: "submit", class: "button primary" }, "Add hostname");
+    var form = el("form", { class: "row" }, input, addBtn);
+    form.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      while (addSlot.firstChild) addSlot.removeChild(addSlot.firstChild);
+      var name = input.value.trim();
+      if (!name) return;
+      setBusy(addBtn, true, "Adding…");
+      try {
+        await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/hostnames", { method: "POST", body: { hostname: name } });
+        toast("success", name + " now routes to " + app.id + ".");
+        refresh();
+      } catch (err) {
+        addSlot.appendChild(errorAlert(err));
+        setBusy(addBtn, false);
+      }
+    });
+    card.appendChild(addSlot);
+    card.appendChild(form);
+    return card;
+  }
+
   /* ---------- Variables & platform settings tab ---------- */
 
   // `hint` is one short line under the row; `more` is the full rule, shown on
   // hover (title) so a row stays one line tall.
   var PLATFORM_FIELDS = {
-    PLATFORM_HOSTNAME: { label: "Hostname", kind: "text", hint: "FQDN, or a template whose last label is #. Blank = {id}.#", more: "Full FQDN, or a template whose last label is #, e.g. notes.#. Blank resets to the default {id}.# against the host base domain.", reset: "" },
     PLATFORM_MODE: { label: "Mode", kind: "select", options: ["on-demand", "always-on", "disabled"], hint: "disabled drains and stops the worker; the hostname then answers 503.", more: "disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
     PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout (s)", kind: "number", min: 1, max: 86400, hint: "No activity for this long stops an on-demand worker.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
     PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout (s)", kind: "number", min: 1, max: 600, hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
@@ -1452,8 +1540,6 @@
           if (raw === "" || raw.toLowerCase() === "unlimited") value = null;
           else if (/^\d+$/.test(raw)) value = raw;
           else { invalid = ed.spec.label + " must be whole bytes or “unlimited”."; return; }
-        } else if (name === "PLATFORM_HOSTNAME") {
-          value = raw === "" ? null : raw;
         } else {
           value = raw;
         }
@@ -1941,7 +2027,7 @@
 
     var settingsCard = el("div", { class: "card" });
     settingsCard.appendChild(el("h2", null, "Host settings"));
-    var baseInput = textInput({ value: settings.base_domain || "", placeholder: "apps.example.com (blank = none)" });
+    var baseInput = textInput({ value: settings.base_domain || "", placeholder: "example.com (blank = management hostname)" });
     var workersInput = textInput({ type: "number", value: String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
@@ -1955,7 +2041,7 @@
       log_max_age_days: String(settings.log_max_age_days),
     };
     settingsCard.appendChild(el("div", { class: "form-grid" },
-      el("div", { class: "full" }, field("Base domain", baseInput, "Used to expand # hostname templates. Blank unsets it. A change that would collide any app hostname is refused wholesale (409) with the affected apps listed.")),
+      el("div", { class: "full" }, field("App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept.")),
       field("Max active workers (1–256)", workersInput),
       field("Storage floor (MiB free to preserve, 0 disables)", floorInput, mibHint(settings.storage_floor_bytes, "Uploads, activations and portability operations must leave at least this much free space.")),
       field("Per-app retained logs (MiB)", logBytesInput, mibHint(settings.log_max_bytes, "Older log data is pruned once an app exceeds this.")),
@@ -1988,7 +2074,7 @@
       setBusy(saveBtn, true, "Saving…");
       try {
         var saved = await transport.request("/api/v1/host/settings", { method: "PATCH", body: patch });
-        toast("success", "Host settings saved. Base domain: " + (saved.base_domain || "(none)") + ".");
+        toast("success", "Host settings saved. App base: " + (saved.base_domain || "(management hostname)") + ".");
         renderHost();
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));

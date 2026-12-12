@@ -9,7 +9,7 @@
 #   APP_ID              app to create            (default: example)
 #   SUPERUSER_EMAIL     initial PocketBase superuser email
 #   SUPERUSER_PASSWORD  its password (8-71 characters, sent once, never stored)
-#   BASE_DOMAIN         host base domain for {id}.# hostnames (skipped if unset)
+#   BASE_DOMAIN         optional app base for <id>.<base> hostnames (skipped if unset)
 #   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
 #   EXAMPLE_SECRET      secret variable value (only sent if set)
 #   RELEASE_ZIP         release ZIP to upload    (default: examples/release.zip)
@@ -40,7 +40,7 @@ echo "== who am I (must be a host key) =="
 api GET /api/v1/info | python3 -m json.tool
 
 if [ -n "${BASE_DOMAIN:-}" ]; then
-  echo "== set the host base domain =="
+  echo "== set the app base =="
   api PATCH /api/v1/host/settings "{\"base_domain\":\"$BASE_DOMAIN\"}" | python3 -m json.tool
 fi
 

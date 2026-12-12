@@ -188,13 +188,36 @@ pub async fn build(
     // management API answers 503 not_bootstrapped to anonymous callers (D3).
     let bootstrapped = bootstrap_done || db.with(|c| db::any_key(c))?;
 
+    // D51: bring every app's generated hostname up to date with the app base and the
+    // management host, and copy any primary that is missing from the routing table. A
+    // derived name another app already owns is skipped (first saved wins), never taken.
+    for skipped in db
+        .with(|c| db::reconcile_generated(c, &cfg.management_host))
+        .context("reconciling generated hostnames")?
+    {
+        eprintln!(
+            "warning: app {:?} gets no generated hostname {:?}: {}",
+            skipped.app,
+            skipped.hostname,
+            match &skipped.reason {
+                db::ConflictReason::Management => "it is the management hostname".to_string(),
+                db::ConflictReason::Owned(o) => format!("it is already routed to app {o:?}"),
+                db::ConflictReason::Invalid(m) => m.clone(),
+            }
+        );
+    }
     // A management-hostname collision in stored data is a configuration error, not something to route around.
     let apps = db.with(|c| db::list_apps(c))?;
-    if let Some(a) = apps.iter().find(|a| a.hostname == cfg.management_host) {
+    if let Some((a, h)) = apps.iter().find_map(|a| {
+        a.hostnames
+            .iter()
+            .find(|h| h.hostname == cfg.management_host)
+            .map(|h| (a, h))
+    }) {
         bail!(
-            "app {:?} uses the management hostname {:?}; change the app's hostname or the management hostname",
+            "app {:?} routes the management hostname {:?}; remove that hostname from the app or change the management hostname",
             a.id,
-            cfg.management_host
+            h.hostname
         );
     }
     let host = db.with(|c| db::host_settings(c))?;

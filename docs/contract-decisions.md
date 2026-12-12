@@ -9,41 +9,36 @@ operator answer are collected in the Phase 0 handoff.
 
 ## Identity and routing
 
-### D1 — App IDs, hostnames and the default hostname
+### D1 — App IDs and hostname rules
 
-- **App ID**: chosen by the creator, immutable, `^[a-z][a-z0-9-]{1,30}[a-z0-9]$`
-  (3–32 chars, a valid DNS label, no `--` at positions 3–4 so it can never
-  look like punycode). Reserved IDs: none (paths never put a verb where an ID
-  goes, see D19).
-- **Hostname input**: either a full FQDN or a template ending in the label
-  `#`, e.g. `notes.#` or `#`-free `notes.example.com`. `#` stands for the host
-  base domain. A bare `#` (the base domain itself) is rejected.
-- **Normalisation**: ASCII only (IDNs must be supplied as `xn--` A-labels),
-  lowercased, one trailing dot stripped. Each label 1–63 chars of
-  `[a-z0-9-]`, not starting or ending with `-`; at least two labels; total ≤
-  253; no port, no IP literal, no wildcard.
-- **Uniqueness**: resolved hostnames are unique across apps and never equal
-  the management hostname. Enforced by a unique index on the resolved name
-  plus a check against the management host in the same transaction.
-- **Default**: `{id}.#`. If the base domain is unset and no FQDN is given,
-  creation fails with `422 base_domain_unset`.
-- **Who may change**: hostnames are the reserved setting `PLATFORM_HOSTNAME`,
-  writable by host callers only.
+- **App ID**: chosen by the creator, immutable, globally unique,
+  `^[a-z][a-z0-9-]{1,30}[a-z0-9]$` (3–32 chars, a valid DNS label, no `--` at
+  positions 3–4 so it can never look like punycode). It is the app's name for
+  routing: there is no second name field and no renaming. Reserved IDs: none
+  (paths never put a verb where an ID goes, see D19).
+- **Normalisation** (every hostname, generated or custom): ASCII only (IDNs
+  must be supplied as `xn--` A-labels), lowercased, one trailing dot stripped.
+  Each label 1–63 chars of `[a-z0-9-]`, not starting or ending with `-`; at
+  least two labels; total ≤ 253; no port, no IP literal, no wildcard.
+- **Uniqueness**: a hostname routes to at most one app and never equals the
+  management hostname. A primary key on the name enforces it; D51 defines the
+  rest (what is generated, custom names, precedence).
+- **Who may change**: host callers only. The former `PLATFORM_HOSTNAME`
+  setting and the `#` template syntax no longer exist (D51).
 
-*Rationale:* a template keeps base-domain moves cheap and explicit; IDs that
-are DNS labels make the default hostname always valid; caller-chosen IDs keep
-agent workflows readable and idempotent.
+*Rationale:* IDs that are DNS labels make the generated hostname always valid;
+caller-chosen IDs keep agent workflows readable and idempotent.
 
-### D2 — Base-domain changes
+### D2 — App-base changes
 
-**`PATCH /host/settings {"base_domain": …}` re-resolves every `#` template in
-one transaction.** Before commit it checks every resulting hostname for
-validity, uniqueness and collision with the management host; any failure
-rejects the whole change with `409 hostname_conflict` and lists the
-offending app IDs. Explicit FQDN apps are untouched. After commit the
-in-memory routing table is swapped atomically; in-flight requests finish on
-their old route. Unsetting the base domain is rejected while any app uses a
-`#` template.
+**`PATCH /host/settings {"base_domain": …}` re-derives every app's generated
+hostname in one transaction (D51).** Before commit it checks each derived name
+for validity, collision with the management host and ownership by another app;
+any failure rejects the whole change with `409 hostname_conflict` and
+`details.conflicts`, and every current route stays. After commit the in-memory
+routing table is swapped atomically; in-flight requests finish on their old
+route. Unsetting the app base is allowed: the management hostname becomes the
+base again. Nothing is ever removed by a base change (see D51, `retained`).
 
 *Rationale:* the spec requires validation against every route before commit;
 an atomic swap avoids a half-moved host.
@@ -375,7 +370,7 @@ and no directory.
   a worker (the start path skips it) and stays deletable; it cannot be set
   again.
 - `PLATFORM_*` names are typed platform settings, host-writable only. The
-  allowed set is closed: `PLATFORM_HOSTNAME`, `PLATFORM_MODE`,
+  allowed set is closed: `PLATFORM_MODE`,
   `PLATFORM_IDLE_TIMEOUT`, `PLATFORM_EXEC_TIMEOUT`, `PLATFORM_EGRESS`,
   `PLATFORM_ADMIN_UI`, `PLATFORM_NOTIFY`, `PLATFORM_STORAGE_ALLOWANCE`,
   `PLATFORM_MEMORY_LIMIT`; each is validated by type. Settings owned by a
@@ -1839,3 +1834,61 @@ See [I7 and residual exposure](threat-model.md) and the mode matrix in
   drift, a killed suite) by `tests/runner/harness.sh`, which swaps only the
   execution step for a fixture copy. The runner is not part of the suite it
   runs: the harness is a separate gate, run when the parser changes.
+
+### D51 — Generated and custom hostnames, one movable primary
+
+- **Generated name**: every app routes `<app-id>.<effective app base>`. The
+  effective app base is the host setting `base_domain` (the *app base*) when
+  set, otherwise the management hostname. With management host
+  `platform.example.com` and no app base, app `scouts` is
+  `scouts.platform.example.com`; with management host
+  `admin.example.com` and app base `example.com` it is
+  `scouts.example.com`. There is no wildcard toggle: the generated name routes
+  as soon as the app exists. DNS and certificates belong to the operator;
+  wildcard DNS and a wildcard certificate are the easy option, a record and
+  certificate per name is equally valid (see
+  [reverse-proxy.md](reverse-proxy.md)).
+- **Custom names**: optional FQDNs (`hostnames` at create and import,
+  `POST /apps/{id}/hostnames` later), at most 16 names per app. The generated
+  and custom names route simultaneously. If a custom name equals the app's own
+  generated name it is the same route (stored once, as `generated`).
+- **Primary**: one name per app is primary (`hostname` in the app JSON, the
+  name the dashboard shows). New apps start with the generated name; apps
+  migrated from an earlier version keep the hostname they had. `PUT
+  /apps/{id}/primary-hostname` moves it in one update. The primary is a
+  platform label only: nothing is redirected, no worker restarts, and
+  PocketBase's Application URL, hooks, OAuth settings and email links are
+  untouched (opting in to managing PocketBase's URL is a separate later slice,
+  to be proven on stock PocketBase first). The primary and the generated
+  name cannot be removed (`409 hostname_primary` / `hostname_generated`).
+- **Ownership** (one trusted operator, no squatting defence): first saved
+  wins across apps, per name. A name is never stolen, reassigned or shadowed.
+  A create, import or add whose prospective name is already routed to another
+  app is `409 hostname_taken` and the host caller is told which hostname and
+  which app owns it (`details.conflicts`: `hostname`, `reason`
+  `owned_by_app` | `management_host`, `owner`). Anonymous callers get only the
+  generic `404 unknown_host` for any unrouted name, never ownership details.
+  The management hostname is reserved: it cannot be generated (an app ID that
+  would derive it is refused) or added.
+- **All-or-nothing**: creation, import, add, custom updates and app-base
+  changes judge the complete prospective routing set inside one immediate
+  transaction and apply it entirely or not at all; every conflict is reported,
+  not only the first. Concurrent claims of one name have exactly one winner.
+- **Preservation**: a base change adds the new generated name and keeps the
+  old one as `retained` (still routed, primary if it was); migration copies
+  every existing hostname as `custom` before any derived name is added, so an
+  existing route can never lose to a derived one, and a derived name an app
+  already owns is skipped (reported at start). Retained and custom names are
+  removed with `DELETE /apps/{id}/hostnames/{hostname}`; they are never
+  removed implicitly. A custom name that the app base later derives for the
+  same app becomes its `generated` name.
+- **Upgrade and rollback**: the migration creates `app_hostnames`, copies each
+  `apps.hostname` into it and deletes the superseded `PLATFORM_HOSTNAME`
+  variable rows. An older binary refuses a newer database, so rollback is
+  restoring the `platform.db` copy taken before upgrading (new names, primary
+  moves and removals made since are lost; app data is unaffected). Archives
+  keep their hostname fields, now carrying the primary name, so an older
+  gateway still imports them; import never claims the exported names.
+- *Rationale*: the app ID is already unique, immutable and a valid label, so
+  it is the only name an app needs; a table keyed by hostname gives atomic,
+  first-writer-wins ownership without a second source of truth.

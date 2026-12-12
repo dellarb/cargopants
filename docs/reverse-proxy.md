@@ -45,15 +45,40 @@ points at it — no trusted-proxy value is set out of the box.
 
 - The **management hostname** (`<ENV>_MANAGEMENT_HOST`, for example
   `manage.example.com`) serves the API and dashboard.
-- Each app is served on its own hostname. With a base domain set
-  (`PATCH /api/v1/host/settings {"base_domain":"apps.example.com"}`) the default
-  is `{app-id}.apps.example.com`; an explicit full hostname per app also works.
-- Per-app hostnames need DNS and TLS to match. Either add one record and one
-  certificate per hostname, or use a **wildcard**: `*.apps.example.com` DNS
-  pointing at the proxy and a wildcard certificate. Wildcard certificates from
-  Let's Encrypt need the DNS-01 challenge, so the proxy (or your ACME client)
-  needs credentials for your DNS provider. The management hostname is separate
-  and is not covered by a wildcard for a different subdomain level.
+- Each app is served on its own **generated hostname**,
+  `<app-id>.<app base>` (D51). The app ID is the name: there is no second name
+  field. The app base is the host setting `base_domain`
+  (`PATCH /api/v1/host/settings {"base_domain":"example.com"}`); with none set
+  the management hostname is the base. Both layouts give `scouts.example.com`:
+  management host `example.com` with no app base, or management host
+  `admin.example.com` with app base `example.com`.
+- **Custom hostnames** are optional extra FQDNs per app
+  (`POST /api/v1/apps/{id}/hostnames`). They route at the same time as the
+  generated name, and any of them can be the app's primary label. There is no
+  wildcard switch in the platform: a generated name routes as soon as the app
+  exists, and a name nobody pointed DNS at is simply unreachable.
+- DNS and certificates are yours. Either add one record and one certificate
+  per hostname, or use a **wildcard**: `*.example.com` DNS pointing at the
+  proxy and a wildcard certificate. Wildcard DNS/TLS is the easy option, not
+  the only one; a custom name needs its own record and certificate (or its own
+  wildcard). Wildcard certificates from Let's Encrypt need the DNS-01
+  challenge, so the proxy (or your ACME client) needs credentials for your DNS
+  provider. A wildcard covers one label level only: `*.example.com` serves
+  `scouts.example.com` but not `scouts.admin.example.com`. With no app base and
+  management host `admin.example.com`, apps are `<id>.admin.example.com` and
+  need `*.admin.example.com`.
+- A custom name whose DNS is not ready does not affect the others: the
+  generated URL keeps working, and so does a fresh PocketBase sign-in through
+  it, because PocketBase is not told which name is primary.
+- A hostname is routed to one app only (first saved wins). The management
+  hostname is reserved. Create, import and add refuse a name another app
+  already routes and tell the operator which app owns it; unknown hostnames
+  reveal nothing.
+- **Retained names.** Changing the app base adds the new generated name and
+  keeps the old one routing as `retained`, so existing URLs do not break. When
+  you no longer want an old name: `DELETE /api/v1/apps/{id}/hostnames/{hostname}`
+  (make another name primary first if it is the primary), then remove its DNS
+  record and certificate.
 - Unknown hostnames wake nothing and are answered by the gateway.
 
 ## Plain stock Caddy

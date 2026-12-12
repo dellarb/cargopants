@@ -300,7 +300,7 @@ run_one() {
 # Longest predicted groups first: the phase4-* shard names are from
 # run.py SHARDS; together they partition test_phase4 exactly once, which
 # the per-run test count in summary.txt verifies.
-E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard notifications phase10 clientaddress stockcompat)
+E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard notifications phase10 clientaddress stockcompat hostnames)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

@@ -89,10 +89,11 @@ can still use the API directly for their app).
   change), plus the `PLATFORM_*` settings with reset-to-default.
 - **Logs:** filtered, paged browsing and clearing.
 - **Export/import:** passphrase-protected portable ZIP download, and
-  import with optional new ID/hostname/superuser.
+  import with optional new ID, custom hostnames and superuser.
 - **Danger zone:** permanent deletion requires typing the exact app ID
   and confirming in a separate dialog.
-- **Host & Keys pages:** base domain, worker cap, storage floor and log
+- **Hostnames:** the generated name, custom names, add/remove and Make primary.
+- **Host & Keys pages:** app base, worker cap, storage floor and log
   bounds; live status with each limit's true enforcement kind; key
   create (token shown once) and revoke.
 - **Notifications:** event subscriptions plus webhook/ntfy, Telegram and

@@ -58,13 +58,14 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phase 10 is an optional API alongside the V1 operations.
+    // Phase 10 is an optional API alongside the V1 operations; Phase 11 (D51) is served.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
                 let status = if phase.as_i64().unwrap() <= 6
                     || path.starts_with("/api/v1/sessions")
                     || phase == 10
+                    || phase == 11
                 {
                     "implemented"
                 } else {
@@ -691,18 +692,18 @@ async fn key_lifecycle_and_lockout_rule() {
 #[tokio::test]
 async fn app_provisioning_listing_isolation_and_503() {
     let h = Harness::new().await;
-    // No base domain yet: the default `{id}.#` cannot resolve.
-    let (s, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "alpha", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})).await;
-    assert_eq!(
-        (s, code(&b)),
-        (StatusCode::UNPROCESSABLE_ENTITY, "base_domain_unset")
-    );
-    assert!(!h.p.app_dir("alpha").exists(), "nothing left behind");
-    // A full hostname needs no base domain.
-    let (s, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "alpha", "hostname": "Alpha.Example.Org.", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})).await;
+    // No app base: the management hostname is the base. A custom name routes beside it.
+    let (s, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "alpha", "hostnames": ["Alpha.Example.Org.", "alpha.example.org"], "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}})).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
-    assert_eq!(b["hostname"], "alpha.example.org");
-    assert_eq!(b["hostname_template"], "alpha.example.org");
+    assert_eq!(b["hostname"], "alpha.manage.example.test");
+    assert_eq!(
+        b["hostnames"],
+        json!([
+            {"hostname": "alpha.manage.example.test", "kind": "generated", "primary": true},
+            {"hostname": "alpha.example.org", "kind": "custom", "primary": false}
+        ])
+    );
+    assert!(b.get("hostname_template").is_none());
     assert_eq!(
         b["superuser"],
         json!({"email": "a@example.test", "created": true})
@@ -721,12 +722,8 @@ async fn app_provisioning_listing_isolation_and_503() {
     h.set_base_domain("example.test").await;
     let (_, b) = h.send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": "beta", "mode": "disabled", "superuser": {"email": "b@example.test", "password": "correct-horse-battery"}})).await;
     assert_eq!(
-        (
-            b["hostname"].as_str(),
-            b["hostname_template"].as_str(),
-            b["state"]["mode"].as_str()
-        ),
-        (Some("beta.example.test"), Some("beta.#"), Some("disabled"))
+        (b["hostname"].as_str(), b["state"]["mode"].as_str()),
+        (Some("beta.example.test"), Some("disabled"))
     );
     // The password is not stored anywhere in the data dir (DB, WAL, files).
     for entry in walk(h.dir.path()) {
@@ -754,27 +751,27 @@ async fn app_provisioning_listing_isolation_and_503() {
     let su = json!({"email": "a@example.test", "password": "correct-horse-battery"});
     let cases = [
         (
-            json!({"id": "alpha", "hostname": "other.example.org", "superuser": su}),
+            json!({"id": "alpha", "hostnames": ["other.example.org"], "superuser": su}),
             StatusCode::CONFLICT,
             "app_exists",
         ),
         (
-            json!({"id": "gamma", "hostname": "alpha.example.org", "superuser": su}),
+            json!({"id": "gamma", "hostnames": ["alpha.example.org"], "superuser": su}),
             StatusCode::CONFLICT,
             "hostname_taken",
         ),
         (
-            json!({"id": "gamma", "hostname": MGMT, "superuser": su}),
+            json!({"id": "gamma", "hostnames": [MGMT], "superuser": su}),
             StatusCode::CONFLICT,
             "hostname_taken",
         ),
         (
-            json!({"id": "gamma", "hostname": "gamma.#.example.test", "superuser": su}),
+            json!({"id": "gamma", "hostnames": ["gamma.#.example.test"], "superuser": su}),
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_hostname",
         ),
         (
-            json!({"id": "gamma", "hostname": "#", "superuser": su}),
+            json!({"id": "gamma", "hostnames": ["#"], "superuser": su}),
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_hostname",
         ),
@@ -1143,7 +1140,6 @@ async fn variables_secrets_and_reserved_settings() {
             "PLATFORM_ADMIN_UI",
             "PLATFORM_EGRESS",
             "PLATFORM_EXEC_TIMEOUT",
-            "PLATFORM_HOSTNAME",
             "PLATFORM_IDLE_TIMEOUT",
             "PLATFORM_MEMORY_LIMIT",
             "PLATFORM_MODE",
@@ -1474,68 +1470,24 @@ async fn variables_secrets_and_reserved_settings() {
         (get("PLATFORM_MODE"), get("PLATFORM_IDLE_TIMEOUT")),
         (json!("on-demand"), json!("300"))
     );
-    // Hostname changes: host only, validated, unique, and routing follows atomically.
+    // The single-name setting was replaced by the hostname endpoints (D51).
     let (s, b) = h
         .send(
             "PATCH",
             t,
             url,
             BOOTSTRAP,
-            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "beta.#"}}}),
-        )
-        .await;
-    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
-    let (s, b) = h
-        .send(
-            "PATCH",
-            t,
-            url,
-            BOOTSTRAP,
-            json!({"variables": {"PLATFORM_HOSTNAME": {"value": MGMT}}}),
-        )
-        .await;
-    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
-    let (s, b) = h
-        .send(
-            "PATCH",
-            t,
-            url,
-            BOOTSTRAP,
-            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "not a host"}}}),
+            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "notes.example.test"}}}),
         )
         .await;
     assert_eq!(
         (s, code(&b)),
-        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname")
-    );
-    let (s, _) = h
-        .send(
-            "PATCH",
-            t,
-            url,
-            BOOTSTRAP,
-            json!({"variables": {"PLATFORM_HOSTNAME": {"value": "notes.#"}}}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK);
-    let (s, _, b) = raw(&h.shared, "GET", "alpha.example.test", "/", None, None).await;
-    assert_eq!(
-        (s, code(&b)),
-        (StatusCode::NOT_FOUND, "unknown_host"),
-        "old hostname no longer routes"
-    );
-    let (s, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
-    assert_eq!(
-        (s, code(&b)),
-        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+        (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_setting")
     );
     let (_, a) = h
         .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
         .await;
-    assert_eq!(
-        (a["hostname"].as_str(), a["hostname_template"].as_str()),
-        (Some("notes.example.test"), Some("notes.#"))
-    );
+    assert_eq!(a["hostname"], "alpha.example.test");
     // Cross-app writes are impossible.
     let (s, b) = h
         .send(
@@ -1629,8 +1581,12 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (s, code(&b)),
         (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
     );
+    // The old generated name is kept (retained), not dropped.
     let (s, _, b) = raw(&h.shared, "GET", "alpha.old.test", "/", None, None).await;
-    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "unknown_host"));
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
     // Collision with the management host: the whole change is refused and reports the offender.
     h.create_app("manage").await;
     let (s, b) = h
@@ -1645,7 +1601,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_conflict"));
     assert_eq!(
         b["error"]["details"],
-        json!({"apps": ["manage"], "reason": "management_host"})
+        json!({"conflicts": [{"app": "manage", "hostname": "manage.example.test", "reason": "management_host", "owner": null}]})
     );
     let (_, b) = h.get(t, t, Some(BOOTSTRAP)).await;
     assert_eq!(
@@ -1658,12 +1614,24 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (s, code(&b)),
         (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
     );
-    // Unsetting while templates are in use is refused.
-    let (s, b) = h
+    // Unsetting the app base makes the management hostname the base again.
+    let (s, _) = h
         .send("PATCH", t, t, BOOTSTRAP, json!({"base_domain": null}))
         .await;
-    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_conflict"));
-    assert_eq!(b["error"]["details"]["reason"], "base_domain_in_use");
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, b) = raw(
+        &h.shared,
+        "GET",
+        "alpha.manage.example.test",
+        "/",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
     // Validation.
     for (body, status, want) in [
         (json!({}), StatusCode::BAD_REQUEST, "bad_request"),
@@ -1733,7 +1701,8 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     .await;
     assert_eq!(
         (b["base_domain"].as_str(), b["max_active_workers"].as_i64()),
-        (Some("new.test"), Some(3))
+        (None, Some(3)),
+        "the app base was unset before the restart"
     );
     let (s, _, b) = raw(&router, "GET", "alpha.new.test", "/", None, None).await;
     assert_eq!(

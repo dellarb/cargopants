@@ -29,7 +29,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused | |
 | DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
-| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | base-domain move per D2 | |
+| PATCH | /api/v1/host/settings | – | ✓ | – | 1 | app-base move per D51 | |
 | GET | /api/v1/host/status | – | ✓ | – | 3 | | |
 | GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked | |
 | PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
@@ -42,6 +42,9 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
 | DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) | |
+| POST | /api/v1/apps/{id}/hostnames | – | ✓ | – | 11 | add a custom hostname (D51) | |
+| DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | – | 11 | not the primary or generated name (D51) | |
+| PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | – | 11 | atomic, no restart (D51) | |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only | |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
@@ -77,12 +80,12 @@ required key switch. App-key discovery is independent of switches.
 
 | Rule | Who |
 | --- | --- |
-| Write `PLATFORM_*` (hostname, mode, timeouts, egress, native dashboard, notify, limits) | host |
+| Write `PLATFORM_*` (mode, timeouts, egress, native dashboard, notify, limits) | host |
 | Choose which client addresses may access native administration and batches carrying superuser or unclassifiable credentials on an app hostname (D29) | host, via `PLATFORM_ADMIN_UI` |
 | Read and clear one app's logs | host, app with Deploy (own app only, D24) |
 | Restart an app, read host status, change the free-space floor and log bounds | host |
 | Write ordinary variables and secrets | host, app with Deploy |
 | Read secret values | nobody (write-only) |
-| Change hostname / base domain | host |
+| Add, remove or make primary a hostname; change the app base (D51) | host |
 | See key tokens | only the creator, once, in the create response |
 | Enroll a PocketBase app, select native record fields or rotate the managed identity (D42) | host |

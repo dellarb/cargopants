@@ -70,43 +70,9 @@ pub fn base_domain(input: &str) -> Result<String, String> {
     Ok(d)
 }
 
-/// Returns (template, resolved). The template keeps the trailing `#` label; it is
-/// what is stored as `PLATFORM_HOSTNAME`. `base` is the host base domain.
-pub fn resolve_hostname(
-    input: &str,
-    base: Option<&str>,
-) -> Result<(String, String), HostnameError> {
-    let s = input.strip_suffix('.').unwrap_or(input);
-    if s == "#" {
-        return Err(HostnameError::Invalid(
-            "a bare `#` (the base domain itself) is not allowed".into(),
-        ));
-    }
-    if let Some(prefix) = s.strip_suffix(".#") {
-        let Some(base) = base else {
-            return Err(HostnameError::BaseDomainUnset);
-        };
-        let prefix = normalise_labels(prefix, 1).map_err(HostnameError::Invalid)?;
-        let full = normalise_fqdn(&format!("{prefix}.{base}")).map_err(HostnameError::Invalid)?;
-        return Ok((format!("{prefix}.#"), full));
-    }
-    if s.contains('#') {
-        return Err(HostnameError::Invalid(
-            "`#` may only be the last label".into(),
-        ));
-    }
-    let full = normalise_fqdn(s).map_err(HostnameError::Invalid)?;
-    Ok((full.clone(), full))
-}
-
-pub fn default_hostname_template(app_id: &str) -> String {
-    format!("{app_id}.#")
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum HostnameError {
-    Invalid(String),
-    BaseDomainUnset,
+/// D51: the generated hostname of an app, `<app-id>.<effective-app-base>`, normalised.
+pub fn generated_hostname(app_id: &str, base: &str) -> Result<String, String> {
+    normalise_fqdn(&format!("{app_id}.{base}"))
 }
 
 pub fn bootstrap_key(k: &str) -> Result<(), String> {
@@ -294,45 +260,17 @@ mod tests {
     }
 
     #[test]
-    fn hostname_templates_and_resolution() {
+    fn generated_hostnames_follow_the_effective_base() {
         assert_eq!(
-            resolve_hostname("notes.#", Some("example.com")).unwrap(),
-            ("notes.#".into(), "notes.example.com".into())
+            generated_hostname("scouts", "platform.example.com").unwrap(),
+            "scouts.platform.example.com"
         );
+        // A single-label base still yields a two-label host.
         assert_eq!(
-            resolve_hostname("Notes.#", Some("Example.com")).unwrap().1,
-            "notes.example.com"
-        );
-        assert_eq!(
-            resolve_hostname("a.b.#", Some("example.com")).unwrap().1,
-            "a.b.example.com"
-        );
-        assert_eq!(
-            resolve_hostname("notes.example.org", None).unwrap().1,
-            "notes.example.org"
-        );
-        assert_eq!(
-            resolve_hostname("notes.#", None),
-            Err(HostnameError::BaseDomainUnset)
-        );
-        assert!(matches!(
-            resolve_hostname("#", Some("example.com")),
-            Err(HostnameError::Invalid(_))
-        ));
-        assert!(matches!(
-            resolve_hostname("a.#.b", Some("example.com")),
-            Err(HostnameError::Invalid(_))
-        ));
-        assert!(matches!(
-            resolve_hostname("a#.example.com", Some("example.com")),
-            Err(HostnameError::Invalid(_))
-        ));
-        // A single-label base domain still yields a two-label host.
-        assert_eq!(
-            resolve_hostname("app.#", Some("localhost")).unwrap().1,
+            generated_hostname("app", "localhost").unwrap(),
             "app.localhost"
         );
-        assert_eq!(default_hostname_template("notes"), "notes.#");
+        assert!(generated_hostname("app", &"a.".repeat(130)).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! migrations (spec §1). All SQL lives here. Functions take a plain
 //! `&mut Connection` so they are testable without the async wrapper.
 
-use crate::validate::{self, HostnameError};
+use crate::validate;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
@@ -116,6 +116,23 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE apps ADD COLUMN uid INTEGER CHECK (uid IS NULL OR uid BETWEEN 30000 AND 59999);
     CREATE UNIQUE INDEX apps_uid ON apps(uid);
+    ",
+    // 8: D51 routed hostnames. One row per name an app answers to; the primary name stays
+    // mirrored in `apps.hostname`. Every pre-existing app hostname is copied first, as
+    // `custom`, so a name that already routed can never be taken by a derived one
+    // (`reconcile_generated` adds the derived names afterwards, skipping any that are owned).
+    // The single-name `PLATFORM_HOSTNAME` setting is superseded by this table.
+    "
+    CREATE TABLE app_hostnames (
+        hostname TEXT PRIMARY KEY,
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('generated','custom','retained')),
+        created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX app_hostnames_app ON app_hostnames(app_id);
+    INSERT INTO app_hostnames(hostname,app_id,kind,created_at)
+        SELECT hostname, id, 'custom', created_at FROM apps;
+    DELETE FROM app_variables WHERE name = 'PLATFORM_HOSTNAME';
     ",
 ];
 
@@ -619,12 +636,9 @@ pub struct SettingsPatch {
 }
 
 pub enum SettingsError {
-    /// D2: apps whose hostname would be invalid, duplicated or equal to the management host,
-    /// or apps that still use a `#` template when the base domain is unset.
-    HostnameConflict {
-        apps: Vec<String>,
-        reason: &'static str,
-    },
+    /// D51: the new app base would derive a hostname that is invalid, reserved for
+    /// management or already routed to another app. Nothing was changed.
+    HostnameConflict(Vec<NameConflict>),
     Db(rusqlite::Error),
 }
 impl From<rusqlite::Error> for SettingsError {
@@ -633,7 +647,7 @@ impl From<rusqlite::Error> for SettingsError {
     }
 }
 
-/// D2: re-resolve every `#` template in one transaction; commit all or nothing.
+/// D51: re-derive every app's generated hostname in one transaction; commit all or nothing.
 pub fn update_host_settings(
     c: &mut Connection,
     patch: &SettingsPatch,
@@ -641,74 +655,11 @@ pub fn update_host_settings(
 ) -> Result<HostSettings, SettingsError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(new_base) = &patch.base_domain {
-        let apps = apps_with_templates(&tx)?;
-        let mut resolved: Vec<(String, String)> = Vec::new();
-        let mut conflicts: Vec<String> = Vec::new();
-        let mut reason = "hostname_invalid";
-        for (id, template) in &apps {
-            let want = match validate::resolve_hostname(template, new_base.as_deref()) {
-                Ok((_, host)) => host,
-                Err(HostnameError::BaseDomainUnset) => {
-                    conflicts.push(id.clone());
-                    reason = "base_domain_in_use";
-                    continue;
-                }
-                Err(HostnameError::Invalid(_)) => {
-                    conflicts.push(id.clone());
-                    continue;
-                }
-            };
-            if want == management_host {
-                conflicts.push(id.clone());
-                reason = "management_host";
-                continue;
-            }
-            resolved.push((id.clone(), want));
+        let plan = plan_generated(&tx, new_base.as_deref(), management_host)?;
+        if !plan.conflicts.is_empty() {
+            return Err(SettingsError::HostnameConflict(plan.conflicts));
         }
-        if conflicts.is_empty() {
-            let mut seen = std::collections::HashMap::new();
-            for (id, host) in &resolved {
-                if let Some(other) = seen.insert(host.clone(), id.clone()) {
-                    conflicts.extend([other, id.clone()]);
-                    reason = "hostname_taken";
-                }
-            }
-            // Explicit-FQDN apps keep their name; a template must not land on one of them.
-            let mut stmt = tx.prepare(
-                "SELECT a.id, a.hostname FROM apps a JOIN app_variables v
-                   ON v.app_id = a.id AND v.name = 'PLATFORM_HOSTNAME' AND v.value NOT LIKE '%.#'",
-            )?;
-            for row in
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            {
-                let (id, host) = row?;
-                if let Some(other) = seen.get(&host) {
-                    conflicts.extend([other.clone(), id]);
-                    reason = "hostname_taken";
-                }
-            }
-        }
-        if !conflicts.is_empty() {
-            conflicts.sort();
-            conflicts.dedup();
-            return Err(SettingsError::HostnameConflict {
-                apps: conflicts,
-                reason,
-            });
-        }
-        // Two passes avoid transient UNIQUE collisions while hostnames swap.
-        for (id, _) in &resolved {
-            tx.execute(
-                "UPDATE apps SET hostname = 'pending.' || id || '.invalid' WHERE id = ?1",
-                [id],
-            )?;
-        }
-        for (id, host) in &resolved {
-            tx.execute(
-                "UPDATE apps SET hostname = ?2 WHERE id = ?1",
-                params![id, host],
-            )?;
-        }
+        apply_generated(&tx, &plan.steps)?;
         put_setting(&tx, "base_domain", new_base.as_deref())?;
     }
     if let Some(n) = patch.max_active_workers {
@@ -726,6 +677,314 @@ pub fn update_host_settings(
     let out = host_settings(&tx)?;
     tx.commit()?;
     Ok(out)
+}
+
+// ---------------------------------------------------------------- routed hostnames (D51)
+
+/// At most this many names (generated, custom and retained together) route to one app.
+pub const MAX_APP_HOSTNAMES: usize = 16;
+
+/// One name an app answers to. `kind` is `generated`, `custom` or `retained`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostnameRow {
+    pub hostname: String,
+    pub kind: String,
+    pub primary: bool,
+}
+
+/// Why one prospective name cannot be claimed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictReason {
+    /// The management hostname is never an app name.
+    Management,
+    /// Already routed to this other app (first saved wins).
+    Owned(String),
+    /// Not a valid FQDN.
+    Invalid(String),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameConflict {
+    /// The app that would have received the name.
+    pub app: String,
+    pub hostname: String,
+    pub reason: ConflictReason,
+}
+
+/// The base the generated names hang off: the configured app base, else the management host.
+pub fn effective_base<'a>(base: Option<&'a str>, management_host: &'a str) -> &'a str {
+    base.unwrap_or(management_host)
+}
+
+/// All names of every app, primary flag included.
+fn hostnames_by_app(
+    c: &Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, Vec<HostnameRow>>> {
+    let mut stmt = c.prepare(
+        "SELECT h.app_id, h.hostname, h.kind, h.hostname = a.hostname
+           FROM app_hostnames h JOIN apps a ON a.id = h.app_id",
+    )?;
+    let mut out: std::collections::HashMap<String, Vec<HostnameRow>> = Default::default();
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            HostnameRow {
+                hostname: r.get(1)?,
+                kind: r.get(2)?,
+                primary: r.get(3)?,
+            },
+        ))
+    })? {
+        let (app, h) = row?;
+        out.entry(app).or_default().push(h);
+    }
+    for list in out.values_mut() {
+        sort_hostnames(list);
+    }
+    Ok(out)
+}
+
+fn sort_hostnames(list: &mut [HostnameRow]) {
+    let rank = |h: &HostnameRow| match (h.primary, h.kind.as_str()) {
+        (true, _) => 0,
+        (_, "generated") => 1,
+        (_, "custom") => 2,
+        _ => 3,
+    };
+    list.sort_by(|a, b| (rank(a), &a.hostname).cmp(&(rank(b), &b.hostname)));
+}
+
+fn hostnames_of(c: &Connection, app_id: &str) -> rusqlite::Result<Vec<HostnameRow>> {
+    let mut list: Vec<HostnameRow> = c
+        .prepare(
+            "SELECT h.hostname, h.kind, h.hostname = a.hostname
+               FROM app_hostnames h JOIN apps a ON a.id = h.app_id WHERE h.app_id = ?1",
+        )?
+        .query_map([app_id], |r| {
+            Ok(HostnameRow {
+                hostname: r.get(0)?,
+                kind: r.get(1)?,
+                primary: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    sort_hostnames(&mut list);
+    Ok(list)
+}
+
+fn owner_of(c: &Connection, hostname: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT app_id FROM app_hostnames WHERE hostname = ?1",
+        [hostname],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Judge one prospective name for `app`: `Ok(true)` it is free, `Ok(false)` the app
+/// already has it (the same route is not stored twice), `Err` why it cannot be claimed.
+fn judge(
+    c: &Connection,
+    app: &str,
+    hostname: &str,
+    management_host: &str,
+) -> rusqlite::Result<Result<bool, NameConflict>> {
+    let conflict = |reason| NameConflict {
+        app: app.to_string(),
+        hostname: hostname.to_string(),
+        reason,
+    };
+    if hostname == management_host {
+        return Ok(Err(conflict(ConflictReason::Management)));
+    }
+    Ok(match owner_of(c, hostname)? {
+        None => Ok(true),
+        Some(o) if o == app => Ok(false),
+        Some(o) => Err(conflict(ConflictReason::Owned(o))),
+    })
+}
+
+/// One app's change when the generated name moves.
+struct GeneratedStep {
+    app: String,
+    name: String,
+}
+struct GeneratedPlan {
+    steps: Vec<GeneratedStep>,
+    conflicts: Vec<NameConflict>,
+}
+
+/// Derive every live app's generated name for `base` and check it against the current
+/// table. Pure read: the caller decides whether a conflict aborts or is skipped.
+fn plan_generated(
+    c: &Connection,
+    base: Option<&str>,
+    management_host: &str,
+) -> rusqlite::Result<GeneratedPlan> {
+    let base = effective_base(base, management_host);
+    let mut plan = GeneratedPlan {
+        steps: Vec::new(),
+        conflicts: Vec::new(),
+    };
+    let ids: Vec<String> = c
+        .prepare("SELECT id FROM apps WHERE lifecycle <> 'deleting' ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        match validate::generated_hostname(&id, base) {
+            Err(m) => plan.conflicts.push(NameConflict {
+                app: id.clone(),
+                hostname: format!("{id}.{base}"),
+                reason: ConflictReason::Invalid(m),
+            }),
+            Ok(name) => match judge(c, &id, &name, management_host)? {
+                Ok(_) => plan.steps.push(GeneratedStep { app: id, name }),
+                Err(conflict) => plan.conflicts.push(conflict),
+            },
+        }
+    }
+    Ok(plan)
+}
+
+/// Make each step's name the app's `generated` one. A previous generated name that is
+/// not the new one becomes `retained`: it keeps routing (and stays primary if it was)
+/// until the operator removes it.
+fn apply_generated(tx: &Transaction, steps: &[GeneratedStep]) -> rusqlite::Result<()> {
+    let at = now_string();
+    for s in steps {
+        tx.execute(
+            "UPDATE app_hostnames SET kind = 'retained'
+               WHERE app_id = ?1 AND kind = 'generated' AND hostname <> ?2",
+            params![s.app, s.name],
+        )?;
+        tx.execute(
+            "INSERT INTO app_hostnames(hostname,app_id,kind,created_at) VALUES(?1,?2,'generated',?3)
+             ON CONFLICT(hostname) DO UPDATE SET kind = 'generated'",
+            params![s.name, s.app, at],
+        )?;
+    }
+    Ok(())
+}
+
+/// Startup and upgrade reconciliation (D51). Brings every app's generated name up to
+/// date with the configured base and the management host, and makes sure every app's
+/// primary is a stored route. A derived name already owned by another app is skipped
+/// and returned, never taken; existing routes are never removed.
+pub fn reconcile_generated(
+    c: &mut Connection,
+    management_host: &str,
+) -> rusqlite::Result<Vec<NameConflict>> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO app_hostnames(hostname,app_id,kind,created_at)
+           SELECT hostname, id, 'custom', created_at FROM apps",
+        [],
+    )?;
+    let base = host_settings(&tx)?.base_domain;
+    let plan = plan_generated(&tx, base.as_deref(), management_host)?;
+    apply_generated(&tx, &plan.steps)?;
+    tx.commit()?;
+    Ok(plan.conflicts)
+}
+
+pub enum HostnameOpError {
+    AppNotFound,
+    /// The name is not one of this app's names.
+    NotFound,
+    Conflict(NameConflict),
+    /// The primary name cannot be removed; make another name primary first.
+    IsPrimary,
+    /// The generated name always routes.
+    IsGenerated,
+    TooMany,
+    Db(rusqlite::Error),
+}
+impl From<rusqlite::Error> for HostnameOpError {
+    fn from(e: rusqlite::Error) -> Self {
+        HostnameOpError::Db(e)
+    }
+}
+
+fn live_app(tx: &Transaction, app_id: &str) -> Result<AppRow, HostnameOpError> {
+    get_app(tx, app_id)?
+        .filter(|a| a.lifecycle != "deleting")
+        .ok_or(HostnameOpError::AppNotFound)
+}
+
+/// Add one custom name (already normalised). Idempotent for a name the app already has.
+pub fn add_hostname(
+    c: &mut Connection,
+    app_id: &str,
+    hostname: &str,
+    management_host: &str,
+) -> Result<(), HostnameOpError> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    live_app(&tx, app_id)?;
+    match judge(&tx, app_id, hostname, management_host)? {
+        Err(conflict) => return Err(HostnameOpError::Conflict(conflict)),
+        Ok(false) => {}
+        Ok(true) => {
+            let n: usize = tx.query_row(
+                "SELECT COUNT(*) FROM app_hostnames WHERE app_id = ?1",
+                [app_id],
+                |r| r.get(0),
+            )?;
+            if n >= MAX_APP_HOSTNAMES {
+                return Err(HostnameOpError::TooMany);
+            }
+            tx.execute(
+                "INSERT INTO app_hostnames(hostname,app_id,kind,created_at) VALUES(?1,?2,'custom',?3)",
+                params![hostname, app_id, now_string()],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Remove one name. The primary and the generated name cannot be removed.
+pub fn remove_hostname(
+    c: &mut Connection,
+    app_id: &str,
+    hostname: &str,
+) -> Result<(), HostnameOpError> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let app = live_app(&tx, app_id)?;
+    let kind: String = tx
+        .query_row(
+            "SELECT kind FROM app_hostnames WHERE hostname = ?1 AND app_id = ?2",
+            params![hostname, app_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(HostnameOpError::NotFound)?;
+    if app.hostname == hostname {
+        return Err(HostnameOpError::IsPrimary);
+    }
+    if kind == "generated" {
+        return Err(HostnameOpError::IsGenerated);
+    }
+    tx.execute("DELETE FROM app_hostnames WHERE hostname = ?1", [hostname])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Make one of the app's own names primary: a single row update, nothing else moves.
+pub fn set_primary_hostname(
+    c: &mut Connection,
+    app_id: &str,
+    hostname: &str,
+) -> Result<(), HostnameOpError> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    live_app(&tx, app_id)?;
+    if owner_of(&tx, hostname)?.as_deref() != Some(app_id) {
+        return Err(HostnameOpError::NotFound);
+    }
+    tx.execute(
+        "UPDATE apps SET hostname = ?2 WHERE id = ?1",
+        params![app_id, hostname],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// D41: the sealed host notification settings blob, if any has been stored.
@@ -748,15 +1007,6 @@ pub fn put_notification_sealed(c: &Connection, sealed: &[u8]) -> rusqlite::Resul
     Ok(())
 }
 
-fn apps_with_templates(tx: &Transaction) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut stmt = tx.prepare(
-        "SELECT app_id, value FROM app_variables WHERE name = 'PLATFORM_HOSTNAME' AND value LIKE '%.#'
-           AND app_id IN (SELECT id FROM apps WHERE lifecycle <> 'deleting') ORDER BY app_id",
-    )?;
-    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect()
-}
-
 // ---------------------------------------------------------------- apps
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -774,6 +1024,8 @@ pub struct AppRow {
     pub last_activation: Option<String>,
     /// D49: the app's own uid = gid. `None` only until the next startup assigns it.
     pub uid: Option<u32>,
+    /// D51: every name the app routes, primary first. Filled by `get_app` / `list_apps`.
+    pub hostnames: Vec<HostnameRow>,
 }
 
 const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid";
@@ -790,21 +1042,33 @@ fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
         activation_intent: r.get(7)?,
         last_activation: r.get(8)?,
         uid: r.get(9)?,
+        hostnames: Vec::new(),
     })
 }
 
 pub fn get_app(c: &Connection, id: &str) -> rusqlite::Result<Option<AppRow>> {
-    c.query_row(
-        &format!("SELECT {APP_COLS} FROM apps WHERE id = ?1"),
-        [id],
-        app_row,
-    )
-    .optional()
+    let row = c
+        .query_row(
+            &format!("SELECT {APP_COLS} FROM apps WHERE id = ?1"),
+            [id],
+            app_row,
+        )
+        .optional()?;
+    row.map(|mut r| {
+        r.hostnames = hostnames_of(c, id)?;
+        Ok(r)
+    })
+    .transpose()
 }
 
 pub fn list_apps(c: &Connection) -> rusqlite::Result<Vec<AppRow>> {
     let mut stmt = c.prepare(&format!("SELECT {APP_COLS} FROM apps ORDER BY id"))?;
-    stmt.query_map([], app_row)?.collect()
+    let mut rows: Vec<AppRow> = stmt.query_map([], app_row)?.collect::<Result<_, _>>()?;
+    let mut names = hostnames_by_app(c)?;
+    for r in &mut rows {
+        r.hostnames = names.remove(&r.id).unwrap_or_default();
+    }
+    Ok(rows)
 }
 
 pub fn set_health(c: &Connection, id: &str, health: &str) -> rusqlite::Result<()> {
@@ -864,8 +1128,10 @@ pub fn assign_missing_uids(c: &mut Connection) -> rusqlite::Result<Vec<(String, 
 
 pub enum CreateError {
     AppExists,
-    HostnameTaken,
-    ManagementHost,
+    /// D51: at least one prospective name is reserved, owned by another app or invalid.
+    /// Nothing was created.
+    Hostnames(Vec<NameConflict>),
+    TooManyHostnames,
     NoPort,
     /// D49: the per-app identity range is exhausted.
     NoIdentity,
@@ -877,56 +1143,85 @@ impl From<rusqlite::Error> for CreateError {
     }
 }
 
-/// Uniqueness pre-check without writing, so provisioning is not started for a
-/// request that is certain to collide.
+/// The complete set of names a new app would route: its generated name first, then the
+/// requested custom names (already normalised), without repeats.
+fn prospective_names(
+    c: &Connection,
+    id: &str,
+    custom: &[String],
+    management_host: &str,
+) -> Result<Vec<(String, &'static str)>, CreateError> {
+    let base = host_settings(c)?.base_domain;
+    let base = effective_base(base.as_deref(), management_host);
+    let generated = validate::generated_hostname(id, base).map_err(|m| {
+        CreateError::Hostnames(vec![NameConflict {
+            app: id.to_string(),
+            hostname: format!("{id}.{base}"),
+            reason: ConflictReason::Invalid(m),
+        }])
+    })?;
+    let mut names = vec![(generated, "generated")];
+    for h in custom {
+        if !names.iter().any(|(n, _)| n == h) {
+            names.push((h.clone(), "custom"));
+        }
+    }
+    if names.len() > MAX_APP_HOSTNAMES {
+        return Err(CreateError::TooManyHostnames);
+    }
+    Ok(names)
+}
+
+/// Check a whole prospective routing set without writing, so provisioning is not started
+/// for a request that is certain to collide. Every conflict is reported, not just the first.
 pub fn check_available(
     c: &Connection,
     id: &str,
-    hostname: &str,
+    custom: &[String],
     management_host: &str,
 ) -> Result<(), CreateError> {
-    if hostname == management_host {
-        return Err(CreateError::ManagementHost);
-    }
     if get_app(c, id)?.is_some() {
         return Err(CreateError::AppExists);
     }
-    let taken: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM apps WHERE hostname = ?1)",
-        [hostname],
-        |r| r.get(0),
-    )?;
-    if taken {
-        return Err(CreateError::HostnameTaken);
+    let mut conflicts = Vec::new();
+    for (name, _) in prospective_names(c, id, custom, management_host)? {
+        if let Err(conflict) = judge(c, id, &name, management_host)? {
+            conflicts.push(conflict);
+        }
     }
-    Ok(())
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(CreateError::Hostnames(conflicts))
+    }
 }
 
 pub fn insert_app(
     c: &mut Connection,
     id: &str,
-    template: &str,
-    hostname: &str,
+    custom: &[String],
     mode: &str,
     management_host: &str,
     uid: u32,
 ) -> Result<AppRow, CreateError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = insert_app_rows(&tx, id, template, hostname, mode, management_host, uid)?;
+    let row = insert_app_rows(&tx, id, custom, mode, management_host, uid)?;
     tx.commit()?;
     Ok(row)
 }
 
+/// Insert the app and its whole routing set, or nothing. The generated name is the
+/// primary.
 pub(crate) fn insert_app_rows(
     tx: &Transaction,
     id: &str,
-    template: &str,
-    hostname: &str,
+    custom: &[String],
     mode: &str,
     management_host: &str,
     uid: u32,
 ) -> Result<AppRow, CreateError> {
-    check_available(tx, id, hostname, management_host)?;
+    check_available(tx, id, custom, management_host)?;
+    let names = prospective_names(tx, id, custom, management_host)?;
     let used: std::collections::HashSet<u16> = {
         let mut stmt = tx.prepare("SELECT port FROM apps")?;
         stmt.query_map([], |r| r.get(0))?
@@ -940,14 +1235,18 @@ pub(crate) fn insert_app_rows(
     let at = fmt(OffsetDateTime::now_utc());
     tx.execute(
         "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid) VALUES(?1,?2,?3,'undeployed','unknown',?4,?5)",
-        params![id, hostname, port, at, uid],
+        params![id, names[0].0, port, at, uid],
     )?;
-    for (name, value) in [("PLATFORM_HOSTNAME", template), ("PLATFORM_MODE", mode)] {
+    for (name, kind) in &names {
         tx.execute(
-            "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,?2,?3,0,?4)",
-            params![id, name, value, at],
+            "INSERT INTO app_hostnames(hostname,app_id,kind,created_at) VALUES(?1,?2,?3,?4)",
+            params![name, id, kind, at],
         )?;
     }
+    tx.execute(
+        "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,'PLATFORM_MODE',?2,0,?3)",
+        params![id, mode, at],
+    )?;
     Ok(get_app(tx, id)?.expect("just inserted"))
 }
 
@@ -961,6 +1260,7 @@ pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> 
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let keys = tx.execute("DELETE FROM keys WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [id])?;
+    tx.execute("DELETE FROM app_hostnames WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM releases WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM apps WHERE id = ?1", [id])?;
     tx.commit()?;
@@ -1080,10 +1380,6 @@ pub enum PatchError {
     Key(KeyError),
     AppNotFound,
     Busy(String),
-    HostnameTaken,
-    HostnameInvalid(String),
-    BaseDomainUnset,
-    ManagementHost,
     TooLarge(usize),
     Db(rusqlite::Error),
 }
@@ -1094,7 +1390,6 @@ impl From<rusqlite::Error> for PatchError {
 }
 
 pub struct PatchResult {
-    pub hostname_changed: bool,
     pub mode_changed: bool,
 }
 
@@ -1106,7 +1401,6 @@ pub fn apply_variables(
     c: &mut Connection,
     app_id: &str,
     changes: &[VarChange],
-    management_host: &str,
     app_key_id: Option<&str>,
 ) -> Result<PatchResult, PatchError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1116,7 +1410,7 @@ pub fn apply_variables(
             .ok_or(PatchError::Key(KeyError::Invalid))?;
         key.check_active().map_err(PatchError::Key)?;
     }
-    let result = apply_variables_in(&tx, app_id, changes, management_host)?;
+    let result = apply_variables_in(&tx, app_id, changes)?;
     tx.commit()?;
     Ok(result)
 }
@@ -1125,14 +1419,12 @@ pub(crate) fn apply_variables_in(
     tx: &Transaction,
     app_id: &str,
     changes: &[VarChange],
-    management_host: &str,
 ) -> Result<PatchResult, PatchError> {
     let Some(app) = get_app(tx, app_id)?.filter(|app| app.lifecycle != "deleting") else {
         return Err(PatchError::AppNotFound);
     };
     let at = now_string();
     let mut result = PatchResult {
-        hostname_changed: false,
         mode_changed: false,
     };
     for ch in changes {
@@ -1149,35 +1441,6 @@ pub(crate) fn apply_variables_in(
                 secret,
                 ..
             } => {
-                if ch.name == "PLATFORM_HOSTNAME" {
-                    let template = value.as_deref().unwrap_or_default();
-                    let base = host_settings(tx)?.base_domain;
-                    let (template, host) = validate::resolve_hostname(template, base.as_deref())
-                        .map_err(|e| match e {
-                            HostnameError::Invalid(m) => PatchError::HostnameInvalid(m),
-                            HostnameError::BaseDomainUnset => PatchError::BaseDomainUnset,
-                        })?;
-                    if host == management_host {
-                        return Err(PatchError::ManagementHost);
-                    }
-                    let taken: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM apps WHERE hostname = ?1 AND id <> ?2)",
-                        params![host, app_id],
-                        |r| r.get(0),
-                    )?;
-                    if taken {
-                        return Err(PatchError::HostnameTaken);
-                    }
-                    if host != app.hostname {
-                        tx.execute(
-                            "UPDATE apps SET hostname = ?2 WHERE id = ?1",
-                            params![app_id, host],
-                        )?;
-                        result.hostname_changed = true;
-                    }
-                    upsert_var(tx, app_id, &ch.name, Some(&template), None, false, &at)?;
-                    continue;
-                }
                 if ch.name == "PLATFORM_MODE" {
                     if matches!(app.lifecycle.as_str(), "maintenance" | "deleting") {
                         return Err(PatchError::Busy(app.lifecycle.clone()));
@@ -1543,36 +1806,55 @@ mod tests {
         migrate(&mut c).unwrap();
         c
     }
-    fn app(c: &mut Connection, id: &str, template: &str, host: &str) -> AppRow {
+    const MGMT: &str = "manage.example.test";
+    /// An app with only its generated name, `<id>.example.test`.
+    fn app(c: &mut Connection, id: &str) -> AppRow {
+        app_with(c, id, &[])
+    }
+    fn app_with(c: &mut Connection, id: &str, custom: &[&str]) -> AppRow {
+        let tx = c.transaction().unwrap();
+        put_setting(&tx, "base_domain", Some("example.test")).unwrap();
+        tx.commit().unwrap();
         let uid = reserve_app_uid(c).unwrap().unwrap();
-        insert_app(
-            c,
-            id,
-            template,
-            host,
-            "on-demand",
-            "manage.example.test",
-            uid,
-        )
-        .ok()
-        .unwrap()
+        let custom: Vec<String> = custom.iter().map(|h| h.to_string()).collect();
+        insert_app(c, id, &custom, "on-demand", MGMT, uid)
+            .ok()
+            .unwrap()
+    }
+    fn names(c: &Connection, id: &str) -> Vec<(String, String, bool)> {
+        get_app(c, id)
+            .unwrap()
+            .unwrap()
+            .hostnames
+            .into_iter()
+            .map(|h| (h.hostname, h.kind, h.primary))
+            .collect()
+    }
+    fn patch_base(base: Option<&str>) -> SettingsPatch {
+        SettingsPatch {
+            base_domain: Some(base.map(String::from)),
+            max_active_workers: None,
+            storage_floor_bytes: None,
+            log_max_bytes: None,
+            log_max_age_days: None,
+        }
     }
 
     #[test]
     fn app_identities_are_unique_monotonic_and_never_reused() {
         use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
         let mut c = mem();
-        let a = app(&mut c, "alpha", "alpha.#", "alpha.example.test");
-        let b = app(&mut c, "beta", "beta.#", "beta.example.test");
+        let a = app(&mut c, "alpha");
+        let b = app(&mut c, "beta");
         assert_eq!(a.uid, Some(APP_ID_MIN));
         assert_eq!(b.uid, Some(APP_ID_MIN + 1));
         // Deleting the newest app does not make its identity available again.
         delete_app_rows(&mut c, "beta").unwrap();
-        let g = app(&mut c, "gamma", "gamma.#", "gamma.example.test");
+        let g = app(&mut c, "gamma");
         assert_eq!(g.uid, Some(APP_ID_MIN + 2));
         // A failed creation burns its reservation; nothing collides.
         reserve_app_uid(&c).unwrap();
-        let d = app(&mut c, "delta", "delta.#", "delta.example.test");
+        let d = app(&mut c, "delta");
         assert_eq!(d.uid, Some(APP_ID_MIN + 4));
         // The UNIQUE index refuses a duplicate even if the counter were rewound.
         meta_set(&c, "next_app_uid", APP_ID_MIN.to_string().as_bytes()).unwrap();
@@ -1614,7 +1896,7 @@ mod tests {
     #[test]
     fn expired_activation_cannot_enter_maintenance() {
         let mut c = mem();
-        app(&mut c, "notes", "notes.example.test", "notes.example.test");
+        app(&mut c, "notes");
         let deadline = tokio::time::Instant::now();
         assert_eq!(
             begin_operation(&mut c, "notes", "{}", Some(deadline)).unwrap(),
@@ -1897,60 +2179,210 @@ mod tests {
     }
 
     #[test]
-    fn app_insert_enforces_unique_id_hostname_port_and_management_host() {
+    fn app_insert_claims_the_whole_routing_set_or_nothing() {
         let mut c = mem();
-        let a = app(&mut c, "alpha", "alpha.#", "alpha.example.test");
-        let b = app(&mut c, "beta", "beta.#", "beta.example.test");
+        let a = app_with(
+            &mut c,
+            "alpha",
+            &["alpha.custom.test", "alpha.example.test"],
+        );
+        let b = app(&mut c, "beta");
         assert_ne!(a.port, b.port);
         assert_eq!(a.lifecycle, "undeployed");
+        // The generated name is primary; an identical custom name is one route.
+        assert_eq!(
+            names(&c, "alpha"),
+            [
+                ("alpha.example.test".into(), "generated".into(), true),
+                ("alpha.custom.test".into(), "custom".into(), false)
+            ]
+        );
+        let new = |c: &mut Connection, id: &str, custom: &[&str]| {
+            let custom: Vec<String> = custom.iter().map(|h| h.to_string()).collect();
+            insert_app(c, id, &custom, "on-demand", MGMT, 39999)
+        };
         assert!(matches!(
-            insert_app(
-                &mut c,
-                "alpha",
-                "x.#",
-                "x.example.test",
-                "on-demand",
-                "m.example.test",
-                39999
-            ),
+            new(&mut c, "alpha", &[]),
             Err(CreateError::AppExists)
         ));
+        // A custom name owned by another app rejects the whole app, naming the owner.
+        let Err(CreateError::Hostnames(conflicts)) =
+            new(&mut c, "gamma", &["beta.example.test", "free.example.test"])
+        else {
+            panic!("expected conflict")
+        };
+        assert_eq!(
+            conflicts,
+            [NameConflict {
+                app: "gamma".into(),
+                hostname: "beta.example.test".into(),
+                reason: ConflictReason::Owned("beta".into())
+            }]
+        );
+        // The reserved management host is refused, as a custom name and as a derived one.
         assert!(matches!(
-            insert_app(
-                &mut c,
-                "gamma",
-                "alpha.#",
-                "alpha.example.test",
-                "on-demand",
-                "m.example.test",
-                39999
-            ),
-            Err(CreateError::HostnameTaken)
+            new(&mut c, "gamma", &[MGMT]),
+            Err(CreateError::Hostnames(v)) if v[0].reason == ConflictReason::Management
         ));
-        assert!(matches!(
-            insert_app(
-                &mut c,
-                "gamma",
-                "m.example.test",
-                "m.example.test",
-                "on-demand",
-                "m.example.test",
-                39999
-            ),
-            Err(CreateError::ManagementHost)
-        ));
-        assert_eq!(list_apps(&c).unwrap().len(), 2);
+        assert_eq!(list_apps(&c).unwrap().len(), 2, "nothing partial was kept");
+        assert!(owner_of(&c, "free.example.test").unwrap().is_none());
         let vars = list_variables(&c, "alpha").unwrap();
         assert_eq!(
             vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
-            ["PLATFORM_HOSTNAME", "PLATFORM_MODE"]
+            ["PLATFORM_MODE"]
         );
+    }
+
+    #[test]
+    fn a_derived_name_never_takes_a_name_an_app_already_owns() {
+        let mut c = mem();
+        // `scouts.example.test` is claimed first, by another app as a custom name.
+        app_with(&mut c, "other", &["scouts.example.test"]);
+        let Err(CreateError::Hostnames(v)) =
+            insert_app(&mut c, "scouts", &[], "on-demand", MGMT, 39999)
+        else {
+            panic!("expected conflict")
+        };
+        assert_eq!(v[0].reason, ConflictReason::Owned("other".into()));
+        // Reverse order: the derived name exists first, the custom claim loses.
+        app(&mut c, "late");
+        let err = add_hostname(&mut c, "other", "late.example.test", MGMT);
+        assert!(matches!(
+            err,
+            Err(HostnameOpError::Conflict(NameConflict { reason: ConflictReason::Owned(o), .. })) if o == "late"
+        ));
+        // An app adding its own generated name changes nothing.
+        add_hostname(&mut c, "late", "late.example.test", MGMT)
+            .ok()
+            .unwrap();
+        assert_eq!(names(&c, "late").len(), 1);
+        // The management host cannot be added.
+        assert!(matches!(
+            add_hostname(&mut c, "late", MGMT, MGMT),
+            Err(HostnameOpError::Conflict(NameConflict {
+                reason: ConflictReason::Management,
+                ..
+            }))
+        ));
+        // An app id whose derived name is the management host is refused.
+        let tx = c.transaction().unwrap();
+        put_setting(&tx, "base_domain", Some("test")).unwrap();
+        tx.commit().unwrap();
+        assert!(matches!(
+            insert_app(&mut c, "example", &[], "on-demand", "example.test", 39999),
+            Err(CreateError::Hostnames(v)) if v[0].reason == ConflictReason::Management
+        ));
+    }
+
+    #[test]
+    fn add_remove_and_primary_follow_the_rules() {
+        let mut c = mem();
+        app(&mut c, "alpha");
+        app(&mut c, "beta");
+        add_hostname(&mut c, "alpha", "a.custom.test", MGMT)
+            .ok()
+            .unwrap();
+        add_hostname(&mut c, "alpha", "a.custom.test", MGMT)
+            .ok()
+            .unwrap();
+        assert_eq!(names(&c, "alpha").len(), 2);
+        // Switching primary changes the one row and nothing else.
+        set_primary_hostname(&mut c, "alpha", "a.custom.test")
+            .ok()
+            .unwrap();
+        let row = get_app(&c, "alpha").unwrap().unwrap();
+        assert_eq!(row.hostname, "a.custom.test");
+        assert_eq!(
+            names(&c, "alpha")[0],
+            ("a.custom.test".into(), "custom".into(), true)
+        );
+        // Not another app's name, and not an unknown name.
+        for h in ["beta.example.test", "nope.custom.test"] {
+            assert!(matches!(
+                set_primary_hostname(&mut c, "alpha", h),
+                Err(HostnameOpError::NotFound)
+            ));
+        }
+        // The primary and the generated name stay.
+        assert!(matches!(
+            remove_hostname(&mut c, "alpha", "a.custom.test"),
+            Err(HostnameOpError::IsPrimary)
+        ));
+        assert!(matches!(
+            remove_hostname(&mut c, "alpha", "alpha.example.test"),
+            Err(HostnameOpError::IsGenerated)
+        ));
+        set_primary_hostname(&mut c, "alpha", "alpha.example.test")
+            .ok()
+            .unwrap();
+        remove_hostname(&mut c, "alpha", "a.custom.test")
+            .ok()
+            .unwrap();
+        assert!(owner_of(&c, "a.custom.test").unwrap().is_none());
+        // Another app may now claim the released name.
+        add_hostname(&mut c, "beta", "a.custom.test", MGMT)
+            .ok()
+            .unwrap();
+        // A cap bounds the table per app.
+        for i in 0..MAX_APP_HOSTNAMES {
+            let h = format!("n{i}.many.test");
+            match add_hostname(&mut c, "beta", &h, MGMT) {
+                Ok(()) => {}
+                Err(HostnameOpError::TooMany) => {
+                    assert_eq!(names(&c, "beta").len(), MAX_APP_HOSTNAMES);
+                    return;
+                }
+                Err(_) => panic!("unexpected error"),
+            }
+        }
+        panic!("the cap never applied");
+    }
+
+    #[test]
+    fn concurrent_claims_have_exactly_one_winner() {
+        let dir = std::env::temp_dir().join(format!("hn-{}-{}", std::process::id(), now_string()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("platform.db");
+        {
+            let mut c = open(&path).unwrap();
+            for id in ["alpha", "beta", "gamma", "delta"] {
+                app(&mut c, id);
+            }
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = ["alpha", "beta", "gamma", "delta"]
+            .into_iter()
+            .map(|id| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let mut c = open(&path).unwrap();
+                    barrier.wait();
+                    add_hostname(&mut c, id, "shared.custom.test", MGMT).is_ok()
+                })
+            })
+            .collect();
+        let wins = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|w| *w)
+            .count();
+        assert_eq!(wins, 1);
+        let c = open(&path).unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM app_hostnames WHERE hostname='shared.custom.test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn schema_forbids_undeployed_apps_with_an_active_version_and_bad_secret_rows() {
         let mut c = mem();
-        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        app(&mut c, "alpha");
         assert!(
             c.execute("UPDATE apps SET active_version='1' WHERE id='alpha'", [])
                 .is_err()
@@ -1962,7 +2394,7 @@ mod tests {
     #[test]
     fn delete_removes_keys_variables_and_row_and_freed_port_is_reused() {
         let mut c = mem();
-        let a = app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        let a = app(&mut c, "alpha");
         let mut k = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
         k.scope_type = "app".into();
         k.app_id = Some("alpha".into());
@@ -1973,120 +2405,223 @@ mod tests {
         assert!(get_app(&c, "alpha").unwrap().is_none());
         assert!(list_keys(&c, None).unwrap().is_empty());
         assert!(list_variables(&c, "alpha").unwrap().is_empty());
-        let again = app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        let again = app(&mut c, "alpha");
         assert_eq!(again.port, a.port);
     }
 
     #[test]
-    fn base_domain_change_is_atomic_and_reports_offenders() {
+    fn base_domain_change_is_atomic_preserves_routes_and_reports_offenders() {
         let mut c = mem();
-        app(&mut c, "alpha", "alpha.#", "alpha.old.test");
-        app(&mut c, "beta", "beta.#", "beta.old.test");
-        app(&mut c, "fixed", "alpha.other.test", "alpha.other.test");
-        let ok = update_host_settings(
-            &mut c,
-            &SettingsPatch {
-                base_domain: Some(Some("new.test".into())),
-                max_active_workers: Some(4),
-                storage_floor_bytes: None,
-                log_max_bytes: None,
-                log_max_age_days: None,
-            },
-            "manage.new.test",
-        )
-        .ok()
-        .unwrap();
+        app_with(&mut c, "alpha", &["alpha.custom.test"]);
+        app(&mut c, "beta");
+        app_with(&mut c, "fixed", &["alpha.other.test"]);
+        set_primary_hostname(&mut c, "alpha", "alpha.custom.test")
+            .ok()
+            .unwrap();
+        let mut patch = patch_base(Some("new.test"));
+        patch.max_active_workers = Some(4);
+        let ok = update_host_settings(&mut c, &patch, "manage.new.test")
+            .ok()
+            .unwrap();
         assert_eq!(
             (ok.base_domain.as_deref(), ok.max_active_workers),
             (Some("new.test"), 4)
         );
+        // The new generated name routes; the old one is kept as `retained`; the primary
+        // (a custom name here) did not move.
         assert_eq!(
-            get_app(&c, "alpha").unwrap().unwrap().hostname,
-            "alpha.new.test"
+            names(&c, "alpha"),
+            [
+                ("alpha.custom.test".into(), "custom".into(), true),
+                ("alpha.new.test".into(), "generated".into(), false),
+                ("alpha.example.test".into(), "retained".into(), false),
+            ]
         );
+        // A retained name is the operator's to remove, and only then does it stop routing.
+        // A primary that was generated stays primary under its retained kind.
         assert_eq!(
-            get_app(&c, "fixed").unwrap().unwrap().hostname,
-            "alpha.other.test"
+            get_app(&c, "beta").unwrap().unwrap().hostname,
+            "beta.example.test"
         );
-        // Management host collision: nothing changes.
-        let err = update_host_settings(
-            &mut c,
-            &SettingsPatch {
-                base_domain: Some(Some("x.test".into())),
-                max_active_workers: Some(9),
-                storage_floor_bytes: None,
-                log_max_bytes: None,
-                log_max_age_days: None,
-            },
-            "alpha.x.test",
-        );
-        let Err(SettingsError::HostnameConflict { apps, reason }) = err else {
+        assert_eq!(names(&c, "beta")[0].1, "retained");
+        // Another app's custom name is never taken by a derived one: nothing changes.
+        let before: Vec<_> = list_apps(&c)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.hostnames)
+            .collect();
+        let err = update_host_settings(&mut c, &patch_base(Some("other.test")), MGMT);
+        let Err(SettingsError::HostnameConflict(v)) = err else {
             panic!("expected conflict")
         };
         assert_eq!(
-            (apps, reason),
-            (vec!["alpha".to_string()], "management_host")
+            v,
+            [NameConflict {
+                app: "alpha".into(),
+                hostname: "alpha.other.test".into(),
+                reason: ConflictReason::Owned("fixed".into())
+            }]
         );
+        let after: Vec<_> = list_apps(&c)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.hostnames)
+            .collect();
+        assert_eq!(before, after);
         assert_eq!(
-            get_app(&c, "alpha").unwrap().unwrap().hostname,
-            "alpha.new.test"
+            host_settings(&c).unwrap().base_domain.as_deref(),
+            Some("new.test")
         );
-        assert_eq!(
-            host_settings(&c).unwrap().max_active_workers,
-            4,
-            "whole patch rolled back"
-        );
-        // Landing on an explicit FQDN app is a conflict.
-        let err = update_host_settings(
-            &mut c,
-            &SettingsPatch {
-                base_domain: Some(Some("other.test".into())),
-                max_active_workers: None,
-                storage_floor_bytes: None,
-                log_max_bytes: None,
-                log_max_age_days: None,
-            },
-            "m.test",
-        );
-        let Err(SettingsError::HostnameConflict { apps, reason }) = err else {
-            panic!()
+        // Management host collision: the whole patch rolls back.
+        let mut bad = patch_base(Some("x.test"));
+        bad.max_active_workers = Some(9);
+        let err = update_host_settings(&mut c, &bad, "alpha.x.test");
+        let Err(SettingsError::HostnameConflict(v)) = err else {
+            panic!("expected conflict")
         };
+        assert_eq!(v.len(), 1);
         assert_eq!(
-            (apps, reason),
-            (
-                vec!["alpha".to_string(), "fixed".to_string()],
-                "hostname_taken"
+            (v[0].app.as_str(), &v[0].reason),
+            ("alpha", &ConflictReason::Management)
+        );
+        assert_eq!(host_settings(&c).unwrap().max_active_workers, 4);
+        // Unsetting falls back to the management host as the base.
+        update_host_settings(&mut c, &patch_base(None), "manage.test")
+            .ok()
+            .unwrap();
+        assert!(owner_of(&c, "alpha.manage.test").unwrap().as_deref() == Some("alpha"));
+        // Moving back re-promotes the retained name instead of duplicating it.
+        update_host_settings(&mut c, &patch_base(Some("example.test")), "manage.test")
+            .ok()
+            .unwrap();
+        assert!(names(&c, "alpha").contains(&(
+            "alpha.example.test".into(),
+            "generated".into(),
+            false
+        )));
+    }
+
+    #[test]
+    fn migration_from_the_single_hostname_schema_keeps_every_route() {
+        // A database exactly as the previous version left it: schema 7, one hostname per
+        // app in `apps.hostname`, the `PLATFORM_HOSTNAME` setting, a base domain.
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..7].iter().enumerate() {
+            c.execute_batch(sql).unwrap();
+            c.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        c.execute("INSERT INTO host_settings(name,value,updated_at) VALUES('base_domain','example.test','t')", []).unwrap();
+        for (id, host, template, port) in [
+            ("alpha", "alpha.example.test", "alpha.#", 20001),
+            ("beta", "notes.example.org", "notes.example.org", 20002),
+            ("gamma", "scouts.example.test", "scouts.#", 20003),
+            ("scouts", "scouts.example.net", "scouts.example.net", 20004),
+        ] {
+            c.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at) VALUES(?1,?2,?3,'undeployed','unknown','t')",
+                params![id, host, port],
             )
-        );
-        // Unsetting while templates are in use is refused.
-        let err = update_host_settings(
-            &mut c,
-            &SettingsPatch {
-                base_domain: Some(None),
-                max_active_workers: None,
-                storage_floor_bytes: None,
-                log_max_bytes: None,
-                log_max_age_days: None,
-            },
-            "m.test",
-        );
-        let Err(SettingsError::HostnameConflict { apps, reason }) = err else {
-            panic!()
-        };
+            .unwrap();
+            c.execute(
+                "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,'PLATFORM_HOSTNAME',?2,0,'t')",
+                params![id, template],
+            )
+            .unwrap();
+        }
+        migrate(&mut c).unwrap();
+        let skipped = reconcile_generated(&mut c, MGMT).ok().unwrap();
+        // Every route that worked before still does, under the same primary.
+        for (id, host) in [
+            ("alpha", "alpha.example.test"),
+            ("beta", "notes.example.org"),
+            ("gamma", "scouts.example.test"),
+            ("scouts", "scouts.example.net"),
+        ] {
+            let app = get_app(&c, id).unwrap().unwrap();
+            assert_eq!(
+                app.hostname, host,
+                "{id}: the preferred hostname is preserved"
+            );
+            assert!(app.hostnames[0].primary && app.hostnames[0].hostname == host);
+        }
+        // Derived names are added where free: alpha's own name is recognised, beta gains one,
+        // and gamma's old name keeps `scouts`'s derived name out (first saved wins).
         assert_eq!(
-            (apps, reason),
-            (
-                vec!["alpha".to_string(), "beta".to_string()],
-                "base_domain_in_use"
-            )
+            names(&c, "alpha"),
+            [("alpha.example.test".into(), "generated".into(), true)]
         );
+        assert_eq!(
+            names(&c, "beta"),
+            [
+                ("notes.example.org".into(), "custom".into(), true),
+                ("beta.example.test".into(), "generated".into(), false)
+            ]
+        );
+        assert_eq!(names(&c, "scouts").len(), 1);
+        assert_eq!(
+            skipped
+                .iter()
+                .map(|s| (s.app.as_str(), s.hostname.as_str()))
+                .collect::<Vec<_>>(),
+            [("scouts", "scouts.example.test")]
+        );
+        // The superseded setting is gone and the schema is current.
+        assert!(list_variables(&c, "alpha").unwrap().is_empty());
+        let v: usize = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn reconcile_derives_names_for_migrated_apps_without_taking_any() {
+        let mut c = mem();
+        // Rows as a pre-D51 database holds them: only `apps.hostname`.
+        let tx = c.transaction().unwrap();
+        for (id, host, port) in [
+            ("alpha", "alpha.example.test", 20001),
+            ("beta", "scouts.example.test", 20002),
+            ("scouts", "scouts.other.test", 20003),
+        ] {
+            tx.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at) VALUES(?1,?2,?3,'undeployed','unknown','t')",
+                params![id, host, port],
+            )
+            .unwrap();
+        }
+        put_setting(&tx, "base_domain", Some("example.test")).unwrap();
+        tx.commit().unwrap();
+        let skipped = reconcile_generated(&mut c, MGMT).ok().unwrap();
+        // Existing routes are kept; `alpha`'s name is recognised as generated; `scouts`
+        // cannot take the name `beta` already held.
+        assert_eq!(
+            names(&c, "alpha")[0],
+            ("alpha.example.test".into(), "generated".into(), true)
+        );
+        assert_eq!(
+            names(&c, "beta")[0],
+            ("scouts.example.test".into(), "custom".into(), true)
+        );
+        assert_eq!(names(&c, "scouts").len(), 1);
+        assert_eq!(
+            skipped,
+            [NameConflict {
+                app: "scouts".into(),
+                hostname: "scouts.example.test".into(),
+                reason: ConflictReason::Owned("beta".into())
+            }]
+        );
+        // Idempotent.
+        assert_eq!(reconcile_generated(&mut c, MGMT).ok().unwrap().len(), 1);
+        assert_eq!(names(&c, "beta").len(), 2);
     }
 
     #[test]
     fn variables_patch_requires_an_active_key_for_the_target_app() {
         let mut c = mem();
-        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
-        app(&mut c, "beta", "beta.#", "beta.example.test");
+        app(&mut c, "alpha");
+        app(&mut c, "beta");
         let key = KeyRow {
             id: "app-key".into(),
             name: "test key".into(),
@@ -2109,9 +2644,8 @@ mod tests {
                 plain_len: 3,
             },
         }];
-        let apply = |c: &mut Connection, app_id| {
-            apply_variables(c, app_id, &patch, "m.test", Some("app-key"))
-        };
+        let apply =
+            |c: &mut Connection, app_id| apply_variables(c, app_id, &patch, Some("app-key"));
         assert!(matches!(
             apply(&mut c, "beta"),
             Err(PatchError::Key(KeyError::Invalid))
@@ -2126,7 +2660,7 @@ mod tests {
             Err(PatchError::Key(KeyError::Revoked))
         ));
         delete_app_rows(&mut c, "alpha").unwrap();
-        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        app(&mut c, "alpha");
         assert!(matches!(
             apply(&mut c, "alpha"),
             Err(PatchError::Key(KeyError::Invalid))
@@ -2136,10 +2670,10 @@ mod tests {
     }
 
     #[test]
-    fn variables_patch_is_atomic_and_enforces_size_and_hostname_rules() {
+    fn variables_patch_is_atomic_and_enforces_size_rules() {
         let mut c = mem();
-        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
-        app(&mut c, "beta", "beta.#", "beta.example.test");
+        app(&mut c, "alpha");
+        app(&mut c, "beta");
         let set = |n: &str, v: &str| VarChange {
             name: n.into(),
             op: VarOp::Set {
@@ -2149,81 +2683,19 @@ mod tests {
                 plain_len: v.len(),
             },
         };
-        assert!(
-            apply_variables(
-                &mut c,
-                "alpha",
-                &[set("A", "1"), set("B", "2")],
-                "m.test",
-                None
-            )
-            .is_ok()
-        );
-        // One bad entry rolls the whole patch back.
-        let bad = apply_variables(
-            &mut c,
-            "alpha",
-            &[set("C", "3"), set("PLATFORM_HOSTNAME", "beta.example.test")],
-            "m.test",
-            None,
-        );
-        assert!(matches!(bad, Err(PatchError::HostnameTaken)));
-        assert!(
-            list_variables(&c, "alpha")
-                .unwrap()
-                .iter()
-                .all(|v| v.name != "C")
-        );
+        assert!(apply_variables(&mut c, "alpha", &[set("A", "1"), set("B", "2")], None).is_ok());
+        // A change that fails (unknown app) leaves nothing behind.
         assert!(matches!(
-            apply_variables(
-                &mut c,
-                "alpha",
-                &[set("PLATFORM_HOSTNAME", "m.test")],
-                "m.test",
-                None,
-            ),
-            Err(PatchError::ManagementHost)
-        ));
-        assert!(matches!(
-            apply_variables(&mut c, "nope", &[set("A", "1")], "m.test", None),
+            apply_variables(&mut c, "nope", &[set("A", "1")], None),
             Err(PatchError::AppNotFound)
         ));
         // Size cap across the app.
         let big = "x".repeat(32 * 1024);
         let many: Vec<_> = (0..9).map(|i| set(&format!("BIG{i}"), &big)).collect();
         assert!(matches!(
-            apply_variables(&mut c, "alpha", &many, "m.test", None),
+            apply_variables(&mut c, "alpha", &many, None),
             Err(PatchError::TooLarge(_))
         ));
-        // Hostname move updates the routing column and reports it.
-        let r = apply_variables(
-            &mut c,
-            "alpha",
-            &[set("PLATFORM_HOSTNAME", "notes.#")],
-            "m.test",
-            None,
-        );
-        assert!(matches!(r, Err(PatchError::BaseDomainUnset)));
-        let r = apply_variables(
-            &mut c,
-            "alpha",
-            &[set("PLATFORM_HOSTNAME", "Notes.Example.Test")],
-            "m.test",
-            None,
-        )
-        .ok()
-        .unwrap();
-        assert!(r.hostname_changed);
-        assert_eq!(
-            get_app(&c, "alpha").unwrap().unwrap().hostname,
-            "notes.example.test"
-        );
-        assert_eq!(
-            get_variable(&c, "alpha", "PLATFORM_HOSTNAME")
-                .unwrap()
-                .unwrap(),
-            "notes.example.test"
-        );
         // Mode change is refused while the app is in maintenance.
         c.execute(
             "UPDATE apps SET lifecycle='maintenance' WHERE id='alpha'",
@@ -2231,13 +2703,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            apply_variables(
-                &mut c,
-                "alpha",
-                &[set("PLATFORM_MODE", "disabled")],
-                "m.test",
-                None,
-            ),
+            apply_variables(&mut c, "alpha", &[set("PLATFORM_MODE", "disabled")], None,),
             Err(PatchError::Busy(_))
         ));
     }
@@ -2246,7 +2712,7 @@ mod tests {
     fn secrets_exist_reflects_key_check_and_sealed_rows() {
         let mut c = mem();
         assert!(!secrets_exist(&c).unwrap());
-        app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        app(&mut c, "alpha");
         c.execute("INSERT INTO app_variables(app_id,name,sealed,secret,updated_at) VALUES('alpha','S',x'00',1,'t')", []).unwrap();
         assert!(secrets_exist(&c).unwrap());
     }

@@ -35,7 +35,7 @@ existing encrypted data.
 
 ```sh
 API=https://manage.example.com KEY=<bootstrap or management key>
-# Set the base domain once, so `{id}.#` hostnames resolve.
+# Optional: an app base. Without one, apps are <id>.<management hostname>.
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
 # Provision an empty app with a private managed PocketBase superuser.
@@ -58,10 +58,21 @@ An export of an app with no human superuser
 has no superusers after the managed identity is removed. Import it through
 the platform before serving it, so a fresh managed identity is provisioned.
 
-Hostnames: the default is `{id}.#`, `#` meaning the base domain. A full
-hostname (`"hostname":"notes.example.org"`) needs no base domain. Changing
-the base domain re-resolves every `#` template at once or refuses with
-`409 hostname_conflict` (details list the apps). Deleting an app is permanent
+Hostnames (D51): the app ID is the name. Every app routes
+`<id>.<app base>` at once; the app base is `base_domain` in the host settings,
+or the management hostname when none is set (management `platform.example.com`
+and no app base: `notes.platform.example.com`). Add custom names with
+`"hostnames":["notes.example.org"]` at creation or
+`POST /api/v1/apps/{id}/hostnames {"hostname":"notes.example.org"}`; remove one
+with `DELETE /api/v1/apps/{id}/hostnames/{hostname}` (not the primary or the
+generated name), and move the primary label with
+`PUT /api/v1/apps/{id}/primary-hostname {"hostname":"…"}` (no restart, no
+redirect, PocketBase settings untouched). First saved wins: a name another app
+already routes is `409 hostname_taken`, and `details.conflicts` names the
+owner. Changing the app base adds the new generated name and keeps the old one
+as `retained` until you remove it, or refuses with `409 hostname_conflict`
+and changes nothing. DNS and certificates for every name are yours to provide.
+Deleting an app is permanent
 and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 
 ## 1. Find out who you are
@@ -327,9 +338,10 @@ operation on the same app is running: wait and re-read state.
    maintenance for its native data copy.
 2. On the destination, send `POST /api/v1/imports` with the
    `application/zip` archive part and the `application/json` options
-   part. Include the same `passphrase`. Set `id` and/or `hostname` when
-   the exported values collide or need to change. A hostname template is
-   expanded against the destination base domain.
+   part. Include the same `passphrase`. Set `id` when the exported
+   one collides, and `hostnames` for any custom names. The exported
+   hostnames are never claimed; a name another app routes is a
+   `409 hostname_taken` that lists every conflict.
 3. The response is an undeployed app with its active source release stored
    as an inactive release. Use the ordinary activation endpoint. The
    native users and data are preserved, egress and native admin access

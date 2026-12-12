@@ -4,7 +4,7 @@
 # Compose capability set (D49: the root entry bootstraps, then the gateway keeps only its
 # supervisor capabilities and every worker runs as its app's own uid). The resolver config
 # points at a loopback mock the phase4 group serves (D35 DNS tests).
-# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat;
+# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames;
 #                       plus the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
 #                       phase4-scheduled-gated phase4-memory that scripts/test.sh fans out to separate containers)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
@@ -12,7 +12,7 @@
 #                      runner builds once, then fans groups out to containers)
 #   E2E_BUILD_ONLY=1   fetch+build only, then exit (the runner's warm step)
 #   E2E_CADDY_BIN      host path to a stock Caddy binary, mounted read-only into the
-#                      test container for the clientaddress group's HTTPS case (skipped
+#                      test container for the clientaddress and hostnames groups' HTTPS case (skipped
 #                      with a message when unset; nothing else needs the network)
 #   E2E_EXTRA=<flags>  extra `docker run` flags, e.g. --add-host if a case needs one
 #   E2E_NO_LANDLOCK=1  run on a container where Landlock is genuinely unavailable: the

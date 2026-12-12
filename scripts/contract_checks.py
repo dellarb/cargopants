@@ -80,8 +80,8 @@ def check_operations(spec):
         ids.add(oid)
         if op.get("x-status") not in ("planned", "implemented"):
             problems.append(f"{where}: x-status must be planned|implemented")
-        if not isinstance(op.get("x-phase"), int) or not 1 <= op["x-phase"] <= 10:
-            problems.append(f"{where}: x-phase must be an integer 1..10")
+        if not isinstance(op.get("x-phase"), int) or not 1 <= op["x-phase"] <= 11:
+            problems.append(f"{where}: x-phase must be an integer 1..11")
         scopes = op.get("x-scopes")
         if not scopes or not set(scopes) <= SCOPES:
             problems.append(f"{where}: x-scopes must be a non-empty subset of {sorted(SCOPES)}")

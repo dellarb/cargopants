@@ -122,7 +122,7 @@ class Portability(unittest.TestCase):
         key = gw.bootstrap
         host = "sibling.example.test"
         self.assertEqual(gw.api("POST", "/api/v1/apps", {
-            "id": "sibling", "hostname": host, "mode": "always-on",
+            "id": "sibling", "hostnames": [host], "mode": "always-on",
             "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD},
         }, key=key)[0], 201)
         self.assertEqual(gw.upload("sibling", zip_release("notes-v1"), key)[0], 201)
@@ -352,8 +352,8 @@ class Portability(unittest.TestCase):
                 (rebuild_zip(blob, meta_patch={"platform_settings": bad_settings}), {}, 422, "validation_failed"),
                 (blob, {"passphrase": "ordinary-incorrect-passphrase"}, 422, "passphrase_invalid"),
                 (blob, {"id": "sibling"}, 409, "app_exists"),
-                (blob, {"hostname": "sibling.example.test"}, 409, "hostname_taken"),
-                (blob, {"hostname": MGMT_HOST}, 409, "hostname_taken"),
+                (blob, {"hostnames": ["sibling.example.test"]}, 409, "hostname_taken"),
+                (blob, {"hostnames": [MGMT_HOST]}, 409, "hostname_taken"),
                 (blob, {"superuser": {"email": "admin@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
                 (blob, {"superuser": {"email": "ADMIN@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
                 (too_much, {}, 507, "storage_allowance_exceeded"),
@@ -373,7 +373,7 @@ class Portability(unittest.TestCase):
                 self.clean(dst, ["sibling"])
                 self.assert_sibling(dst, sibling)
             self.assertEqual(dst.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 0}, key=DEST_KEY)[0], 200)
-            s, _, b = import_app(dst, blob, id="copy", hostname="copy.example.test",
+            s, _, b = import_app(dst, blob, id="copy", hostnames=["copy.example.test"],
                                  superuser={"email": "added@example.test", "password": USER_PASSWORD})
             self.assertEqual(s, 201, b)
             self.assertEqual(dst.activate("copy", "1.0.0", DEST_KEY)[0], 200)

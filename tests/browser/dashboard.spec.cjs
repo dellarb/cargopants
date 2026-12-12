@@ -309,9 +309,9 @@ async function main() {
     await page.locator("#create-app summary").click();
     const form = page.locator("#create-app form");
     await form.getByLabel(/App ID/).fill("notes");
-    // A fresh install has no base domain yet, so the {id}.# default would be
-    // refused (422 base_domain_unset); give the full hostname explicitly.
-    await form.getByLabel(/Hostname \(optional\)/).fill("notes.example.test");
+    // A fresh install has no app base, so the generated name hangs off the management
+    // hostname; add the name the rest of this run uses as a custom hostname.
+    await form.getByLabel(/Custom hostnames \(optional\)/).fill("notes.example.test");
     await form.getByRole("button", { name: "Create app" }).click();
     await page.getByRole("heading", { name: "notes" }).waitFor();
     assert.match(await page.locator("body").innerText(), /undeployed|no active release/);
@@ -610,7 +610,7 @@ async function main() {
     await page.locator("#import-app input[type=file]").setInputFiles(exportedPath);
     await page.locator("#import-app").getByPlaceholder(/export passphrase/).fill("browser-export-passphrase-1");
     await page.locator("#import-app").getByPlaceholder(/optional new ID/).fill("notes-copy");
-    await page.locator("#import-app").getByPlaceholder(/optional new hostname/).fill("notes-copy.example.test");
+    await page.locator("#import-app").getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");
     await page.locator("#import-app").getByRole("button", { name: "Import app" }).click();
     await page.getByRole("heading", { name: "notes-copy" }).waitFor({ timeout: 60000 });
     assert.match(await page.locator("body").innerText(), /undeployed/);

@@ -19,8 +19,8 @@ export SUPERUSER_PASSWORD=...          # 8-71 chars; sent once, never stored by 
 ./examples/curl-workflow.sh
 ```
 
-Set `BASE_DOMAIN` before running if your apps use `{id}.#` hostnames and the
-host has no base domain yet; give the app a full hostname instead otherwise.
+The app is served at `<id>.<app base>` (the management hostname is the base
+unless you set `BASE_DOMAIN`, the optional app base).
 The manifest's `pocketbase` field must equal the platform's bundled version
 (check `GET /api/v1/info` → `pocketbase_version`); a contract test keeps the
 example in step with `pocketbase.lock`.

@@ -1,0 +1,554 @@
+//! D51: generated and custom hostnames, one movable primary, first-saved-wins ownership,
+//! all-or-nothing routing-set changes, migration and restart. In-process against a real
+//! `Platform` with the fake provisioner; the live PocketBase, TLS-proxy and worker-PID
+//! evidence is `tests/e2e/test_hostnames.py`.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::*;
+use serde_json::{Value, json};
+
+const APPS: &str = "/api/v1/apps";
+const HOSTS: &str = "/api/v1/apps/{id}/hostnames";
+const ONE_HOST: &str = "/api/v1/apps/{id}/hostnames/{hostname}";
+const PRIMARY: &str = "/api/v1/apps/{id}/primary-hostname";
+const SETTINGS: &str = "/api/v1/host/settings";
+
+fn code(b: &Value) -> &str {
+    b["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not an error body: {b}"))
+}
+
+fn names(app: &Value) -> Vec<(String, String, bool)> {
+    app["hostnames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["hostname"].as_str().unwrap().to_string(),
+                h["kind"].as_str().unwrap().to_string(),
+                h["primary"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+impl Harness {
+    async fn create(&self, body: Value) -> (StatusCode, Value) {
+        self.send("POST", APPS, APPS, BOOTSTRAP, body).await
+    }
+    async fn add(&self, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/hostnames");
+        self.send("POST", HOSTS, &url, BOOTSTRAP, json!({"hostname": host}))
+            .await
+    }
+    async fn remove(&self, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/hostnames/{host}");
+        let (s, _, b) = self
+            .api("DELETE", ONE_HOST, &url, Some(BOOTSTRAP), None)
+            .await;
+        (s, b)
+    }
+    async fn primary(&self, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/primary-hostname");
+        self.send("PUT", PRIMARY, &url, BOOTSTRAP, json!({"hostname": host}))
+            .await
+    }
+    async fn app(&self, id: &str) -> Value {
+        let url = format!("/api/v1/apps/{id}");
+        self.get("/api/v1/apps/{id}", &url, Some(BOOTSTRAP)).await.1
+    }
+    async fn base(&self, base: Value) -> (StatusCode, Value) {
+        self.send(
+            "PATCH",
+            SETTINGS,
+            SETTINGS,
+            BOOTSTRAP,
+            json!({"base_domain": base}),
+        )
+        .await
+    }
+    /// The status and code the proxy gives a request for `host`.
+    async fn routed(&self, host: &str) -> (StatusCode, String) {
+        let (s, _, b) = raw(&self.shared, "GET", host, "/", None, None).await;
+        (s, b["error"]["code"].as_str().unwrap_or("").to_string())
+    }
+}
+
+const UNDEPLOYED: (StatusCode, &str) = (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed");
+
+async fn assert_routes(h: &Harness, host: &str) {
+    let (s, c) = h.routed(host).await;
+    assert_eq!((s, c.as_str()), UNDEPLOYED, "{host} must route to an app");
+}
+async fn assert_unknown(h: &Harness, host: &str) {
+    let (s, c) = h.routed(host).await;
+    assert_eq!(
+        (s, c.as_str()),
+        (StatusCode::NOT_FOUND, "unknown_host"),
+        "{host} must not route"
+    );
+}
+
+#[tokio::test]
+async fn both_base_layouts_derive_the_generated_name() {
+    // Layout 1: no app base, so the management hostname is the base.
+    let h = Harness::new().await;
+    let (s, a) = h.create(json!({"id": "scouts"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{a}");
+    assert_eq!(a["hostname"], "scouts.manage.example.test");
+    assert_eq!(
+        names(&a),
+        [(
+            "scouts.manage.example.test".into(),
+            "generated".into(),
+            true
+        )]
+    );
+    assert_routes(&h, "scouts.manage.example.test").await;
+    // Layout 2: an explicit app base, separate from the management hostname.
+    let (s, _) = h.base(json!("example.test")).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = h.create(json!({"id": "cubs"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["hostname"], "cubs.example.test");
+    assert_routes(&h, "cubs.example.test").await;
+    // The earlier app keeps its name and gains the new generated one: nothing broke.
+    let a = h.app("scouts").await;
+    assert_eq!(
+        names(&a),
+        [
+            ("scouts.manage.example.test".into(), "retained".into(), true),
+            ("scouts.example.test".into(), "generated".into(), false),
+        ]
+    );
+    assert_routes(&h, "scouts.manage.example.test").await;
+    assert_routes(&h, "scouts.example.test").await;
+    // Names are matched case-insensitively and a trailing dot is ignored.
+    assert_routes(&h, "Scouts.Example.Test.").await;
+}
+
+#[tokio::test]
+async fn generated_and_custom_names_route_together_and_dedupe() {
+    let h = Harness::new().await;
+    h.base(json!("example.test")).await;
+    let (s, a) = h
+        .create(json!({"id": "scouts", "hostnames": ["Scouts.Example.Org", "scouts.example.test", "scouts.example.org."]}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{a}");
+    assert_eq!(
+        names(&a),
+        [
+            ("scouts.example.test".into(), "generated".into(), true),
+            ("scouts.example.org".into(), "custom".into(), false)
+        ],
+        "an identical generated and custom name is one route"
+    );
+    assert_routes(&h, "scouts.example.test").await;
+    assert_routes(&h, "scouts.example.org").await;
+    // Adding the app's own generated name, or an existing custom one, changes nothing.
+    for name in ["scouts.example.test", "scouts.example.org"] {
+        let (s, b) = h.add("scouts", name).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(names(&b).len(), 2);
+    }
+    // Validation: a template, a wildcard, a bare label and an IP are refused.
+    for bad in [
+        "scouts.#",
+        "*.example.org",
+        "localhost",
+        "1.2.3.4",
+        "a b.example.org",
+    ] {
+        let (s, b) = h.add("scouts", bad).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname"),
+            "{bad}"
+        );
+    }
+    // The generated and primary names stay; a custom name can go and is then unknown.
+    let (s, b) = h.remove("scouts", "scouts.example.test").await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_primary"));
+    let (s, b) = h.remove("scouts", "scouts.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_unknown(&h, "scouts.example.org").await;
+    let (s, b) = h.remove("scouts", "scouts.example.org").await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "hostname_not_found"));
+    let (s, b) = h.add("scouts", "scouts.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    h.primary("scouts", "scouts.example.org").await;
+    let (s, b) = h.remove("scouts", "scouts.example.test").await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_generated"));
+}
+
+#[tokio::test]
+async fn first_saved_wins_in_either_order_and_the_owner_is_named_to_the_operator() {
+    let h = Harness::new().await;
+    h.base(json!("example.test")).await;
+    h.create(json!({"id": "other", "hostnames": ["scouts.example.test"]}))
+        .await;
+    // Existing claim against a new app that would derive the same name.
+    let (s, b) = h.create(json!({"id": "scouts"})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "hostname_taken"),
+        "{b}"
+    );
+    assert!(
+        b["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"other\"")
+    );
+    assert_eq!(
+        b["error"]["details"]["conflicts"],
+        json!([{"app": "scouts", "hostname": "scouts.example.test", "reason": "owned_by_app", "owner": "other"}])
+    );
+    assert!(
+        h.p.db
+            .with(|c| platform_gateway::db::get_app(c, "scouts").unwrap())
+            .is_none()
+    );
+    assert!(!h.p.app_dir("scouts").exists(), "nothing is left behind");
+    // Reverse order: the derived name exists first, a later custom claim loses.
+    h.create(json!({"id": "early"})).await;
+    let (s, b) = h.add("other", "early.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "hostname_taken"),
+        "{b}"
+    );
+    assert_eq!(b["error"]["details"]["conflicts"][0]["owner"], "early");
+    // The route stayed where it was.
+    assert_routes(&h, "early.example.test").await;
+    let other = h.app("other").await;
+    assert_eq!(names(&other).len(), 2);
+    // A conflicting name inside a longer list rejects the whole creation.
+    let (s, b) = h
+        .create(json!({"id": "third", "hostnames": ["free.example.org", "early.example.test"]}))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
+    assert_unknown(&h, "free.example.org").await;
+    assert_unknown(&h, "third.example.test").await;
+    // Anonymous callers learn nothing: an owned and a free name look alike, and the
+    // management API refuses them.
+    let owned = raw(
+        &h.shared,
+        "GET",
+        "early.example.test",
+        "/api/v1/apps",
+        None,
+        None,
+    )
+    .await;
+    let free = raw(
+        &h.shared,
+        "GET",
+        "nobody.example.test",
+        "/api/v1/apps",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(owned.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(free.0, StatusCode::NOT_FOUND);
+    assert!(!free.2.to_string().contains("early"));
+    let (s, _, b) = raw(
+        &h.shared,
+        "POST",
+        MGMT,
+        "/api/v1/apps/other/hostnames",
+        None,
+        Some((
+            "application/json",
+            br#"{"hostname":"x.example.org"}"#.to_vec(),
+        )),
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "unauthorized"));
+    assert!(!b.to_string().contains("other"));
+}
+
+#[tokio::test]
+async fn the_management_hostname_is_reserved() {
+    let h = Harness::new().await;
+    // An app whose generated name would be the management hostname is refused.
+    h.base(json!("example.test")).await;
+    let (s, b) = h.create(json!({"id": "manage"})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "hostname_taken"),
+        "{b}"
+    );
+    assert_eq!(
+        b["error"]["details"]["conflicts"][0]["reason"],
+        "management_host"
+    );
+    h.create(json!({"id": "alpha"})).await;
+    let (s, b) = h.add("alpha", MGMT).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
+    let (s, b) = h.create(json!({"id": "beta", "hostnames": [MGMT]})).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_taken"));
+    // The management API still answers on its own host only.
+    assert_eq!(
+        h.get("/api/v1/info", "/api/v1/info", None).await.0,
+        StatusCode::OK
+    );
+    assert_unknown(&h, "beta.example.test").await;
+}
+
+#[tokio::test]
+async fn a_conflicting_base_change_keeps_every_current_route() {
+    let h = Harness::new().await;
+    h.base(json!("one.test")).await;
+    h.create(json!({"id": "alpha"})).await;
+    h.create(json!({"id": "beta", "hostnames": ["alpha.two.test"]}))
+        .await;
+    let before = (h.app("alpha").await, h.app("beta").await);
+    // `alpha.two.test` already belongs to beta: the whole change is refused.
+    let (s, b) = h.base(json!("two.test")).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "hostname_conflict"),
+        "{b}"
+    );
+    assert_eq!(
+        b["error"]["details"]["conflicts"],
+        json!([{"app": "alpha", "hostname": "alpha.two.test", "reason": "owned_by_app", "owner": "beta"}])
+    );
+    assert_eq!((h.app("alpha").await, h.app("beta").await), before);
+    let (_, st) = h.get(SETTINGS, SETTINGS, Some(BOOTSTRAP)).await;
+    assert_eq!(st["base_domain"], "one.test");
+    assert_routes(&h, "alpha.one.test").await;
+    assert_routes(&h, "beta.one.test").await;
+    assert_unknown(&h, "beta.two.test").await;
+    // Removing the obstacle lets the same change through, retaining every old name.
+    assert_eq!(h.remove("beta", "alpha.two.test").await.0, StatusCode::OK);
+    assert_eq!(h.base(json!("two.test")).await.0, StatusCode::OK);
+    for host in [
+        "alpha.one.test",
+        "alpha.two.test",
+        "beta.one.test",
+        "beta.two.test",
+    ] {
+        assert_routes(&h, host).await;
+    }
+    // Retained names are cleaned up on request, once they are not primary.
+    let (s, b) = h.remove("alpha", "alpha.one.test").await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "hostname_primary"));
+    assert_eq!(h.primary("alpha", "alpha.two.test").await.0, StatusCode::OK);
+    assert_eq!(h.remove("alpha", "alpha.one.test").await.0, StatusCode::OK);
+    assert_unknown(&h, "alpha.one.test").await;
+}
+
+#[tokio::test]
+async fn concurrent_claims_have_one_winner() {
+    let h = std::sync::Arc::new(Harness::new().await);
+    h.base(json!("example.test")).await;
+    let ids = ["aaa", "bbb", "ccc", "ddd", "eee", "fff"];
+    for id in ids {
+        h.create(json!({"id": id})).await;
+    }
+    let tasks: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let (h, id) = (h.clone(), id.to_string());
+            tokio::spawn(async move { h.add(&id, "contested.example.org").await })
+        })
+        .collect();
+    let mut wins = Vec::new();
+    for (id, t) in ids.iter().zip(tasks) {
+        let (s, b) = t.await.unwrap();
+        match s {
+            StatusCode::OK => wins.push(*id),
+            StatusCode::CONFLICT => assert_eq!(code(&b), "hostname_taken"),
+            other => panic!("unexpected {other}: {b}"),
+        }
+    }
+    assert_eq!(wins.len(), 1, "{wins:?}");
+    assert_routes(&h, "contested.example.org").await;
+    let mut owners = 0;
+    for id in ids {
+        owners += names(&h.app(id).await)
+            .iter()
+            .filter(|(n, _, _)| n == "contested.example.org")
+            .count();
+    }
+    assert_eq!(owners, 1);
+    // The same race at creation time: one app is created, the rest are refused whole.
+    let tasks: Vec<_> = ["ggg", "hhh", "iii", "jjj"]
+        .iter()
+        .map(|id| {
+            let (h, id) = (h.clone(), id.to_string());
+            tokio::spawn(async move {
+                h.create(json!({"id": id, "hostnames": ["race.example.org"]}))
+                    .await
+            })
+        })
+        .collect();
+    let mut created = 0;
+    for t in tasks {
+        let (s, b) = t.await.unwrap();
+        match s {
+            StatusCode::CREATED => created += 1,
+            StatusCode::CONFLICT => assert_eq!(code(&b), "hostname_taken"),
+            other => panic!("unexpected {other}: {b}"),
+        }
+    }
+    assert_eq!(created, 1);
+}
+
+#[tokio::test]
+async fn primary_moves_atomically_and_alone() {
+    let h = Harness::new().await;
+    h.base(json!("example.test")).await;
+    h.create(json!({"id": "alpha", "hostnames": ["alpha.example.org"]}))
+        .await;
+    h.create(json!({"id": "beta"})).await;
+    let runtime =
+        h.p.existing_runtime("alpha")
+            .map(|r| std::sync::Arc::as_ptr(&r) as usize);
+    let (s, b) = h.primary("alpha", "alpha.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["hostname"], "alpha.example.org");
+    assert_eq!(
+        names(&b),
+        [
+            ("alpha.example.org".into(), "custom".into(), true),
+            ("alpha.example.test".into(), "generated".into(), false)
+        ]
+    );
+    // Both names still route, nothing redirected; the worker runtime is the same object.
+    assert_routes(&h, "alpha.example.org").await;
+    assert_routes(&h, "alpha.example.test").await;
+    assert_eq!(
+        h.p.existing_runtime("alpha")
+            .map(|r| std::sync::Arc::as_ptr(&r) as usize),
+        runtime
+    );
+    // Unknown names and another app's names are the same 404; nothing changed.
+    for name in ["nope.example.org", "beta.example.test"] {
+        let (s, b) = h.primary("alpha", name).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "hostname_not_found"),
+            "{name}"
+        );
+        assert!(!b.to_string().contains("beta") || name == "beta.example.test");
+    }
+    assert_eq!(h.app("alpha").await["hostname"], "alpha.example.org");
+    // Back again.
+    assert_eq!(
+        h.primary("alpha", "alpha.example.test").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(h.app("alpha").await["hostname"], "alpha.example.test");
+    // App keys cannot change hostnames.
+    let key = h.app_key("alpha").await;
+    let (s, _, b) = h
+        .api(
+            "POST",
+            HOSTS,
+            "/api/v1/apps/alpha/hostnames",
+            Some(&key),
+            Some(json!({"hostname": "x.example.org"})),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+}
+
+#[tokio::test]
+async fn names_survive_restart_and_deletion_frees_them() {
+    let h = Harness::new().await;
+    h.base(json!("example.test")).await;
+    h.create(json!({"id": "alpha", "hostnames": ["alpha.example.org"]}))
+        .await;
+    h.primary("alpha", "alpha.example.org").await;
+    let dir = h.close();
+    let again = start(
+        dir.path(),
+        &[],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&again);
+    for host in ["alpha.example.org", "alpha.example.test"] {
+        let (s, _, b) = raw(&router, "GET", host, "/", None, None).await;
+        assert_eq!(
+            (s, b["error"]["code"].as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("app_undeployed"))
+        );
+    }
+    let (_, _, b) = raw(
+        &router,
+        "GET",
+        MGMT,
+        "/api/v1/apps/alpha",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!(b["hostname"], "alpha.example.org");
+    // Deleting the app releases every name.
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        "/api/v1/apps/alpha?confirm=alpha",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let left: i64 = again
+        .db
+        .run(|c| c.query_row("SELECT COUNT(*) FROM app_hostnames", [], |r| r.get(0)))
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn management_host_change_moves_generated_names_without_dropping_old_ones() {
+    // With no app base, the management hostname is the base: moving it at restart
+    // derives new generated names and keeps the old ones as retained routes.
+    let h = Harness::new().await;
+    h.create(json!({"id": "alpha"})).await;
+    let dir = h.close();
+    let mut pairs = env(dir.path(), &[]);
+    pairs.retain(|(k, _)| !k.ends_with("MANAGEMENT_HOST"));
+    pairs.push((
+        platform_gateway::naming::env_name("MANAGEMENT_HOST"),
+        "admin.example.test".into(),
+    ));
+    let cfg = platform_gateway::config::Config::from_pairs(&pairs).unwrap();
+    let again = platform_gateway::startup::build(
+        cfg,
+        paths(dir.path()),
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&again);
+    let (_, _, b) = raw(
+        &router,
+        "GET",
+        "admin.example.test",
+        "/api/v1/apps/alpha",
+        Some(BOOTSTRAP),
+        None,
+    )
+    .await;
+    assert_eq!(
+        names(&b),
+        [
+            ("alpha.manage.example.test".into(), "retained".into(), true),
+            ("alpha.admin.example.test".into(), "generated".into(), false)
+        ]
+    );
+}
