@@ -539,7 +539,7 @@ On start, the platform resumes any `deleting` row and removes leftover
   4 GiB minus 2 bytes for the archive and extracted bytes, 1 GiB per file,
   20,000 entries, 16 MiB of metadata and 4 MiB for `variables.age`. D7's path,
   archive type and compression-ratio checks apply, including its stricter
-  release-file bounds under `release/`. Native data paths are preserved and
+  release-file bounds under `release/`. Apply D7 depth and byte limits to the release-relative path, excluding the transport prefix. Native data paths are preserved and
   must be UTF-8 NFC. Export writes stored entries and reserves space for
   the copy and then for the ZIP.
 - The metadata fields are `format_version` (1), `app_id`,
@@ -908,7 +908,7 @@ routing) depends on it.
   (exclusive), `level`, `source`, `limit` (1–1000, default 200), `cursor`
   (opaque; `next_cursor` is null at the end). **Clear:** `DELETE /logs`
   removes all segments, then appends one `logs_cleared` lifecycle entry
-  (key ID); `204`. App keys use both, for their own app only (D24).
+  (key ID). Return `204` only after acknowledgement. Removal, write or acknowledgement failure gives `500 internal` and may leave a partial clear. App keys use both, for their own app only (D24).
 - Excerpts in `errors[].message` (D27) remain and are produced from the same
   redaction.
 
@@ -934,6 +934,13 @@ routing) depends on it.
   the fixed constant. Uploads need `free ≥ floor + archive + declared
   extracted size + 4 KiB per entry` (staging and decompression headroom);
   activation needs `free ≥ floor`. `507 insufficient_storage` otherwise.
+  Reserve estimates across the host during release extraction, portable
+  copies, ZIP creation and unpacking. Streaming import reserves each write.
+  Concurrent admission can be conservative while earlier writes finish.
+  Outside writers and live app writes remain reactive. Refuse release
+  uploads with `500 internal` if configured usage cannot be measured.
+  Four host-wide release uploads may buffer and process bodies, then
+  `503 capacity` applies until a slot frees.
   Wakes are not blocked by the floor. `GET /host/status` reports free, total
   and the floor.
 
@@ -1329,8 +1336,8 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
 - **Bounds (I16).** Delivery never blocks lifecycle or API work: producers
   `try_send` into a 256-deep in-memory queue (full ⇒ drop and count), a
   single consumer filters by subscription and toggle, then delivers under
-  a semaphore of 4 concurrent attempts. One attempt per channel per event:
-  5 s connect, 10 s total, **no retries, no persistent queue** (a restart
+  a semaphore of 4 concurrent deliveries. D48 allows bounded retries with
+  5 s connect, 10 s per attempt and **no persistent queue** (a restart
   drops queued items). Dedup/cooldown is 600 s per (channel, kind, app),
   recorded at attempt time even on failure. The test endpoint bypasses
   queue, cooldown and toggle (operator-triggered, one attempt, 15 s bound)
@@ -1684,10 +1691,11 @@ setting and no trust behaviour.
   unchanged per-attempt timeout (10 s), the unchanged 4-way semaphore and the
   unchanged 256-deep queue. A permit is held for the whole chain, so a retry
   never adds concurrency and a producer still only `try_send`s, so retries
-  can never block app or API work (I16). Only failures that clearly happened
-  *before* the provider accepted the message are retried: a refused or failed
-  connection, and explicit transient rejections — HTTP 429 or 5xx, Telegram
+  can never block app or API work (I16). Retries cover refused or failed
+  connections and transient responses including HTTP 429 or 5xx, Telegram
   `error_code` 429 or 5xx, and SMTP 4xx replies (`DeliveryError::retryable`).
+  A webhook may already have processed a request before returning an error.
+  Receivers should tolerate duplicate effects.
   **Never retried:** permanent rejections (other HTTP codes, SMTP 5xx, TLS
   trust failures, malformed configuration) and **uncertain acceptance** — a
   timeout, or a transport failure at or after the SMTP end-of-data
@@ -1700,7 +1708,7 @@ setting and no trust behaviour.
 - **Visible final-failure and drop counts.** `GET /api/v1/host/notifications`
   additionally returns `delivery`, a bounded summary of counters only —
   `queued`, `queue_capacity`, `concurrency`, `max_attempts_per_channel`,
-  `dropped`, `failed`, `retried`, `retry_succeeded`. It never contains a
+  `delivered`, `dropped`, `failed`, `retried`, `retry_succeeded`. It never contains a
   message, an address, a URL, a header value or a credential, and it is
   ignored on PATCH. The counters are in memory and cumulative for the
   running gateway, so they reset with a restart (there is no persistent
@@ -1708,8 +1716,9 @@ setting and no trust behaviour.
   `notification.delivery_failed` lifecycle entry, which now records
   `fields.attempts`, and the sanitized stderr line, which now records
   `attempts=`. The dashboard's Notifications card shows the counters with an
-  explicit note that a drop or a final failure means that notification was
-  not delivered.
+  explicit distinction between zero-attempt drops and attempted deliveries
+  with no confirmed success. A confirmed success counts once in `delivered`,
+  including when it also counts in `retry_succeeded`.
 - **Standards-compliant message shape.** The SMTP DATA payload is built by
   one function from the existing notification (no template engine, no shell):
   a generated `Subject`, then `Date` (RFC 5322, always UTC, from the `time`

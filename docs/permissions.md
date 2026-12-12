@@ -5,6 +5,9 @@ it row-for-row against `x-scopes` and `x-phase` in
 [`../contract/openapi.yaml`](../contract/openapi.yaml): every operation
 appears exactly once and the columns match.
 
+Upload capacity, disk reservations and log-clear error reporting apply to
+every authorised caller. Delivery counts remain host-only (D48).
+
 Callers:
 
 - **anon**: no credentials (management host only).

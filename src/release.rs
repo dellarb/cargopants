@@ -41,7 +41,7 @@ pub const LIMITS: Limits = Limits {
 pub const RATIO_EXEMPT_BYTES: u64 = 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_ICON_BYTES: u64 = 256 * 1024;
-const MAX_PATH: usize = 1024;
+pub(crate) const MAX_PATH: usize = 1024;
 const MAX_SEGMENT: usize = 255;
 const MAX_DEPTH: usize = 32;
 

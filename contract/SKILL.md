@@ -106,6 +106,9 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
 ```
 
+- Four concurrent ZIP uploads share the host. Retry `503 capacity` later.
+  Uploads reserve space alongside other archive writes. A storage measurement
+  error with an allowance configured gives `500 internal`.
 - Re-uploading identical content is safe (`200`, `created: false`). Same
   version with different content is `409 version_conflict`: bump the
   version. The `content_hash` covers file paths and bytes only, so
@@ -289,7 +292,8 @@ operation on the same app is running: wait and re-read state.
 - **Logs** (`GET /api/v1/apps/$APP/logs`, key of that app or host key):
   worker stdout/stderr and lifecycle events, newest first, filtered by
   `since`, `until`, `level` (at least), `source` and paged with `cursor`;
-  `DELETE` clears them. Retention is bounded (default 20 MiB / 14 days);
+  `DELETE` returns 204 after a confirmed clear. A 500 can mean a partial
+  clear. Retention is bounded (default 20 MiB / 14 days);
   installer tokens, key tokens and your secret values are redacted when
   written (a secret you add later is not removed from earlier lines). A
   very chatty app has lines dropped (`app.output_dropped`). PocketBase's own
@@ -330,7 +334,7 @@ per-channel/kind/app cooldown, a bounded retry for clearly transient
 failures, no persistent queue), so a dead destination never blocks deploys
 or API calls. Failures are logged in the affected app's lifecycle log as
 `notification.delivery_failed`. The settings read also reports `delivery`
-counters (dropped, failed, retried, recovered) — no payloads, addresses or
+counters (delivered, dropped, failed, retried, recovered) — no payloads, addresses or
 URLs — so an undelivered notification is visible without reading logs.
 
 ```sh
@@ -376,13 +380,12 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   channel is not configured. Errors are sanitized (no URLs or secrets).
 - **Retries (D48) are bounded and conservative.** Background delivery
   makes at most three attempts per channel (1 s and 4 s backoff) and only
-  when the failure clearly happened before a provider accepted the
-  message: refused connections and explicit transient rejections (HTTP
+  for refused connections and transient responses (HTTP
   429/5xx, Telegram error 429/5xx, SMTP 4xx replies). Permanent rejections
   (other HTTP codes, SMTP 5xx, TLS trust failures, bad configuration) and
   uncertain outcomes (a timeout, or a connection lost around the SMTP end
-  of data) are never retried, so a retry can never duplicate a delivered
-  message. The test endpoint stays single-attempt.
+  of data) are never retried. Webhooks may act before returning an error,
+  so retries can duplicate effects. The test endpoint stays single-attempt.
 - SMTP messages carry a standards-compliant `Date`, a `Message-ID` that is
   stable across retries of the same delivery (its domain is the sender's,
   never a destination), and a UTF-8 body with an RFC 2047-encoded Subject
@@ -390,9 +393,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   refused before anything is sent; TLS modes and trust behavior are
   unchanged.
 - Delivery drops queued items on gateway restart: queued work does not
-  survive a restart, and the `delivery` counters reset with it. A
-  `notification.delivery_failed` lifecycle entry (or a non-zero `dropped`
-  counter) means that notification was not delivered.
+  survive a restart, and the `delivery` counters reset with it. A drop means zero attempts.
+  A failure means no confirmed success after at least one attempt.
+  The lifecycle log includes both outcomes with the attempt count.
   Provider limits: Telegram text is capped at 4096 chars, webhook bodies
   at 16 KiB, SMTP DATA at 32 KiB (D41).
 

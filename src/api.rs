@@ -1077,7 +1077,8 @@ async fn clear_logs(
     let store = p.logs.clone();
     tokio::task::spawn_blocking(move || store.clear_blocking(&id, key_id.as_deref()))
         .await
-        .map_err(|e| ApiError::internal("log clear task", e))?;
+        .map_err(|e| ApiError::internal("log clear task", e))?
+        .map_err(|e| ApiError::internal("log clear", e))?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2144,6 +2145,14 @@ async fn upload_release(
             .await?
             .filter(|a| a.lifecycle != "deleting")
             .ok_or_else(ApiError::app_not_found)?;
+    // Hold through detached inspection and extraction, including client cancellation.
+    let permit = p.upload_slots.clone().try_acquire_owned().map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "all release upload slots are busy",
+        )
+    })?;
     let body = tokio::time::timeout(UPLOAD_READ, to_bytes(req.into_body(), limit))
         .await
         .map_err(|_| ApiError::bad_request("the archive was not received within 120 s"))?
@@ -2157,9 +2166,12 @@ async fn upload_release(
     }
     let key = app_key_of(&caller);
     // Detached: a dropped connection never leaves a half-published release.
-    let (created, v) = tokio::spawn(async move { p.upload_release(app, key, body).await })
-        .await
-        .map_err(|e| ApiError::internal("upload task", e))??;
+    let (created, v) = tokio::spawn(async move {
+        let _permit = permit;
+        p.upload_release(app, key, body).await
+    })
+    .await
+    .map_err(|e| ApiError::internal("upload task", e))??;
     let status = if created {
         StatusCode::CREATED
     } else {

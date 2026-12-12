@@ -730,6 +730,23 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
 }
 
 #[tokio::test]
+async fn upload_refuses_saturation_and_incomplete_storage_samples() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    let slots = h.p.upload_slots.try_acquire_many(4).unwrap();
+    let upload = || h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]));
+    let (s, b) = upload().await;
+    assert_eq!((s, code(&b)), (StatusCode::SERVICE_UNAVAILABLE, "capacity"));
+    drop(slots);
+    setting(&h, "notes", "PLATFORM_STORAGE_ALLOWANCE", "10485760").await;
+    let logs = h.p.app_dir("notes").join("logs");
+    std::fs::remove_dir_all(&logs).unwrap();
+    assert_eq!(upload().await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    std::fs::create_dir(logs).unwrap();
+    assert_eq!(upload().await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn upload_is_refused_past_the_allowance_and_floor_headroom_is_counted() {
     let h = Harness::new().await;
     h.create_app_with_base("notes").await;

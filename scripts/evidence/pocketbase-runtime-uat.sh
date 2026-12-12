@@ -230,9 +230,14 @@ printf '%s' "$releases_before" | grep -q '"version":"1.0.0"' || die "release not
 # The bind mount is owned by the container user: archive it the same way it is
 # written (a root container), which is also how an operator without sudo would.
 compose stop >/dev/null || die "stop before the backup"
-docker run --rm --user root -v "$T:/backup" --entrypoint /bin/sh caddy:2-alpine \
-  -c 'tar -C /backup -cpf /backup/data-backup.tar data && chown 0:0 /backup/data-backup.tar' >/dev/null \
+docker run --rm --network none --user root -v "$T:/backup" --entrypoint /bin/sh "runtime-uat:$OLD" \
+  -c 'set -eu
+      cp -p /backup/data/platform.key /backup/separate-key
+      tar -C /backup/data --exclude=./platform.key -cpf - .' > "$T/data-backup.tar" \
   || die "backup of the data directory"
+tar -tf "$T/data-backup.tar" > "$T/members"
+grep -Fxq ./platform.db "$T/members" || die "missing platform database"
+if grep -Fxq ./platform.key "$T/members"; then die "encryption key in backup"; fi
 backup_sha=$(sha256sum "$T/data-backup.tar" | cut -d' ' -f1)
 echo "backup=$T/data-backup.tar sha256=$backup_sha"
 echo "PASS backup: restorable archive of the single data mount taken before the upgrade (sha256 recorded)"
@@ -275,18 +280,20 @@ printf '%s' "$(apij GET /api/v1/apps/alpha)" | grep -q '"health":"start_failed"'
   || die "the refused start was not recorded as health start_failed"
 st=$(code -H "Host: beta.example.test" "$API/api/hello")
 [ "$st" = 503 ] || die "beta answered $st after the upgrade, expected 503"
-workers=$(docker compose -p runtimeuat -f "$T/compose.tag.yaml" exec -T platform sh -c 'pgrep -c pocketbase || true' 2>/dev/null | tr -d '\r')
-[ "${workers:-0}" = 0 ] || die "a worker is running against an incompatible runtime ($workers)"
+workers=$(compose_for "$NEW" exec -T platform sh -ec 'grep -hx pocketbase /proc/[0-9]*/comm || test "$?" = 1')
+[ -z "$workers" ] || die "a worker is running against an incompatible runtime ($workers)"
 echo "PASS upgrade/start: both apps answer 503 with health start_failed and no worker runs unvalidated code"
 
 # ---------------------------------------------------------------- C rollback
 compose_for "$NEW" stop >/dev/null || die "stop after the upgrade"
 [ "$(sha256sum "$T/data-backup.tar" | cut -d' ' -f1)" = "$backup_sha" ] || die "the backup changed since it was taken"
-docker run --rm --user root -v "$T:/backup" --entrypoint /bin/sh caddy:2-alpine -c '
+docker run --rm --network none --user root -v "$T:/backup" --entrypoint /bin/sh "runtime-uat:$OLD" -c '
   set -e
   mv /backup/data /backup/data.rolled-forward
-  tar -C /backup -xpf /backup/data-backup.tar
-  chown -R 10001:10001 /backup/data' >/dev/null || die "restore of the data backup"
+  mkdir -m 0700 /backup/data
+  tar --numeric-owner -C /backup/data -xpf /backup/data-backup.tar
+  test ! -e /backup/data/platform.key
+  cp -p /backup/separate-key /backup/data/platform.key' >/dev/null || die "restore of the data backup"
 CURRENT=$OLD
 compose up -d >/dev/null || die "up of the old image after the rollback"
 wait_mgmt || die "old image not ready after the rollback"
@@ -302,6 +309,6 @@ done
 echo "PASS rollback: previous image plus its data backup serves both apps again with their retained data"
 
 # The rolled-forward copy is kept, as the documented procedure requires.
-docker run --rm --user root -v "$T:/backup" --entrypoint /bin/sh caddy:2-alpine \
+docker run --rm --network none --user root -v "$T:/backup" --entrypoint /bin/sh "runtime-uat:$OLD" \
   -c 'test -d /backup/data.rolled-forward/apps/alpha' || die "the rolled-forward data was not kept"
 echo "COMPOSE RUNTIME UAT PASS commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean)"

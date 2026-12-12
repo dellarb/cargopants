@@ -98,6 +98,9 @@ class Portability(unittest.TestCase):
     def setup_notes(self, gw, schedule=False, hold=False, allow="unlimited"):
         gw.create_app("notes")
         additions = {"pb_hooks/schedule.pb.js": CRON_HOOK} if schedule else {}
+        if schedule:
+            additions["pb_public/" + "d/" * 30 + "x"] = b"depth"
+            additions["pb_public/" + ("a" * 255 + "/") * 3 + "b" * 246] = b"length"
         if hold:
             additions["pb_hooks/hold.pb.js"] = HOLD_HOOK
         self.assertEqual(gw.upload("notes", zip_release("notes-v1", additions))[0], 201)

@@ -120,17 +120,64 @@ somewhere else.
 - Keep that copy **separate** from backups of the data directory, so a stolen
   data backup does not come with the key that opens it.
 - Keep it out of Git, tickets, chat, logs and the Compose files under version
-  control. The data directory backup procedure itself (images, PocketBase
-  version, rollback) is in the operator-held release checklist.
+  control.
+
+## Stopped data backup
+
+For local Docker on Linux, run from the production Compose directory.
+Verify your separate copy of the effective key first. Choose a private
+backup location outside the data mount. This example uses the home directory.
+Keep the image ID, archive path, checksum and absolute mount source in your
+recovery records. Never print the full container environment.
+
+```sh
+set -eu
+umask 077
+container=$(docker compose -f compose.production.yaml ps -q platform)
+data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
+test -n "$data" && test "$data" != / || exit 1
+docker inspect --format '{{.Image}}' "$container"
+archive=$(mktemp "$HOME/platform-backup.XXXXXXXX.tar")
+printf 'Data directory %s\nArchive %s\n' "$data" "$archive"
+docker compose -f compose.production.yaml stop
+sudo tar -C "$data" --exclude='./platform.key' -cpf - . > "$archive"
+sha256sum "$archive"
+```
+
+Protect the archive as sensitive native app data. It contains the contents
+of the mount, including hidden files, without a wrapping directory.
+Keep the matching image available. A later restore loses intervening writes.
 
 ## Restoring from a backup
 
-1. Restore the data directory (platform DB, `apps/`, releases, logs).
+1. For the stopped backup above, set `data` and `archive` to the saved
+   absolute paths. Verify the recorded checksum and confirm the same bind
+   source is configured. These commands assume a movable host directory
+   on the same host with the same UID mapping. For a separate filesystem
+   mount restore into a fresh mount instead. Leave the stack stopped on error.
+
+   ```sh
+   set -eu
+   docker compose -f compose.production.yaml stop
+   test -n "$data" && test "$data" != / || exit 1
+   previous="$data.rolled-forward-$(date +%s)"
+   sudo test ! -e "$previous"
+   sudo mv -T -- "$data" "$previous"
+   sudo mkdir -m 0700 -- "$data"
+   sudo tar --numeric-owner -C "$data" -xpf "$archive"
+   sudo test -f "$data/platform.db"
+   ```
+
+   Older archives containing a top-level `data/` require extraction into
+   a separate staging directory first. Verify the inner directory before
+   placing it at the configured bind source.
 2. Put the matching `platform.key` back into the restored data directory, or
    set `<ENV>_ENCRYPTION_KEY` to the key that encrypted it. Either is fine;
-   the variable wins when it is non-empty.
-3. Start the container and check `GET /api/v1/info` on the management
-   hostname, then read one app's variables to confirm secrets still resolve.
+   the variable wins when it is non-empty. Restore the file with the original
+   mapped owner and mode `0600` when using the file.
+3. Select the saved image before starting the container. Check `GET /api/v1/info` on the management
+   hostname, then verify an app that uses a secret can start and use it.
+   The variables API masks secret values.
 
 If step 2 is wrong, the start refuses with an actionable message and changes
 nothing: do not delete `platform.key` or point the platform at a fresh key to

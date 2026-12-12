@@ -154,6 +154,10 @@ scripts/evidence/compose-data-init-uat.sh # disposable Compose first-start UAT: 
 scripts/evidence/phase10-static-scan.sh   # exit 0 clean, 1 findings, 2 inputs missing (not a pass)
 ```
 
+The GitHub Actions workflow **Manual AMD64 release checks** runs the full
+layered suite with Caddy, dashboard unit tests, static scan, Compose and
+synthetic runtime rollback checks on demand. Push and PR checks stay unchanged.
+
 The browser lane is local evidence, not part of `scripts/test.sh`: it
 refuses to fake a pass when Chromium or playwright-core is unavailable.
 Its three lanes (`BROWSER_LANES`, default `http https clientip`) run the same

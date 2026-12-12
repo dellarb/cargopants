@@ -1656,6 +1656,7 @@
       body.appendChild(el("h3", null, "Delivery health"));
       body.appendChild(
         kvList([
+          ["Delivered", String(delivery.delivered)],
           ["Dropped (queue or concurrency full)", String(delivery.dropped)],
           ["Failed for good", String(delivery.failed)],
           ["Retried attempts", String(delivery.retried)],
@@ -1665,7 +1666,7 @@
         ])
       );
       body.appendChild(el("p", { class: "small muted", "data-testid": "delivery-health-note" },
-        "Counters for this gateway process only, and they reset on restart. A drop or a final failure means that notification was not delivered. Retries are bounded and only for transient failures that happened before a provider accepted the message, so a retry never duplicates an accepted one."));
+        "Counters for this gateway process only, and they reset on restart. Dropped messages had no attempt. Failed deliveries had no confirmed success. A webhook can process a request before returning an error, so retries can produce duplicates."));
     }
 
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save notification settings");

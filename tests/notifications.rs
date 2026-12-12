@@ -406,6 +406,7 @@ async fn consumer_filters_toggles_cooldowns_and_logs_failures() {
         "crash delivered: {:?}",
         rec.sent.lock().unwrap()
     );
+    assert_eq!(get_notif(&h).await["delivery"]["delivered"], json!(2));
     // Unsubscribed kinds deliver nothing.
     h.p.log_event(
         "notes",
@@ -758,6 +759,7 @@ async fn transient_failures_are_retried_with_a_bounded_cap() {
     );
     let health = get_notif(&h).await;
     assert_eq!(health["delivery"]["retry_succeeded"], json!(1), "{health}");
+    assert_eq!(health["delivery"]["delivered"], json!(1));
     assert_eq!(health["delivery"]["retried"], json!(2), "{health}");
     task.abort();
 
@@ -806,6 +808,32 @@ async fn permanent_and_ambiguous_failures_are_never_retried() {
 }
 
 #[tokio::test]
+async fn blocked_settings_lookup_holds_only_one_event_outside_the_queue() {
+    let h = Harness::new().await;
+    let db = h.p.db.clone();
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let lock = tokio::task::spawn_blocking(move || {
+        db.with(|_| {
+            ready.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        })
+    });
+    started.await.unwrap();
+    for _ in 0..8 {
+        log_crash(&h, "notes");
+    }
+    let remaining = || h.p.notify.stats_json()["queued"].as_u64().unwrap();
+    let before = remaining();
+    let task = h.p.start_notifications().unwrap();
+    assert!(wait_for(|| remaining() > before).await);
+    assert_eq!(remaining(), before + 1);
+    release.send(()).unwrap();
+    lock.await.unwrap();
+    task.abort();
+}
+
+#[tokio::test]
 async fn a_saturated_destination_drops_and_reports_without_blocking_producers() {
     // A destination that never answers. Sixteen distinct deliveries (one per
     // app, so the 600 s per-app cooldown does not interfere) against a
@@ -845,7 +873,7 @@ async fn a_saturated_destination_drops_and_reports_without_blocking_producers() 
             "enqueue never blocks"
         );
     }
-    if !wait_for(|| h.p.notify.dropped() >= 1).await {
+    if !wait_for(|| h.p.notify.dropped() == 12).await {
         let health = get_notif(&h).await;
         panic!(
             "saturation not counted: {health} failed={} retried={}",
@@ -855,6 +883,7 @@ async fn a_saturated_destination_drops_and_reports_without_blocking_producers() 
     }
     let health = get_notif(&h).await;
     let delivery = &health["delivery"];
+    assert_eq!(delivery["failed"], json!(0));
     assert_eq!(delivery["concurrency"], json!(4), "{health}");
     assert!(
         delivery["dropped"].as_u64().unwrap() >= 11,

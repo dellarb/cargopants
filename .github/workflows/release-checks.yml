@@ -1,0 +1,26 @@
+name: Manual AMD64 release checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run every required suite including stock Caddy
+        run: |
+          export E2E_CADDY_BIN="$RUNNER_TEMP/caddy"
+          docker run --rm --entrypoint cat caddy:2-alpine /usr/bin/caddy > "$E2E_CADDY_BIN"
+          chmod +x "$E2E_CADDY_BIN"
+          scripts/test.sh
+          scripts/test-ui.sh
+      - name: Check static review inputs and findings
+        run: scripts/evidence/phase10-static-scan.sh
+      - name: Exercise disposable Compose installation
+        run: scripts/evidence/phase10-compose-uat.sh
+      - name: Verify clean data mount initialization
+        run: scripts/evidence/compose-data-init-uat.sh
+      - name: Rehearse synthetic runtime change and rollback
+        run: scripts/evidence/pocketbase-runtime-uat.sh

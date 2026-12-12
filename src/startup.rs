@@ -206,6 +206,8 @@ pub async fn build(
             max: AtomicUsize::new(host.max_active_workers as usize),
         }),
         requests: Arc::new(Semaphore::new(128)),
+        upload_slots: Arc::new(Semaphore::new(4)),
+        reserved_space: Default::default(),
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
         logs: Arc::new(crate::logs::LogStore::new(
             apps_root,

@@ -1002,7 +1002,7 @@
         ],
         "operationId": "uploadRelease",
         "summary": "Upload an immutable release ZIP (D7, D8, D9, D20).",
-        "description": "Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read\nwithin 120 s). Version comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file, total and\ncompression-ratio limits, `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\n",
+        "description": "Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read\nwithin 120 s). Four uploads can buffer and process ZIPs across the host.\nAdditional uploads get `503 capacity` before body buffering.\nIncomplete measurement of a configured allowance returns `500 internal`.\nConcurrent archive transfers reserve free space during writes (D32).\nVersion comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file, total and\ncompression-ratio limits, `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\n",
         "x-status": "implemented",
         "x-phase": 2,
         "x-scopes": [
@@ -1067,6 +1067,12 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "507": {
             "$ref": "#/components/responses/InsufficientStorage"
@@ -1446,6 +1452,7 @@
         ],
         "operationId": "clearLogs",
         "summary": "Clear the app's logs (records one `logs_cleared` entry, D24).",
+        "description": "A 500 means completion could not be confirmed. Some entries may already be gone.",
         "x-status": "implemented",
         "x-phase": 3,
         "x-scopes": [
@@ -1461,6 +1468,9 @@
         "responses": {
           "204": {
             "description": "Cleared."
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2954,7 +2964,7 @@
         }
       },
       "Unavailable": {
-        "description": "`capacity` (no worker slot is free and no idle worker can be evicted), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable).",
+        "description": "`capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable).",
         "content": {
           "application/json": {
             "schema": {
@@ -4617,6 +4627,11 @@
             "minimum": 1,
             "description": "First attempt plus the bounded retries of D48."
           },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Confirmed successful background channel deliveries, including retry successes."
+          },
           "dropped": {
             "type": "integer",
             "minimum": 0,
@@ -4625,7 +4640,7 @@
           "failed": {
             "type": "integer",
             "minimum": 0,
-            "description": "Deliveries that finally failed (after any allowed retry)."
+            "description": "Attempted deliveries without confirmed success after allowed retries. Excludes drops. A webhook may process a request before returning an error."
           },
           "retried": {
             "type": "integer",

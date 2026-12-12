@@ -361,6 +361,8 @@ pub struct Platform {
     pub capacity: Arc<Capacity>,
     pub requests: Arc<Semaphore>,
     /// Free bytes that uploads and activations must leave on the data filesystem.
+    pub upload_slots: Arc<Semaphore>,
+    pub(crate) reserved_space: std::sync::Mutex<u64>,
     pub storage_floor: std::sync::atomic::AtomicU64,
     /// D31: retained logs; one writer thread.
     pub logs: Arc<crate::logs::LogStore>,

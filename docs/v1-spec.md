@@ -55,9 +55,12 @@ Known gaps:
 
 ## 1. Architecture and persistence
 
-- One Docker container and one persistent bind mount, `./data`. No Docker
-  socket, required sidecar, external database, nested runtime or build
-  service.
+- One long-running Docker container and one persistent bind mount, `./data`.
+  The approved Compose exception is an offline, one-shot `data-init` using
+  the same image, with only CHOWN, FOWNER and DAC_READ_SEARCH as root to
+  prepare empty storage. The gateway remains non-root and drops all capabilities.
+  No Docker socket, required sidecar, external database, nested runtime
+  or build service.
 - One shared, pinned, unmodified PocketBase executable, and one worker process
   per active app. Keep the Rust gateway and tested launcher design unless a
   measured issue justifies an explicitly approved change.
@@ -385,10 +388,12 @@ GET    /api/v1/apps/{id}/logs
   defaults to on.
   - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
     logging.
-  - Reliability (D48): a conservative bounded retry for failures that
-    happened before the provider accepted a message, never for permanent
-    errors or uncertain acceptances; delivered and finally failed counts are
-    visible with counts only (no payloads or destinations); SMTP messages
+  - Reliability (D48) uses bounded retries for failed connections and
+    transient responses including HTTP 429 and 5xx. A webhook may already
+    have acted before responding, so duplicates are possible. Timeouts
+    and ambiguous SMTP acceptance are never retried. Delivered, dropped
+    and finally failed counts are visible without payloads or destinations.
+    SMTP messages
     carry a `Date`, a per-delivery-stable `Message-ID` and UTF-8 content.
   - No persistent queue or provider framework.
   - Credentials are protected and templating is safe (no shell). There are no

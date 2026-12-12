@@ -521,8 +521,11 @@ pub(crate) async fn import(
                     let mut out = tokio::fs::File::from_std(out);
                     while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
                         for bytes in chunk.chunks(64 * 1024) {
-                            p.check_space((bytes.len() as u64).next_multiple_of(SPACE_BLOCK))?;
+                            let _space = p.reserve_space(
+                                (bytes.len() as u64).next_multiple_of(SPACE_BLOCK),
+                            )?;
                             out.write_all(bytes).await.map_err(io_error)?;
+                            out.flush().await.map_err(io_error)?;
                         }
                     }
                     out.flush().await.map_err(io_error)?;
@@ -720,7 +723,7 @@ async fn import_app(
     p.db.run({
         let p = p.clone();
         move |c| -> Result<(), ApiError> {
-            p.check_space(commit_headroom)?;
+            let _space = p.reserve_space(commit_headroom)?;
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let base = db::host_settings(&tx)?.base_domain;
             let (template, resolved) =
@@ -742,7 +745,7 @@ async fn import_app(
             )?;
             db::insert_release_row(&tx, &idc, &release)?;
             archive::check_deadline(deadline)?;
-            p.check_space(commit_headroom)?;
+            p.check_physical_space(commit_headroom)?;
             archive::sync_dir(app.path())?;
             let new_path = p.app_dir(&idc);
             if new_path.symlink_metadata().is_ok() {

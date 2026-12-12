@@ -5,7 +5,7 @@
 //! `try_send` into a bounded queue. A single consumer task filters by the
 //! subscribed kinds and the per-app `PLATFORM_NOTIFY` toggle, applies a
 //! per-(channel, kind, app) cooldown, and delivers under a small semaphore
-//! with one attempt per channel: no retries, no persistent queue, and no
+//! with bounded retries (D48), no persistent queue, and no
 //! error path that logs through `log_event` (recursion, I16). Failures are
 //! logged to stderr with sanitized reasons and, for app events, as a
 //! `notification.delivery_failed` lifecycle entry.
@@ -47,8 +47,8 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 /// D48: bounded retries for background delivery only — at most two extra
 /// attempts, each still under `ATTEMPT_TIMEOUT` and the shared semaphore,
 /// with short backoff between them. The operator test endpoint stays
-/// single-attempt (D41). Only failures that clearly happened *before* the
-/// provider accepted the message are retried (see `DeliveryError::retryable`).
+/// single-attempt (D41). HTTP retries can duplicate webhook effects
+/// if the receiver acted before returning an error.
 const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_WEBHOOK_BODY: usize = 16 * 1024;
@@ -315,9 +315,8 @@ impl DeliveryError {
     fn transient(msg: &str) -> DeliveryError {
         DeliveryError::TransientRejected(truncate(msg, 120))
     }
-    /// D48: true only when the failure clearly happened before the provider
-    /// accepted the message and may clear on its own — a refused or failed
-    /// connection, or an explicit transient rejection (HTTP 429/5xx,
+    /// D48 retries failed connections and transient replies (HTTP 429/5xx,
+    /// even if a webhook processed the message before returning an error,
     /// Telegram error 429/5xx, SMTP 4xx before acceptance). Timeouts and
     /// `Ambiguous` are excluded (acceptance is uncertain), as are permanent
     /// rejections (other HTTP codes, SMTP 5xx, TLS trust, bad config).
@@ -1543,6 +1542,7 @@ pub struct NotifyHandle {
     tx: mpsc::Sender<Notification>,
     rx: std::sync::Mutex<Option<mpsc::Receiver<Notification>>>,
     transport: StdRwLock<Arc<dyn Transport>>,
+    delivered: AtomicU64,
     dropped: AtomicU64,
     /// D48: deliveries that failed for good (after any allowed retries).
     failed: AtomicU64,
@@ -1559,6 +1559,7 @@ impl NotifyHandle {
             tx,
             rx: std::sync::Mutex::new(Some(rx)),
             transport: StdRwLock::new(transport),
+            delivered: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             retried: AtomicU64::new(0),
@@ -1608,6 +1609,7 @@ impl NotifyHandle {
             "queue_capacity": QUEUE,
             "concurrency": CONCURRENCY,
             "max_attempts_per_channel": RETRY_BACKOFFS.len() as u64 + 1,
+            "delivered": self.delivered.load(Ordering::Relaxed),
             "dropped": dropped,
             "failed": failed,
             "retried": retried,
@@ -1650,8 +1652,8 @@ impl NotifyService {
 
     pub async fn run(self: Arc<Self>, mut rx: mpsc::Receiver<Notification>) {
         while let Some(n) = rx.recv().await {
-            let svc = self.clone();
-            tokio::spawn(async move { svc.handle_notification(n).await });
+            // Filter inline so a blocked database cannot move the queue into unbounded tasks.
+            self.clone().handle_notification(n).await;
         }
     }
 
@@ -1706,7 +1708,9 @@ impl NotifyService {
     }
 
     fn fail(&self, n: &Notification, channel: Channel, err: &DeliveryError, attempts: u64) {
-        self.handle.failed.fetch_add(1, Ordering::Relaxed);
+        if attempts > 0 {
+            self.handle.failed.fetch_add(1, Ordering::Relaxed);
+        }
         eprintln!(
             "notification delivery failed: channel={} category={} event={} app={} attempts={attempts}: {err}",
             channel.as_str(),
@@ -1760,6 +1764,7 @@ impl NotifyService {
         let err = loop {
             match self.attempt(cfg, channel, n).await {
                 Ok(()) => {
+                    self.handle.delivered.fetch_add(1, Ordering::Relaxed);
                     if attempts > 1 {
                         self.handle.retry_succeeded.fetch_add(1, Ordering::Relaxed);
                     }

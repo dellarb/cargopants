@@ -9,9 +9,9 @@ The only addition is `data-init`, a one-shot service that runs before the
 platform and makes a missing or empty data directory usable (see [Data
 directory](#data-directory-ownership-and-user-namespaces)). It uses the
 *same image* as the platform and only the shell/coreutils already in it.
-Nothing here adds a database, a Docker socket, a privileged container or
-other extra privileges: the Compose model stays one long-running service
-plus that one-shot initializer, with one bind mount. The local example
+The initializer is the approved exception to the runtime privilege rules.
+It runs offline as root with only CHOWN, FOWNER and DAC_READ_SEARCH.
+The long-running service drops all capabilities. The local example
 remains the loopback development/testing setup; this file is for a
 long-running host.
 
@@ -245,6 +245,10 @@ fits every workload:
 | Memory | `mem_limit`, `memswap_limit` (equal: no swap beyond the bound) | `3g` (`PLATFORM_MEM_LIMIT`) | The host worker cap defaults to 10 active workers. Budget roughly 512 MiB of gateway overhead plus 256 MiB per active worker slot: `512 MiB + 256 MiB × max_active_workers`. The 3 GiB default matches the default cap of 10. Raise `PLATFORM_MEM_LIMIT` together with the worker cap, or lower the cap — an outer bound below the workers' combined demand lets the kernel OOM-kill the whole container, gateway included. Per-app `PLATFORM_MEMORY_LIMIT` (reactive, via the host/app settings in the API) is the finer-grained control inside this bound. |
 | CPU | `cpus` | `2` (`PLATFORM_CPUS`) | A starting throttle covering gateway plus workers; raise it on larger hosts or with higher worker caps. |
 | Processes/threads | `pids_limit` | `512` (`PLATFORM_PIDS_LIMIT`) | Each Go worker carries multiple OS threads, which count against the PID limit. Budget at least roughly `128 + 32 × max_active_workers`; raise it together with the worker cap on busy hosts. |
+
+Four concurrent release uploads can hold up to 256 MiB of ZIP bodies
+plus parsing and extraction overhead. A fifth receives HTTP 503. Include
+this traffic when sizing the gateway. Shutdown signals workers in parallel.
 
 Changing the worker cap happens through the management API host
 settings; Compose cannot see that value, which is why the formula above

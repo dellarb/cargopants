@@ -398,13 +398,22 @@ class PlatformFlows(unittest.TestCase):
             gw = Gateway(root / "data")
             gw.start()
             gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
-            gw.create_app("alpha")
+            apps = [f"shutdown-{i}" for i in range(10)]
+            for app in apps:
+                gw.create_app(app)
             gw.stop()
-            seed_release(root / "data", "alpha", "1")
+            for app in apps:
+                seed_release(root / "data", app, "1")
             gw.start()
-            self.assertEqual(gw.host(f"alpha.{BASE}", path="/api/health")[0], 200)
-            self.assertEqual(len(children(gw.proc.pid)), 1)
-            self.assertEqual(gw.stop(), 0)
+            self.addCleanup(gw.stop)
+            for app in apps:
+                self.assertEqual(gw.host(f"{app}.{BASE}", path="/api/health")[0], 200)
+            workers = children(gw.proc.pid)
+            self.assertEqual(len(workers), 10)
+            # Every child needs its three-second fallback. Serial shutdown would take 30s.
+            for pid in workers:
+                os.kill(pid, signal.SIGSTOP)
+            self.assertEqual(gw.stop(timeout=15), 0)
             self.assertEqual(pids_by_cmdline([str(POCKETBASE).encode()]), [])
 
     def test_configured_credentials_replace_restore_and_continue(self):

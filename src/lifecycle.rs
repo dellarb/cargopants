@@ -1626,12 +1626,13 @@ impl Platform {
             .values()
             .cloned()
             .collect();
-        for rt in runtimes {
+        futures_util::future::join_all(runtimes.into_iter().map(|rt| async move {
             let mut slot = rt.worker.lock().await;
             if let Some(w) = slot.take() {
                 self.stop_worker(&rt, w, "shutdown").await;
             }
-        }
+        }))
+        .await;
     }
 
     // ------------------------------------------------------------ deletion (D16)
@@ -1680,6 +1681,15 @@ impl Platform {
             return Err(self.incomplete(id, vec!["database_rows", "files"]));
         }
         let idc = id.to_string();
+        // No reuse until the writer closes the old directory's handles.
+        let logs = self.logs.clone();
+        let old_id = id.to_string();
+        if !matches!(
+            tokio::task::spawn_blocking(move || logs.retire_blocking(&old_id)).await,
+            Ok(Ok(()))
+        ) {
+            return Err(self.incomplete(id, vec!["database_rows", "files"]));
+        }
         let keys = match self.db.run(move |c| db::delete_app_rows(c, &idc)).await {
             Ok(k) => k,
             Err(e) => {

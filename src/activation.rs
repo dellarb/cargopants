@@ -168,9 +168,64 @@ pub fn public_record(v: &Value) -> Value {
     v
 }
 
+/// Hold the full estimate until the write finishes. Concurrent admissions
+/// can be conservative while some bytes have already reached disk.
+pub(crate) struct SpaceReservation<'a> {
+    counter: &'a std::sync::Mutex<u64>,
+    bytes: u64,
+}
+
+impl Drop for SpaceReservation<'_> {
+    fn drop(&mut self) {
+        *self.counter.lock().expect("space reservations") -= self.bytes;
+    }
+}
+
+impl<'a> SpaceReservation<'a> {
+    fn acquire(
+        counter: &'a std::sync::Mutex<u64>,
+        bytes: u64,
+        check: impl FnOnce(u64) -> Result<(), ApiError>,
+    ) -> Result<Self, ApiError> {
+        let mut reserved = counter.lock().expect("space reservations");
+        check(bytes.saturating_add(*reserved))?;
+        *reserved += bytes;
+        Ok(Self { counter, bytes })
+    }
+}
+
+#[test]
+fn concurrent_admissions_cannot_spend_the_same_headroom() {
+    let counter = std::sync::Mutex::new(0);
+    let admit = || {
+        SpaceReservation::acquire(&counter, 300, |total| {
+            if total <= 700 - 256 {
+                Ok(())
+            } else {
+                Err(ApiError::bad_request("floor"))
+            }
+        })
+    };
+    let first = admit().unwrap();
+    assert!(admit().is_err());
+    drop(first);
+    assert!(admit().is_ok());
+}
+
 impl Platform {
+    pub(crate) fn reserve_space(&self, needed: u64) -> Result<SpaceReservation<'_>, ApiError> {
+        SpaceReservation::acquire(&self.reserved_space, needed, |total| {
+            self.check_physical_space(total)
+        })
+    }
+
     /// D7: refuse work that would cross the host free-space floor.
     pub fn check_space(&self, needed: u64) -> Result<(), ApiError> {
+        self.reserve_space(needed).map(drop)
+    }
+
+    // Inside a reserved transfer, recheck actual free space for external writers.
+    pub(crate) fn check_physical_space(&self, needed: u64) -> Result<(), ApiError> {
         let free = free_bytes(&self.paths.data).map_err(|e| ApiError::internal("statvfs", e))?;
         let floor = self.storage_floor.load(Ordering::Acquire);
         if free < floor.saturating_add(needed) {
@@ -199,8 +254,10 @@ impl Platform {
         let current = self
             .refresh_storage(id)
             .await
-            .map(|s| s.total())
-            .unwrap_or(0);
+            .ok_or_else(|| {
+                ApiError::internal("storage allowance", "incomplete storage measurement")
+            })?
+            .total();
         if current.saturating_add(needed) > allowance {
             return Err(ApiError::new(
                 StatusCode::INSUFFICIENT_STORAGE,
@@ -294,7 +351,7 @@ impl Platform {
         }
         // D32: staging and decompression headroom (4 KiB per entry for inodes and rounding).
         let needed = body.len() as u64 + plan.declared_bytes + 4096 * plan.entry_count() as u64;
-        self.check_space(needed)?;
+        let _space = self.reserve_space(needed)?;
         self.check_allowance(id, needed).await?;
         let app_dir =
             checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;

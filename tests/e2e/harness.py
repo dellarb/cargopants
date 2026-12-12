@@ -95,8 +95,16 @@ def http(port, method, path, host, body=None, key=None, headers=None, timeout=20
             h["Content-Type"] = "application/json"
     h.update(headers or {})
     try:
-        conn.request(method, path, data, h)
-        r = conn.getresponse()
+        try:
+            conn.request(method, path, data, h)
+        except BrokenPipeError:
+            # Early rejection can close the upload while sendall is still running.
+            # Require a complete HTTP error response and never replay the request.
+            r = conn.getresponse()
+            if r.status < 400:
+                raise
+        else:
+            r = conn.getresponse()
         payload = r.read()
         hdrs = {k.lower(): v for k, v in r.getheaders()}
         if raw:

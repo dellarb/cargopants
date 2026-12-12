@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -115,7 +115,8 @@ enum Msg {
     /// A worker's `app.output_dropped` summary: the writer composes the lifecycle entry.
     Drop(String, u64, u64),
     /// Delete every segment, then record `logs_cleared`.
-    Clear(String, Option<String>, mpsc::SyncSender<()>),
+    Clear(String, Option<String>, SyncSender<io::Result<()>>),
+    Retire(String, SyncSender<io::Result<()>>),
     /// A barrier: answers with the backlog still queued behind it.
     Flush(mpsc::SyncSender<u64>),
     /// Apply age and size retention to every app directory.
@@ -285,18 +286,29 @@ impl LogStore {
         }
     }
 
-    pub fn clear_blocking(&self, app: &str, key_id: Option<&str>) {
+    fn control(&self, make: impl FnOnce(SyncSender<io::Result<()>>) -> Msg) -> io::Result<()> {
         let (done, wait) = mpsc::sync_channel(1);
-        self.backlog.fetch_add(1, Ordering::AcqRel);
-        if self
-            .tx
-            .send(Msg::Clear(app.into(), key_id.map(str::to_string), done))
-            .is_ok()
-        {
-            let _ = wait.recv_timeout(Duration::from_secs(5));
-        } else {
-            self.backlog.fetch_sub(1, Ordering::AcqRel);
+        let msg = make(done);
+        let counted = msg.is_counted();
+        if counted {
+            self.backlog.fetch_add(1, Ordering::AcqRel);
         }
+        if self.tx.try_send(msg).is_err() {
+            if counted {
+                self.backlog.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(io::Error::other("log writer unavailable"));
+        }
+        wait.recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?
+    }
+
+    pub fn clear_blocking(&self, app: &str, key_id: Option<&str>) -> io::Result<()> {
+        self.control(|done| Msg::Clear(app.into(), key_id.map(str::to_string), done))
+    }
+
+    pub fn retire_blocking(&self, app: &str) -> io::Result<()> {
+        self.control(|done| Msg::Retire(app.into(), done))
     }
 
     pub fn logs_dir(&self, app: &str) -> PathBuf {
@@ -378,7 +390,8 @@ impl AppLog {
             return None;
         }
         let mut segs = Vec::new();
-        for e in fs::read_dir(&dir).ok()?.flatten() {
+        for e in fs::read_dir(&dir).ok()? {
+            let e = e.ok()?;
             let name = e.file_name().to_string_lossy().into_owned();
             if let Some(first) = parse_seg_name(&name) {
                 let size = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -408,8 +421,12 @@ impl AppLog {
         if self.segs.is_empty() {
             return false;
         }
+        if let Err(e) = fs::remove_file(&self.segs[0].path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return false;
+        }
         let s = self.segs.remove(0);
-        let _ = fs::remove_file(&s.path);
         self.total = self.total.saturating_sub(s.size);
         if self.segs.is_empty() {
             self.file = None;
@@ -425,11 +442,21 @@ fn seg_limit(max_bytes: u64) -> u64 {
 impl Writer {
     fn handle(&mut self, msg: Msg) -> Option<SyncSender<u64>> {
         match msg {
-            Msg::Entry(app, e) => self.write(&app, e),
+            Msg::Entry(app, e) => {
+                let _ = self.write(&app, e);
+            }
             Msg::Drop(app, lines, bytes) => self.coalesce_drop(&app, lines, bytes),
             Msg::Clear(app, key, done) => {
-                self.clear(&app, key.as_deref());
-                let _ = done.send(());
+                let _ = done.send(self.clear(&app, key.as_deref()));
+            }
+            Msg::Retire(app, done) => {
+                self.apps.remove(&app);
+                self.coalesced.remove(&app);
+                self.pending
+                    .lock()
+                    .expect("pending drops")
+                    .retain(|(id, _, _)| id != &app);
+                let _ = done.send(Ok(()));
             }
             Msg::Flush(done) => return Some(done),
             Msg::Sweep => self.sweep(),
@@ -485,7 +512,7 @@ impl Writer {
 
     /// The worker exceeded its output rate (D31): record one summary for the dropped run.
     fn write_drop(&mut self, app: &str, lines: u64, bytes: u64) {
-        self.write(
+        let _ = self.write(
             app,
             Entry {
                 micros: now_micros(),
@@ -515,11 +542,11 @@ impl Writer {
         self.apps.get_mut(app)
     }
 
-    fn write(&mut self, app: &str, e: Entry) {
+    fn write(&mut self, app: &str, e: Entry) -> io::Result<()> {
         let max_bytes = self.limits.max_bytes.load(Ordering::Acquire);
         let max_age = self.limits.max_age_days.load(Ordering::Acquire);
         let Some(log) = self.state(app) else {
-            return; // the app is gone: nothing to keep
+            return Err(io::Error::other("log directory unavailable"));
         };
         let n = e.micros.max(log.last_n + 1);
         let mut obj = json!({"n": n, "s": e.source.as_str(), "m": e.message});
@@ -538,7 +565,11 @@ impl Writer {
             log.file = None;
             prune_age(log, max_age);
             // Make room before the new segment exists, so the directory never exceeds the bound.
-            while log.total + limit > max_bytes && log.drop_oldest() {}
+            while log.total + limit > max_bytes {
+                if !log.drop_oldest() {
+                    return Err(io::Error::other("log retention failed"));
+                }
+            }
             let path = log.dir.join(seg_name(n));
             match OpenOptions::new().create_new(true).append(true).open(&path) {
                 Ok(f) => {
@@ -549,27 +580,32 @@ impl Writer {
                         path,
                     });
                 }
-                Err(_) => return,
+                Err(e) => return Err(e),
             }
         }
         let file = log.file.as_mut().expect("active segment");
-        if file.write_all(line.as_bytes()).is_err() {
+        if let Err(e) = file.write_all(line.as_bytes()) {
             // Disk full or removed: forget the handle; the next entry retries a new segment.
             log.file = None;
-            return;
+            return Err(e);
         }
         log.last_n = n;
         log.total += len;
         if let Some(s) = log.segs.last_mut() {
             s.size += len;
         }
+        Ok(())
     }
 
-    fn clear(&mut self, app: &str, key: Option<&str>) {
-        if let Some(log) = self.state(app) {
-            log.file = None;
-            while log.drop_oldest() {}
-            log.total = 0;
+    fn clear(&mut self, app: &str, key: Option<&str>) -> io::Result<()> {
+        let log = self
+            .state(app)
+            .ok_or_else(|| io::Error::other("log directory unavailable"))?;
+        log.file = None;
+        while !log.segs.is_empty() {
+            if !log.drop_oldest() {
+                return Err(io::Error::other("log removal failed"));
+            }
         }
         let mut fields = json!({"event": crate::events::Event::LogsCleared.as_str()});
         if let Some(k) = key {
@@ -584,7 +620,7 @@ impl Writer {
                 message: "logs cleared".into(),
                 fields: Some(fields),
             },
-        );
+        )
     }
 
     fn sweep(&mut self) {
@@ -1059,7 +1095,7 @@ mod tests {
         for i in 0..20 {
             s.push("a1", entry(&format!("m{i}"), None, Source::App));
         }
-        s.clear_blocking("a1", Some("k_abc"));
+        s.clear_blocking("a1", Some("k_abc")).unwrap();
         let (entries, next) = s.query_blocking("a1", &q(100));
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["message"], "logs cleared");
@@ -1241,6 +1277,36 @@ mod tests {
         app.source = Some(Source::App);
         let (kept, _) = s.query_blocking("a1", &app);
         assert!(!kept.is_empty());
+    }
+
+    #[test]
+    fn retiring_an_app_closes_the_old_segment_before_id_reuse() {
+        let (dir, s) = store(DEFAULT_MAX_BYTES);
+        s.push("a1", entry("old", None, Source::App));
+        s.retire_blocking("a1").unwrap();
+        fs::remove_dir_all(dir.path().join("a1")).unwrap();
+        fs::create_dir_all(dir.path().join("a1/logs")).unwrap();
+        s.push("a1", entry("new", None, Source::App));
+        assert_eq!(s.query_blocking("a1", &q(10)).0[0]["message"], "new");
+    }
+
+    #[test]
+    fn failed_clear_is_reported_and_retried() {
+        let (_dir, s) = store(DEFAULT_MAX_BYTES);
+        s.push("a1", entry("old", None, Source::App));
+        s.flush_blocking();
+        let path = fs::read_dir(s.logs_dir("a1"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(s.clear_blocking("a1", None).is_err());
+        assert!(s.clear_blocking("a1", None).is_err());
+        fs::remove_dir(&path).unwrap();
+        s.clear_blocking("a1", None).unwrap();
     }
 
     #[test]

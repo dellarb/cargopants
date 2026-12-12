@@ -31,15 +31,13 @@ pub fn read_proc(pid: u32) -> Option<(u64, u64)> {
 }
 
 /// Sum of regular-file sizes below `dir`; symlinks are never followed.
-pub fn walk_bytes(dir: &Path) -> u64 {
+pub fn walk_bytes(dir: &Path) -> std::io::Result<u64> {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let Ok(m) = fs::symlink_metadata(e.path()) else {
-                continue;
-            };
+        for e in fs::read_dir(&d)? {
+            let e = e?;
+            let m = fs::symlink_metadata(e.path())?;
             if m.is_dir() {
                 stack.push(e.path());
             } else if m.is_file() {
@@ -47,15 +45,16 @@ pub fn walk_bytes(dir: &Path) -> u64 {
             }
         }
     }
-    total
+    Ok(total)
 }
 
-pub fn app_storage(app_dir: &Path) -> Storage {
-    Storage {
-        data: walk_bytes(&app_dir.join("pb_data")) + walk_bytes(&app_dir.join("tmp")),
-        releases: walk_bytes(&app_dir.join("releases")),
-        logs: walk_bytes(&app_dir.join("logs")),
-    }
+pub fn app_storage(app_dir: &Path) -> std::io::Result<Storage> {
+    Ok(Storage {
+        data: walk_bytes(&app_dir.join("pb_data"))?
+            .saturating_add(walk_bytes(&app_dir.join("tmp"))?),
+        releases: walk_bytes(&app_dir.join("releases"))?,
+        logs: walk_bytes(&app_dir.join("logs"))?,
+    })
 }
 
 impl Platform {
@@ -79,6 +78,7 @@ impl Platform {
         let dir = self.app_dir(id);
         let s = tokio::task::spawn_blocking(move || app_storage(&dir))
             .await
+            .ok()?
             .ok()?;
         let at = Instant::now();
         {

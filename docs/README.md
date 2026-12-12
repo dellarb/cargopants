@@ -14,7 +14,7 @@ The product name is a working title; see [naming.md](naming.md).
 | --- | --- |
 | [../contract/openapi.yaml](../contract/openapi.yaml) | Authoritative OpenAPI 3.1 contract (`openapi.json` is generated). |
 | [../contract/SKILL.md](../contract/SKILL.md) | Initial agent workflow guide, served as `/SKILL.md`. |
-| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D47` with rationale (D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake by default, wake gated off; D38: capability matrix; D39: egress broker readiness). |
+| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D48` with rationale (D48: delivery reliability and counts. D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake by default, wake gated off; D38: capability matrix; D39: egress broker readiness). |
 | [permissions.md](permissions.md) | Caller × operation permission matrix (checked against the contract). |
 | [state-machine.md](state-machine.md) | App lifecycle × mode state machine and failure cases. |
 | [naming.md](naming.md) | Naming constants and operator env vars. |

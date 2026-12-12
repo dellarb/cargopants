@@ -576,7 +576,11 @@ paths:
       summary: Upload an immutable release ZIP (D7, D8, D9, D20).
       description: |
         Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read
-        within 120 s). Version comes from `manifest.json`. Same version + same
+        within 120 s). Four uploads can buffer and process ZIPs across the host.
+        Additional uploads get `503 capacity` before body buffering.
+        Incomplete measurement of a configured allowance returns `500 internal`.
+        Concurrent archive transfers reserve free space during writes (D32).
+        Version comes from `manifest.json`. Same version + same
         content hash (D8) is an idempotent `200`; same version + different
         content is `409 version_conflict` with `details.existing_hash` and
         `details.uploaded_hash`. Upload never activates. The archive is
@@ -620,6 +624,8 @@ paths:
         "413": {$ref: "#/components/responses/TooLarge"}
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "503": {$ref: "#/components/responses/Unavailable"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/releases/{version}:
     parameters:
@@ -862,6 +868,7 @@ paths:
       tags: [logs]
       operationId: clearLogs
       summary: Clear the app's logs (records one `logs_cleared` entry, D24).
+      description: A 500 means completion could not be confirmed. Some entries may already be gone.
       x-status: implemented
       x-phase: 3
       x-scopes: [host, app]
@@ -870,6 +877,7 @@ paths:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
         "204": {description: Cleared.}
+        "500": {$ref: "#/components/responses/Internal"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
   /api/v1/apps/{id}/export:
@@ -1486,7 +1494,7 @@ components:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unavailable:
-      description: "`capacity` (no worker slot is free and no idle worker can be evicted), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable)."
+      description: "`capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
       description: "`insufficient_storage` (host free-space floor) or `storage_allowance_exceeded` (the app's allowance); `details` carries the numbers."
@@ -2103,7 +2111,8 @@ components:
         queue_capacity: {type: integer, minimum: 0}
         concurrency: {type: integer, minimum: 0, description: "Concurrent delivery attempts allowed (D41)."}
         max_attempts_per_channel: {type: integer, minimum: 1, description: "First attempt plus the bounded retries of D48."}
+        delivered: {type: integer, minimum: 0, description: "Confirmed successful background channel deliveries, including retry successes."}
         dropped: {type: integer, minimum: 0, description: "Notifications or channel deliveries not attempted because the in-memory queue or the delivery concurrency ceiling was full."}
-        failed: {type: integer, minimum: 0, description: "Deliveries that finally failed (after any allowed retry)."}
+        failed: {type: integer, minimum: 0, description: "Attempted deliveries without confirmed success after allowed retries. Excludes drops. A webhook may process a request before returning an error."}
         retried: {type: integer, minimum: 0, description: "Extra attempts spent on transient failures."}
         retry_succeeded: {type: integer, minimum: 0, description: "Deliveries that succeeded on a retry."}

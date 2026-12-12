@@ -50,21 +50,20 @@ pub(super) struct Metadata {
 }
 
 fn path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
+    // D17: the transport prefix does not consume the D7 release path budget.
+    if let Some(relative) = raw.strip_prefix(b"release/").filter(|s| !s.is_empty()) {
+        let (name, directory) = release::check_path(relative)?;
+        if relative.strip_suffix(b"/").unwrap_or(relative) != name.as_bytes() {
+            return Err(release::invalid("portable paths must be NFC", Some(&name)));
+        }
+        return Ok((format!("{RELEASE}/{name}"), directory));
+    }
     let (name, directory) = release::portable_path(raw)?;
     if raw.strip_suffix(b"/").unwrap_or(raw) != name.as_bytes() {
         return Err(release::invalid("portable paths must be NFC", Some(&name)));
     }
     let known = match name.split_once('/') {
         Some((NATIVE_DATA, _)) => true,
-        Some((RELEASE, rest)) => {
-            let release_name = if directory {
-                format!("{rest}/")
-            } else {
-                rest.into()
-            };
-            release::check_path(release_name.as_bytes())?;
-            true
-        }
         _ => match name.as_str() {
             NATIVE_DATA | RELEASE => directory,
             EXPORT_MANIFEST_FILE | VARIABLES => !directory,
@@ -146,7 +145,7 @@ pub(super) fn write_bytes(
     writer: &mut impl Write,
     bytes: &[u8],
 ) -> Result<(), ApiError> {
-    p.check_space((bytes.len() as u64).next_multiple_of(BLOCK))?;
+    p.check_physical_space((bytes.len() as u64).next_multiple_of(BLOCK))?;
     io(writer.write_all(bytes))
 }
 
@@ -266,11 +265,11 @@ pub(super) fn snapshot(
     if total > LIMITS.total_bytes {
         return Err(limit("snapshot exceeds the archive size limit"));
     }
-    p.check_space(total + (entries.len() as u64) * BLOCK)?;
+    let _space = p.reserve_space(total + (entries.len() as u64) * BLOCK)?;
     for entry in entries {
         let target = stage.path().join(&entry.name);
         check_deadline(deadline)?;
-        p.check_space(BLOCK)?;
+        p.check_physical_space(BLOCK)?;
         if let Some(size) = entry.size {
             transfer(
                 p,
@@ -313,13 +312,13 @@ pub(super) fn build_zip(
     if allowance > ARCHIVE_BYTES || names > METADATA_BYTES / 2 {
         return Err(limit("the portable ZIP would exceed its size limits"));
     }
-    p.check_space(allowance)?;
+    let _space = p.reserve_space(allowance)?;
     let archive = root.join("out.zip");
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut zip = ZipWriter::new(new_file(&archive)?);
     for entry in entries {
         check_deadline(deadline)?;
-        p.check_space(BLOCK)?;
+        p.check_physical_space(BLOCK)?;
         if let Some(size) = entry.size {
             zip.start_file(&entry.name, options).map_err(zip_error)?;
             let digest = transfer(
@@ -347,7 +346,7 @@ pub(super) fn build_zip(
     if metadata.len() as u64 > METADATA_BYTES {
         return Err(limit("export metadata exceeds 16 MiB"));
     }
-    p.check_space(headers + metadata.len() as u64)?;
+    p.check_physical_space(headers + metadata.len() as u64)?;
     zip.start_file(EXPORT_MANIFEST_FILE, options)
         .map_err(zip_error)?;
     write_bytes(p, &mut zip, &metadata)?;
@@ -356,7 +355,7 @@ pub(super) fn build_zip(
     if size > ARCHIVE_BYTES {
         return Err(limit("the portable ZIP exceeds its size limit"));
     }
-    p.check_space(0)?;
+    p.check_physical_space(0)?;
     let (mut zip, headers) = open_zip(&archive, deadline)?;
     release::inspect_entries(&mut zip, headers, &LIMITS, LIMITS.entries, path)
         .map_err(archive_issue)?;
@@ -455,7 +454,7 @@ fn open_zip(
         let name = u16::from_le_bytes(fixed[28..30].try_into().unwrap()) as usize;
         let extra = u16::from_le_bytes(fixed[30..32].try_into().unwrap()) as usize;
         let comment = u16::from_le_bytes(fixed[32..34].try_into().unwrap()) as usize;
-        if name > 1025 {
+        if name > release::MAX_PATH + RELEASE.len() + 1 {
             return Err(invalid("invalid ZIP central directory entry name length"));
         }
         index = index
@@ -517,7 +516,7 @@ fn make_dirs(
         return Ok(());
     }
     make_dirs(p, path.parent().expect("staged parent"), root, dirs)?;
-    p.check_space(BLOCK)?;
+    p.check_physical_space(BLOCK)?;
     io(fs::create_dir(path))?;
     dirs.insert(path.into());
     Ok(())
@@ -591,7 +590,7 @@ pub(super) fn unpack(
         return Err(limit("the release exceeds the release archive limits"));
     }
     let release_root = app.join("releases").join(&manifest.version);
-    p.check_space(plan.total + (plan.nodes as u64 + 8) * BLOCK)?;
+    let _space = p.reserve_space(plan.total + (plan.nodes as u64 + 8) * BLOCK)?;
     let mut dirs = BTreeSet::new();
     for root in [
         app.join(NATIVE_DATA),
@@ -615,7 +614,7 @@ pub(super) fn unpack(
     };
     for dir in &plan.directories {
         check_deadline(deadline)?;
-        p.check_space(BLOCK)?;
+        p.check_physical_space(BLOCK)?;
         make_dirs(p, &destination(dir), app, &mut dirs)?;
     }
     let mut release_bytes = 0;
@@ -625,7 +624,7 @@ pub(super) fn unpack(
             continue;
         }
         check_deadline(deadline)?;
-        p.check_space(BLOCK)?;
+        p.check_physical_space(BLOCK)?;
         let target = destination(&file.path);
         make_dirs(p, target.parent().expect("staged parent"), app, &mut dirs)?;
         let reader = zip
