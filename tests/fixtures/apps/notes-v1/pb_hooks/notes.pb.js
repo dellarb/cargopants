@@ -10,5 +10,11 @@ routerAdd("GET", "/api/notes/info", (e) => {
             .concat(JSON.parse(env("NOTES_PROBE") || "[]"))
             .filter((n) => env(n) !== ""),
         home_is_tmp: env("HOME") === env("TMPDIR"),
+        dirs: {public: env("PLATFORM_APP_PUBLIC_DIR"), release: env("PLATFORM_APP_RELEASE_DIR"),
+               data: env("PLATFORM_APP_DATA_DIR"), hooks: env("PLATFORM_APP_HOOKS_DIR"), self: __hooks},
     });
 });
+// D44: a single-page admin UI served from pb_public by a hook, deep links included. The
+// platform publishes the public dir; the fallback is for running stock PocketBase locally.
+routerAdd("GET", "/admin/{path...}", $apis.static(
+    $os.dirFS(($os.getenv("PLATFORM_APP_PUBLIC_DIR") || (__hooks + "/../pb_public")) + "/admin"), true));

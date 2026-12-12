@@ -352,7 +352,8 @@ and no directory.
   `PLATFORM_ADMIN_UI`, `PLATFORM_NOTIFY`, `PLATFORM_STORAGE_ALLOWANCE`,
   `PLATFORM_MEMORY_LIMIT`; each is validated by type. Settings owned by a
   later phase are rejected with `422 unsupported_setting` until that phase
-  implements them. They never reach the worker environment.
+  implements them. They never reach the worker environment. (The
+  launcher's own `PLATFORM_APP_*` directory names, D44, are not settings.)
 - **Secrets**: `secret: true` makes a value write-only. Reads return
   `{"secret": true, "value": null}`. Turning a secret into a non-secret
   requires supplying a new value. Secret values never appear in errors or
@@ -1475,3 +1476,34 @@ skips the gateway. Nginx Proxy Manager is documented as untested
 (`docs/reverse-proxy.md`); nothing in this decision depends on a particular
 proxy, only on the gateway's own resolution. No exploit was reproduced and no
 live service was touched.
+
+### D44 — A worker is told its own directories
+
+A GateMate finding. A stock PocketBase app that serves files from
+`pb_public` in a hook (a single-page admin UI with deep links, say) had no
+supported way to find that directory: a hard-coded `/pb_public` does not
+exist in a worker, and `__hooks + "/../pb_public"` points nowhere because the
+platform runs the release's hooks from its own composed copy
+(`apps/<id>/tmp/hooks`, D36). PocketBase itself was given the right path
+(`--publicDir`); app code was not.
+
+- In `serve`, the launcher sets four names after clearing the environment
+  and applying app variables, alongside `HOME`, `TMPDIR` and `TZ` (D25):
+  `PLATFORM_APP_PUBLIC_DIR` (the `--publicDir` value, `<release>/pb_public`),
+  `PLATFORM_APP_RELEASE_DIR` (the release directory argument),
+  `PLATFORM_APP_DATA_DIR` (the `--dir` value) and `PLATFORM_APP_HOOKS_DIR`
+  (the `--hooksDir` in use: the composed copy, or `<release>/pb_hooks` in the
+  launcher's 7-argument form). Each is the very string PocketBase receives,
+  derived from the launcher's arguments; nothing assumes a fixed layout.
+- `provision` runs only the image-owned hook (D6) and sets none of them.
+- They are `PLATFORM_` names, so they cannot be spoofed at any layer: the API
+  refuses them (`403 reserved_variable` for app keys, `422 reserved_variable`
+  for host keys, as for any unknown `PLATFORM_` name, D11), the launcher
+  exits 125 if the gateway ever passed one, and inherited values are cleared.
+  They are not settings and are not listed by `GET /variables`.
+- No sandbox rule changes: the release directory (and so `pb_public`) was
+  already readable, and a composed hooks directory already has its own
+  read-only rule. Paths are not secrets inside the app's own sandbox.
+- Recommended hook pattern: `$os.getenv("PLATFORM_APP_PUBLIC_DIR") ||
+  (__hooks + "/../pb_public")`, the fallback only for running stock
+  PocketBase locally.

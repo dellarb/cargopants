@@ -12,5 +12,7 @@ routerAdd("GET", "/api/notes/info", (e) => {
             .concat(JSON.parse(env("NOTES_PROBE") || "[]"))
             .filter((n) => env(n) !== ""),
         home_is_tmp: env("HOME") === env("TMPDIR"),
+        dirs: {public: env("PLATFORM_APP_PUBLIC_DIR"), release: env("PLATFORM_APP_RELEASE_DIR"),
+               data: env("PLATFORM_APP_DATA_DIR"), hooks: env("PLATFORM_APP_HOOKS_DIR"), self: __hooks},
     });
 });

@@ -160,6 +160,7 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
 }));
 """})
         for block in (b"LD_PRELOAD=/tmp/x.so\0", b"PATH=/tmp\0", b"HOME=/\0", b"PLATFORM_MODE=x\0",
+                      b"PLATFORM_APP_PUBLIC_DIR=/pb_public\0", b"PLATFORM_APP_DATA_DIR=/tmp\0",
                       b"lower=1\0", b"NOEQUALS\0", b"A=unterminated", b"=empty\0"):
             r = subprocess.run(serve_cmd(app, free_port()), input=block, capture_output=True, timeout=10,
                                env={"PATH": "/usr/bin:/bin"})
@@ -175,6 +176,48 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
         self.assertEqual(env, {"value": "from stdin = ok", "multi": "a\nb", "home": str(app / "tmp"), "tz": "UTC", "inherited": ""})
         self.assertNotIn(b"from stdin", Path(f"/proc/{p.pid}/cmdline").read_bytes())
         self.procs.stop(p)
+
+    def test_worker_is_told_its_own_directories(self):
+        """D44: the launcher publishes the exact paths it gives PocketBase, with the default and a
+        separate (platform-composed) hooks dir; inherited values never survive, and a hook can
+        serve a deep link from its public dir by that path."""
+        hook = """
+routerAdd("GET","/api/test/dirs", (e) => e.json(200, {
+    public: $os.getenv("PLATFORM_APP_PUBLIC_DIR"), release: $os.getenv("PLATFORM_APP_RELEASE_DIR"),
+    data: $os.getenv("PLATFORM_APP_DATA_DIR"), hooks: $os.getenv("PLATFORM_APP_HOOKS_DIR"), self: __hooks,
+}));
+routerAdd("GET", "/admin/{path...}", $apis.static($os.dirFS(($os.getenv("PLATFORM_APP_PUBLIC_DIR") || (__hooks + "/../pb_public")) + "/admin"), true));
+"""
+        app = make_app(self.root, "dirs", {"pb_hooks/dirs.pb.js": hook})
+        (app / "release" / "pb_public" / "admin").mkdir()
+        page = b"<!doctype html><title>admin spa</title>"
+        (app / "release" / "pb_public" / "admin" / "index.html").write_bytes(page)
+        composed = app / "tmp" / "hooks"
+        shutil.copytree(app / "release" / "pb_hooks", composed)
+        spoof = {"PATH": "/usr/bin:/bin", "PLATFORM_APP_PUBLIC_DIR": "/pb_public", "PLATFORM_APP_DATA_DIR": "/"}
+        release = app / "release"
+        for extra, hooks in (([], release / "pb_hooks"), ([str(composed), "off", "0"], composed)):
+            port = free_port()
+            p = subprocess.Popen(serve_cmd(app, port) + extra, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=spoof)
+            self.procs.procs.append(p)
+            p.stdin.write(b"APP_VALUE=x\0")
+            p.stdin.close()
+            wait_health(port, p)
+            got = pb_request(port, "/api/test/dirs")
+            expected = {"public": str(release / "pb_public"), "release": str(release), "data": str(app / "pb_data"),
+                        "hooks": str(hooks), "self": str(hooks)}
+            self.assertEqual(got, expected)
+            # Exactly the values PocketBase itself was given (the launcher execs it in place).
+            argv = Path(f"/proc/{p.pid}/cmdline").read_bytes().split(b"\0")
+            for flag, key in (("--publicDir=", "public"), ("--dir=", "data"), ("--hooksDir=", "hooks")):
+                self.assertIn((flag + expected[key]).encode(), argv)
+            # The GateMate case: a hook-served deep link and the same file served statically.
+            for path in ("/admin/", "/admin/settings/users"):
+                s, _, body = http(port, "GET", path, f"127.0.0.1:{port}", raw=True)
+                self.assertEqual((s, body), (200, page), path)
+            self.assertIn("Vanilla PocketBase frontend", http(port, "GET", "/", f"127.0.0.1:{port}")[2])
+            self.procs.stop(p)
 
     # ---- native policy under the exact launcher policy (both modes)
 

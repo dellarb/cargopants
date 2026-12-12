@@ -65,7 +65,7 @@ or delete.
 
 ## 2. Package a release
 
-A release is a ZIP of a normal PocketBase project **without `pb_data`**:
+A release is a ZIP of a normal PocketBase project **without `pb_data`**. An ordinary compatible bundle needs no platform-specific app code or docs: use standard PocketBase configuration and layout, and zip the same tree you run locally (same PocketBase version; `manifest.json` below is the only addition):
 
 ```text
 manifest.json
@@ -172,8 +172,32 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - You cannot delete a variable the active release requires
   (`422 required_variable`); set a new value instead.
 - Only your app's ordinary variables are in the worker environment. Your
-  code sees `HOME`/`TMPDIR` (a private temp directory), `TZ=UTC` and nothing
-  from the host.
+  code sees `HOME`/`TMPDIR` (a private temp directory), `TZ=UTC`, the
+  launcher-set directory variables below, and nothing else from the host.
+- Optional compatibility aid for custom hooks (D44): in serve mode the
+  launcher sets these read-only variables to the exact paths it passes to
+  PocketBase. Ordinary bundles do not need them — prefer standard
+  PocketBase configuration (`--dir`, `--hooksDir`, `--publicDir` handling)
+  and never hard-code an image or release path such as `/pb_public`. Reach
+  for them only when a hook must locate a directory itself:
+
+  | Name | What it is |
+  | --- | --- |
+  | `PLATFORM_APP_PUBLIC_DIR` | the `--publicDir` (your release's `pb_public`) |
+  | `PLATFORM_APP_RELEASE_DIR` | the active release's root (read-only) |
+  | `PLATFORM_APP_DATA_DIR` | the `--dir` (your `pb_data`) |
+  | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
+
+  You cannot set them (`PLATFORM_` names are refused as reserved). The
+  hooks run from the host's own copy, so `pb_public` is **not** next to
+  `__hooks` in a worker; use the variable, keeping the hooks-relative
+  path only as a fallback so the same bundle still runs under stock
+  PocketBase locally, e.g. to serve a single-page app with deep links:
+
+  ```js
+  routerAdd("GET", "/admin/{path...}", $apis.static(
+      $os.dirFS(($os.getenv("PLATFORM_APP_PUBLIC_DIR") || (__hooks + "/../pb_public")) + "/admin"), true));
+  ```
 - Activation fails with `422 missing_variables` until every
   `required_variables` entry is set.
 

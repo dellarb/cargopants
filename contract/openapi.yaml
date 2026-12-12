@@ -751,7 +751,11 @@ paths:
       summary: Atomic bulk update; restarts a running app at most once (D11).
       description: |
         Ordinary variables (secrets decrypted) are the only variables in the
-        worker environment (I8). After commit, if an ordinary variable
+        worker environment (I8), beside the launcher's own: among them the
+        app's directories `PLATFORM_APP_PUBLIC_DIR`,
+        `PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and
+        `PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,
+        no variable can set. After commit, if an ordinary variable
         changed and the app has a running worker, it restarts once with the
         same release through the activation path (maintenance, drain, stop,
         start, readiness): `restart.outcome` is `restarted`. Platform

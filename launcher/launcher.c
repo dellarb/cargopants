@@ -20,6 +20,10 @@
  * UNIX socket from the gateway; the launcher installs a seccomp user-notification filter for
  * connect(2), hands its listener to the gateway over fd 3 and the gateway decides every connect.
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
+ *
+ * D44: serve publishes PLATFORM_APP_PUBLIC_DIR, PLATFORM_APP_RELEASE_DIR, PLATFORM_APP_DATA_DIR and
+ * PLATFORM_APP_HOOKS_DIR (the --publicDir, release, --dir and --hooksDir values). Provision runs
+ * only the image-owned hook, never app hooks, and publishes none.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -156,6 +160,8 @@ static size_t read_env(void) {
     if (n && envbuf[n - 1] != '\0') { fprintf(stderr, "malformed environment\n"); exit(125); }
     return n;
 }
+/* The whole PLATFORM_ prefix is refused, which covers the launcher-set D44 directory names
+ * (PLATFORM_APP_*) as well as the platform settings and the internal settings key. */
 static int allowed_name(const char *s, size_t len) {
     static const char *controlled[] = {"HOME","TMPDIR","TZ","PATH","GOMAXPROCS","GOMEMLIMIT","GOGC","GODEBUG","GOTRACEBACK"};
     if (len < 1 || len > 128 || !((s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_')) return 0;
@@ -309,6 +315,11 @@ int main(int argc, char **argv) {
             fmt(migarg, sizeof migarg, "--migrationsDir=%s", migs) ||
             fmt(pubarg, sizeof pubarg, "--publicDir=%s", pub)) return 125;
         harden(tmp, tmp, read_env(), egress);
+        /* D44: tell app hooks where this worker's own directories are, as the exact paths given to
+         * PocketBase. Set after the environment was cleared and app variables applied; the names
+         * are PLATFORM_*, which allowed_name() refuses, so no app variable can set or override them. */
+        if (setenv("PLATFORM_APP_PUBLIC_DIR", pub, 1) || setenv("PLATFORM_APP_RELEASE_DIR", release, 1) ||
+            setenv("PLATFORM_APP_DATA_DIR", data, 1) || setenv("PLATFORM_APP_HOOKS_DIR", hooks_dir, 1)) die("environment");
         if (memory) {
             /* D37: a kernel backstop on writable private memory (not RSS): measured Go/PocketBase
              * overhead is ~57 MiB above RSS at idle and more under load, so the backstop sits 256 MiB above the limit; the

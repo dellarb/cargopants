@@ -84,6 +84,27 @@ class ReleaseFlows(unittest.TestCase):
         self.assertEqual(s, 200, b)
         return b
 
+    def assert_worker_dirs(self, gw, key, info, version):
+        """D44: the worker is told its own directories, exactly as PocketBase was given them, with
+        the platform-composed hooks dir (cron discovery on); no variable can override them."""
+        app_dir = gw.data / "apps" / "notes"
+        release = app_dir / "releases" / version
+        hooks = app_dir / "tmp" / "hooks"
+        expected = {"public": str(release / "pb_public"), "release": str(release), "data": str(app_dir / "pb_data"),
+                    "hooks": str(hooks), "self": str(hooks)}
+        self.assertEqual(info["dirs"], expected)
+        self.assertTrue(any((hooks / f).is_file() and not (release / "pb_hooks" / f).exists() for f in os.listdir(hooks)),
+                        "the hooks dir in use is the composed copy with the platform's discovery hook")
+        argv = Path(f"/proc/{worker_pid(gw.app_port('notes'))}/cmdline").read_bytes().split(b"\0")
+        for flag, k in (("--publicDir=", "public"), ("--dir=", "data"), ("--hooksDir=", "hooks")):
+            self.assertIn((flag + expected[k]).encode(), argv)
+        # Reserved names: refused for app keys (403) and host keys (422), never stored.
+        for k, status in ((key, 403), (BOOTSTRAP, 422)):
+            s, _, b = gw.set_vars("notes", {"PLATFORM_APP_PUBLIC_DIR": {"value": "/pb_public"}}, k)
+            self.assertEqual((s, code(b)), (status, "reserved_variable"), b)
+        s, _, v = gw.api("GET", "/api/v1/apps/notes/variables", key=key)
+        self.assertNotIn("PLATFORM_APP_PUBLIC_DIR", json.dumps(v))
+
     def test_agent_drives_an_app_end_to_end_and_recovers_code(self):
         with Workdir() as root:
             gw = self.gateway(root)
@@ -136,6 +157,14 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual(info["leaked"], [], "only ordinary app variables reach the worker (I8)")
             self.assertTrue(info["home_is_tmp"])
             self.assertNotIn(SECRET.encode(), proc_cmdlines_and_environs())
+            self.assert_worker_dirs(gw, key, info, "1.0.0")
+            # The GateMate case (D44): a hook serves the SPA from the published public dir for any
+            # deep link; the release's other static files are served exactly as before.
+            spa = (FIXTURES / "notes-v1" / "pb_public" / "admin" / "index.html").read_bytes()
+            for path in ("/admin/", "/admin/users/42"):
+                self.assertEqual(gw.host(HOST, path=path, raw=True)[::2], (200, spa), path)
+            s, _, index = gw.host(HOST, raw=True)
+            self.assertEqual((s, index), (200, (FIXTURES / "notes-v1" / "pb_public" / "index.html").read_bytes()))
             s, _, v = gw.api("GET", "/api/v1/apps/notes/variables", key=key)
             self.assertNotIn(SECRET, json.dumps(v))
             self.assertNotIn(SECRET, gw.log_tail(10**7))
@@ -153,6 +182,7 @@ class ReleaseFlows(unittest.TestCase):
             s, _, b = gw.activate("notes", "2.0.0", key)
             self.assertEqual((s, b["outcome"], b["state"]["runtime"]), (200, "activated", "running"), b)
             self.assertIn("notes v2", gw.host(HOST)[2])
+            self.assert_worker_dirs(gw, key, gw.host(HOST, path="/api/notes/info")[2], "2.0.0")
             s, _, listing = gw.host(HOST, path="/api/collections/notes/records?sort=title")
             self.assertEqual([r["title"] for r in listing["items"]], ["kept across versions", "with file"])
             self.assertIn("priority", listing["items"][0])
