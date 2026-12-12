@@ -26,6 +26,11 @@
 #   scripts/test.sh --full <test-id>         show one test's detail log
 #   scripts/test.sh --prune --keep N         delete all but newest N runs
 #
+# The parser in scripts/test_report.py is the single reporting path. Its
+# crash/attribution rules are covered offline by tests/runner/harness.sh,
+# which copies this runner and replaces only the execution step below with a
+# fixture copy; run it after changing this file or the parser.
+#
 # Filters require --suite so a filter is never reinterpreted for the wrong
 # engine. Bounds: each suite (fmt/clippy/rust lane, contract, and each e2e
 # group) is wrapped in timeout(1); e2e additionally inherits e2e.sh's
@@ -143,15 +148,21 @@ case "$MODE" in
     [ "$KEEP" -ge 1 ] || fail_usage "--keep must be at least 1 (the latest run is always kept)"
     [ -d "$LOG_ROOT" ] || { echo "pruned 0 runs"; exit 0; }
     keep_target=$(readlink "$LOG_ROOT/latest" 2>/dev/null || true)
-    removed=0; seen=0
+    removed=0; seen=0; kept=0
     while IFS= read -r d; do
       [ -d "$d" ] || continue
       seen=$((seen + 1))
-      if [ "$seen" -gt "$KEEP" ] && [ "$(basename "$d")" != "$keep_target" ]; then
+      # Keep the newest KEEP runs. The latest symlink target is additionally
+      # protected so --last keeps working even if its run dir sorts outside
+      # the newest KEEP (for example after a clock step); it does not get an
+      # extra slot, so --keep N really leaves N runs in the normal case.
+      if [ "$seen" -le "$KEEP" ] || [ "$(basename "$d")" = "$keep_target" ]; then
+        kept=$((kept + 1))
+      else
         rm -rf -- "$d"; removed=$((removed + 1))
       fi
     done < <(ls -1d "$LOG_ROOT"/run-* 2>/dev/null | sort -r)
-    echo "pruned $removed runs (kept $KEEP newest in $LOG_ROOT)"
+    echo "pruned $removed runs (kept $kept of $seen in $LOG_ROOT)"
     exit 0 ;;
 esac
 

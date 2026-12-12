@@ -1,0 +1,24 @@
+@@SUITE-BEGIN@@ rust
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src/lib.rs (target/debug/deps/platform_gateway-cafebabe)
+
+running 2 tests
+test access::tests::admin_ui_values ... ok
+test access::tests::boom_in_the_middle ... FAILED
+
+failures:
+
+---- access::tests::boom_in_the_middle stdout ----
+NOTE access::tests::boom_in_the_middle: probe diagnostic before failure
+
+thread 'access::tests::boom_in_the_middle' panicked at tests/phase3.rs:42:5:
+tests/phase3.rs:42:5: expected 3, got 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    access::tests::boom_in_the_middle
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+@@SUITE-END@@ rust rc=101 wall=1.00

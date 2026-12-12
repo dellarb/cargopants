@@ -1,0 +1,12 @@
+@@SUITE-BEGIN@@ rust
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (target/debug/deps/platform_gateway-3babb9ded69a5d2d)
+
+running 3 tests
+test access::tests::admin_ui_values ... ok
+test access::tests::admin_route_surface ... ok
+test access::tests::cidr_matching_across_families_and_prefixes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.52s
+
+@@SUITE-END@@ rust rc=0 wall=5.00

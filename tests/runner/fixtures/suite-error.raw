@@ -1,0 +1,9 @@
+@@SUITE-BEGIN@@ rust
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src/lib.rs (target/debug/deps/platform_gateway-badc0de0)
+
+running 2 tests
+test access::tests::admin_ui_values ... ok
+
+error: test failed, to rerun pass `--lib`
+signal: 11 (SIGSEGV), core dumped: the engine died before reporting a result

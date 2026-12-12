@@ -125,6 +125,7 @@ scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
 scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)
 scripts/test.sh --prune --keep N      # keep only the newest N runs
+tests/runner/harness.sh               # offline check of the runner/parser (no suite runs)
 ```
 
 Each run lands in `build/test-logs/run-<id>/` (gitignored, newest linked as
@@ -132,15 +133,25 @@ Each run lands in `build/test-logs/run-<id>/` (gitignored, newest linked as
 `failures.txt` (every failure with `file:line`), `detail/<suite>/<test>.log`
 per test, `raw.log` (complete engine output), `tests.txt`, `meta.txt` and
 an append-only `history.tsv`. Never re-run to see more — read
-`failures.txt` first. A full run goes in two phases: the cargo lane
-(fmt, clippy, rust) runs alone first — the Rust suite has wall-clock-
-sensitive tests that must not compete with container CPU — then contract
-and the e2e groups run concurrently (each e2e group in its own container,
-concurrency detected from the host or set with `TEST_E2E_JOBS`).
-Set `TEST_PARALLEL=0` for the previous fully-sequential behaviour. Each
-suite is bounded by `TEST_TIMEOUT` seconds (default 1800); e2e also
-inherits `e2e.sh`'s container limits. The individual wrappers remain the
-entry points CI calls:
+`failures.txt` first, then `--full <test-id>` for one test's log or `--last`
+for the newest summary. A full run overlaps three lanes: the e2e lane
+builds the test image once and then runs each group in its own container,
+the contract lane runs alongside, and the cargo lane (fmt, clippy, rust,
+serial inside the lane because they share the target dir) starts once the
+image build finishes so a cold compile never competes with container CPU.
+The cargo lane is capped to the cores the e2e fan-out leaves over; e2e
+concurrency is detected from the host or set with `TEST_E2E_JOBS`, and
+`TEST_CARGO_JOBS` caps the lane. Set `TEST_PARALLEL=0` for the previous
+fully-sequential behaviour. Each suite is bounded by `TEST_TIMEOUT`
+seconds (default 1800); e2e also inherits `e2e.sh`'s container limits.
+
+The parser is checked offline, without running any suite, by
+`tests/runner/harness.sh`: it copies the runner, swaps only its execution
+step for a fixture in `tests/runner/fixtures/` (clean run, mid-run
+failure, runner death, count drift, a killed suite) and asserts the files
+above. Run it after changing `scripts/test.sh` or `scripts/test_report.py`;
+a parser defect there is a false pass in the real suite. The individual
+wrappers remain the entry points CI calls:
 
 ```sh
 scripts/check.sh

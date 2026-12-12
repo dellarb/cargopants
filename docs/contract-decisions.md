@@ -1776,3 +1776,28 @@ resolver configuration inside each jail. Its added concealment of image
 and process metadata does not justify that complexity for trusted app code.
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
 [production](production.md#isolation-and-upgrades).
+
+### D50 — One test runner, layered output, read-from-disk
+
+- **Choice**: `scripts/test.sh` is the required entry point for the whole
+  suite. It runs the existing wrappers (`cargo.sh`, `check.sh`, `e2e.sh`)
+  once, writes every detail to a per-run folder under `build/test-logs/`, and
+  prints only a short summary. Reading the run folder replaces re-running:
+  `failures.txt` first, `--full <test-id>` for one test's log, `--last` for the
+  newest summary. No second reporter exists.
+- *Rationale*: the engines (libtest, unittest) are kept, not replaced, so the
+  coverage and the wrappers CI calls are unchanged. Because libtest prints a
+  test's line only when it finishes, per-test bracketing inside the engines is
+  unavailable; the parser brackets at binary granularity for Rust and at test
+  granularity for Python, synthesises the records, and compares the engine's
+  own totals with its count, printing `COUNT MISMATCH` and marking all counts
+  unreliable when they disagree. A bracket with no result (a dead binary, a
+  suite with no end marker) is an `ERROR`, never a silent pass, and carries the
+  engine's last frame only when that frame's file matches the bracket, so a
+  later parse error cannot be blamed on the previous test. A whole-file load
+  failure stays a standalone crash record.
+- *Cost*: a defect in the parser is a false pass, so the parser is checked
+  offline against fixtures (a clean run, a mid-run failure, runner death, count
+  drift, a killed suite) by `tests/runner/harness.sh`, which swaps only the
+  execution step for a fixture copy. The runner is not part of the suite it
+  runs: the harness is a separate gate, run when the parser changes.

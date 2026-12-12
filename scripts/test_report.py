@@ -275,6 +275,15 @@ def parse_rust(seg):
                 start = next((k for k, (ln, _) in enumerate(lines) if ln == b["lineno"]), 0)
                 rec.lines = [t for _, t in lines[start:start + 60]]
                 seg.records.append(rec)
+                # The engine never printed a result line, so its own total is
+                # unknown; the drift is the announced test count against the
+                # records actually seen. Flag it so the counts are marked
+                # unreliable even though the ERROR already fails the run.
+                if b["expected"] != len(b["order"]):
+                    seg.mismatch.append(
+                        "%s: engine announced %d tests, parser counted %d "
+                        "(runner died before reporting the rest)"
+                        % (b["label"], b["expected"], len(b["order"])))
         else:
             want = b["result"]
             got = (parsed_pass, parsed_fail, parsed_skip)

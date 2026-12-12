@@ -1,0 +1,11 @@
+@@SUITE-BEGIN@@ rust
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src/lib.rs (target/debug/deps/platform_gateway-deadbeef)
+
+running 3 tests
+test access::tests::admin_ui_values ... ok
+test access::tests::kills_the_runner ... 
+thread 'access::tests::kills_the_runner' panicked at tests/sessions.rs:118:9:
+deliberate mid-test abort: the runner died inside this test
+
+@@SUITE-END@@ rust rc=101 wall=2.00
