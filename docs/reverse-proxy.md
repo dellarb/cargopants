@@ -4,9 +4,35 @@ The gateway serves **plain HTTP** on its normal port (`8080` in the Compose
 file, published to loopback only). Put a TLS-terminating proxy in front of it.
 The proxy must forward the original `Host` header; that is the only
 requirement. No cookie, proxy-trust or forwarding setting is needed for the API,
-the dashboard or app traffic. `<ENV>_TRUSTED_PROXIES` is optional and matters
-only for the per-app native-admin IP allow-list (`PLATFORM_ADMIN_UI` set to a
-CIDR list), which otherwise sees the proxy's address (D28).
+the dashboard or app traffic.
+
+## What each app sees as its client (D43)
+
+You do not configure this per app. On every app request the gateway resolves
+the client address and passes it to the worker in a header it owns
+(`Remote-Address`); stock PocketBase reads exactly that header through its own
+trusted-proxy setting, which the platform writes for you. There is nothing to
+set in a release, an app variable or the dashboard, and it takes effect after
+every restart, revert or wake without any further action.
+
+| Setup | Client address your app's PocketBase sees |
+| --- | --- |
+| Plain HTTP, no proxy | the client itself |
+| A proxy in front, trusted-proxy list empty (the default) | the proxy's own address (the gateway's TCP peer) |
+| A proxy in front, `<ENV>_TRUSTED_PROXIES` = the proxy's address/network | each client's own address, from the proxy's `X-Forwarded-For` |
+
+`<ENV>_TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty, never `/0`)
+is the one switch. It makes the gateway read `X-Forwarded-For` **only** from
+peers in that list, walking it from the right (D28); it also lets the per-app
+native-admin IP allow-list (`PLATFORM_ADMIN_UI` set to a CIDR list) see real
+clients instead of the proxy. Without it, both the allow-list and your app see
+the proxy's address, and the platform tells you so rather than guessing.
+
+What your app can rely on: PocketBase's own per-client behaviour (rate limits,
+`superuserIPs`, its request log) and `e.realIP()` in hooks. `e.remoteIP()`
+stays the gateway, as PocketBase documents for any proxy. A client cannot
+choose its own address: the gateway strips every forwarding header a caller
+sends, and no app variable can set the channel it uses.
 
 Do not expose the plain-HTTP listener to other machines directly.
 
@@ -58,8 +84,11 @@ notes.apps.example.com {
 The one-line form used in the browser test is
 `caddy reverse-proxy --from manage.example.com --to http://127.0.0.1:8080`.
 Tested here: stock Caddy 2 `reverse-proxy` with internal test certificates (the
-`https` browser lane) and the same proxy with `<ENV>_TRUSTED_PROXIES` set (the
-`clientip` lane). The wildcard `Caddyfile` above is **not tested here**.
+`https` browser lane), the same proxy with `<ENV>_TRUSTED_PROXIES` set (the
+`clientip` lane for the dashboard allow-list), and the same one-liner for app
+traffic, where two separate synthetic clients kept their own addresses in
+PocketBase under the D43 channel. The wildcard `Caddyfile` above is **not
+tested here**.
 
 ## Nginx Proxy Manager (NPM) on a shared Docker network
 
@@ -86,5 +115,6 @@ In NPM create a Proxy Host per hostname (or one wildcard host such as
 service name), forward port `8080`, a certificate for that name (a wildcard
 certificate needs NPM's DNS challenge), "Websockets Support" **on** (apps use
 SSE/realtime), and no custom `Host` override. If you want the native-admin IP
-allow-list to see real client addresses, also set `<ENV>_TRUSTED_PROXIES` to the
-NPM container's address on that network (a `/32`, never `/0`).
+allow-list -- and your apps' own PocketBase -- to see real client addresses,
+also set `<ENV>_TRUSTED_PROXIES` to the NPM container's address on that network
+(a `/32`, never `/0`).

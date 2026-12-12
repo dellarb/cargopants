@@ -79,6 +79,45 @@ pub fn client_ip(peer: Option<IpAddr>, trusted: &[Cidr], forwarded: &[&str]) -> 
     Some(chain.first().copied().unwrap_or(peer))
 }
 
+/// D43: how a worker learns the client address of a request the gateway forwards to it.
+/// The gateway sets this header on every forwarded app request, from the address it resolved
+/// for that request only, so a worker can never inherit a stale value from an earlier request
+/// on the same connection. The name is owned by the gateway (D43): forwarding headers from the
+/// caller under it are dropped, and no app variable can set it.
+pub const WORKER_ADDRESS_HEADER: &str = "Remote-Address";
+
+/// The same name in the canonical lowercase spelling a header map stores.
+pub const WORKER_ADDRESS_HEADER_LOWER: &str = "remote-address";
+
+/// D43: names an app variable may never take. PocketBase's own trusted-proxy setting and the
+/// channel selector the launcher guards are refused by the ordinary name rule (they contain
+/// lowercase letters), so this is the one reachable spelling the API must refuse explicitly.
+pub fn is_worker_channel_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(WORKER_ADDRESS_HEADER)
+}
+
+/// D43: the value the gateway states as a resolved client address, and nothing else. The
+/// gateway emits exactly this form (see `worker_address_value`); this parser is the check that
+/// the two sides agree, and refuses anything that is not one plain address.
+///
+/// No port and no IPv6 brackets: PocketBase's own trusted-proxy parser reads a bare address
+/// (`2001:db8::1` is ambiguous with a host:port pair), and a port would add nothing the gateway
+/// could vouch for.
+pub fn worker_address(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 64 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let ip = value.parse::<IpAddr>().ok();
+    ip.map(|ip| normalise_ip(ip).to_string())
+}
+
+/// D43: the header value the gateway sets for a client address it knows.
+/// `None` (unknown address) sets no header: the worker then falls back to its own peer,
+/// which is the gateway, and no stale claim survives.
+pub fn worker_address_value(client: Option<IpAddr>) -> Option<String> {
+    client.map(|ip| normalise_ip(ip).to_string())
+}
+
 /// `PLATFORM_ADMIN_UI` (D29).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum AdminUi {
@@ -260,6 +299,59 @@ mod tests {
         // IPv4-mapped IPv6 is the IPv4 host.
         assert!(in_any(c, ip("::ffff:10.1.2.3")));
         assert!(!in_any(c, ip("::ffff:11.1.2.3")));
+    }
+
+    #[test]
+    fn worker_address_accepts_only_one_plain_address() {
+        // D43: what a worker may believe, and what it never may.
+        assert_eq!(
+            WORKER_ADDRESS_HEADER.to_ascii_lowercase(),
+            WORKER_ADDRESS_HEADER_LOWER,
+            "one name, two spellings: the constant and the header map's"
+        );
+        assert!(is_worker_channel_name("Remote-Address"));
+        assert!(!is_worker_channel_name("REMOTE_ADDRESS"));
+        assert_eq!(
+            worker_address("203.0.113.9").as_deref(),
+            Some("203.0.113.9")
+        );
+        assert_eq!(
+            worker_address("::ffff:203.0.113.9").as_deref(),
+            Some("203.0.113.9"),
+            "a mapped IPv4 address is the IPv4 host"
+        );
+        assert_eq!(
+            worker_address("2001:db8::1").as_deref(),
+            Some("2001:db8::1")
+        );
+        for bad in [
+            "",
+            " ",
+            "unknown",
+            "203.0.113.9, 198.51.100.1",
+            "203.0.113.9 ",
+            " proxy.example.test",
+            // PocketBase reads only a bare address; a port form is never stated.
+            "203.0.113.9:4432",
+            "[2001:db8::1]:4432",
+            "[2001:db8::1]",
+            "203.0.113.9\n",
+            "203.0.113.9\r\nX-Injected: 1",
+            "0.0.0.0/0",
+        ] {
+            assert_eq!(worker_address(bad), None, "{bad:?}");
+        }
+        assert_eq!(worker_address(&"1".repeat(65)), None);
+        // The gateway's own value is exactly the single form the parser accepts.
+        for peer in ["203.0.113.9", "2001:db8::1", "::ffff:198.51.100.4"] {
+            let value = worker_address_value(Some(ip(peer))).unwrap();
+            assert_eq!(worker_address(&value), Some(value));
+        }
+        assert_eq!(
+            worker_address_value(Some(ip("::ffff:198.51.100.4"))).as_deref(),
+            Some("198.51.100.4")
+        );
+        assert_eq!(worker_address_value(None), None);
     }
 
     #[test]

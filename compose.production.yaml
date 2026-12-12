@@ -11,7 +11,8 @@
 # original Host header to 127.0.0.1:${PLATFORM_HTTP_PORT:-8080}; see
 # docs/reverse-proxy.md and docs/production.md). No trusted-proxy setting
 # is needed for that — <ENV>_TRUSTED_PROXIES is optional and only matters
-# for the explicitly trusted per-app admin-UI IP allow-list.
+# when clients must be told apart behind the proxy (per-app admin-UI IP
+# allow-list and what an app's own PocketBase sees as its client, D43).
 services:
   platform:
     build:

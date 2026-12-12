@@ -102,8 +102,10 @@ real deployments your proxy/DNS already does this. Do not expose the
 plain-HTTP listener directly: put it behind TLS termination as for the
 API. An ordinary HTTPS reverse proxy that forwards the original `Host`
 works with the defaults — no cookie, proxy or forwarding setting is needed
-(the `Secure` cookie is on by default and `<ENV>_TRUSTED_PROXIES` is only
-for the optional per-app admin-UI IP allow-list). `<ENV>_COOKIE_SECURE=false`
+(the `Secure` cookie is on by default; `<ENV>_TRUSTED_PROXIES` is only needed
+when clients must be told apart behind the proxy, for the optional per-app
+admin-UI IP allow-list and for what an app's PocketBase sees as its client).
+`<ENV>_COOKIE_SECURE=false`
 is for plain-HTTP local testing only and is logged as a warning when set.
 
 ## Checks

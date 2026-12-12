@@ -1838,6 +1838,16 @@ async fn patch_variables(
                 "this name is controlled by the launcher and cannot be set",
             ));
         }
+        // D43: the gateway states the resolved client address to the worker under this name;
+        // an app must not be able to replace that channel.
+        if crate::access::is_worker_channel_name(name) {
+            return Err(reserved_err(
+                name,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "reserved_variable",
+                "this name carries the client address the gateway resolves and cannot be set",
+            ));
+        }
         if entry.is_null() {
             changes.push(db::VarChange {
                 name: name.clone(),

@@ -1406,3 +1406,72 @@ translated without copying response text. The existing trusted-release
 boundary still applies to code running inside the PocketBase worker.
 Vanilla reverse proxy and native dashboard policy are unchanged. Native
 dashboard handoff is unsupported on PocketBase 0.40.6.
+
+## Follow-up decisions
+
+### D43 — The client address stock PocketBase is given (I12)
+
+An audit follow-up to D28. Until this decision a worker could not tell
+clients apart: PocketBase's own request handling (rate limiting and
+`superuserIPs`), its request log and any app hook that asks for the client
+address all saw `127.0.0.1`, the gateway. Nothing app-facing changed; the
+address was simply lost at the worker boundary.
+
+**One policy, unchanged.** The client address is still resolved exactly as
+D28 says: the TCP peer, plus -- only when the peer is inside
+`<ENV>_TRUSTED_PROXIES` -- the `X-Forwarded-For` chain walked from the right.
+The default configuration is still "the proxy is the client", needs no
+setting, and plain HTTP and ordinary HTTPS (Caddy `reverse_proxy`, NPM,
+nginx) work without one. What changes is only what a worker is told.
+
+**The channel is the gateway's, and only the gateway's.**
+
+- For every forwarded app request the gateway strips every forwarding header
+  (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) and then sets exactly one header
+  it owns, `Remote-Address` (`WORKER_ADDRESS_HEADER`), to the address it
+  resolved. A caller's own value under that name is dropped first, so it never
+  reaches a worker under any spelling. When the address is unknown no header
+  is set at all: the worker keeps its own peer, which is the gateway.
+- A resolved address is stated as one bare IPv4 or IPv6 address (IPv4-mapped
+  IPv6 normalised to IPv4). No port, no brackets, no list, never a hostname.
+  Measured on the pinned 0.40.6: `203.0.113.9` and `2001:db8::1` are read as
+  addresses, while a port or bracket form (`1.2.3.4:99`, `[2001:db8::1]:4000`)
+  and a token like `unknown` fall back to the TCP peer.
+- PocketBase 0.40.6 is told to read exactly that header through its stock
+  trusted-proxy setting (`trustedProxy.headers = ["Remote-Address"]`,
+  `useLeftmostIP = false`). The platform writes it from the image-owned
+  provisioning hook `launcher/provision/pb_hooks/client_address.pb.js`, which
+  runs only in the sandboxed `provision` step and never in a serving worker.
+  The setting is outside the delegated settings interface (D42 projects only
+  display name and SMTP fields), so no app key, app variable or host API
+  call can retarget it; imports carry a fresh identity and the hook re-applies
+  it on the next provision. The launcher admits exactly this channel name and
+  refuses any other inherited `PB_TRUSTED_PROXY_HEADERS` value with exit 125,
+  so a misconfigured channel fails closed and no worker runs.
+- The rightmost rule matches D28: if the header ever carried more than the
+  single value the gateway sets, the hop nearest the gateway wins.
+- Configuration survives lifecycle changes because it is not per-request
+  state: a wake, restart, revert, recovery or capacity eviction starts a
+  worker from the same provisioned database with the same setting, and every
+  request is resolved again. No environment variable is stored per app and
+  none is needed in a release.
+
+**What a worker can and cannot believe.** The worker sees the resolved
+address on every request it receives through the gateway, so PocketBase's own
+per-client behaviour (rate limiting, `superuserIPs`, request logs) works as
+stock PocketBase documents it, and app hooks get it from `e.realIP()`.
+`e.remoteIP()` stays the gateway, as PocketBase documents for any proxy. The
+gateway's own dashboard allow-list (D29) keeps using its own resolution and is
+unaffected. Nothing about a worker's view changes routing, authentication,
+management access or the dashboard policy (D28).
+
+**Tested and not tested.** Tested on native Linux AMD64 with synthetic
+clients and synthetic data: plain HTTP on loopback, a stock Caddy HTTPS site
+(`reverse_proxy`, `tls internal`) with the gateway trusting the proxy, two
+clients with separate source addresses keeping their own resolved addresses
+through that proxy, PocketBase's own health report and per-client rate
+limiting under the channel, a gateway restart, and an ordinary request that
+skips the gateway. Nginx Proxy Manager is documented as untested
+(`docs/reverse-proxy.md`); nothing in this decision depends on a particular
+proxy, only on the gateway's own resolution. No exploit was reproduced and no
+live service was touched.

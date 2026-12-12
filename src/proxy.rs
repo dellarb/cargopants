@@ -70,13 +70,17 @@ pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
         output.remove(n);
     }
     if request {
-        // The gateway consumes trusted client addresses for its own policy (I12).
+        // The gateway consumes trusted client addresses for its own policy (I12), and
+        // the worker address channel is rebuilt for every request (D43): whatever the
+        // caller sent under these names is dropped here and never reaches a worker.
         let names: Vec<_> = output
             .keys()
             .filter(|n| {
                 n.as_str() == "forwarded"
                     || n.as_str().starts_with("x-forwarded-")
                     || n.as_str() == "x-real-ip"
+                    || n.as_str()
+                        .eq_ignore_ascii_case(crate::access::WORKER_ADDRESS_HEADER)
             })
             .cloned()
             .collect();
@@ -85,6 +89,22 @@ pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
         }
     }
     output
+}
+
+/// D43: the client address of one app request, as the gateway resolves it (the policy
+/// peer plus, only from a trusted peer, the `X-Forwarded-For` chain; D28).
+pub fn resolved_client(
+    p: &Platform,
+    peer: Option<std::net::IpAddr>,
+    headers: &HeaderMap,
+) -> Option<std::net::IpAddr> {
+    let lines: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        // A header that is not text can never be a valid chain.
+        .map(|v| v.to_str().unwrap_or("?"))
+        .collect();
+    crate::access::client_ip(peer, &p.cfg.trusted_proxies, &lines)
 }
 
 /// `503` + `Retry-After: 5` while an operation holds the app (state machine).
@@ -196,6 +216,10 @@ pub async fn proxy(
         );
     };
     let (parts, body) = req.into_parts();
+    // D43: resolved once, from this request's peer and forwarding chain, and stated to the
+    // worker on this request only. Nothing else ever sets the header.
+    let worker_address =
+        crate::access::worker_address_value(resolved_client(&p, peer, &parts.headers));
     let body = match timeout(REQUEST_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
         Ok(Ok(b)) => b,
         Ok(Err(_)) => {
@@ -274,6 +298,15 @@ pub async fn proxy(
         header::HOST,
         HeaderValue::from_str(&host).expect("validated hostname"),
     );
+    if let Some(address) = &worker_address
+        && let Ok(value) = HeaderValue::from_str(address)
+    {
+        // `from_static` demands a lowercase name; the constant is the canonical spelling.
+        headers.insert(
+            HeaderName::from_static(crate::access::WORKER_ADDRESS_HEADER_LOWER),
+            value,
+        );
+    }
     let method = parts.method;
     let retryable = (method == Method::GET || method == Method::HEAD) && body.is_empty();
     let exec = route.exec_timeout;
@@ -433,10 +466,14 @@ mod tests {
             ("x-forwarded-host", "evil"),
             ("forwarded", "for=1.2.3.4"),
             ("x-real-ip", "1.2.3.4"),
+            ("remote-address", "1.2.3.4"),
+            ("Remote-Address", "::1"),
+            ("REMOTE-ADDRESS", "::2"),
             ("authorization", "Bearer keep"),
             ("cookie", "a=b"),
         ]);
         let out = clean_headers(&m, true);
+        // D43: two spellings of the worker-address header fold into one dropped name.
         let mut kept: Vec<_> = out.keys().map(|k| k.as_str()).collect();
         kept.sort();
         assert_eq!(kept, ["authorization", "cookie"]);

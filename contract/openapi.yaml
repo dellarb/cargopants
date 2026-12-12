@@ -18,11 +18,13 @@ info:
     **Host.** Served only on the dedicated management hostname (D19). App
     hostnames never expose these paths.
 
-    **Reverse proxies (D28).** An ordinary TLS proxy that forwards the
+    **Reverse proxies (D28, D43).** An ordinary TLS proxy that forwards the
     original `Host` to the normal HTTP listener needs no platform setting.
     Forwarding headers never influence routing, scheme or authentication.
-    The optional trusted-proxy list exists only so an IP-restricted native
-    dashboard can see the real client address.
+    The optional trusted-proxy list exists only so the client address can be
+    resolved from the proxy's chain. On every app request the gateway states
+    the address it resolved to the worker in a header it owns; the worker is
+    never given a forwarding header.
 
     **App hostnames (not management API).** `/_/` and PocketBase's
     superuser routes and native batches with superuser or unclassifiable credentials
@@ -775,7 +777,10 @@ paths:
         ordinary variable. An IP/CIDR `PLATFORM_ADMIN_UI`
         sees the client address as D28 defines it: without a trusted
         proxy that is the proxy's own address, so it cannot tell clients
-        apart. Mapped IPv4 addresses use their effective IPv4 prefix.
+        apart. The worker itself is told the same resolved address through
+        the gateway-owned channel (D43), so PocketBase's own per-client
+        handling and logging use it too. Mapped IPv4 addresses use their
+        effective IPv4 prefix.
         With `on`, native superuser authentication governs access from
         every client that can reach the hostname. Changing the mode to
         `disabled` drains ordinary requests

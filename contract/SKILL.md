@@ -245,7 +245,10 @@ operation on the same app is running: wait and re-read state.
   PocketBase enforces its own superuser authentication. Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
   in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
-  clients apart. Native batches using superuser or unclassifiable
+  clients apart. Your app's own PocketBase (`e.realIP()`, rate limits,
+  `superuserIPs`, its request log) is given the address the platform
+  resolved in every case, so behind a trusted proxy it sees each client
+  rather than the proxy. Native batches using superuser or unclassifiable
   credentials require the same dashboard access. Anonymous and ordinary
   native batches remain subject to PocketBase's settings and collection
   rules. A previously issued superuser token still works on ordinary direct

@@ -1295,6 +1295,18 @@ async fn variables_secrets_and_reserved_settings() {
             StatusCode::UNPROCESSABLE_ENTITY,
             "reserved_variable",
         ),
+        // D43: the worker client-address channel is gateway-owned. Both spellings are refused
+        // before anything is stored, so no app variable can ever reach a worker under this name.
+        (
+            json!({"variables": {"remote-address": {"value": "203.0.113.9"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
+        (
+            json!({"variables": {"Remote-Address": {"value": "203.0.113.9"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+        ),
         (
             json!({"variables": {"TZ": {"value": "x"}}}),
             StatusCode::UNPROCESSABLE_ENTITY,

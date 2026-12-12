@@ -138,10 +138,12 @@ to other machines directly.
 `<ENV>_TRUSTED_PROXIES` unset: an ordinary HTTPS proxy that forwards
 `Host` needs no platform setting for the API, the dashboard or app
 traffic, and the defaults are served through the stock proxy unchanged.
-`<ENV>_TRUSTED_PROXIES` matters only for the explicitly trusted
-per-app native-admin IP allow-list (`PLATFORM_ADMIN_UI` set to a CIDR
-list, D28), where it should name the proxy's own address (a `/32`,
-never `/0` — the gateway rejects a `/0` entry).
+`<ENV>_TRUSTED_PROXIES` matters only when clients must be told apart
+behind the proxy: the per-app native-admin IP allow-list
+(`PLATFORM_ADMIN_UI` set to a CIDR list, D28) and what an app's own
+PocketBase sees as its client (D43). Set it to the proxy's own address
+(a `/32`, never `/0` — the gateway rejects a `/0` entry) for that; with
+it unset, an app's PocketBase sees the proxy for every client.
 
 ## Resource and PID limits
 

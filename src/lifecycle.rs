@@ -29,6 +29,22 @@ use tokio::{
 
 /// D13: readiness deadline per start attempt.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// D43: the environment entry the launcher reads to confirm (and, on its side, validate) the
+/// gateway-owned client-address channel. The value is the header name; the address of a request
+/// never travels through the environment.
+pub const WORKER_ADDRESS_ENV: &str = "PB_CLIENT_ADDRESS";
+
+/// D43: apply the client-address channel to a worker's environment.
+fn worker_address_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    env.retain(|(k, _)| !k.eq_ignore_ascii_case(WORKER_ADDRESS_ENV));
+    env.push((
+        WORKER_ADDRESS_ENV.to_string(),
+        crate::access::WORKER_ADDRESS_HEADER.to_string(),
+    ));
+    env
+}
+
 const TAIL_BYTES: usize = 8192;
 const HEAD_BYTES: usize = 1024;
 const REPORT_TAIL_BYTES: usize = 768;
@@ -580,6 +596,10 @@ impl Platform {
                     .context("worker port in use")?,
             );
             let (env, secrets) = self.worker_env(id).await?;
+            // D43: the client-address channel is configured at every start (wake, restart,
+            // revert, recovery, provisioning), not stored as an ordinary variable, so it
+            // cannot be dropped, renamed or forged through the variables API.
+            let env = worker_address_env(env);
             let opts = self.worker_options(id, &app_dir, &release, version).await?;
             crate::cron::reset(&tmp);
             Ok::<_, anyhow::Error>((app_dir, release, tmp, env, secrets, opts))
@@ -1980,6 +2000,32 @@ async fn run_provision(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_worker_address_channel_is_added_at_launch_and_wins_over_a_same_named_variable() {
+        // D43: applied to every start, so the channel is present whatever the app's variables
+        // are; a stored variable of the same name can never replace it, in any spelling.
+        let env = worker_address_env(vec![
+            ("NOTES_GREETING".into(), "hi".into()),
+            ("Remote-Address".into(), "203.0.113.9".into()),
+            ("remote-address".into(), "198.51.100.1".into()),
+        ]);
+        let channel: Vec<_> = env
+            .iter()
+            .filter(|(k, _)| k == WORKER_ADDRESS_ENV)
+            .collect();
+        assert_eq!(
+            channel,
+            [&(
+                WORKER_ADDRESS_ENV.to_string(),
+                crate::access::WORKER_ADDRESS_HEADER.to_string()
+            )]
+        );
+        assert!(env.iter().any(|(k, v)| k == "NOTES_GREETING" && v == "hi"));
+        // Idempotent: applying it twice changes nothing.
+        let again = worker_address_env(env.clone());
+        assert_eq!(again, env);
+    }
+
     #[test]
     fn runtime_compatibility_is_exact_for_the_one_bundled_version() {
         use Compatibility::*;

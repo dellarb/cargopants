@@ -9,6 +9,13 @@
  *                      < NAME=VALUE\0...   (I8; D35-D37)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR   (D6: no TCP at all)
  *
+ * D43: the gateway forwards the resolved client address of each request in the Remote-Address
+ * header. Stock PocketBase is told to read exactly that header by the image-owned provisioning
+ * hook (launcher/provision/pb_hooks/client_address.pb.js), which is outside the platform's
+ * settings interface. The launcher only confirms the channel is the one the platform pinned:
+ * an inherited PB_TRUSTED_PROXY_HEADERS with any other value, or the gateway's
+ * PB_CLIENT_ADDRESS with any value other than the header name, exits 125 and no worker runs.
+ *
  * EGRESS is `off` (every connect denied by Landlock, PB1 policy) or `on` (D35): fd 3 is then a
  * UNIX socket from the gateway; the launcher installs a seccomp user-notification filter for
  * connect(2), hands its listener to the gateway over fd 3 and the gateway decides every connect.
@@ -120,6 +127,10 @@ static void filter(int egress) {
 #endif
 #define MAX_ARG 4096
 #define PB_SETTINGS_KEY "PLATFORM_INTERNAL_PB_SETTINGS_KEY"
+/* D43: the gateway-owned client-address channel. The launcher admits exactly one value for it,
+ * so an app-supplied variable can never redefine the channel even if the gateway regressed. */
+#define CLIENT_ADDRESS_ENV "PB_CLIENT_ADDRESS"
+#define CLIENT_ADDRESS_HEADER "Remote-Address"
 
 static int absolute(const char *p) { return p && p[0] == '/' && strlen(p) < MAX_ARG - 64; }
 static int fmt(char *out, size_t n, const char *f, const char *a) {
@@ -127,7 +138,10 @@ static int fmt(char *out, size_t n, const char *f, const char *a) {
 }
 /* App variables (I8, D11) arrive on stdin as NUL-terminated NAME=VALUE entries, never in
  * argv. Names are validated again here: the launcher-controlled and reserved names can
- * never be set by the gateway, so a bug there cannot override the sandbox environment. */
+ * never be set by the gateway, so a bug there cannot override the sandbox environment.
+ * One name is gateway-owned (D43): the client-address header a worker reads. The launcher
+ * admits it only with the fixed header name the gateway sets, so an app-supplied value can
+ * never reach PocketBase even if the gateway stopped filtering it. */
 #define MAX_ENV (1024 * 1024)
 static char envbuf[MAX_ENV];
 static size_t read_env(void) {
@@ -159,6 +173,10 @@ static void apply_env(size_t n) {
         char *eq = strchr(entry, '=');
         if (!eq || !allowed_name(entry, (size_t)(eq - entry))) { fprintf(stderr, "invalid variable name\n"); exit(125); }
         *eq = '\0';
+        // D43: the channel name is gateway-owned; only the fixed header name is admitted.
+        if (!strcmp(entry, CLIENT_ADDRESS_ENV) && strcmp(eq + 1, CLIENT_ADDRESS_HEADER)) {
+            fprintf(stderr, "invalid client address channel\n"); exit(125);
+        }
         if (setenv(entry, eq + 1, 1)) die("environment");
         off += len + 1;
     }
@@ -184,6 +202,16 @@ static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned ke
     if (key) {
         if (strlen(key) != 32) { fprintf(stderr, "invalid settings key\n"); exit(125); }
         memcpy(settings_key, key, 32);
+    }
+    /* D43: read the client-address channel before the environment is rebuilt, then drop it; the
+     * address itself arrives per request in the header, never here. */
+    const char *channel = getenv(CLIENT_ADDRESS_ENV);
+    if (channel && (strlen(channel) != strlen(CLIENT_ADDRESS_HEADER) || strcmp(channel, CLIENT_ADDRESS_HEADER))) {
+        fprintf(stderr, "invalid client address channel\n"); exit(125);
+    }
+    const char *pinned = getenv("PB_TRUSTED_PROXY_HEADERS");
+    if (pinned && (strlen(pinned) != strlen(CLIENT_ADDRESS_HEADER) || strcmp(pinned, CLIENT_ADDRESS_HEADER))) {
+        fprintf(stderr, "unexpected trusted-proxy channel\n"); exit(125);
     }
     if (clearenv()) die("environment");
     apply_env(env_len);

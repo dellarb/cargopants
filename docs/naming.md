@@ -33,6 +33,7 @@ symbolic names below, never the literal values.
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
+| `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | Phase 3 follow-up |
 | `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir | Phase 0 |
 | `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Phase 0 |
 | `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Phase 0 |
