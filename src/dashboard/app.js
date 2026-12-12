@@ -1597,10 +1597,140 @@
     { value: "low_storage", label: "Low host storage (host-wide)" },
   ];
 
+  var CONNECTOR_TYPES = [
+    { value: "webhook", label: "Webhook (custom or ntfy)", short: "Webhook" },
+    { value: "telegram", label: "Telegram", short: "Telegram" },
+    { value: "smtp", label: "SMTP email", short: "SMTP email" },
+  ];
+
+  function maskedHint(isSet) {
+    return isSet ? "A credential is stored (masked). Leave blank to keep it." : "No credential stored yet.";
+  }
+
+  /* Form fields for one connector type. Returns { nodes, build() } where
+   * build() yields the PATCH value for that channel or null after a toast. */
+  function connectorForm(type, cfg) {
+    var nodes = [];
+    if (type === "webhook") {
+      var w = cfg.webhook;
+      var preset = selectInput([{ value: "custom", label: "Custom" }, { value: "ntfy", label: "ntfy" }], w ? w.preset : "custom");
+      var url = textInput({ placeholder: "https://example.test/hook or https://ntfy.sh/topic", value: w ? w.url : "" });
+      var headers = el("textarea", { rows: 3, placeholder: "Authorization: Bearer …" });
+      var tpl = el("textarea", { rows: 3, placeholder: "{\"text\": \"{{message}}\"}" });
+      tpl.value = w ? w.body_template || "" : "";
+      nodes.push(field("Preset", preset));
+      nodes.push(field("Webhook URL", url, w && w.preset === "ntfy" ? "For ntfy, end the URL with the topic path segment." : "http:// is accepted only for loopback; otherwise https."));
+      nodes.push(field("Webhook headers (one per line: Name: value)", headers, w && w.headers === null ? maskedHint(true) + " Enter new headers to replace them." : "May carry auth; treated as a credential and never shown back."));
+      nodes.push(field("Webhook body template", tpl, "Placeholders {{event}}, {{category}}, {{app}}, {{message}}, {{time}} are substituted safely. Empty sends a structured JSON payload. Leave empty for ntfy."));
+      return { nodes: nodes, build: function () {
+        var wh = { url: url.value.trim(), preset: preset.value, body_template: tpl.value };
+        var text = headers.value.trim();
+        if (text !== "") {
+          var parsed = {};
+          var lines = text.split(/\r?\n/);
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (!line) continue;
+            var colon = line.indexOf(":");
+            if (colon < 1) { toast("error", "Webhook header lines must look like “Name: value”."); return null; }
+            parsed[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+          }
+          wh.headers = parsed;
+        }
+        return wh;
+      } };
+    }
+    if (type === "telegram") {
+      var t = cfg.telegram;
+      var token = textInput({ type: "password", autocomplete: "off", placeholder: t ? "stored (masked)" : "bot token" });
+      var chat = textInput({ placeholder: "chat id, e.g. -1001234567890 or @channel", value: t ? t.chat_id : "" });
+      var base = textInput({ placeholder: "https://api.telegram.org", value: t ? t.api_base || "" : "" });
+      nodes.push(field("Telegram bot token", token, maskedHint(!!t)));
+      nodes.push(field("Telegram chat ID", chat));
+      nodes.push(field("Telegram API base (advanced)", base, "Default https://api.telegram.org. A local Bot API server or test mock may use a loopback http URL."));
+      return { nodes: nodes, build: function () {
+        var obj = { chat_id: chat.value.trim() };
+        if (token.value.trim() !== "") obj.bot_token = token.value.trim();
+        if (base.value.trim() !== "") obj.api_base = base.value.trim();
+        return obj;
+      } };
+    }
+    var m = cfg.smtp;
+    var host = textInput({ placeholder: "mail.example.test", value: m ? m.host : "" });
+    var port = textInput({ type: "number", value: m ? String(m.port) : "587" });
+    var user = textInput({ placeholder: "username (blank = no auth)", value: m ? m.username : "" });
+    var pass = textInput({ type: "password", autocomplete: "off", placeholder: m && m.password === null ? "stored (masked)" : "" });
+    var from = textInput({ placeholder: "platform@example.test", value: m ? m.from : "" });
+    var to = textInput({ placeholder: "ops@example.test, alerts@example.test", value: m ? m.to.join(", ") : "" });
+    var tls = selectInput([{ value: "starttls", label: "STARTTLS" }, { value: "tls", label: "Implicit TLS" }, { value: "none", label: "No encryption (cleartext)" }], m ? m.tls : "starttls");
+    var warn = el("div", { class: "spacer-06", "data-testid": "smtp-plain-warning" });
+    nodes.push(field("SMTP host", host), field("SMTP port", port), field("SMTP username", user),
+      field("SMTP password", pass, maskedHint(!!m && m.password === null)), field("SMTP from address", from),
+      field("SMTP recipients (comma-separated)", to),
+      field("SMTP encryption", tls, "starttls fails closed when the server does not offer it. “No encryption” is cleartext for trusted LAN relays without login only."), warn);
+    function refresh() {
+      warn.textContent = "";
+      if (tls.value !== "none") return;
+      var authenticated = user.value.trim() !== "" || pass.value !== "" || !!(m && m.password === null);
+      warn.appendChild(alertBox("warning", authenticated ? "Authenticated plain SMTP is not recommended" : "Cleartext SMTP",
+        authenticated
+          ? "With no encryption the SMTP username, password and every message cross the network in cleartext. Use STARTTLS or implicit TLS for any server that requires a login; keep “No encryption” for a trusted LAN relay that needs none."
+          : "Messages are sent unencrypted. Use only for a trusted LAN relay; prefer STARTTLS or implicit TLS."));
+    }
+    [tls, user, pass].forEach(function (c) { c.addEventListener("input", refresh); c.addEventListener("change", refresh); });
+    refresh();
+    return { nodes: nodes, build: function () {
+      var sm = {
+        host: host.value.trim(), port: Number(port.value.trim()), username: user.value.trim(), from: from.value.trim(),
+        to: to.value.split(/[\s,]+/).filter(function (s) { return s !== ""; }), tls: tls.value,
+      };
+      if (pass.value !== "") sm.password = pass.value;
+      return sm;
+    } };
+  }
+
+  function connectorSummary(type, cfg) {
+    if (type === "webhook") return (cfg.webhook.preset === "ntfy" ? "ntfy · " : "") + cfg.webhook.url;
+    if (type === "telegram") return "chat " + cfg.telegram.chat_id;
+    return cfg.smtp.host + ":" + cfg.smtp.port + " → " + cfg.smtp.to.join(", ");
+  }
+
+  /* Generic modal with arbitrary content and an async save. */
+  function formDialog(opts) {
+    closeModal();
+    var errorSlot = el("div", null);
+    var cancelBtn = el("button", { type: "button", class: "button" }, "Cancel");
+    var saveBtn = el("button", { type: "button", class: "button primary" }, opts.saveLabel || "Save");
+    var modal = el("div", { class: "modal modal-wide", role: "dialog", "aria-modal": "true" });
+    modal.appendChild(el("h2", null, opts.title));
+    opts.nodes.forEach(function (n) { modal.appendChild(n); });
+    modal.appendChild(errorSlot);
+    modal.appendChild(el("div", { class: "modal-actions" }, cancelBtn, saveBtn));
+    var backdrop = el("div", { class: "modal-backdrop" }, modal);
+    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) closeModal(); });
+    cancelBtn.addEventListener("click", closeModal);
+    document.addEventListener("keydown", modalEscape, true);
+    saveBtn.addEventListener("click", async function () {
+      while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
+      setBusy(saveBtn, true, "Saving…");
+      try {
+        var done = await opts.action();
+        if (done === false) { setBusy(saveBtn, false); return; }
+        closeModal();
+      } catch (err) {
+        errorSlot.appendChild(errorAlert(err));
+        setBusy(saveBtn, false);
+      }
+    });
+    modalRoot.appendChild(backdrop);
+    return modal;
+  }
+
   async function renderNotificationsCard(wrap, alertSlot) {
     var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Notifications"));
-    card.appendChild(el("p", { class: "muted small" }, "Host-level event notifications, delivered in the background with timeouts and a cooldown — a failed destination never blocks app or API work, and failures are logged in the app's lifecycle log. Credentials are write-only: a saved credential shows masked here, and leaving its field blank keeps the stored value. Per-app suppression is the PLATFORM_NOTIFY setting on each app's Variables & settings tab (default on)."));
+    var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), addBtn));
+    card.appendChild(el("p", { class: "muted small" }, "Host-level event notifications, delivered in the background with timeouts and a cooldown — a failed destination never blocks app or API work. Credentials are write-only. Per-app suppression is the PLATFORM_NOTIFY setting on each app's Variables & settings tab (default on)."));
     wrap.appendChild(card);
     var cfg;
     try {
@@ -1609,116 +1739,111 @@
       card.appendChild(errorAlert(err));
       return;
     }
-    var body = el("div", null);
-    card.appendChild(body);
 
-    /* Event selection */
-    body.appendChild(el("h3", null, "Subscribed events"));
-    var eventGrid = el("div", { class: "event-grid" });
-    body.appendChild(eventGrid);
-    var eventBoxes = {};
-    NOTIFICATION_EVENTS.forEach(function (kind) {
-      var box = el("input", { type: "checkbox" });
-      box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
-      eventBoxes[kind.value] = box;
-      eventGrid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
-    });
-
-    function channelSection(title, enabled) {
-      var heading = el("h3", null, title);
-      var toggle = el("input", { type: "checkbox" });
-      toggle.checked = enabled;
-      var section = el("div", { class: "channel" },
-        el("div", { class: "row" }, heading, el("label", { class: "checkbox-line" }, toggle, document.createTextNode("Enabled")))
-      );
-      body.appendChild(section);
-      return { section: section, toggle: toggle };
-    }
-    function maskedHint(isSet) {
-      return isSet ? "A credential is stored (masked). Leave blank to keep it." : "No credential stored yet.";
-    }
-
-    /* Webhook / ntfy */
-    var hook = channelSection("Webhook (custom or ntfy)", !!cfg.webhook);
-    var hookPreset = selectInput([{ value: "custom", label: "Custom" }, { value: "ntfy", label: "ntfy" }], cfg.webhook ? cfg.webhook.preset : "custom");
-    var hookUrl = textInput({ placeholder: "https://example.test/hook or https://ntfy.sh/topic", value: cfg.webhook ? cfg.webhook.url : "" });
-    var hookHeaders = el("textarea", { rows: 3, placeholder: "Authorization: Bearer …" });
-    hook.section.appendChild(field("Preset", hookPreset));
-    hook.section.appendChild(field("Webhook URL", hookUrl, cfg.webhook && cfg.webhook.preset === "ntfy" ? "For ntfy, end the URL with the topic path segment." : "http:// is accepted only for loopback; otherwise https."));
-    hook.section.appendChild(field("Webhook headers (one per line: Name: value)", hookHeaders, cfg.webhook && cfg.webhook.headers === null ? maskedHint(true) + " Enter new headers to replace them." : "May carry auth; treated as a credential and never shown back."));
-    var hookBody = el("textarea", { rows: 3, placeholder: "{\"text\": \"{{message}}\"}" });
-    hookBody.value = cfg.webhook ? cfg.webhook.body_template || "" : "";
-    hook.section.appendChild(field("Webhook body template", hookBody, "Placeholders {{event}}, {{category}}, {{app}}, {{message}}, {{time}} are substituted safely. Empty sends a structured JSON payload. Leave empty for ntfy."));
-
-    /* Telegram */
-    var tg = channelSection("Telegram", !!cfg.telegram);
-    var tgToken = textInput({ type: "password", autocomplete: "off", placeholder: cfg.telegram ? "stored (masked)" : "bot token" });
-    var tgChat = textInput({ placeholder: "chat id, e.g. -1001234567890 or @channel", value: cfg.telegram ? cfg.telegram.chat_id : "" });
-    var tgBase = textInput({ placeholder: "https://api.telegram.org", value: cfg.telegram ? cfg.telegram.api_base || "" : "" });
-    tg.section.appendChild(field("Telegram bot token", tgToken, maskedHint(!!cfg.telegram)));
-    tg.section.appendChild(field("Telegram chat ID", tgChat));
-    tg.section.appendChild(field("Telegram API base (advanced)", tgBase, "Default https://api.telegram.org. A local Bot API server or test mock may use a loopback http URL."));
-
-    /* SMTP */
-    var mail = channelSection("SMTP email", !!cfg.smtp);
-    var mailHost = textInput({ placeholder: "mail.example.test", value: cfg.smtp ? cfg.smtp.host : "" });
-    var mailPort = textInput({ type: "number", value: cfg.smtp ? String(cfg.smtp.port) : "587" });
-    var mailUser = textInput({ placeholder: "username (blank = no auth)", value: cfg.smtp ? cfg.smtp.username : "" });
-    var mailPass = textInput({ type: "password", autocomplete: "off", placeholder: cfg.smtp && cfg.smtp.password === null ? "stored (masked)" : "" });
-    var mailFrom = textInput({ placeholder: "platform@example.test", value: cfg.smtp ? cfg.smtp.from : "" });
-    var mailTo = textInput({ placeholder: "ops@example.test, alerts@example.test", value: cfg.smtp ? cfg.smtp.to.join(", ") : "" });
-    var mailTls = selectInput([{ value: "starttls", label: "STARTTLS" }, { value: "tls", label: "Implicit TLS" }, { value: "none", label: "No encryption (cleartext)" }], cfg.smtp ? cfg.smtp.tls : "starttls");
-    mail.section.appendChild(field("SMTP host", mailHost));
-    mail.section.appendChild(field("SMTP port", mailPort));
-    mail.section.appendChild(field("SMTP username", mailUser));
-    mail.section.appendChild(field("SMTP password", mailPass, maskedHint(!!cfg.smtp && cfg.smtp.password === null)));
-    mail.section.appendChild(field("SMTP from address", mailFrom));
-    mail.section.appendChild(field("SMTP recipients (comma-separated)", mailTo));
-    mail.section.appendChild(field("SMTP encryption", mailTls, "starttls fails closed when the server does not offer it. “No encryption” is cleartext for trusted LAN relays without login only."));
-    var mailPlainWarn = el("div", { class: "spacer-06", "data-testid": "smtp-plain-warning" });
-    mail.section.appendChild(mailPlainWarn);
-    function refreshPlainWarning() {
-      mailPlainWarn.textContent = "";
-      if (mailTls.value !== "none") return;
-      var authenticated = mailUser.value.trim() !== "" || mailPass.value !== "" || !!(cfg.smtp && cfg.smtp.password === null);
-      mailPlainWarn.appendChild(alertBox("warning", authenticated ? "Authenticated plain SMTP is not recommended" : "Cleartext SMTP",
-        authenticated
-          ? "With no encryption the SMTP username, password and every message cross the network in cleartext. Use STARTTLS or implicit TLS for any server that requires a login; keep “No encryption” for a trusted LAN relay that needs none."
-          : "Messages are sent unencrypted. Use only for a trusted LAN relay; prefer STARTTLS or implicit TLS."));
-    }
-    [mailTls, mailUser, mailPass].forEach(function (c) {
-      c.addEventListener("input", refreshPlainWarning);
-      c.addEventListener("change", refreshPlainWarning);
-    });
-    refreshPlainWarning();
-
-    /* Test buttons (one attempt each; report the sanitized result) */
-    var testRow = el("div", { class: "row" });
-    [["webhook", "Test webhook"], ["telegram", "Test telegram"], ["smtp", "Test SMTP"]].forEach(function (pair) {
-      var btn = el("button", { type: "button", class: "button" }, pair[1]);
-      btn.addEventListener("click", async function () {
-        setBusy(btn, true, "Sending…");
-        try {
-          var result = await transport.request("/api/v1/host/notifications/test", { method: "POST", body: { channel: pair[0] } });
-          if (result && result.delivered) toast("success", pair[1] + " delivered.");
-          else toast("error", pair[1] + " failed: " + (result && result.error ? result.error : "unknown error"));
-        } catch (err) {
-          alertSlot.appendChild(errorAlert(err));
-        } finally {
-          setBusy(btn, false);
-        }
+    function eventPicker() {
+      var grid = el("div", { class: "event-grid" });
+      var boxes = {};
+      NOTIFICATION_EVENTS.forEach(function (kind) {
+        var box = el("input", { type: "checkbox" });
+        box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
+        boxes[kind.value] = box;
+        grid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
       });
-      testRow.appendChild(btn);
-    });
-    body.appendChild(el("h3", null, "Test delivery"));
-    body.appendChild(testRow);
-    body.appendChild(el("p", { class: "small muted" }, "Test buttons send one synthetic message on the saved channel settings. Save first, then test."));
+      return { nodes: [el("h3", null, "Subscribed events"), grid, el("p", { class: "small muted" }, "The event subscription is host-wide and shared by every connector.")],
+        value: function () { return NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return boxes[v].checked; }); } };
+    }
+
+    async function save(patch) {
+      await transport.request("/api/v1/host/notifications", { method: "PATCH", body: patch });
+      toast("success", "Notification settings saved.");
+      renderHost();
+    }
+
+    function openEditor(type) {
+      var meta = CONNECTOR_TYPES.filter(function (c) { return c.value === type; })[0];
+      var form = connectorForm(type, cfg);
+      var events = eventPicker();
+      formDialog({
+        title: (cfg[type] ? "Edit " : "Add ") + meta.short,
+        nodes: form.nodes.concat(events.nodes),
+        saveLabel: "Save notification settings",
+        action: async function () {
+          var value = form.build();
+          if (value === null) return false;
+          var patch = { events: events.value() };
+          patch[type] = value;
+          await save(patch);
+        },
+      });
+    }
+
+    function openSelector() {
+      var available = CONNECTOR_TYPES.filter(function (c) { return !cfg[c.value]; });
+      var select = selectInput(available.map(function (c) { return { value: c.value, label: c.label }; }), available[0].value);
+      var modal = formDialog({
+        title: "Add notification",
+        nodes: [field("Connector type", select)],
+        saveLabel: "Continue",
+        action: async function () { var type = select.value; setTimeout(function () { openEditor(type); }, 0); },
+      });
+      return modal;
+    }
+
+    addBtn.addEventListener("click", openSelector);
+    var configured = CONNECTOR_TYPES.filter(function (c) { return !!cfg[c.value]; });
+    if (configured.length === CONNECTOR_TYPES.length) addBtn.disabled = true;
+
+    if (configured.length === 0) {
+      card.appendChild(el("p", { class: "muted" }, "No notification connectors configured. Add one to be told about host events."));
+    } else {
+      var tableWrap = el("div", { class: "table-wrap" });
+      var table = el("table", null);
+      table.appendChild(el("tr", null, el("th", null, "Connector"), el("th", null, "Destination"), el("th", null, "Events"), el("th", null, "")));
+      configured.forEach(function (c) {
+        var testBtn = el("button", { type: "button", class: "button small" }, "Test");
+        testBtn.addEventListener("click", async function () {
+          setBusy(testBtn, true, "Sending…");
+          try {
+            var result = await transport.request("/api/v1/host/notifications/test", { method: "POST", body: { channel: c.value } });
+            if (result && result.delivered) toast("success", "Test " + c.short + " delivered.");
+            else toast("error", "Test " + c.short + " failed: " + (result && result.error ? result.error : "unknown error"));
+          } catch (err) {
+            alertSlot.appendChild(errorAlert(err));
+          } finally {
+            setBusy(testBtn, false);
+          }
+        });
+        var editBtn = el("button", { type: "button", class: "button small", "aria-label": "Edit " + c.short }, "Edit");
+        editBtn.addEventListener("click", function () { openEditor(c.value); });
+        var delBtn = el("button", { type: "button", class: "button danger small", "aria-label": "Delete " + c.short }, "Delete");
+        delBtn.addEventListener("click", function () {
+          confirmDialog({
+            title: "Delete " + c.short + " notifications?",
+            body: "The connector and its stored credential are removed. Other connectors keep working.",
+            confirmLabel: "Delete",
+            danger: true,
+            action: async function () {
+              var patch = {};
+              patch[c.value] = null;
+              await save(patch);
+            },
+          });
+        });
+        table.appendChild(el("tr", null,
+          el("td", null, el("strong", null, c.short)),
+          el("td", { class: "small mono" }, connectorSummary(c.value, cfg)),
+          el("td", { class: "small" }, String((cfg.events || []).length) + " of " + NOTIFICATION_EVENTS.length),
+          el("td", { "data-label": "", class: "row-actions" }, testBtn, editBtn, delBtn)));
+      });
+      tableWrap.appendChild(table);
+      card.appendChild(tableWrap);
+    }
 
     /* Delivery health (D48): counters only, never a payload or destination. */
     var delivery = cfg && cfg.delivery;
     if (delivery) {
-      body.appendChild(el("h3", null, "Delivery health"));
-      body.appendChild(
+      var details = el("details", { class: "spacer-1" }, el("summary", null, "Delivery health"));
+      details.appendChild(
         kvList([
           ["Delivered", String(delivery.delivered)],
           ["Dropped (queue or concurrency full)", String(delivery.dropped)],
@@ -1729,69 +1854,10 @@
           ["Attempts per channel", "up to " + delivery.max_attempts_per_channel + " (D48)"],
         ])
       );
-      body.appendChild(el("p", { class: "small muted", "data-testid": "delivery-health-note" },
+      details.appendChild(el("p", { class: "small muted", "data-testid": "delivery-health-note" },
         "Counters for this gateway process only, and they reset on restart. Dropped messages had no attempt. Failed deliveries had no confirmed success. A webhook can process a request before returning an error, so retries can produce duplicates."));
+      card.appendChild(details);
     }
-
-    var saveBtn = el("button", { type: "button", class: "button primary" }, "Save notification settings");
-    body.appendChild(el("div", { class: "spacer-1" }));
-    body.appendChild(el("div", { class: "form-actions" }, saveBtn));
-    saveBtn.addEventListener("click", async function () {
-      var patch = { events: NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return eventBoxes[v].checked; }) };
-      if (!hook.toggle.checked) {
-        patch.webhook = null;
-      } else {
-        var wh = { url: hookUrl.value.trim(), preset: hookPreset.value, body_template: hookBody.value };
-        var headerText = hookHeaders.value.trim();
-        if (headerText !== "") {
-          var headers = {};
-          for (var i = 0; i < headerText.split(/\r?\n/).length; i++) {
-            var line = headerText.split(/\r?\n/)[i].trim();
-            if (!line) continue;
-            var colon = line.indexOf(":");
-            if (colon < 1) { toast("error", "Webhook header lines must look like “Name: value”."); return; }
-            headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
-          }
-          wh.headers = headers;
-        }
-        patch.webhook = wh;
-      }
-      if (!tg.toggle.checked) {
-        patch.telegram = null;
-      } else {
-        var tgObj = { chat_id: tgChat.value.trim() };
-        var token = tgToken.value.trim();
-        if (token !== "") tgObj.bot_token = token;
-        var base = tgBase.value.trim();
-        if (base !== "") tgObj.api_base = base;
-        patch.telegram = tgObj;
-      }
-      if (!mail.toggle.checked) {
-        patch.smtp = null;
-      } else {
-        var sm = {
-          host: mailHost.value.trim(),
-          port: Number(mailPort.value.trim()),
-          username: mailUser.value.trim(),
-          from: mailFrom.value.trim(),
-          to: mailTo.value.split(/[\s,]+/).filter(function (s) { return s !== ""; }),
-          tls: mailTls.value,
-        };
-        var pass = mailPass.value;
-        if (pass !== "") sm.password = pass;
-        patch.smtp = sm;
-      }
-      setBusy(saveBtn, true, "Saving…");
-      try {
-        await transport.request("/api/v1/host/notifications", { method: "PATCH", body: patch });
-        toast("success", "Notification settings saved.");
-        renderHost();
-      } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
-      } finally {
-        setBusy(saveBtn, false);
-      }
-    });
   }
 
   /* ---------- Host page ---------- */

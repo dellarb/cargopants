@@ -684,3 +684,10 @@ details.card > div > p:first-child { margin-top: 0; }
 @media (max-width: 640px) {
   .table-wrap td::before { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
 }
+
+/* Notifications connector table */
+.card-head { justify-content: space-between; align-items: center; }
+.card-head h2 { margin: 0; }
+.row-actions { white-space: nowrap; text-align: right; }
+.row-actions .button + .button { margin-left: 0.35rem; }
+.modal-wide { max-width: 34rem; max-height: 90vh; overflow-y: auto; }

@@ -511,6 +511,9 @@ async function main() {
   await step("plain SMTP shows a cleartext warning, stronger with a login (nothing saved)", async () => {
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    await page.getByRole("button", { name: "Add notification" }).click();
+    await page.getByLabel("Connector type").selectOption("smtp");
+    await page.getByRole("button", { name: "Continue" }).click();
     const warn = page.locator("[data-testid=smtp-plain-warning]");
     assert.equal((await warn.innerText()).trim(), "", "no warning for the default STARTTLS mode");
     await page.getByLabel("SMTP encryption").selectOption("none");
@@ -519,27 +522,31 @@ async function main() {
     await warn.getByText("Authenticated plain SMTP is not recommended").waitFor();
     await page.getByLabel("SMTP encryption").selectOption("starttls");
     await page.waitForFunction(() => document.querySelector("[data-testid=smtp-plain-warning]").innerText.trim() === "");
+    await page.getByRole("button", { name: "Cancel" }).click();
   });
 
   await step("notification settings save masked and test fails honestly", async () => {
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    await page.getByRole("button", { name: "Add notification" }).click();
+    await page.getByLabel("Connector type").selectOption("telegram");
+    await page.getByRole("button", { name: "Continue" }).click();
     await page.getByLabel(/Worker crash/).check();
-    const tgRow = page.locator("div.row").filter({ has: page.getByRole("heading", { name: "Telegram" }) });
-    await tgRow.locator("input[type=checkbox]").check();
     await page.getByLabel(/Telegram bot token/).fill("123456789:AAbrowserSyntheticToken1234567890");
     await page.getByLabel(/Telegram chat ID/).fill("-42");
     await page.getByLabel(/Telegram API base/).fill("http://127.0.0.1:9");
     await page.getByRole("button", { name: "Save notification settings" }).click();
     await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
-    // The re-rendered form never shows the stored token back.
+    // The edit form never shows the stored token back.
+    await page.getByRole("button", { name: "Edit Telegram" }).click();
     assert.equal(await page.getByLabel(/Telegram bot token/).inputValue(), "");
     assert.equal(await page.getByLabel(/Telegram chat ID/).inputValue(), "-42");
+    await page.getByRole("button", { name: "Cancel" }).click();
     const text = await page.locator("body").innerText();
     assert.ok(!text.includes("AAbrowserSyntheticToken1234567890"), "bot token must never render");
     // Loopback discard port: the test attempt reports failure, honestly.
-    await page.getByRole("button", { name: "Test telegram" }).click();
-    await page.locator(".toast.error").filter({ hasText: "Test telegram failed" }).waitFor();
+    await page.getByRole("button", { name: "Test", exact: true }).click();
+    await page.locator(".toast.error").filter({ hasText: "Test Telegram failed" }).waitFor();
   });
 
   let exportedPath;
