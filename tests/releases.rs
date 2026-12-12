@@ -879,3 +879,201 @@ async fn deleting_an_app_removes_its_sealed_releases_and_rows() {
     });
     assert_eq!(n, 0);
 }
+
+/// D9: one runtime-compatibility policy for every start path. A release stored while a
+/// different runtime was bundled (the image-change upgrade case) is refused identically at
+/// activation, at restart and on the traffic wake path, and its worker never starts. The
+/// recovery is the same everywhere: re-upload a release built for the bundled version, or
+/// restore the image that produced it. Nothing is upgraded silently.
+#[tokio::test]
+async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_start() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    // The app was deployed under an older image: the stored manifest names that runtime.
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE releases SET manifest=?2 WHERE app_id=?1 AND version='1'",
+            rusqlite::params!["notes", r#"{"version":"1","pocketbase":"0.39.0"}"#],
+        )
+        .unwrap()
+    });
+
+    // Activation: the preflight refuses before any state change.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "incompatible_runtime"),
+        "{b}"
+    );
+    assert_eq!(
+        (
+            b["error"]["details"]["required"].as_str(),
+            b["error"]["details"]["available"].as_str()
+        ),
+        (Some("0.39.0"), Some("0.40.6"))
+    );
+    let v = h.p.active_view("notes").await.unwrap();
+    assert_eq!(
+        (
+            v["in_progress"].as_bool(),
+            v["intent"].is_null(),
+            v["last"].is_null()
+        ),
+        (Some(false), true, true),
+        "a refused activation leaves no intent and no attempt record: {v}"
+    );
+
+    // Restart: refused, and the app is left exactly as it was (still the active version,
+    // health unchanged, no maintenance record).
+    seed_active(&h, "notes", "1", "unknown");
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps/{id}/restart",
+            "/api/v1/apps/notes/restart",
+            BOOTSTRAP,
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "restart_failed"),
+        "{b}"
+    );
+    let errors = b["error"]["details"]["errors"].as_array().expect("errors");
+    assert_eq!(errors.len(), 1);
+    let message = errors[0]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        (errors[0]["version"].as_str(), errors[0]["stage"].as_str()),
+        (Some("1"), Some("start")),
+        "the refusal names the release and the start stage: {errors:?}"
+    );
+    assert!(
+        message.contains("0.39.0") && message.contains("0.40.6"),
+        "the refusal names both runtimes: {message}"
+    );
+    let v = h.p.active_view("notes").await.unwrap();
+    assert_eq!(
+        (
+            v["active_version"].as_str(),
+            v["state"]["lifecycle"].as_str(),
+            v["in_progress"].as_bool()
+        ),
+        (Some("1"), Some("deployed"), Some(false)),
+        "a refused restart changes nothing: {v}"
+    );
+    assert!(v["last"].is_null(), "no restart attempt was recorded: {v}");
+
+    // Wake path (`start_worker`, what a routed request uses): the same policy applies inside
+    // `launch()`, so the wake fails exactly like any other failed start — `503` at the proxy,
+    // `health: start_failed`, the D30 cooldown, and no worker. The message is the ordinary
+    // start-failure text (the compatibility reason goes to the app's log), which is what the
+    // refusal looks like to an operator watching a wake.
+    assert_eq!(
+        h.send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/notes/variables",
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_MODE": {"value": "on-demand"}}})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let route =
+        h.p.route_snapshot()
+            .values()
+            .find(|r| r.id == "notes")
+            .cloned()
+            .expect("route");
+    h.p.existing_runtime("notes")
+        .unwrap()
+        .cooldown
+        .lock()
+        .unwrap()
+        .clear();
+    let mut slot = None;
+    h.p.start_worker(&route, &mut slot)
+        .await
+        .expect_err("an incompatible release is not started");
+    assert!(slot.is_none(), "no worker was started");
+    assert_eq!(
+        h.p.existing_runtime("notes").unwrap().runtime_name(),
+        "stopped",
+        "the runtime is left stopped, never running unvalidated code"
+    );
+    assert_eq!(
+        h.p.db
+            .with(|c| db::get_app(c, "notes").unwrap().unwrap())
+            .health,
+        "start_failed",
+        "the wake path records the failed start like any other start failure"
+    );
+    // The log carries the compatibility reason and names both versions.
+    let (s, log) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs?limit=20",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let text = log.to_string();
+    assert!(
+        text.contains("requires PocketBase 0.39.0") && text.contains("bundles 0.40.6"),
+        "the failed wake logged the compatibility refusal: {text}"
+    );
+    // A start also refuses when the stored manifest itself is unreadable.
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE releases SET manifest='not json' WHERE app_id=?1 AND version='1'",
+            rusqlite::params!["notes"],
+        )
+        .unwrap()
+    });
+    h.p.existing_runtime("notes")
+        .unwrap()
+        .cooldown
+        .lock()
+        .unwrap()
+        .clear();
+    let mut slot = None;
+    h.p.start_worker(&route, &mut slot)
+        .await
+        .expect_err("an unreadable manifest is not started");
+    assert!(slot.is_none());
+
+    // The supported path back: a release whose manifest matches the bundled runtime starts
+    // through the same check. (The launcher is absent here, so the failure is the launcher,
+    // proof that the compatibility gate let it through.)
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE releases SET manifest=?2 WHERE app_id=?1 AND version='1'",
+            rusqlite::params!["notes", r#"{"version":"1","pocketbase":"v0.40.6"}"#],
+        )
+        .unwrap()
+    });
+    h.p.existing_runtime("notes")
+        .unwrap()
+        .cooldown
+        .lock()
+        .unwrap()
+        .clear();
+    let mut slot = None;
+    let e =
+        h.p.start_worker(&route, &mut slot)
+            .await
+            .expect_err("no launcher in this harness")
+            .to_string();
+    assert!(
+        !e.contains("requires PocketBase"),
+        "past the runtime gate: {e}"
+    );
+}

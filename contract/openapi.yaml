@@ -35,6 +35,23 @@ info:
     respawn. Further early exits count toward cooldown until the worker
     has run for 60 seconds or an explicit operation clears the cooldown.
 
+    **PocketBase runtime compatibility (D9).** Exactly one PocketBase version is
+    bundled. A release's `manifest.json` `pocketbase` field must equal it after
+    normalisation (trim whitespace, strip one leading `v`); there are no ranges,
+    no automatic upgrades and no data migrations. The same check applies at
+    upload (`422 incompatible_runtime`), at activation (`422
+    incompatible_runtime`, before any state change) and at **every worker
+    start** — including a routed wake, an explicit restart, an activation
+    revert and the restart after a portable export, which answer with their own
+    failure shape (`503 app_unavailable`, `422 restart_failed`, `422
+    activation_failed`) or simply do not serve and record `health: start_failed`.
+    A worker is never started for a release that no longer matches, so an image
+    change that bundles a different version stops existing apps at their next
+    start instead of running them unvalidated. The supported paths back are to
+    restore the image that produced the releases (with its data backup) or to
+    upload releases built for the bundled version; the platform never converts
+    an app's data to another version on its own.
+
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
     bad_request` before host dispatch. Any
@@ -505,7 +522,9 @@ paths:
         without an active release, `503 capacity` when no slot is free (and
         none can be freed by idle eviction), `422 restart_failed` when the
         release does not start (`health: start_failed`, mode and code
-        unchanged, cooldown applies afterwards).
+        unchanged, cooldown applies afterwards). A release that no longer
+        matches the bundled PocketBase version (D9) fails this restart the
+        same way any other start of it does; the app is left unchanged.
       x-status: implemented
       x-phase: 3
       x-scopes: [host]
@@ -1342,7 +1361,8 @@ components:
         Validation or operation failure: `validation_failed`, `base_domain_unset`,
         `invalid_hostname`, `reserved_variable`, `required_variable`,
         `unsupported_setting`, `missing_variables`, `archive_invalid`,
-        `manifest_invalid`, `incompatible_runtime`, `superuser_invalid`,
+        `manifest_invalid`, `incompatible_runtime` (also at activation and at
+        every worker start, D9), `superuser_invalid`,
         `superuser_required`, `confirmation_mismatch`, `activation_failed`,
         `restart_failed`, `passphrase_invalid`, `integrity_failed`,
         `undeployed`.

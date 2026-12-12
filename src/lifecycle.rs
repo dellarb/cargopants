@@ -36,6 +36,27 @@ const REPORT_TAIL_BYTES: usize = 768;
 /// D36: how often a running worker's scheduled-job report is read.
 const CRON_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 
+/// D9: the whole supported compatibility policy. One bundled PocketBase version, exact
+/// match after normalisation (trim, strip one leading `v`). There is deliberately no range,
+/// no automatic upgrade and no data migration: anything else is refused, at upload, at
+/// activation and at every start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Compatibility {
+    Supported,
+    Incompatible { required: String },
+}
+pub fn runtime_compatibility(required: &str, bundled: &str) -> Compatibility {
+    let normalised = required.trim();
+    let normalised = normalised.strip_prefix('v').unwrap_or(normalised);
+    if normalised == bundled {
+        Compatibility::Supported
+    } else {
+        Compatibility::Incompatible {
+            required: required.chars().take(64).collect(),
+        }
+    }
+}
+
 /// D35-D37: per-start launcher options read from the app's settings.
 pub struct WorkerOptions {
     pub hooks: PathBuf,
@@ -289,6 +310,33 @@ pub struct Deleted {
 impl Platform {
     // ------------------------------------------------------------ workers
 
+    /// D9 runtime compatibility of one stored release against the bundled runtime. Every
+    /// start path (upload preflight, activation, wake, restart, revert, export recovery)
+    /// asks this one question, so the answer can never differ between them.
+    pub async fn check_runtime(&self, id: &str, version: &str) -> Result<()> {
+        let (idc, v) = (id.to_string(), version.to_string());
+        let row = self.db.run(move |c| db::get_release(c, &idc, &v)).await?;
+        let stored = row
+            .as_ref()
+            .context("the release is no longer stored")?
+            .manifest
+            .as_str();
+        // Read the declaration without the upload-time normalisation, so a mismatched
+        // runtime is reported as a compatibility refusal and not as a broken manifest.
+        let declared = serde_json::from_str::<serde_json::Value>(stored)
+            .ok()
+            .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
+            .context("the release manifest is unreadable")?;
+        match runtime_compatibility(&declared, POCKETBASE_VERSION) {
+            Compatibility::Supported => Ok(()),
+            Compatibility::Incompatible { required } => {
+                anyhow::bail!(
+                    "the release requires PocketBase {required} but this platform bundles {POCKETBASE_VERSION} (D9); restore the image that produced it, or upload a release built for the bundled version"
+                )
+            }
+        }
+    }
+
     /// The immutable directory of one release, checked to be a real directory tree.
     pub fn release_path(&self, id: &str, version: &str) -> Result<PathBuf> {
         ensure!(
@@ -515,6 +563,10 @@ impl Platform {
         rt.state.store(RT_STARTING, Ordering::Release);
         let prepared = async {
             ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
+            // Runtime compatibility (D9) is re-verified for every start, not only at upload
+            // and activation: after a bundled-runtime change a wake, restart, revert or
+            // export recovery must not run a release the platform no longer bundles.
+            self.check_runtime(id, version).await?;
             let app_dir = checked_dir(&self.app_dir(id))?;
             let release = self.release_path(id, version)?;
             let tmp = app_dir.join("tmp").join("worker");
@@ -1928,6 +1980,51 @@ async fn run_provision(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_compatibility_is_exact_for_the_one_bundled_version() {
+        use Compatibility::*;
+        // The supported form, and the same version in its documented normalised spellings.
+        for ok in ["0.40.6", " v0.40.6 ", "v0.40.6", "\t0.40.6\n"] {
+            assert_eq!(runtime_compatibility(ok, "0.40.6"), Supported, "{ok:?}");
+        }
+        // Anything else is refused: no ranges, no pre-releases, no near misses, no wildcards.
+        for bad in [
+            "0.40.5",
+            "0.40.7",
+            "0.41",
+            "0",
+            "0.4",
+            ">=0.40",
+            "^0.40.6",
+            "~0.40.6",
+            "0.40.*",
+            "*",
+            "",
+            "v",
+            "0.40.6.0",
+            "0.40.6-rc1",
+            "vv0.40.6",
+            "0.40.6 0.40.6",
+            "latest",
+        ] {
+            assert_eq!(
+                runtime_compatibility(bad, "0.40.6"),
+                Incompatible {
+                    required: bad.chars().take(64).collect()
+                },
+                "{bad:?}"
+            );
+        }
+        // A long declaration is truncated in the reported detail, never echoed whole.
+        let long = "1".repeat(200);
+        assert_eq!(
+            runtime_compatibility(&long, "0.40.6"),
+            Incompatible {
+                required: "1".repeat(64)
+            }
+        );
+    }
+
     use super::*;
 
     #[test]

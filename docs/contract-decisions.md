@@ -302,6 +302,28 @@ Phase 2 ships a golden-vector test.
   leading `v`, then it must equal the bundled version string exactly
   (`0.40.6`). No ranges. Mismatch is `422 incompatible_runtime` with
   `details.required` and `details.available`.
+- **One policy, every start path (2/4 runtime audit follow-up).** The check
+  is a single function (`lifecycle::runtime_compatibility`) and it is applied
+  at upload, at activation preflight, and inside `launch()` — the one
+  choke point every worker start goes through: routed wake, explicit restart,
+  activation revert, portable-export restart and import. Before this, upload
+  and activation checked while wake and restart started whatever the DB
+  recorded, so after an image that bundled a different version an app could
+  run unvalidated code and its documented recovery (`PUT /active`) would
+  refuse it — the two paths disagreed. Now a mismatched release never starts
+  anywhere: the wake path records `health: start_failed` and the D30 cooldown
+  applies, restart answers `422 restart_failed`, activation answers `422
+  incompatible_runtime` before any state change. The stored manifest's
+  declaration is read for this check even when the manifest would fail other
+  upload rules, so the refusal names the runtime rather than the file.
+- **No automatic upgrade, no range, no migration.** The narrowest policy the
+  pinned runtime supports: one version, exact match. Upgrading the bundled
+  PocketBase is an image change plus new releases built for it, never a
+  platform-initiated conversion of existing apps or their data; going back is
+  the old image plus the documented `./data` backup taken before the change
+  (see `release-checklist.md`, Upgrade notes). Data is never migrated or
+  rolled back automatically, and a code revert is never reported as a data
+  rollback (D14).
 - `required_variables`: ≤ 100 unique ordinary variable names (D11); reserved
   `PLATFORM_*` names are not allowed. Checked at activation, not upload.
 - Optional `name` ≤ 64 chars, `description` ≤ 512 chars, `icon` a path to a

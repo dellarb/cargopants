@@ -98,8 +98,10 @@ when nothing changed.
   the actual mount) as the authoritative test. Do not work around an
   ownership error by making the directory world-writable.
 - Back the directory up before upgrading and treat it as the asset to
-  protect; see the upgrade notes in
-  [release-checklist.md](release-checklist.md). Never print the resolved
+  protect; the backup, upgrade and rollback procedure (both for images that
+  keep the bundled PocketBase version and for ones that change it) is in
+  [release-checklist.md](release-checklist.md). Nothing upgrades itself, and
+  a rollback is always the previous image plus the matching data backup. Never print the resolved
   Compose configuration of a live deployment (`docker compose config`
   includes env-file values) in bug reports or logs.
 

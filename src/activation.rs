@@ -553,9 +553,13 @@ impl Platform {
         };
         let manifest: release::Manifest = serde_json::from_str(&release_row.manifest)
             .map_err(|e| ApiError::internal("stored manifest", e))?;
-        if manifest.pocketbase != POCKETBASE_VERSION {
+        // The same D9 policy the upload and every start use: a stored release whose manifest
+        // no longer matches the bundled runtime is reported before any state change.
+        if let crate::lifecycle::Compatibility::Incompatible { required } =
+            crate::lifecycle::runtime_compatibility(&manifest.pocketbase, POCKETBASE_VERSION)
+        {
             return Err(archive_error(ArchiveError::Runtime {
-                required: manifest.pocketbase,
+                required,
                 available: POCKETBASE_VERSION.into(),
             }));
         }

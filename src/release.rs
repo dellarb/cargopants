@@ -112,11 +112,14 @@ pub fn parse_manifest(bytes: &[u8], bundled: &str) -> Result<Manifest, ArchiveEr
         .map_err(|_| bad("version must match ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ without `..`"))?;
     let runtime = m.pocketbase.trim();
     let runtime = runtime.strip_prefix('v').unwrap_or(runtime);
-    if runtime != bundled {
-        return Err(ArchiveError::Runtime {
-            required: m.pocketbase.chars().take(64).collect(),
-            available: bundled.into(),
-        });
+    match crate::lifecycle::runtime_compatibility(&m.pocketbase, bundled) {
+        crate::lifecycle::Compatibility::Supported => {}
+        crate::lifecycle::Compatibility::Incompatible { required } => {
+            return Err(ArchiveError::Runtime {
+                required,
+                available: bundled.into(),
+            });
+        }
     }
     m.pocketbase = runtime.into();
     if m.required_variables.len() > 100 {

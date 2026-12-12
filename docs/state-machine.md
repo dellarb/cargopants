@@ -53,6 +53,15 @@ app_unavailable` with `Retry-After`, and the always-on reconciler waits.
 The first early exit by signal permits an immediate respawn. Further early
 exits count toward cooldown until a worker stays up for 60 s or an explicit
 restart, activation or variable restart clears it.
+A start is refused before anything runs when the active release's manifest
+does not match the bundled PocketBase version (D9). The worker never starts,
+`health` becomes `start_failed`, `mode` and `active_version` are unchanged, and
+the same cooldown rules apply; an explicit restart answers `422 restart_failed`
+and an activation answers `422 incompatible_runtime` before any state change.
+The app serves `503` until the operator restores the image that produced the
+release (with its data backup) or uploads a release built for the bundled
+version. The platform never upgrades a release or its data on its own.
+
 On app hostnames, the dashboard policy checks `/_/`, the superuser routes
 and batches carrying superuser or unclassifiable credentials. A denied
 request receives `403 admin_ui_blocked` before any state-dependent answer
