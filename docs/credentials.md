@@ -121,7 +121,7 @@ somewhere else.
   data backup does not come with the key that opens it.
 - Keep it out of Git, tickets, chat, logs and the Compose files under version
   control. The data directory backup procedure itself (images, PocketBase
-  version, rollback) is in [release-checklist.md](release-checklist.md).
+  version, rollback) is in the operator-held release checklist.
 
 ## Restoring from a backup
 

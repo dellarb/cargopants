@@ -48,7 +48,7 @@ case "$major$minor" in
   *[!0-9]*|'') die "cannot parse kernel version from uname -r output: $kernel" ;;
 esac
 if [ "$major" -lt 6 ] || { [ "$major" -eq 6 ] && [ "$minor" -lt 12 ]; }; then
-  die "kernel $kernel is too old: the sandbox launcher requires Landlock ABI 6 or newer (Linux 6.12+). See docs/release-checklist.md (Supported kernels)."
+  die "kernel $kernel is too old: the sandbox launcher requires Landlock ABI 6 or newer (Linux 6.12+). See docs/production.md (kernel preflight)."
 fi
 [ -r /sys/kernel/security/lsm ] \
   || die "cannot verify the active LSM list (/sys/kernel/security/lsm unreadable); Landlock must be enabled in the active LSM list"

@@ -22,14 +22,11 @@ host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 | --- | --- |
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
-| Phase plan | [`docs/v1-phases.md`](docs/v1-phases.md) |
-| Latest handoffs | [`docs/handoffs/phase-10-acceptance.md`](docs/handoffs/phase-10-acceptance.md), [`phase-10.md`](docs/handoffs/phase-10.md) |
-| Release checklist, baseline, kernels, upgrade | [`docs/release-checklist.md`](docs/release-checklist.md), [`CHANGELOG.md`](CHANGELOG.md) |
+| Release, upgrade notes | [`CHANGELOG.md`](CHANGELOG.md) |
 | Reverse proxy (Caddy, NPM, wildcard DNS) | [`docs/reverse-proxy.md`](docs/reverse-proxy.md) |
 | Runnable examples | [`examples/`](examples/README.md) (curl workflow, sample release) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
 | Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
-| Agent rules | [`AGENTS.md`](AGENTS.md) |
 
 ## Local Compose bootstrap
 
@@ -133,8 +130,7 @@ an append-only `history.tsv`. Never re-run to see more — read
 (fmt, clippy, rust) runs alone first — the Rust suite has wall-clock-
 sensitive tests that must not compete with container CPU — then contract
 and the e2e groups run concurrently (each e2e group in its own container,
-concurrency detected from the host or set with `TEST_E2E_JOBS`; see
-[`docs/handoffs/test-performance.md`](docs/handoffs/test-performance.md)).
+concurrency detected from the host or set with `TEST_E2E_JOBS`).
 Set `TEST_PARALLEL=0` for the previous fully-sequential behaviour. Each
 suite is bounded by `TEST_TIMEOUT` seconds (default 1800); e2e also
 inherits `e2e.sh`'s container limits. The individual wrappers remain the
@@ -163,10 +159,9 @@ requests through the proxy. Nginx Proxy Manager is not tested; see
 [`docs/reverse-proxy.md`](docs/reverse-proxy.md).
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
-Native AMD64 is the supported V1 target (Landlock ABI 6+, see
-[`docs/release-checklist.md`](docs/release-checklist.md)). Native Linux ARM64 packaging is
-code-ready under [Phase 9](docs/v1-phases.md#phase-9--optional-arm64-add-on)
+Native AMD64 is the supported V1 target (Landlock ABI 6+; see
+[`docs/production.md`](docs/production.md)). Native Linux ARM64 packaging is
+code-ready (Phase 9)
 but ARM64 support is **not claimed** until the native contract, Rust,
 launcher, gateway and Compose UAT suites pass on a real ARM64 host under
-normal restrictions; see [`docs/handoffs/phase-9.md`](docs/handoffs/phase-9.md)
-for the exact evidence and the pending native suites.
+normal restrictions.

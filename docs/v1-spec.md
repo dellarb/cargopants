@@ -1,6 +1,6 @@
 # V1 functional specification
 
-**Companion:** [`v1-phases.md`](v1-phases.md) — gated implementation plan.
+**Companion:** the gated implementation plan is operator-held outside this repository.
 **Product name:** "Esky" is a working title. This spec uses neutral terms
 (*platform*, *platform DB*, *release manifest*, *reserved variable prefix*);
 see [`naming.md`](naming.md). Fixed neutral defaults: platform DB

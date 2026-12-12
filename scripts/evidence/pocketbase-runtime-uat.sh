@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Disposable runtime upgrade + rollback UAT on native AMD64 (synthetic only).
 #
-# Proves the documented image/runtime path (docs/release-checklist.md) end to
+# Proves the documented image/runtime path end to
 # end against a real containerised gateway:
 #   A  clean install with the bundled PocketBase, two apps deployed and serving;
 #   B  an upgrade to an image that bundles a DIFFERENT PocketBase version:

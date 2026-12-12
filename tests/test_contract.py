@@ -59,11 +59,11 @@ class RealFilesPass(unittest.TestCase):
     def test_single_copy_of_governing_docs(self):
         root = cc.ROOT
         self.assertTrue((root / "docs" / "v1-spec.md").exists())
-        self.assertTrue((root / "docs" / "v1-phases.md").exists())
+        self.assertFalse((root / "docs" / "v1-phases.md").exists())
         outer = root.parent / "docs"
         if outer.is_dir():  # only present in the local project layout
             self.assertFalse((outer / "v1-spec.md").exists(), "stale copy of the spec outside repo/")
-            self.assertFalse((outer / "v1-phases.md").exists(), "stale copy of the plan outside repo/")
+            self.assertTrue((outer / "v1-phases.md").exists(), "the plan moved outside repo/ is missing")
 
     def test_secrets_are_write_only_in_contract(self):
         s = SPEC["components"]["schemas"]

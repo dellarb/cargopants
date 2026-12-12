@@ -7,7 +7,6 @@ The product name is a working title; see [naming.md](naming.md).
 | Doc | Purpose |
 | --- | --- |
 | [v1-spec.md](v1-spec.md) | V1 functional scope, baseline and decisions. |
-| [v1-phases.md](v1-phases.md) | Gated phase plan, common agent instruction, handoff template. |
 
 ## Phase 0 contract set
 
@@ -21,16 +20,16 @@ The product name is a working title; see [naming.md](naming.md).
 | [naming.md](naming.md) | Naming constants and operator env vars. |
 | [credentials.md](credentials.md) | The two operator credentials (encryption key and configured management key): precedence, startup refusals, Compose/env-file setup, private key backup and restore, replacing only the management key (D12, D45). |
 | [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
-| [porting-plan.md](porting-plan.md) | What is ported from the spike, with which tests. |
-| [engineering-policy.md](engineering-policy.md) | Fixtures, CI gates, dependency and lockfile policy. |
-| [release-checklist.md](release-checklist.md) | Phase 8 release checklist, baseline comparison, supported kernels, upgrade notes (see also [../CHANGELOG.md](../CHANGELOG.md)). |
 | [reverse-proxy.md](reverse-proxy.md) | Caddy and Nginx Proxy Manager (untested) setup, shared network, wildcard DNS/TLS. |
 | [production.md](production.md) | Production single-container Compose example and quickstart: kernel preflight, data-dir/user-namespace ownership, HTTPS proxy defaults, resource/PID/log bounds, restart and health. |
-| [handoffs/](handoffs/) | Phase gate handoffs (including the Phase 4 scheduled-sleep gate, the D40 report-only wake monitor and the Phase 10 acceptance run). |
 
 Precedence: the spec wins over everything; contract decisions refine the
 spec without changing approved behaviour; the OpenAPI file and permission
 matrix must agree (enforced by `scripts/contract_checks.py`).
+
+The gated phase plan, phase handoffs, engineering policy, release
+checklist and spike findings are operator-held outside this repository;
+they are deliberately not part of the published tree.
 
 ## Spike evidence (project root `spike/`, read-only)
 

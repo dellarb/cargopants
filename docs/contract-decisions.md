@@ -332,7 +332,7 @@ Phase 2 ships a golden-vector test.
   PocketBase is an image change plus new releases built for it, never a
   platform-initiated conversion of existing apps or their data; going back is
   the old image plus the documented `./data` backup taken before the change
-  (see `release-checklist.md`, Upgrade notes). Data is never migrated or
+  (see the operator-held release checklist, Upgrade notes). Data is never migrated or
   rolled back automatically, and a code revert is never reported as a data
   rollback (D14).
 - `required_variables`: ≤ 100 unique ordinary variable names (D11); reserved
@@ -1049,7 +1049,7 @@ its agreed fallback; D38 is the capability matrix.
   requested destination IP. Host routing, NAT and forwarding determine where
   an allowed connection ultimately goes. Private-network isolation under
   arbitrary host routing is outside this guarantee.
-- **Validation scope.** The [Phase 4 handoff](handoffs/phase-4.md) records
+- **Validation scope.** The operator-held Phase 4 handoff records
   policy checks and local synthetic DNS/HTTP evidence. General outbound-on
   operation remains unvalidated. The default remains `off`.
 - Refused connections are logged as `app.egress_blocked` (warn, at most one

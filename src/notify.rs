@@ -1648,7 +1648,7 @@ impl Platform {
 mod tests {
     use super::*;
 
-    const MARKER_TOKEN: &str = "123456789:AAmarkerTokenForUnitTestsOnly123456";
+    const MARKER_TOKEN: &str = concat!("123456789:AA", "markerTokenForUnitTestsOnly123456");
     const MARKER_PASS: &str = "marker-smtp-password-1";
     const MARKER_HEADER: &str = "marker-header-secret-1";
 

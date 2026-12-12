@@ -23,7 +23,7 @@ can only fail later per worker:
   active LSM list**: the sandbox launcher requires Landlock ABI 6 or
   newer (`/sys/kernel/security/lsm` must contain `landlock`). Older or
   unconfigured kernels fail closed per worker (see
-  [release-checklist.md](release-checklist.md), Supported kernels);
+  the operator-held release checklist, Supported kernels);
   the quickstart refuses to start at all so the host gets fixed first.
 - Docker with Compose v2, reachable daemon, and the pinned PocketBase
   binary already fetched (`scripts/fetch-pocketbase.sh`).
@@ -106,8 +106,7 @@ when nothing changed.
   ownership error by making the directory world-writable.
 - Back the directory up before upgrading and treat it as the asset to
   protect; the backup, upgrade and rollback procedure (both for images that
-  keep the bundled PocketBase version and for ones that change it) is in
-  [release-checklist.md](release-checklist.md). The encryption key
+  keep the bundled PocketBase version and for ones that change it) is in the operator-held release checklist. The encryption key
   (`<data>/platform.key`, or the `<ENV>_ENCRYPTION_KEY` value you supplied) is
   deliberately not in `platform.db`, so keep the key itself in your credential
   store, separate from the data backups: restoring a data backup without the
