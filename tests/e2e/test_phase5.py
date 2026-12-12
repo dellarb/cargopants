@@ -171,6 +171,49 @@ class Portability(unittest.TestCase):
         with gw.db() as db:
             self.assertEqual({r[0] for r in db.execute("SELECT id FROM apps")}, set(ids))
 
+    def test_name_only_creation_export_and_import(self):
+        with Workdir() as root:
+            src = self.gateway(root / "source")
+            status, _, created = src.api("POST", "/api/v1/apps", {"id": "notes"})
+            self.assertEqual(status, 201, created)
+            self.assertNotIn("superuser", created)
+            self.assertEqual(src.upload("notes", zip_release("notes-v1"))[0], 201)
+            self.assertEqual(src.set_vars("notes", {"NOTES_GREETING": {"value": "hello"}})[0], 200)
+            status, _, body = src.activate("notes", "1.0.0")
+            self.assertEqual(status, 200, body)
+            with src.db() as db:
+                source_identity = db.execute("SELECT identity FROM delegated_admin WHERE app_id='notes'").fetchone()[0]
+            status, _, blob = export(src)
+            self.assertEqual(status, 200, (blob[:300], src.log_tail(30000)))
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                database = root / "exported.db"
+                database.write_bytes(z.read("pb_data/data.db"))
+            with sqlite3.connect(database) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM _superusers").fetchone()[0], 0)
+            dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            status, _, imported = import_app(dst, blob)
+            self.assertEqual(status, 201, imported)
+            with dst.db() as db:
+                destination_identity = db.execute("SELECT identity FROM delegated_admin WHERE app_id='notes'").fetchone()[0]
+            self.assertNotEqual(source_identity, destination_identity)
+            status, _, body = dst.activate("notes", "1.0.0", DEST_KEY)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(dst.host(DEST)[0], 200)
+            credentials = {"email": "later@example.test", "password": USER_PASSWORD}
+            path = "/api/v1/apps/notes/superusers"
+            status, _, key = dst.api("POST", "/api/v1/keys", {"name": "app", "scope": {"type": "app", "app": "notes"}}, key=DEST_KEY)
+            self.assertEqual(status, 201, key)
+            self.assertEqual(dst.api("POST", path, credentials, key=key["token"])[0], 403)
+            status, _, result = dst.api("POST", path, credentials, key=DEST_KEY)
+            self.assertEqual((status, result), (201, {"email": credentials["email"], "created": True}))
+            status, _, result = dst.api("POST", path, credentials, key=DEST_KEY)
+            self.assertEqual((status, code(result)), (409, "superuser_exists"))
+            self.assertEqual(dst.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
+            self.assertEqual(dst.host(DEST, "POST", "/api/collections/_superusers/auth-with-password",
+                                      body={"identity": credentials["email"], "password": USER_PASSWORD})[0], 200)
+            with dst.db() as db:
+                self.assertEqual(db.execute("SELECT identity FROM delegated_admin WHERE app_id='notes'").fetchone()[0], destination_identity)
+
     def test_two_hosts_and_vanilla_restore(self):
         from hashlib import sha256
         with Workdir() as root:
@@ -313,7 +356,6 @@ class Portability(unittest.TestCase):
                 (blob, {"hostname": MGMT_HOST}, 409, "hostname_taken"),
                 (blob, {"superuser": {"email": "admin@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
                 (blob, {"superuser": {"email": "ADMIN@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
-                (no_superuser, {}, 422, "superuser_required"),
                 (too_much, {}, 507, "storage_allowance_exceeded"),
             ]
             for data, options, status, error in cases:

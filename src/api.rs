@@ -300,6 +300,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(crate::portability::import).with_state(p),
     );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/superusers",
+        &[Host],
+        post(create_superuser).with_state(r.p.clone()),
+    );
     use crate::delegated;
     r.add(
         "PUT",
@@ -1391,7 +1397,7 @@ struct AppCreateReq {
     id: String,
     hostname: Option<String>,
     mode: Option<String>,
-    superuser: SuperuserReq,
+    superuser: Option<SuperuserReq>,
 }
 
 pub(crate) fn hostname_error(e: HostnameError) -> ApiError {
@@ -1420,9 +1426,11 @@ async fn create_app(
                 .details(json!({"field": "mode"})),
         );
     }
-    validate::email(&req.superuser.email)
-        .and_then(|_| validate::superuser_password(&req.superuser.password))
-        .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
+    if let Some(su) = &req.superuser {
+        validate::email(&su.email)
+            .and_then(|_| validate::superuser_password(&su.password))
+            .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
+    }
     // Creation is detached: a dropped client connection must not leave a half-built app.
     let created = tokio::spawn(async move {
         create_app_inner(p, req.id, req.hostname, mode, req.superuser).await
@@ -1437,7 +1445,7 @@ async fn create_app_inner(
     id: String,
     hostname: Option<String>,
     mode: String,
-    su: SuperuserReq,
+    su: Option<SuperuserReq>,
 ) -> Result<Response, ApiError> {
     let _serial = p.create_lock.lock().await;
     let base = p.db.run(|c| db::host_settings(c)).await?.base_domain;
@@ -1466,34 +1474,45 @@ async fn create_app_inner(
             return Err(ApiError::internal("create app directories", e));
         }
     }
-    let provisioned = p
-        .provisioner
-        .provision(
-            &p,
-            ProvisionRequest {
-                app_id: &id,
-                uid,
-                email: &su.email,
-                password: &su.password,
-            },
-        )
-        .await;
-    drop(su.password);
-    if let Err(e) = provisioned {
-        p.discard_app_dir(&id);
-        return Err(match e {
-            ProvisionError::Rejected(m) => {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+    let (managed, human_email) = if let Some(su) = su {
+        let result = p
+            .provisioner
+            .provision(
+                &p,
+                ProvisionRequest {
+                    app_id: &id,
+                    uid,
+                    email: &su.email,
+                    password: &su.password,
+                },
+            )
+            .await;
+        drop(su.password);
+        if let Err(e) = result {
+            p.discard_app_dir(&id);
+            return Err(match e {
+                ProvisionError::Rejected(m) => {
+                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+                }
+                ProvisionError::Failed(m) => {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed", m)
+                }
+                ProvisionError::Storage(e) => e,
+                ProvisionError::Exists | ProvisionError::Required => {
+                    ApiError::internal("create app", "unexpected provisioning outcome")
+                }
+            });
+        }
+        (None, Some(su.email))
+    } else {
+        match crate::delegated::provision_new_identity(&p, &id, uid, &p.app_dir(&id)).await {
+            Ok(sealed) => (Some(sealed), None),
+            Err(e) => {
+                p.discard_app_dir(&id);
+                return Err(e);
             }
-            ProvisionError::Failed(m) => {
-                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed", m)
-            }
-            ProvisionError::Storage(e) => e,
-            ProvisionError::Exists | ProvisionError::Required => {
-                ApiError::internal("create app", "unexpected provisioning outcome")
-            }
-        });
-    }
+        }
+    };
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
         p.db.run(move |c| {
@@ -1501,7 +1520,14 @@ async fn create_app_inner(
             let base = db::host_settings(c)?.base_domain;
             let (_, resolved) =
                 validate::resolve_hostname(&template, base.as_deref()).map_err(hostname_error)?;
-            db::insert_app(c, &idc, &template, &resolved, &mode, &mgmt, uid).map_err(create_error)
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let row = db::insert_app_rows(&tx, &idc, &template, &resolved, &mode, &mgmt, uid)
+                .map_err(create_error)?;
+            if let Some(sealed) = managed {
+                crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
+            }
+            tx.commit()?;
+            Ok::<_, ApiError>(row)
         })
         .await;
     if let Err(e) = inserted {
@@ -1513,8 +1539,78 @@ async fn create_app_inner(
         .load_app_json(&id)
         .await?
         .ok_or_else(|| ApiError::internal("created app vanished", id.as_str()))?;
-    v["superuser"] = json!({"email": su.email, "created": true});
+    if let Some(email) = human_email {
+        v["superuser"] = json!({"email": email, "created": true});
+    }
     Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn create_superuser(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    JsonBody(mut su): JsonBody<SuperuserReq>,
+) -> Result<Response, ApiError> {
+    validate::email(&su.email)
+        .and_then(|_| validate::superuser_password(&su.password))
+        .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
+    tokio::spawn(async move {
+        use zeroize::Zeroize;
+        let before = p.app_row(&id).await?;
+        let rt = p.runtime_for(&id, before.port);
+        let Ok(_op) = rt.op_lock.try_lock() else {
+            return Err(p.busy(&id).await);
+        };
+        let app = p.app_row(&id).await?;
+        if app.created_at != before.created_at || app.port != before.port {
+            return Err(ApiError::app_not_found());
+        }
+        if app.lifecycle == "maintenance" {
+            return Err(p.busy(&id).await);
+        }
+        let mut worker = rt.worker.lock().await;
+        let settings_key = crate::delegated::settings_key(&p, &id).await?;
+        p.drain(&rt).await;
+        if let Some(w) = worker.take() {
+            drop(p.stop_worker(&rt, w, "superuser_provisioning").await);
+        }
+        let uid = app
+            .uid
+            .ok_or_else(|| ApiError::internal("superuser", "missing app identity"))?;
+        let result = crate::lifecycle::provision_additional_superuser(
+            &p,
+            &id,
+            uid,
+            &p.app_dir(&id),
+            &su.email,
+            &su.password,
+            settings_key.as_deref().map(String::as_str),
+        )
+        .await;
+        su.password.zeroize();
+        result.map_err(|e| match e {
+            ProvisionError::Exists => ApiError::new(
+                StatusCode::CONFLICT,
+                "superuser_exists",
+                "the native superuser email already exists",
+            ),
+            ProvisionError::Rejected(m) => {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+            }
+            ProvisionError::Storage(e) => e,
+            ProvisionError::Required | ProvisionError::Failed(_) => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "provisioning_failed",
+                "could not provision the superuser",
+            ),
+        })?;
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({"email": su.email, "created": true})),
+        )
+            .into_response())
+    })
+    .await
+    .map_err(|e| ApiError::internal("superuser task", e))?
 }
 
 pub(crate) fn create_error(e: db::CreateError) -> ApiError {

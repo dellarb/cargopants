@@ -739,8 +739,8 @@
           "apps"
         ],
         "operationId": "createApp",
-        "summary": "Provision an empty app and its initial superuser (D1, D6).",
-        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. No worker runs afterwards. On failure nothing is left\nbehind. The password is never stored, logged or echoed.\n",
+        "summary": "Provision an empty app (D1, D6).",
+        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. A supplied superuser creates a human account. When\nomitted, a private managed identity is created and its credentials are\nencrypted in the platform database. No worker runs afterwards. On failure\nthe app is not created. Supplied passwords are never stored, logged or echoed.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -1563,7 +1563,7 @@
         ],
         "operationId": "importApp",
         "summary": "Import an export archive as a new app (D18). Never overwrites.",
-        "description": "Supply the export passphrase in the options part. The ID and hostname template default to the exported values. Publishes an undeployed app with the preserved mode, egress and native admin access off, and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication.\n",
+        "description": "Supply the export passphrase in the options part. The ID and hostname template default to the exported values. Publishes an undeployed app with the preserved mode, egress and native admin access off, and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication. If the archive has no native superuser and none is supplied, a fresh private managed superuser is provisioned before publication.\n",
         "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
@@ -1636,6 +1636,93 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/superusers": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "createSuperuser",
+        "summary": "Create an additional native PocketBase superuser (D6).",
+        "description": "Host only. The app worker is stopped for provisioning and can wake on the next request. Existing accounts are preserved. The password is never stored by the platform, logged or returned.\n",
+        "x-status": "implemented",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Superuser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Superuser created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "email",
+                    "created"
+                  ],
+                  "properties": {
+                    "email": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "507": {
             "$ref": "#/components/responses/InsufficientStorage"
@@ -2944,7 +3031,7 @@
         }
       },
       "Unprocessable": {
-        "description": "Validation or operation failure: `validation_failed`, `base_domain_unset`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`superuser_required`, `confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
+        "description": "Validation or operation failure: `validation_failed`, `base_domain_unset`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
         "content": {
           "application/json": {
             "schema": {
@@ -3116,8 +3203,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "superuser"
+          "id"
         ],
         "properties": {
           "id": {
@@ -3199,7 +3285,7 @@
           },
           "superuser": {
             "type": "object",
-            "description": "Present only in the create/import response.",
+            "description": "Present in the create response only when a human superuser was supplied.",
             "properties": {
               "email": {
                 "type": "string"

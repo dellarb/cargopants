@@ -38,7 +38,8 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4) | |
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | app key sees only its app | deploy |
-| POST | /api/v1/apps | – | ✓ | – | 1 | | |
+| POST | /api/v1/apps | – | ✓ | – | 1 | optional human superuser, otherwise managed identity (D6) | |
+| POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
 | DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) | |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only | |

@@ -186,8 +186,10 @@ transaction as the write. See [permissions.md](permissions.md).
 `pocketbase migrate up`, reading credentials from a FIFO in the app's private
 temp directory.**
 
-1. `POST /apps` requires `superuser: {email, password}` (password 8–71
+1. `POST /apps` accepts optional `superuser: {email, password}` (password 8–71
    characters, PocketBase's own minimum is 8; bcrypt limits the maximum).
+   If omitted, the platform provisions a distinct randomly generated managed
+   identity and commits its encrypted credentials with the app row (D42).
 2. The platform creates the app directories, then a FIFO (mode `0600`) at
    `apps/<id>/tmp/provision.fifo` with `mkfifo`.
 3. It starts the launcher in its **provision mode**:
@@ -204,14 +206,15 @@ temp directory.**
 5. The platform writes the JSON into the FIFO with a non-blocking open and a
    deadline, waits for exit (≤ 15 s total), requires exit 0 **and** a valid
    result file, then removes the FIFO and result file. Only then does it
-   commit the app row and answer `201` with `superuser: {email, created:
-   true}`. On any failure it removes everything it created and answers
+   commit the app row and answer `201`. The response includes `superuser:
+   {email, created: true}` only when a human account was supplied. On any failure it removes everything it created and answers
    `422 superuser_invalid` (PocketBase validation message passed through, it
    never contains the password) or `500 provisioning_failed`.
 
 Properties: the password is never in argv, env, files, logs, responses or
 process metadata; it passes through a kernel pipe buffer only. It is never
-stored by the platform (PocketBase stores its own bcrypt hash). No setup
+stored by the platform for a supplied human account (PocketBase stores its
+own bcrypt hash). Managed credentials are encrypted at rest as in D42. No setup
 token is ever generated, because PocketBase prints an installer token only
 when `serve` starts with zero superusers, and every created app has one
 before any `serve`.
@@ -228,16 +231,23 @@ Defence in depth: worker stdout/stderr capture (Phase 3) redacts any
 `pbinstall/` token, and activation refuses to `serve` an app whose
 provisioning is not recorded as complete.
 
+A host may later call `POST /apps/{id}/superusers` with the same credential
+object. The platform stops the app worker under its operation lock, then uses
+the sandboxed hook to create an additional account. Duplicate emails return
+`409 superuser_exists`. Existing accounts and managed credentials are preserved.
+A stopped worker wakes normally on the next request.
+
 Imports (Phase 5): native superusers come from the imported `pb_data`. A
 `superuser` in the import request is optional; it is **created only if the
 email does not already exist** (otherwise `409 superuser_exists`), and the
-import fails with `422 superuser_required` if the data would end up with zero
-superusers.
+import provisions a fresh managed identity if the data would otherwise have
+zero superusers. A sanitized export with no human superuser contains no
+superusers and should be imported through the platform before serving it.
 
 *Rationale:* stock `superuser upsert` takes the password in argv. A hook run
 by stock PocketBase under the sandbox needs no fork, no blanket bypass and no
-network listener. Requiring credentials at creation means an uninitialised
-superuser route never exists.
+network listener. Provisioning before creation commits ensures an
+uninitialised superuser route never exists.
 
 ## Releases
 
@@ -570,7 +580,8 @@ active, and its exported mode preserved. The caller then runs the normal
 `PUT /apps/{id}/active`, so imported code is validated by the one activation
 path. Safety settings (`PLATFORM_EGRESS`, `PLATFORM_ADMIN_UI`) are reset to
 their defaults (off); host-specific settings are re-validated. New keys are
-issued separately. Only native accounts are imported (D6). Schedules are
+issued separately. Native accounts are imported (D6). If none is a superuser,
+a fresh managed identity is provisioned before publication. Schedules are
 discovered at first activation under the existing D36 policy. Version 1
 always has an encrypted variable payload, so missing or incorrect
 passphrases return `422 passphrase_invalid`. Manifest and file digest
@@ -1413,13 +1424,20 @@ created through the image-owned private provisioning path using the stock
 PocketBase record API. A collision fails closed. Passwords are sealed in
 the platform database. Rotation is resumable and changes only the matching
 managed account. Backend auth tokens stay request-local. Export sanitizes
-a stopped staged snapshot through the stock PocketBase model API. One
+a stopped staged snapshot using the stock PocketBase runtime. One
 sandboxed step removes the managed account and collects the sanitized
-settings. A second sandboxed step writes the portable settings without
-the source host's encryption key and compacts the staged native database.
-Local native backups are excluded from
-enrolled exports. Imports have no delegation policy, and enrollment
-provisions a fresh identity. Existing native accounts are preserved.
+settings. The model API removes the account when other superusers remain.
+PocketBase refuses to remove its last superuser through that API, so the
+private export hook deletes the verified managed record by ID with a bound
+SQL statement when it is the sole superuser. It verifies the count is zero.
+The staged snapshot is never served, and import provisions a new identity
+before publication. The private hook also replaces the staged settings row
+with sanitized plaintext so a second sandboxed step can load it without the
+source host's encryption key and compact the staged native database.
+Local native backups are excluded from enrolled exports. Imports have no
+delegation policy. Import provisions a fresh managed identity if there is no
+native superuser. Otherwise, subsequent enrollment provisions it. Existing
+native accounts are preserved.
 
 App settings expose only display name and approved SMTP fields. SMTP
 passwords are write-only. Changing the SMTP destination or login parameters

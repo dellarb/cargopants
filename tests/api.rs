@@ -737,6 +737,19 @@ async fn app_provisioning_listing_isolation_and_503() {
             entry.display()
         );
     }
+    let (status, body) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            BOOTSTRAP,
+            json!({"id": "name-only"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body.get("superuser").is_none());
+    let managed: i64 = h.p.db.run(|c| c.query_row("SELECT count(*) FROM delegated_admin WHERE app_id = 'name-only' AND policy IS NULL", [], |r| r.get(0))).await.unwrap();
+    assert_eq!(managed, 1);
     // Conflicts and validation.
     let su = json!({"email": "a@example.test", "password": "correct-horse-battery"});
     let cases = [
@@ -796,11 +809,6 @@ async fn app_provisioning_listing_isolation_and_503() {
             "provisioning_failed",
         ),
         (
-            json!({"id": "gamma"}),
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-        ),
-        (
             json!({"id": "gamma", "superuser": su, "extra": true}),
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -836,7 +844,7 @@ async fn app_provisioning_listing_isolation_and_503() {
             .iter()
             .map(|a| a["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["alpha", "beta"]
+        ["alpha", "beta", "name-only"]
     );
     let key = h.app_key("alpha").await;
     let (_, l) = h.get("/api/v1/apps", "/api/v1/apps", Some(&key)).await;

@@ -27,6 +27,17 @@ pub struct FakeProvisioner {
     pub calls: Mutex<Vec<(String, String)>>,
 }
 impl Provision for FakeProvisioner {
+    fn provision_managed<'a>(
+        &'a self,
+        _p: &'a Platform,
+        _id: &'a str,
+        _uid: u32,
+        _path: &'a Path,
+        _payload: Value,
+        _settings_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProvisionError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn provision<'a>(
         &'a self,
         p: &'a Platform,

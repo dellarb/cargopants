@@ -312,9 +312,6 @@ async function main() {
     // A fresh install has no base domain yet, so the {id}.# default would be
     // refused (422 base_domain_unset); give the full hostname explicitly.
     await form.getByLabel(/Hostname \(optional\)/).fill("notes.example.test");
-    await form.getByLabel(/Initial superuser email/).fill("admin@example.test");
-    await form.getByLabel(/Initial superuser password/).fill("browser-synthetic-pw-123456");
-    await form.getByLabel(/Repeat password/).fill("browser-synthetic-pw-123456");
     await form.getByRole("button", { name: "Create app" }).click();
     await page.getByRole("heading", { name: "notes" }).waitFor();
     assert.match(await page.locator("body").innerText(), /undeployed|no active release/);

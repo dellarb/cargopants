@@ -120,6 +120,50 @@ async fn enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiEr
     .transpose()
 }
 
+// Provision before publishing an app, then commit the sealed identity in the
+// same transaction as its app row. A crash leaves only removable staging data.
+pub(crate) async fn provision_new_identity(
+    p: &Platform,
+    app: &str,
+    uid: u32,
+    path: &std::path::Path,
+) -> Result<Vec<u8>, ApiError> {
+    let identity = Identity::new();
+    p.provisioner
+        .provision_managed(
+            p,
+            app,
+            uid,
+            path,
+            identity.request("ensure"),
+            &identity.settings_key,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::platform::ProvisionError::Storage(error) => error,
+            _ => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "provisioning_failed",
+                "could not provision the managed superuser",
+            ),
+        })?;
+    let bytes = Zeroizing::new(serde_json::to_vec(&identity).expect("managed identity"));
+    Ok(p.crypto
+        .seal(&bytes, &crypto::aad(app, "delegated.identity")))
+}
+
+pub(crate) fn insert_new_identity(
+    c: &rusqlite::Connection,
+    app: &str,
+    sealed: &[u8],
+) -> Result<(), ApiError> {
+    c.execute(
+        "INSERT INTO delegated_admin(app_id,identity,policy) VALUES(?1,?2,NULL)",
+        params![app, sealed],
+    )?;
+    Ok(())
+}
+
 async fn store(p: &Platform, app: &str, enrolled: &Enrollment) -> Result<(), ApiError> {
     let bytes = Zeroizing::new(serde_json::to_vec(&enrolled.identity).expect("managed identity"));
     let sealed = p

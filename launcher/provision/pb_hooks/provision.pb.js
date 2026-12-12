@@ -18,18 +18,6 @@ onBootstrap((e) => {
         fail("invalid provisioning request");
     }
     const restoringSettings = request && request.managed === "export_finish";
-    if (restoringSettings) {
-        // Start with defaults until the staged, sanitized settings can replace
-        // the ciphertext. On subsequent reloads PocketBase reads the new row.
-        let firstReload = true;
-        e.app.onSettingsReload().bindFunc((event) => {
-            if (firstReload) {
-                firstReload = false;
-                return;
-            }
-            return event.next();
-        });
-    }
     e.next();
     if (restoringSettings) {
         try {
@@ -66,7 +54,18 @@ onBootstrap((e) => {
             }
             if (request.managed === "export") {
                 if (record) {
-                    $app.delete(record);
+                    if (records.length === 1) {
+                        // PocketBase refuses to delete its final superuser through
+                        // the model API. This is a stopped export snapshot, never
+                        // the live app. Delete only the verified managed record.
+                        $app.db().newQuery("DELETE FROM _superusers WHERE id = {:id}")
+                            .bind({id: request.id}).execute();
+                        if ($app.countRecords("_superusers") !== 0) {
+                            fail("managed identity removal failed");
+                        }
+                    } else {
+                        $app.delete(record);
+                    }
                 }
                 // The source is already stopped. Only the staged copy is changed.
                 const settings = $app.settings();
@@ -76,7 +75,12 @@ onBootstrap((e) => {
                 // contains the delegated SMTP or managed identity credentials.
                 portable.s3.secret = settings.s3.secret;
                 portable.backups.s3.secret = settings.backups.s3.secret;
-                $os.writeFile(tmp + "/portable-settings.json", JSON.stringify(portable), 384);
+                const portableJson = JSON.stringify(portable);
+                // Replace the encrypted settings in this stopped snapshot before
+                // the next PocketBase process starts without the source key.
+                $app.db().newQuery("UPDATE _params SET value = {:value} WHERE id = 'settings'")
+                    .bind({value: portableJson}).execute();
+                $os.writeFile(tmp + "/portable-settings.json", portableJson, 384);
             } else if (!record) {
                 if (request.managed === "rotate" || request.next) {
                     fail("managed identity is missing");

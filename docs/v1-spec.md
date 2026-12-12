@@ -186,11 +186,13 @@ GET    /api/v1/apps/{id}/logs
   - An undeployed hostname returns 503.
   - No worker runs just because an app exists.
   - Host callers may issue app keys.
-- **Initial superuser:** the native PocketBase superuser email and password
-  are supplied through the API.
-  - The password is never retained, and never appears in argv, logs,
+- **Initial superuser:** a caller may supply a native PocketBase superuser
+  email and password through the API. If omitted, the platform provisions a
+  private managed superuser with encrypted credentials before creation commits.
+  - A supplied password is never retained, and never appears in argv, logs,
     responses or process metadata.
-  - Ongoing account management stays native in PocketBase.
+  - Host callers can create additional native superusers later through the API.
+    Other account management stays native in PocketBase.
   - Never falsely claim that the superuser was created.
   - Never expose a setup token or an uninitialised superuser route.
   - The mechanism must work with the stock runtime under the sandbox, with no

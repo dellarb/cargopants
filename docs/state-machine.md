@@ -86,7 +86,7 @@ explicit restart use the same eviction to find their slot.
 ## Transitions
 
 ```text
-                    POST /apps (superuser provisioned)
+                    POST /apps (human or managed superuser provisioned)
                               │
                               ▼
    ┌──────────────── undeployed ◄────────────────────────────┐

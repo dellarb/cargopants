@@ -3,7 +3,8 @@
 #
 # Builds the test image once (scripts/e2e.sh build-only path), starts the
 # gateway on loopback with synthetic-only credentials under ordinary Docker
-# restrictions (read-only rootfs, data volume, cap-drop ALL, no-new-privileges),
+# restrictions (read-only rootfs, data volume, the production capability set,
+# no-new-privileges),
 # then drives it with headless Chromium via playwright-core. Screenshots and
 # the exported ZIP land in build/browser-evidence/.
 #
@@ -66,7 +67,9 @@ start_gateway() { # extra docker args (env, ports) are passed through
   docker network create "$NET" >/dev/null
   docker volume create "$VOLUME" >/dev/null
   docker run -d --name "$GATEWAY" --network "$NET" --network-alias gw \
-    --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --cap-add KILL --cap-add SETGID --cap-add SETPCAP --cap-add SETUID \
+    --security-opt no-new-privileges:true \
     -v "$VOLUME:/data" \
     -e "${prefix}_MANAGEMENT_HOST=${MGMT_HOST}" \
     -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \

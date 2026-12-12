@@ -346,6 +346,24 @@ pub trait Provision: Send + Sync {
         p: &'a Platform,
         req: ProvisionRequest<'a>,
     ) -> BoxFuture<'a, Result<(), ProvisionError>>;
+    fn provision_managed<'a>(
+        &'a self,
+        p: &'a Platform,
+        id: &'a str,
+        uid: u32,
+        path: &'a std::path::Path,
+        payload: serde_json::Value,
+        settings_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProvisionError>> {
+        Box::pin(crate::lifecycle::provision_managed(
+            p,
+            id,
+            uid,
+            path,
+            payload,
+            Some(settings_key),
+        ))
+    }
 }
 
 pub struct Platform {

@@ -1929,6 +1929,28 @@ pub(crate) async fn provision_superuser(
     .await
 }
 
+pub(crate) async fn provision_additional_superuser(
+    p: &Platform,
+    id: &str,
+    uid: u32,
+    app_dir: &Path,
+    email: &str,
+    password: &str,
+    settings_key: Option<&str>,
+) -> Result<(), ProvisionError> {
+    run_provision(
+        p,
+        id,
+        uid,
+        app_dir,
+        json!({"email": email, "password": password, "importing": true}),
+        true,
+        Some(password),
+        settings_key,
+    )
+    .await
+}
+
 pub(crate) async fn provision_managed(
     p: &Platform,
     id: &str,
@@ -2047,6 +2069,12 @@ async fn run_provision(
             started.elapsed().as_millis()
         )
     };
+    // Sanitizing a snapshot can remove its only superuser. It is never served
+    // until import has provisioned a fresh identity.
+    let allow_empty = matches!(
+        request.get("managed").and_then(|v| v.as_str()),
+        Some("export" | "export_finish")
+    );
     let payload = zeroize::Zeroizing::new(serde_json::to_vec(&request).expect("json"));
     drop(request);
     let stderr = child.stderr.take().expect("piped launcher stderr");
@@ -2139,9 +2167,15 @@ async fn run_provision(
             (Some(s), Some(r))
                 if s.success()
                     && r["ok"] == true
-                    && r["count"]
-                        .as_u64()
-                        .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
+                    && r["count"].as_u64().is_some_and(|n| {
+                        if allow_empty {
+                            true
+                        } else if importing {
+                            n > 0
+                        } else {
+                            n == 1
+                        }
+                    }) =>
             {
                 Ok(())
             }

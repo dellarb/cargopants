@@ -588,9 +588,9 @@
 
   function buildCreateAppCard(onCreated) {
     var details = el("details", { class: "card", id: "create-app" });
-    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Provision a new empty app"), el("span", null, "Create an app and its first superuser; deploy a release afterwards."))));
+    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Provision a new empty app"), el("span", null, "Create an app, then deploy a release."))));
     var body = el("div", null);
-    body.appendChild(el("p", { class: "muted small" }, "Creates the app and its first PocketBase superuser through the API. No worker runs afterwards; the hostname answers 503 until a release is activated. The superuser password is sent once and never stored or shown again."));
+    body.appendChild(el("p", { class: "muted small" }, "No worker runs afterwards; the hostname answers 503 until a release is activated. Optionally supply a PocketBase superuser for native dashboard access."));
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
     var hostInput = textInput({ placeholder: "optional FQDN or template, e.g. notes.#" });
@@ -599,9 +599,9 @@
       { value: "always-on", label: "always-on" },
       { value: "disabled", label: "disabled" },
     ], "on-demand");
-    var emailInput = textInput({ type: "email", autocomplete: "off", required: true, placeholder: "admin@example.com" });
-    var pwInput = textInput({ type: "password", autocomplete: "new-password", required: true, minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
-    var pw2Input = textInput({ type: "password", autocomplete: "new-password", required: true, placeholder: "repeat password" });
+    var emailInput = textInput({ type: "email", autocomplete: "off", placeholder: "admin@example.com" });
+    var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
+    var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Create app");
     var form = el(
       "form",
@@ -611,7 +611,7 @@
         field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
         field("Hostname (optional)", hostInput, "Leave blank for the default {id}.# against the host base domain."),
         el("div", { class: "full" }, field("Mode", modeSelect)),
-        el("div", { class: "full" }, field("Initial superuser email", emailInput)),
+        el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
         field("Initial superuser password", pwInput),
         field("Repeat password", pw2Input)),
       el("div", { class: "form-actions" }, submitBtn)
@@ -623,6 +623,10 @@
       var confirmPw = pw2Input.value;
       pwInput.value = "";
       pw2Input.value = "";
+      if ((emailInput.value.trim() || password || confirmPw) && (!emailInput.value.trim() || !password)) {
+        alertSlot.appendChild(alertBox("error", null, "Give both a superuser email and password, or leave them blank."));
+        return;
+      }
       if (password !== confirmPw) {
         alertSlot.appendChild(alertBox("error", null, "Passwords do not match."));
         return;
@@ -630,8 +634,8 @@
       var payload = {
         id: idInput.value.trim(),
         mode: modeSelect.value,
-        superuser: { email: emailInput.value.trim(), password: password },
       };
+      if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
       var hostname = hostInput.value.trim();
       if (hostname) payload.hostname = hostname;
       setBusy(submitBtn, true, "Creating…");

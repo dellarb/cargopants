@@ -694,25 +694,32 @@ async fn import_app(
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
     }
-    provisioned.map_err(|e| match e {
-        ProvisionError::Exists => ApiError::new(
-            StatusCode::CONFLICT,
-            "superuser_exists",
-            "the native superuser email already exists",
-        ),
-        ProvisionError::Required => ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "superuser_required",
-            "this app needs a PocketBase superuser",
-        ),
-        ProvisionError::Rejected(m) => {
-            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
-        }
-        ProvisionError::Failed(_) => {
-            invalid("PocketBase could not open and verify the staged data")
-        }
-        ProvisionError::Storage(e) => e,
-    })?;
+    let managed = if matches!(provisioned, Err(ProvisionError::Required)) {
+        Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
+    } else {
+        None
+    };
+    if managed.is_none() {
+        provisioned.map_err(|e| match e {
+            ProvisionError::Exists => ApiError::new(
+                StatusCode::CONFLICT,
+                "superuser_exists",
+                "the native superuser email already exists",
+            ),
+            ProvisionError::Required => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "superuser_required",
+                "this app needs a PocketBase superuser",
+            ),
+            ProvisionError::Rejected(m) => {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+            }
+            ProvisionError::Failed(_) => {
+                invalid("PocketBase could not open and verify the staged data")
+            }
+            ProvisionError::Storage(e) => e,
+        })?;
+    }
     archive::check_deadline(deadline)?;
     check_allowance(app.path(), storage_allowance)?;
     // Reserve room for SQLite rows and their journal as well as the staged files.
@@ -747,6 +754,9 @@ async fn import_app(
                 uid,
             )
             .map_err(create_error)?;
+            if let Some(sealed) = managed {
+                crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
+            }
             db::apply_variables_in(&tx, &idc, &changes, &p.cfg.management_host).map_err(
                 |e| match e {
                     db::PatchError::Db(e) => ApiError::from(e),

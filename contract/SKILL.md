@@ -38,16 +38,25 @@ API=https://manage.example.com KEY=<bootstrap or management key>
 # Set the base domain once, so `{id}.#` hostnames resolve.
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
-# Provision an empty app with its PocketBase superuser. The password is passed to
-# PocketBase once and never stored, logged or returned.
+# Provision an empty app with a private managed PocketBase superuser.
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"id":"notes","superuser":{"email":"admin@example.com","password":"a-long-password"}}' \
+  -d '{"id":"notes"}' \
   "$API/api/v1/apps"
 # Issue a key scoped to that app (the token is shown once).
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"name":"notes agent","scope":{"type":"app","app":"notes"},"expires_at":null}' \
   "$API/api/v1/keys"
 ```
+
+To create a human PocketBase superuser at the same time, include
+`"superuser":{"email":"admin@example.com","password":"..."}`. Its password
+is passed to PocketBase once and never stored, logged or returned. Native
+admin access is off by default. A host can also create one later with
+`POST /api/v1/apps/{id}/superusers` and the same email/password object. This
+stops a running worker, which wakes normally on the next request.
+An export of an app with no human superuser
+has no superusers after the managed identity is removed. Import it through
+the platform before serving it, so a fresh managed identity is provisioned.
 
 Hostnames: the default is `{id}.#`, `#` meaning the base domain. A full
 hostname (`"hostname":"notes.example.org"`) needs no base domain. Changing
