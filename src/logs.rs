@@ -749,11 +749,25 @@ pub struct LineSink {
     app: String,
     secrets: Arc<Vec<Vec<u8>>>,
     bucket: Arc<Mutex<Bucket>>,
+    /// The bucket's clock. Production reads `Instant::now`; tests may freeze
+    /// it so refill during a flood is exactly zero however long the loop
+    /// takes under load (the admitted-bytes assertion is then about the
+    /// burst, not about wall-clock speed).
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 impl LineSink {
     pub fn new(store: Arc<LogStore>, app: &str, secrets: &[String]) -> LineSink {
-        let now = Instant::now();
+        LineSink::with_clock(store, app, secrets, Arc::new(Instant::now))
+    }
+
+    fn with_clock(
+        store: Arc<LogStore>,
+        app: &str,
+        secrets: &[String],
+        clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    ) -> LineSink {
+        let now = clock();
         LineSink {
             store,
             app: app.to_string(),
@@ -771,6 +785,7 @@ impl LineSink {
                 dropped_bytes: 0,
                 reported: None,
             })),
+            clock,
         }
     }
 
@@ -789,7 +804,7 @@ impl LineSink {
         let accounted = (raw.len() as u64).min(MAX_LINE as u64);
         let (report, admitted) = {
             let mut b = self.bucket.lock().expect("log bucket");
-            let now = Instant::now();
+            let now = (self.clock)();
             let refill = now.duration_since(b.last).as_secs_f64() * RATE_BYTES_PER_SEC;
             b.tokens = (b.tokens + refill).min(BURST_BYTES);
             b.last = now;
@@ -830,13 +845,14 @@ impl LineSink {
         if b.dropped_lines == 0 {
             return None;
         }
+        let now = (self.clock)();
         if !force
             && b.reported
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
         {
             return None;
         }
-        b.reported = Some(Instant::now());
+        b.reported = Some(now);
         Some((
             std::mem::take(&mut b.dropped_lines),
             std::mem::take(&mut b.dropped_bytes),
@@ -853,7 +869,7 @@ impl LineSink {
         let report = {
             let mut b = self.bucket.lock().expect("log bucket");
             let report = self.take_report(&mut b, false);
-            if b.last.elapsed() >= Duration::from_secs(1) {
+            if (self.clock)().duration_since(b.last) >= Duration::from_secs(1) {
                 b.reported = None;
             }
             report
@@ -1142,7 +1158,16 @@ mod tests {
     #[test]
     fn a_flood_is_rate_limited_and_summarised_without_blocking() {
         let (dir, s) = store(DEFAULT_MAX_BYTES);
-        let sink = LineSink::new(s.clone(), "a1", &[]);
+        // Frozen bucket clock: the loop below admits exactly the burst,
+        // however long it takes under load. With the real clock the refill
+        // grows with elapsed time, so the admitted-bytes bound would be a
+        // timing assertion, not a rate-limit assertion.
+        let frozen = Arc::new(Mutex::new(Instant::now()));
+        let clock = {
+            let frozen = frozen.clone();
+            Arc::new(move || *frozen.lock().unwrap())
+        };
+        let sink = LineSink::with_clock(s.clone(), "a1", &[], clock);
         let started = Instant::now();
         let line = vec![b'f'; 1000];
         for _ in 0..20_000 {

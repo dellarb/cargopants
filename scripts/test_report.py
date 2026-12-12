@@ -71,6 +71,7 @@ class Record:
         self.location = "-"
         self.message = ""
         self.lines = []
+        self.duration_s = None  # per-test wall time when the engine reports it
 
 
 class SuiteResult:
@@ -311,6 +312,11 @@ def py_terminal(text):
         return PY_TOKENS[t]
     if t.startswith("skipped "):
         return "SKIPPED"
+    # `... skipped '<reason>'`: unittest appends the reason after the token,
+    # and stdout/stderr interleaving can leave it inline at the end of the
+    # docstring line (after a mid-test NOTE) rather than on its own line.
+    if re.search(r"\.\.\. skipped(?:\s|$|'|\")", t):
+        return "SKIPPED"
     for tok, status in (("... ok", "PASS"), ("... FAIL", "FAIL"),
                         ("... ERROR", "ERROR"), ("... skipped", "SKIPPED")):
         if t.endswith(tok):
@@ -483,6 +489,7 @@ def parse_python(seg):
     joined = "\n".join(texts)
     groups_total = None
     reports = 0
+    test_seconds = {}
     for idx, ch in enumerate(joined):
         if ch != "{":
             continue
@@ -496,7 +503,17 @@ def parse_python(seg):
                 groups_total = 0
             groups_total += sum(g.get("tests", 0) for g in obj["groups"].values()
                                  if isinstance(g, dict))
+            for g in obj["groups"].values():
+                if isinstance(g, dict) and isinstance(g.get("test_seconds"), dict):
+                    test_seconds.update(g["test_seconds"])
             reports += 1
+    # run.py's TimedResult reports per-test wall times in the JSON above;
+    # file them onto the matching records (tests.txt column 4). Engines that
+    # report none (contract's unittest, libtest) leave the column "-".
+    for rec in seg.records:
+        secs = test_seconds.get(rec.test_id)
+        if isinstance(secs, (int, float)):
+            rec.duration_s = float(secs)
     if groups_total is not None and groups_total != len(
             [r for r in seg.records if not r.test_id.startswith("CRASH")]):
         seg.mismatch.append(
@@ -601,9 +618,10 @@ def main():
                 seg.records.append(rec)
                 all_records.append(rec)
 
-    # Per-test durations are not reported by these engines (libtest prints a
-    # result line on completion with no timing; unittest -v likewise), so
-    # ms is "-" and engines' per-binary / per-group times are used instead.
+    # Per-test durations: the e2e runner reports them (see parse_python);
+    # libtest (stable) prints a result line on completion with no timing
+    # and the contract gate runs plain unittest, so rust/contract records
+    # keep "-" and their per-binary / per-suite times are used instead.
 
     totals = {"PASS": 0, "FAIL": 0, "ERROR": 0, "SKIPPED": 0}
     for rec in all_records:
@@ -632,8 +650,11 @@ def main():
             extra += f"# {rec.message}\n"
         out.write_text(header + extra + body)
 
+    def _dur(r):
+        return f"{r.duration_s:.3f}" if r.duration_s is not None else "-"
+
     (run_dir / "tests.txt").write_text("".join(
-        f"{r.suite}\t{r.test_id}\t{r.status}\t-\t{detail_rel[id(r)]}\n"
+        f"{r.suite}\t{r.test_id}\t{r.status}\t{_dur(r)}\t{detail_rel[id(r)]}\n"
         for r in all_records))
 
     if failures:

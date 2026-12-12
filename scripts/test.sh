@@ -32,19 +32,26 @@
 # container limits (--memory 2g --pids-limit 512 --read-only --cap-drop ALL
 # --network none).
 #
-# Parallelism (full runs and --suite e2e): a full run goes in two phases.
-# Phase 1 is the cargo lane alone (fmt, clippy, rust in that order: they
-# share the cargo target dir, so they stay serial inside the lane, and the
-# phase runs alone because the Rust suite has wall-clock-sensitive tests
-# that must not compete with container CPU; see run_parallel_phases).
-# Phase 2 runs contract (light, static checks) concurrently with the e2e
-# fan-out. The e2e lane builds the test image once, then runs each group
+# Parallelism (full runs and --suite e2e): a full run overlaps three lanes.
+# The e2e lane builds the test image once, then runs each group in its own
+# container concurrently (below). Contract (light, static checks) runs
+# alongside everything. The cargo lane (fmt, clippy, rust in that order:
+# they share the cargo target dir, so they stay serial inside the lane)
+# starts once the e2e image build finishes and then overlaps the e2e
+# fan-out, whose long pole is wall-clock waiting (the scheduled shards),
+# not CPU. Overlapping the *build* is avoided: a cold release compile
+# would saturate the cores the Rust tests run on. The one test that
+# previously made overlap unsafe — the log-flood rate-limiter test, whose
+# admitted bytes grew with the loop's elapsed wall time under load — now
+# injects a frozen clock into the sink bucket (src/logs.rs), so its
+# admitted-bytes bound is a function of the burst alone; see
+# run_parallel_phases. The e2e lane then runs each group
 # in its own container concurrently (own PID/network/data namespaces,
 # dynamically allocated ports, fresh temp dirs — the isolation the groups
 # already had as separate run.py invocations, now also across containers).
 # The phase4 group is fanned out as five shards (see tests/e2e/run.py):
 # its three scheduled-job tests each wait out a wall-clock minute boundary,
-# so serially they cost ~350 s of e2e wall; as separate containers those
+# so serially they cost ~300 s of e2e wall; as separate containers those
 # waits overlap and the group's cost becomes its longest single test.
 # Every phase4 test still runs exactly once. Groups are launched
 # longest-first (the due-minute shards first) so the semaphore fan-out
@@ -57,7 +64,10 @@
 # layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
 # count, capped by detected RAM (each e2e container is capped at 2 GiB, and
 # the caps may sum to at most half of RAM), at least 1; override with
-# TEST_E2E_JOBS=N. Environment: TEST_LOG_DIR (default build/test-logs,
+# TEST_E2E_JOBS=N. In a parallel full run the cargo lane is likewise capped
+# to the cores left over by that degree (compile jobs and libtest threads),
+# at least 1; override with TEST_CARGO_JOBS=N. Serial and single-suite runs
+# are uncapped. Environment: TEST_LOG_DIR (default build/test-logs,
 # gitignored), TEST_TIMEOUT (per-suite seconds, default 1800).
 # Exit: 0 all pass, 1 any failure/error/count mismatch, 2 usage errors.
 set -euo pipefail
@@ -195,6 +205,27 @@ else
   E2E_JOBS_SOURCE=detected
 fi
 
+# Cargo-lane concurrency in the parallel full run: cores left over by the
+# e2e fan-out, at least 1. The lane overlaps the fan-out, and an uncapped
+# clippy/rust compile saturating every core during the containers' boot
+# burst is exactly the load that makes timing-sensitive tests flaky (the
+# log-flood test was the first casualty; see run_parallel_phases). The cap
+# only slows the lane, which still finishes well inside the e2e wall.
+# TEST_CARGO_JOBS overrides outright; serial/standalone runs are uncapped.
+if [ -n "${TEST_CARGO_JOBS:-}" ]; then
+  case "$TEST_CARGO_JOBS" in *[!0-9]*|'') fail_usage "TEST_CARGO_JOBS must be a positive integer" ;; esac
+  [ "$TEST_CARGO_JOBS" -ge 1 ] || fail_usage "TEST_CARGO_JOBS must be at least 1"
+  CARGO_JOBS=$TEST_CARGO_JOBS
+  CARGO_JOBS_SOURCE=env
+else
+  CARGO_JOBS=$(( $(detect_cpu_jobs) - E2E_JOBS ))
+  [ "$CARGO_JOBS" -ge 1 ] || CARGO_JOBS=1
+  CARGO_JOBS_SOURCE=detected
+fi
+
+HOST_MEM_KB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)
+[ -n "$HOST_MEM_KB" ] || HOST_MEM_KB=unknown
+
 RUN_ID="$(date -u +%Y%m%dT%H%M%S)-$$"
 RUN_DIR="$LOG_ROOT/run-$RUN_ID"
 RAW_LOG="$RUN_DIR/raw.log"
@@ -219,8 +250,12 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY=yes; fi
   echo "suites=${SUITE}"
   echo "timeout_per_suite_s=$TIMEOUT_S"
   echo "parallel=$PARALLEL"
+  echo "host_cpus=$(detect_cpu_jobs)"
+  echo "host_mem_kb=$HOST_MEM_KB"
   echo "e2e_jobs=$E2E_JOBS"
   echo "e2e_jobs_source=$E2E_JOBS_SOURCE"
+  echo "cargo_jobs=$CARGO_JOBS"
+  echo "cargo_jobs_source=$CARGO_JOBS_SOURCE"
 } > "$RUN_DIR/meta.txt"
 
 wall_s() { awk -v s="$1" -v e="$2" 'BEGIN{printf "%.2f", e-s}'; }
@@ -273,6 +308,11 @@ run_e2e_to() {
   printf '@@SUITE-BEGIN@@ e2e\n' >> "$out"
   local start=$EPOCHREALTIME build_rc=0
   E2E_BUILD_ONLY=1 timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh >> "$out" 2>&1 || build_rc=$?
+  # Signal "build finished" so the cargo lane (full runs) can start
+  # overlapping the fan-out below without overlapping the build itself.
+  if [ "$build_rc" -eq 0 ] && [ -n "${E2E_BUILD_DONE_FLAG:-}" ]; then
+    : > "$E2E_BUILD_DONE_FLAG"
+  fi
   if [ "$build_rc" -ne 0 ]; then
     printf '@@SUITE-END@@ e2e rc=%s wall=%s\n' "$build_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
     return 0
@@ -303,37 +343,51 @@ run_e2e_to() {
 }
 
 run_parallel_phases() {
-  # Full run in two phases (the cargo phase overlaps nothing):
-  #   phase 1 (cargo, alone): fmt -> clippy -> rust, serial inside the phase
-  #     (shared cargo target dir / lock). The Rust suite contains
-  #     wall-clock-sensitive tests — e.g. the log-flood rate-limiter test in
-  #     src/logs.rs, whose admitted count grows with the loop's elapsed
-  #     time — so it must never compete for CPU with the e2e containers.
-  #     Measured 2026-12-11: running it against 4 concurrently booting e2e
-  #     containers made that test admit 4,412,905 bytes instead of the burst
-  #     and fail; run alone it passes every time, as in the serial runner.
-  #   phase 2: contract (a light, static-check container) ∥ the e2e fan-out.
-  # Fragments are appended to raw.log in canonical suite order afterwards,
-  # so the parser input is identical in layout to the sequential run.
+  # Full run, three lanes overlapping (fragments are appended to raw.log in
+  # canonical suite order afterwards, so the parser input is identical in
+  # layout to the sequential run):
+  #   e2e lane: build once, then the per-group fan-out.
+  #   contract lane: a light static-check container alongside everything.
+  #   cargo lane: fmt -> clippy -> rust, serial inside the lane (shared
+  #     cargo target dir / lock), starting when the e2e *build* finishes
+  #     (E2E_BUILD_DONE_FLAG) and overlapping the fan-out. It does not
+  #     overlap the build: a cold release compile saturates every core.
+  #     Overlapping the fan-out became safe when the log-flood test in
+  #     src/logs.rs stopped depending on wall-clock speed: it previously
+  #     admitted 4,412,905 bytes under load (measured 2026-12-11) because
+  #     the bucket refills with elapsed time; it now injects a frozen
+  #     clock, so admitted bytes equal the burst under any load. The
+  #     scheduled e2e shards that dominate fan-out wall time are mostly
+  #     asleep at a minute boundary, so the cargo lane's CPU bursts do
+  #     not materially slow them. The lane is also capped to the cores
+  #     left over by the e2e degree (CARGO_JOBS), so its compile bursts
+  #     cannot saturate the host under the containers. TEST_PARALLEL=0
+  #     keeps the old fully serial behaviour for comparison.
   local fragdir; fragdir=$(mktemp -d "$RUN_DIR/frag.XXXXXX")
   local pid_cargo pid_contract pid_e2e
-  ( run_one_to fmt "$fragdir/fmt.log" scripts/cargo.sh fmt --all --check
-    run_one_to clippy "$fragdir/clippy.log" scripts/cargo.sh clippy --locked --all-targets -- -D warnings
-    run_one_to rust "$fragdir/rust.log" scripts/cargo.sh test --locked ) &
-  pid_cargo=$!
-  # Best-effort: on interrupt, stop the phase shells (their timeout/docker
-  # children share the terminal's process group and receive the signal
-  # directly; check `docker ps` for leftovers afterwards, as before).
-  trap "kill $pid_cargo 2>/dev/null || true" INT TERM
-  wait "$pid_cargo" || true
-  run_one_to contract "$fragdir/contract.log" scripts/check.sh &
-  pid_contract=$!
+  export E2E_BUILD_DONE_FLAG="$fragdir/e2e-build.done"
   run_e2e_to "$fragdir/e2e.log" &
   pid_e2e=$!
-  trap "kill $pid_contract $pid_e2e 2>/dev/null || true" INT TERM
+  run_one_to contract "$fragdir/contract.log" scripts/check.sh &
+  pid_contract=$!
+  (
+    while [ ! -e "$E2E_BUILD_DONE_FLAG" ] && kill -0 "$pid_e2e" 2>/dev/null; do
+      sleep 0.2
+    done
+    run_one_to fmt "$fragdir/fmt.log" scripts/cargo.sh fmt --all --check
+    CARGO_BUILD_JOBS=$CARGO_JOBS run_one_to clippy "$fragdir/clippy.log" scripts/cargo.sh clippy --locked --all-targets -- -D warnings
+    CARGO_BUILD_JOBS=$CARGO_JOBS run_one_to rust "$fragdir/rust.log" scripts/cargo.sh test --locked -- --test-threads="$CARGO_JOBS"
+  ) &
+  pid_cargo=$!
+  # Best-effort: on interrupt, stop the lane shells (their timeout/docker
+  # children share the terminal's process group and receive the signal
+  # directly; check `docker ps` for leftovers afterwards, as before).
+  trap "kill $pid_cargo $pid_contract $pid_e2e 2>/dev/null || true" INT TERM
+  wait "$pid_cargo" || true
   wait "$pid_contract" || true
   wait "$pid_e2e" || true
   trap - INT TERM
+  unset E2E_BUILD_DONE_FLAG
   cat "$fragdir/fmt.log" "$fragdir/clippy.log" "$fragdir/rust.log" \
       "$fragdir/contract.log" "$fragdir/e2e.log" >> "$RAW_LOG"
   rm -rf -- "$fragdir"

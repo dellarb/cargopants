@@ -41,6 +41,32 @@ def host_of(app):
     return f"{app}.{BASE}"
 
 
+def due_after(seconds):
+    """Earliest whole-minute boundary at least `seconds` from now (UTC).
+
+    The excess over `seconds` is uniform in [0, 60): the wall-clock lottery
+    every minute-aligned schedule pays. Callers pass the setup they still
+    have to finish before the wake/job plus margin, which makes the chosen
+    boundary the earliest one that setup can safely make — instead of a
+    fixed extra minute regardless of how little setup remains.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    base = now + dt.timedelta(seconds=seconds)
+    due = base.replace(second=0, microsecond=0)
+    if due < base:
+        due += dt.timedelta(minutes=1)
+    return due
+
+
+def assert_stays_up(case, port, pid, seconds=2):
+    """Poll that the same worker stays up for `seconds` — past the 1 s idle
+    timeout these tests configure — replacing a fixed sleep then one check."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        case.assertEqual(worker_pid(port), pid, "worker must stay up")
+        time.sleep(0.05)
+
+
 def logs(gw, app, **params):
     q = "&".join(f"{k}={v}" for k, v in params.items())
     s, _, b = gw.api("GET", f"/api/v1/apps/{app}/logs" + (f"?{q}" if q else ""))
@@ -358,10 +384,14 @@ class ScheduledJobs(unittest.TestCase):
         with Workdir() as root:
             gw = new_gateway(root)
             try:
-                now = dt.datetime.now(dt.timezone.utc)
-                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                t0 = time.monotonic()
+                # 35 s floor: measured setup below is ~4 s even with the
+                # other shards booting alongside, and an overrun would be
+                # benign here (kept awake either way; the job-start wait
+                # tolerates a negative remaining time).
+                due = due_after(35)
                 expr = f"{due.minute} {due.hour} * * *"
-                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="15000", PLATFORM_IDLE_TIMEOUT="1")
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="5000", PLATFORM_IDLE_TIMEOUT="1")
                 res = app_state(gw, "jobs")
                 self.assertEqual(res["state"]["mode"], "on-demand", res)
                 self.assertEqual(res["resources"]["scheduled_jobs"]["status"], "scheduled", res)
@@ -370,8 +400,8 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertIsNone(res["resources"]["next_wake_at"], res)
                 port = gw.app_port("jobs")
                 pid = wait_for(lambda: worker_pid(port), 15, "kept awake after activation")
-                time.sleep(3)  # past the 1 s idle timeout, well before the due minute
-                self.assertEqual(worker_pid(port), pid, "kept awake, not idle-stopped")
+                # Past the 1 s idle timeout, well before the due minute.
+                assert_stays_up(self, port, pid)
                 self.assertEqual(app_state(gw, "jobs")["state"]["runtime"], "running")
 
                 # Unscheduled: sleeps normally (woken by a request, idle-stopped after 1 s).
@@ -394,6 +424,7 @@ class ScheduledJobs(unittest.TestCase):
                 pid = wait_for(lambda: worker_pid(port), 15, "kept awake after gateway restart")
 
                 # PocketBase itself runs the job at the due minute.
+                note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
                 remaining = (due - dt.datetime.now(dt.timezone.utc)).total_seconds()
                 start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
                                  max(40, remaining + 30), "the job start")
@@ -402,8 +433,8 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertTrue(0 <= (ran - due).total_seconds() < 3, ran)
                 wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
                          45, "the job end")
-                time.sleep(3)  # past the idle timeout again: still kept awake
-                self.assertEqual(worker_pid(port), pid, "same worker after the job")
+                # Past the idle timeout again: still kept awake.
+                assert_stays_up(self, port, pid)
                 starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
                 self.assertEqual(len(starts), 1, "exactly one run for the due minute")
                 self.assertNotIn("app.cron_wake_failed", events(gw, "jobs"))
@@ -419,10 +450,13 @@ class ScheduledJobs(unittest.TestCase):
         with Workdir() as root:
             gw = new_gateway(root)
             try:
-                now = dt.datetime.now(dt.timezone.utc)
-                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                t0 = time.monotonic()
+                # 35 s floor vs ~0.4 s measured setup: the worker is ready
+                # from activation, so any floor past setup keeps the lead
+                # positive and the outcome ready_before_due.
+                due = due_after(35)
                 expr = f"{due.minute} {due.hour} * * *"
-                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="8000", PLATFORM_IDLE_TIMEOUT="1")
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="3000", PLATFORM_IDLE_TIMEOUT="1")
                 res = app_state(gw, "jobs")
                 self.assertEqual((res["state"]["mode"], res["resources"]["scheduled_jobs"]["status"]),
                                  ("on-demand", "scheduled"), res)
@@ -430,6 +464,7 @@ class ScheduledJobs(unittest.TestCase):
                 wait_for(lambda: worker_pid(port), 15, "kept awake after activation")
 
                 # PocketBase runs the job at the due minute.
+                note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
                 remaining = (due - dt.datetime.now(dt.timezone.utc)).total_seconds()
                 start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
                                  max(40, remaining + 30), "the job start")
@@ -477,10 +512,15 @@ class ScheduledJobs(unittest.TestCase):
         with Workdir() as root:
             gw = new_gateway(root, env={env_name("SCHEDULED_WAKE"): "true"})
             try:
-                now = dt.datetime.now(dt.timezone.utc)
-                due = (now + dt.timedelta(seconds=55)).replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+                t0 = time.monotonic()
+                # Wake is 30 s before due, so a 40 s floor leaves setup a
+                # 10 s budget before the wake. Measured setup (note below)
+                # is ~0.4 s under parallel load — the budget is >20x that;
+                # an overrun fails the lead/dormant assertions loudly,
+                # never silently.
+                due = due_after(40)
                 expr = f"{due.minute} {due.hour} * * *"
-                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="35000", PLATFORM_IDLE_TIMEOUT="1")
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="30000", PLATFORM_IDLE_TIMEOUT="1")
                 wake_at = (due - dt.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 res = app_state(gw, "jobs")["resources"]
                 self.assertEqual(res["scheduled_jobs"]["status"], "scheduled", res)
@@ -501,6 +541,7 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
 
                 # The wake: 30 s before the due minute, not earlier.
+                note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
                 pid = wait_for(lambda: worker_pid(port), (due - dt.datetime.now(dt.timezone.utc)).total_seconds() + 5,
                                "the scheduled wake")
                 woke = dt.datetime.now(dt.timezone.utc)
@@ -509,7 +550,8 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertTrue(25 <= lead <= 31, lead)
                 self.assertIn("app.worker_started", events(gw, "jobs"))
 
-                # PocketBase runs the job at the due minute (35 s long here).
+                # PocketBase runs the job at the due minute (30 s long here:
+                # still running at due+26, past the 20 s hold window).
                 start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
                                  45, "the job start")
                 ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
@@ -533,8 +575,10 @@ class ScheduledJobs(unittest.TestCase):
                 res = wait_for(lambda: (lambda r: r if r["scheduled_jobs"]["status"] == "always-on-fallback" else None)(
                     app_state(gw, "dyn")["resources"]), 70, "the fallback")
                 self.assertIn("late", res["scheduled_jobs"]["reason"])
-                time.sleep(3)
-                self.assertTrue(worker_pid(gw.app_port("dyn")), "kept running despite a 1 s idle timeout")
+                dyn_port = gw.app_port("dyn")
+                dyn_pid = worker_pid(dyn_port)
+                self.assertTrue(dyn_pid, "kept running despite a 1 s idle timeout")
+                assert_stays_up(self, dyn_port, dyn_pid)
             finally:
                 gw.stop()
 

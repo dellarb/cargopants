@@ -16,8 +16,9 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # single selectable group (direct e2e.sh runs, `--suite e2e phase4`, and the
 # TEST_PARALLEL=0 / TEST_E2E_JOBS=1 serial fallback run every phase4 test in
 # one container), but the three scheduled-job tests each wait out a
-# wall-clock minute boundary (60-115 s) plus a real PocketBase job run, so
-# back-to-back they cost ~350 s of e2e wall — nearly the whole suite.
+# wall-clock minute boundary (40-105 s, by each test's setup budget in
+# test_phase4.due_after) plus a real PocketBase job run, so back-to-back
+# they cost ~300 s of e2e wall — nearly the whole suite.
 # Sharding them into separate containers runs those waits concurrently; the
 # tests are independent (own gateway, own data dir, dynamic ports), and the
 # equality of the shard partition with the module is what keeps coverage
@@ -35,6 +36,31 @@ SHARDS = {
 SELECTABLE = {**GROUPS, **SHARDS}
 
 
+class TimedResult(unittest.TextTestResult):
+    """TextTestResult that also records each test's wall time.
+
+    The layered runner (scripts/test_report.py) files these into tests.txt,
+    so a slow group can be broken down per test from the run folder alone —
+    no re-run to find where the time went. Timing only; results, output and
+    exit behaviour are the stock result's.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.test_seconds = {}
+        self._started_at = {}
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._started_at[test.id()] = time.monotonic()
+
+    def stopTest(self, test):
+        started = self._started_at.pop(test.id(), None)
+        if started is not None:
+            self.test_seconds[test.id()] = round(time.monotonic() - started, 3)
+        super().stopTest(test)
+
+
 def main():
     wanted = sys.argv[1:] or list(GROUPS)
     report = {"architecture": platform.machine(), "kernel": platform.release(), "groups": {}}
@@ -48,10 +74,11 @@ def main():
         else:
             suite = unittest.defaultTestLoader.loadTestsFromName(entry)
         started = time.time()
-        result = unittest.TextTestRunner(verbosity=2, buffer=False).run(suite)
+        result = unittest.TextTestRunner(verbosity=2, buffer=False, resultclass=TimedResult).run(suite)
         report["groups"][name] = {
             "tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
             "skipped": len(result.skipped), "seconds": round(time.time() - started, 1),
+            "test_seconds": result.test_seconds,
         }
         ok &= result.wasSuccessful()
     report["passed"] = ok

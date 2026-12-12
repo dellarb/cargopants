@@ -8,16 +8,30 @@
 # linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
 
 FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789086676bdf0c19db39e AS build
+# TARGETARCH (automatic under BuildKit) keys the cargo cache mounts below, so
+# amd64 and arm64 artifacts never share a target directory.
+ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY contract ./contract
-RUN cargo build --release --locked
+# Persistent BuildKit caches: the crate registry and the cargo target dir
+# survive across builds on this builder, so a source-only change recompiles
+# this crate instead of every dependency (~150 s cold -> seconds warm).
+# `sharing=locked` serialises concurrent builds on the same cache rather
+# than letting two cargos share one target dir. Clear with
+# `docker builder prune` if a cache is ever suspected poisoned; cargo's
+# own fingerprints re-verify everything.
 COPY launcher ./launcher
+# One RUN: cache-mount contents are not committed to the image layer, so the
+# binary must be consumed (named, installed) in the same step that builds it.
 # Binary names come from the single naming module (`gateway names`), never from this file.
-RUN set -eu; \
+RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=platform-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -eu; \
+    cargo build --release --locked; \
     eval "$(target/release/gateway names | sed 's/^/export /')"; \
     mkdir -p /out/bin /out/libexec /out/test; \
     gcc -O2 -Wall -Wextra -Werror launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
