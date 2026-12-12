@@ -12,6 +12,8 @@
 #   crash.raw     a mid-run assertion failure with source location
 #   death.raw     a bracket opened but never closed: the runner died
 #   drift.raw     the engine's own total disagrees with the records seen
+#   interleaved.raw  a zero-test binary's Running line arrives back to back with the
+#                    next binary's, before either has printed test output
 #   suite-error.raw  the suite was killed before its END marker arrived
 #
 # Usage: tests/runner/harness.sh [fixture ...]   (default: all)
@@ -165,6 +167,22 @@ check_drift() {
   assert_contains "$run/tests.txt" '^rust.access::tests::admin_ui_values.PASS' "the test that ran stays a pass"
 }
 
+# A zero-test binary between two others must not be charged with the next
+# binary's tests (a real log has src/main.rs between src/lib.rs and tests/api.rs).
+check_interleaved() {
+  local d=$WORK/interleaved run rc
+  run_fixture interleaved
+  echo "interleaved binaries:"
+  assert_run_folder "$d"
+  rc=$(cat "$d/rc")
+  run=$(cat "$d/run_dir")
+  [ "$rc" = 0 ] || { echo "  FAIL exit code $rc, expected 0"; FAILS=$((FAILS + 1)); }
+  assert_contains "$run/summary.txt" '^TOTAL pass=3 fail=0 error=0' "both binaries' tests are counted once"
+  assert_contains "$run/summary.txt" '^RESULT PASS$' "RESULT PASS printed"
+  assert_not_contains "$run/summary.txt" 'COUNT MISMATCH' "a zero-test result is not charged to its successor"
+  assert_contains "$run/tests.txt" '^rust.api::tests::scopes_are_enforced.PASS' "tests stay with the binary that ran them"
+}
+
 # A suite killed before its END marker is an ERROR, never a silent pass.
 check_suite_error() {
   local d=$WORK/suite-error run rc
@@ -234,13 +252,14 @@ check_prune() {
 }
 
 WANT=("$@")
-[ "${#WANT[@]}" -gt 0 ] || WANT=(clean crash death drift suiteerror readback prune)
+[ "${#WANT[@]}" -gt 0 ] || WANT=(clean crash death drift interleaved suiteerror readback prune)
 for w in "${WANT[@]}"; do
   case $w in
     clean) check_clean ;;
     crash) check_crash ;;
     death) check_death ;;
     drift) check_drift ;;
+    interleaved) check_interleaved ;;
     suiteerror) check_suite_error ;;
     prune) check_prune ;;
     readback) check_readback ;;

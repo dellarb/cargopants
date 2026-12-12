@@ -170,15 +170,16 @@ def parse_rust(seg):
                    "expected": None, "parsed": {}, "result": None,
                    "lineno": lineno, "order": []}
             binaries.append(b)
-            if cur is not None and cur["result"] is None and cur["expected"] is not None:
-                # Cargo can print the next binary's "Running" line before the
-                # previous binary's buffered tail (last test lines + result)
-                # lands in the log. Queue the new binary instead of switching:
-                # the in-flight lines still belong to `cur`, and its result
-                # line activates the queued binary. If the previous binary
-                # truly crashed (no result ever arrives), the following
-                # binary's result closes it here and the count guard below
-                # reports the mismatch — a loud failure, never a silent pass.
+            if cur is not None and cur["result"] is None:
+                # Cargo prints the unbuffered "Running" lines ahead of the buffered test
+                # output, so two of them can arrive back to back — a zero-test binary
+                # (src/main.rs) sits between two others in the real log. Queue on the
+                # missing result alone, never on `expected`: the queued binary has not
+                # printed "running N tests" yet. The in-flight lines still belong to
+                # `cur`, and its result line activates the queued binary. If the previous
+                # binary truly crashed (no result ever arrives), the following binary's
+                # result closes it here and the count guard below reports the mismatch —
+                # a loud failure, never a silent pass.
                 pending = b
             else:
                 cur = b
