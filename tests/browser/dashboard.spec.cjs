@@ -547,6 +547,14 @@ async function main() {
     // Loopback discard port: the test attempt reports failure, honestly.
     await page.getByRole("button", { name: "Test", exact: true }).click();
     await page.locator(".toast.error").filter({ hasText: "Test Telegram failed" }).waitFor();
+    // Delivery health opens from a button in the card head, not a broken expander.
+    await page.getByRole("button", { name: "Delivery health" }).click();
+    const health = page.getByRole("dialog");
+    await health.getByRole("heading", { name: "Delivery health" }).waitFor();
+    assert.match(await health.innerText(), /Delivered/, "health dialog lists the delivery counters");
+    assert.ok((await health.locator(".kv dt").count()) >= 7, "every D48 counter is listed");
+    await health.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
   });
 
   let exportedPath;

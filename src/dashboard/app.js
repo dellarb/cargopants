@@ -1711,6 +1711,23 @@
     return cfg.smtp.host + ":" + cfg.smtp.port + " → " + cfg.smtp.to.join(", ");
   }
 
+  /* Read-only dialog with arbitrary content; close only. */
+  function infoDialog(title, nodes) {
+    closeModal();
+    var closeBtn = el("button", { type: "button", class: "button primary" }, "Close");
+    var modal = el("div", { class: "modal modal-wide", role: "dialog", "aria-modal": "true" });
+    modal.appendChild(el("h2", null, title));
+    nodes.forEach(function (n) { modal.appendChild(n); });
+    modal.appendChild(el("div", { class: "modal-actions" }, closeBtn));
+    var backdrop = el("div", { class: "modal-backdrop" }, modal);
+    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) closeModal(); });
+    closeBtn.addEventListener("click", closeModal);
+    document.addEventListener("keydown", modalEscape, true);
+    modalRoot.appendChild(backdrop);
+    closeBtn.focus();
+    return modal;
+  }
+
   /* Generic modal with arbitrary content and an async save. */
   function formDialog(opts) {
     closeModal();
@@ -1745,7 +1762,8 @@
   async function renderNotificationsCard(wrap, alertSlot) {
     var card = el("div", { class: "card" });
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), addBtn));
+    var actions = el("div", { class: "card-head-actions" }, addBtn);
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), actions));
     card.appendChild(el("p", { class: "muted small" }, "Host-level event notifications, delivered in the background with timeouts and a cooldown — a failed destination never blocks app or API work. Credentials are write-only. Per-app suppression is the PLATFORM_NOTIFY setting on each app's Variables & settings tab (default on)."));
     wrap.appendChild(card);
     var cfg;
@@ -1754,6 +1772,14 @@
     } catch (err) {
       card.appendChild(errorAlert(err));
       return;
+    }
+
+    /* Delivery health (D48): counters only, never a payload or destination.
+     * Opened from a button in the card head as a dialog. */
+    if (cfg.delivery) {
+      var healthBtn = el("button", { type: "button", class: "button small" }, "Delivery health");
+      healthBtn.addEventListener("click", function () { openDeliveryHealth(cfg.delivery); });
+      actions.appendChild(healthBtn);
     }
 
     function eventPicker() {
@@ -1854,26 +1880,24 @@
       tableWrap.appendChild(table);
       card.appendChild(tableWrap);
     }
+  }
 
-    /* Delivery health (D48): counters only, never a payload or destination. */
-    var delivery = cfg && cfg.delivery;
-    if (delivery) {
-      var details = el("details", { class: "spacer-1" }, el("summary", null, "Delivery health"));
-      details.appendChild(
-        kvList([
-          ["Delivered", String(delivery.delivered)],
-          ["Dropped (queue or concurrency full)", String(delivery.dropped)],
-          ["Failed for good", String(delivery.failed)],
-          ["Retried attempts", String(delivery.retried)],
-          ["Recovered by a retry", String(delivery.retry_succeeded)],
-          ["Queue / concurrency", delivery.queue_capacity + " queued capacity, " + delivery.concurrency + " at once"],
-          ["Attempts per channel", "up to " + delivery.max_attempts_per_channel + " (D48)"],
-        ])
-      );
-      details.appendChild(el("p", { class: "small muted", "data-testid": "delivery-health-note" },
-        "Counters for this gateway process only, and they reset on restart. Dropped messages had no attempt. Failed deliveries had no confirmed success. A webhook can process a request before returning an error, so retries can produce duplicates."));
-      card.appendChild(details);
-    }
+  /* In-memory delivery counters (D48) in a dialog: counters only, never a
+   * payload or destination. Opened fresh each time from the live settings. */
+  function openDeliveryHealth(delivery) {
+    infoDialog("Delivery health", [
+      kvList([
+        ["Delivered", String(delivery.delivered)],
+        ["Dropped (queue or concurrency full)", String(delivery.dropped)],
+        ["Failed for good", String(delivery.failed)],
+        ["Retried attempts", String(delivery.retried)],
+        ["Recovered by a retry", String(delivery.retry_succeeded)],
+        ["Queue / concurrency", delivery.queue_capacity + " queued capacity, " + delivery.concurrency + " at once"],
+        ["Attempts per channel", "up to " + delivery.max_attempts_per_channel + " (D48)"],
+      ]),
+      el("p", { class: "small muted", "data-testid": "delivery-health-note" },
+        "Counters for this gateway process only, and they reset on restart. Dropped messages had no attempt. Failed deliveries had no confirmed success. A webhook can process a request before returning an error, so retries can produce duplicates."),
+    ]);
   }
 
   /* ---------- Host page ---------- */

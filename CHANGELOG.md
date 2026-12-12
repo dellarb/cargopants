@@ -18,6 +18,8 @@ product name is a working title (see `docs/naming.md`).
   chips, underline tabs, grouped settings, single-reading local timestamps
   with the zone named, and a real mobile layout (two-row top bar, stacked
   table records, bottom-sheet dialogs). No API or behaviour change.
+- Notifications card: delivery health (D48 counters) opens from a button in the
+  card head as a dialog instead of an unstyleable `<details>` expander.
 - Phase 9 (optional): ARM64 packaging is code-ready; **ARM64 support is not
   claimed**.
 - Phase 10 (optional, **default off**): delegated PocketBase administration
