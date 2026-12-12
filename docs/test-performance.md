@@ -111,6 +111,59 @@ minute lottery (due floor + uniform 0–60 s excess), now floored at
 notifications 19.3, everything else <= 13.4. The cargo lane (25 s
 capped) finishes well inside the e2e wall; contract (2.6 s) is noise.
 
+## Round 2: the scheduled shards' own waiting
+
+Round 1 left the suite at 103-135 s with one group, `phase4-scheduled-gated`,
+as the whole e2e wall. The bucket analysis is simple once per-test seconds
+exist: three of the 68 e2e tests were the suite. Measured again at
+`75bb458` (clean, warm): full run 134.7 s, e2e 134.7 s, engine 357.9 s
+over 4 lanes; gated 131.2 s, default 45.9 s, monitor 42.1 s. Gated also
+cost 132 s run *alone* with no contention, so the fan-out was not the
+cause: its own waits were.
+
+Where gated's 131 s went (from its `setup_seconds` / `wake_lead_seconds`
+notes plus its assertions): setup 0.5 s; a lottery wait for the due
+minute; a 30 s wake lead; a 30 s PocketBase job; the 20 s hold (D36) plus
+~6 s to the due+26 check; and finally a **second, independent lottery**,
+the minute tick that reports the runtime-registered `dyn` job as
+`always-on-fallback`, waited on *after* all of the above (up to 70 s).
+
+Four changes, none of which removes or weakens an assertion:
+
+1. **gated: overlap the fallback wait.** The `dyn` app is now deployed
+   before the primary app's wake wait instead of after the job, so the
+   minute tick that reports its late registration lands inside the 60 s
+   the test already spends (lead + job). Every assertion on it stays
+   where it was, after the job; only the deploy moved. The final
+   `assert_stays_up(dyn)` now checks that the worker survived the whole
+   job window rather than a few seconds, which is strictly stronger.
+2. **gated: due floor 40 s -> 33 s.** The floor only has to outrun setup
+   before the wake at due-30. The worst setup across every retained run
+   folder is 1.5 s, so 33 s leaves a 3 s (2x) budget, and an overrun fails
+   the dormant/lead assertions loudly rather than silently.
+3. **default: due floor 35 s -> 10 s.** Its own comment already noted that
+   an overrun is benign (the job-start wait tolerates a negative remaining
+   time). The worst setup is 4.7 s, so 10 s is >2x.
+4. **monitor: due floor 35 s -> 5 s.** The worst setup is 1.0 s; the
+   worker is ready from activation, so any floor past setup keeps the lead
+   positive.
+
+Measured after (same host, warm, clean tree), full runs:
+**111.6 s, 115.6 s, 119.9 s, 121.4 s**, all PASS with 324 pass + 1 skip
+(325 records, unchanged). Per-group on the last run: gated 109.9,
+default 24.5, monitor 21.0, gateway 23.4, phase3 22.5, notifications 24.3,
+releases 13.9, platform 13.6, phase10 13.4, phase5 11.8, phase4-memory
+10.2, everything else <= 5.2. The e2e engine total fell from 357.9 s to
+299-319 s.
+
+The e2e wall is one shard again, and that shard is deterministic except
+for the minute lottery: 30 s lead (D36 constant) + 30 s job + 20 s hold
+(D36) + ~6 s to the due+26 check = ~86 s fixed, plus 0-30 s of lottery
+from the due floor. The job cannot be shortened: the assertion at due+26
+needs it still running and the start offset is 0-3 s, so 29 s is the true
+minimum, a ~1 s gain not worth narrowing the margin. That fixed 86 s is
+the floor for this suite as written.
+
 ## What stays serial, and why
 
 - **Cargo lane internals** (fmt, clippy, rust in order): they share one

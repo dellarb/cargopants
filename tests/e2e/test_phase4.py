@@ -402,11 +402,13 @@ class ScheduledJobs(unittest.TestCase):
             gw = new_gateway(root)
             try:
                 t0 = time.monotonic()
-                # 35 s floor: measured setup below is ~4 s even with the
-                # other shards booting alongside, and an overrun would be
-                # benign here (kept awake either way; the job-start wait
-                # tolerates a negative remaining time).
-                due = due_after(35)
+                # 10 s floor: measured setup below is up to 4.7 s across
+                # every retained run folder (other shards booting alongside),
+                # so this is >2x that, and an overrun is benign here (kept
+                # awake either way; the job-start wait tolerates a negative
+                # remaining time). The floor was 35 s, which spent up to 25 s
+                # waiting for a minute this setup did not need.
+                due = due_after(10)
                 expr = f"{due.minute} {due.hour} * * *"
                 deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="5000", PLATFORM_IDLE_TIMEOUT="1")
                 res = app_state(gw, "jobs")
@@ -468,10 +470,12 @@ class ScheduledJobs(unittest.TestCase):
             gw = new_gateway(root)
             try:
                 t0 = time.monotonic()
-                # 35 s floor vs ~0.4 s measured setup: the worker is ready
-                # from activation, so any floor past setup keeps the lead
-                # positive and the outcome ready_before_due.
-                due = due_after(35)
+                # 5 s floor vs 1.0 s worst measured setup across the retained
+                # run folders: the worker is ready from activation, so any
+                # floor past setup keeps the lead positive and the outcome
+                # ready_before_due. The floor was 35 s, pure lottery on top of
+                # a sub-second setup.
+                due = due_after(5)
                 expr = f"{due.minute} {due.hour} * * *"
                 deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="3000", PLATFORM_IDLE_TIMEOUT="1")
                 res = app_state(gw, "jobs")
@@ -530,12 +534,14 @@ class ScheduledJobs(unittest.TestCase):
             gw = new_gateway(root, env={env_name("SCHEDULED_WAKE"): "true"})
             try:
                 t0 = time.monotonic()
-                # Wake is 30 s before due, so a 40 s floor leaves setup a
-                # 10 s budget before the wake. Measured setup (note below)
-                # is ~0.4 s under parallel load — the budget is >20x that;
-                # an overrun fails the lead/dormant assertions loudly,
-                # never silently.
-                due = due_after(40)
+                # Wake is 30 s before due, so a 33 s floor leaves setup a
+                # 3 s budget before the wake. Measured setup (note below, and
+                # the max across every retained run folder) is 1.5 s under
+                # parallel load — the budget is 2x that; an overrun fails the
+                # lead/dormant assertions loudly, never silently. The floor
+                # was 40 s, which spent up to 10 s waiting for a minute that
+                # setup would have been ready for anyway.
+                due = due_after(33)
                 expr = f"{due.minute} {due.hour} * * *"
                 deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="30000", PLATFORM_IDLE_TIMEOUT="1")
                 wake_at = (due - dt.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -546,16 +552,21 @@ class ScheduledJobs(unittest.TestCase):
                 port = gw.app_port("jobs")
                 wait_for(lambda: worker_pid(port) is None, 15, "dormant after the activation's validation start")
 
+                # A job registered at runtime: the app falls back to being kept awake.
+                # Deployed here, before the primary app's wake wait, so the minute
+                # tick that reports the late registration lands inside the job
+                # window the test already spends (wake lead + hold + job). The
+                # assertions on it stay where they belong, after the job; only the
+                # deploy moved, so nothing about what is proven changes.
+                deploy(gw, "dyn", PLATFORM_IDLE_TIMEOUT="1")
+                self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
+
                 # Durable: a restarted gateway knows the schedule without starting anything.
                 gw.stop()
                 gw.start()
                 res = app_state(gw, "jobs")["resources"]
                 self.assertEqual((res["scheduled_jobs"]["status"], res["next_wake_at"]), ("scheduled", wake_at), res)
                 self.assertIsNone(worker_pid(port), "no worker before the wake window")
-
-                # A job registered at runtime: the app falls back to being kept awake.
-                deploy(gw, "dyn", PLATFORM_IDLE_TIMEOUT="1")
-                self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
 
                 # The wake: 30 s before the due minute, not earlier.
                 note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
