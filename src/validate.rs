@@ -173,20 +173,28 @@ pub fn is_reserved_prefix(n: &str) -> bool {
     n.starts_with(RESERVED_VAR_PREFIX)
 }
 
+/// Environment names the launcher owns (D11), in one list for the platform side. The
+/// launcher refuses the same set (`controlled[]` in `launcher/launcher.c`); the drift test
+/// `launcher_refuses_the_names_the_platform_reserves` keeps the two from diverging. The
+/// one exception is the gateway-owned client-address channel: the launcher admits
+/// `PB_CLIENT_ADDRESS` only with the single header name the platform pins (D43).
+pub const LAUNCHER_CONTROLLED: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "TZ",
+    "PATH",
+    "GOMAXPROCS",
+    "GOMEMLIMIT",
+    "GOGC",
+    "GODEBUG",
+    "GOTRACEBACK",
+    "PB_CLIENT_ADDRESS",
+    "PB_TRUSTED_PROXY_HEADERS",
+];
+
 /// Names the launcher controls (D11).
 pub fn is_launcher_controlled(n: &str) -> bool {
-    matches!(
-        n,
-        "HOME"
-            | "TMPDIR"
-            | "TZ"
-            | "PATH"
-            | "GOMAXPROCS"
-            | "GOMEMLIMIT"
-            | "GOGC"
-            | "GODEBUG"
-            | "GOTRACEBACK"
-    ) || n.starts_with("LD_")
+    LAUNCHER_CONTROLLED.contains(&n) || n.starts_with("LD_")
 }
 
 pub const MAX_VALUE_BYTES: usize = 32 * 1024;
@@ -366,6 +374,34 @@ mod tests {
     }
 
     #[test]
+    fn launcher_refuses_the_names_the_platform_reserves() {
+        // Ideally one list; there are two (this module and the C launcher), so this test is
+        // what keeps them from drifting. The client-address channel is the one deliberate
+        // difference: the launcher admits it only with the gateway's pinned header value.
+        let src = include_str!("../launcher/launcher.c");
+        let start = src
+            .find("static const char *controlled[] = {")
+            .expect("launcher-controlled name list");
+        let body = &src[start..];
+        let end = body.find("};").expect("launcher-controlled name list end");
+        let mut launcher: Vec<&str> = body[..end].split('"').skip(1).step_by(2).collect();
+        launcher.sort_unstable();
+        let mut platform: Vec<&str> = LAUNCHER_CONTROLLED
+            .iter()
+            .copied()
+            .filter(|n| *n != "PB_CLIENT_ADDRESS")
+            .collect();
+        platform.sort_unstable();
+        assert_eq!(launcher, platform);
+        assert!(
+            src.contains(
+                "strcmp(entry, CLIENT_ADDRESS_ENV) && strcmp(eq + 1, CLIENT_ADDRESS_HEADER)"
+            ),
+            "the client-address channel is only admitted with the pinned header value"
+        );
+    }
+
+    #[test]
     fn variable_rules() {
         assert!(variable_name("SMTP_PASSWORD").is_ok());
         assert!(variable_name("_X1").is_ok());
@@ -384,10 +420,13 @@ mod tests {
             "GOTRACEBACK",
             "LD_PRELOAD",
             "LD_LIBRARY_PATH",
+            "PB_CLIENT_ADDRESS",
+            "PB_TRUSTED_PROXY_HEADERS",
         ] {
             assert!(is_launcher_controlled(n), "{n}");
         }
         assert!(!is_launcher_controlled("LDAP_HOST"));
+        assert!(!is_launcher_controlled("PB_INSTANCE_NAME"));
         assert!(is_reserved_prefix("PLATFORM_MODE") && !is_reserved_prefix("MY_PLATFORM_X"));
         assert!(variable_value(&"x".repeat(32 * 1024)).is_ok());
         assert!(variable_value(&"x".repeat(32 * 1024 + 1)).is_err());

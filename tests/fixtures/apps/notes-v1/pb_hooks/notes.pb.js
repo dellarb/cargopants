@@ -6,7 +6,7 @@ routerAdd("GET", "/api/notes/info", (e) => {
         version: "1.0.0",
         greeting: env("NOTES_GREETING"),
         secret_sha256: $security.sha256(env("NOTES_SECRET")),
-        leaked: ["PLATFORM_MODE", "PLATFORM_HOSTNAME", "PATH", "LD_PRELOAD"]
+        leaked: ["PLATFORM_MODE", "PLATFORM_HOSTNAME", "PATH", "LD_PRELOAD", "PB_TRUSTED_PROXY_HEADERS"]
             .concat(JSON.parse(env("NOTES_PROBE") || "[]"))
             .filter((n) => env(n) !== ""),
         home_is_tmp: env("HOME") === env("TMPDIR"),

@@ -1076,6 +1076,8 @@ pub mod tests {
             r#"{"pocketbase":"0.43.1"}"#,
             r#"{"version":"1","pocketbase":"0.43.1","required_variables":["PLATFORM_MODE"]}"#,
             r#"{"version":"1","pocketbase":"0.43.1","required_variables":["HOME"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["PB_TRUSTED_PROXY_HEADERS"]}"#,
+            r#"{"version":"1","pocketbase":"0.43.1","required_variables":["PB_CLIENT_ADDRESS"]}"#,
             r#"{"version":"1","pocketbase":"0.43.1","required_variables":["A","A"]}"#,
             r#"{"version":"1","pocketbase":"0.43.1","required_variables":["lower"]}"#,
             "not json",

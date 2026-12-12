@@ -238,6 +238,7 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
 """})
         for block in (b"LD_PRELOAD=/tmp/x.so\0", b"PATH=/tmp\0", b"HOME=/\0", b"PLATFORM_MODE=x\0",
                       b"PLATFORM_APP_PUBLIC_DIR=/pb_public\0", b"PLATFORM_APP_DATA_DIR=/tmp\0",
+                      b"PB_TRUSTED_PROXY_HEADERS=Remote-Address\0", b"PB_CLIENT_ADDRESS=Other-Header\0",
                       b"lower=1\0", b"NOEQUALS\0", b"A=unterminated", b"=empty\0"):
             r = subprocess.run(serve_cmd(app, free_port()), input=block, capture_output=True, timeout=10,
                                env={"PATH": "/usr/bin:/bin"}, preexec_fn=as_app(uid_of(app)))

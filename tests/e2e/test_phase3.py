@@ -218,6 +218,7 @@ class Logs(unittest.TestCase):
                 self.assertEqual(gw.host(host, path="/api/test/log?m=WARN%20careful%20now")[0], 200)
                 self.assertEqual(gw.host(host, path="/api/test/log?m=plain%20line")[0], 200)
                 self.assertEqual(gw.host(host, path="/api/test/secret")[0], 200)
+                self.assertEqual(gw.host(host, path="/api/test/secret-case")[0], 200)
                 time.sleep(0.5)
                 everything = logs(gw, "notes", limit=1000)
                 messages = [e["message"] for e in everything["entries"]]
@@ -226,13 +227,17 @@ class Logs(unittest.TestCase):
                 warn = [e for e in everything["entries"] if "careful now" in e["message"]]
                 self.assertEqual((warn[0]["source"], warn[0]["level"]), ("app", "warn"))
                 self.assertTrue(any(m.endswith(" using secret [secret] and /_/#/pbinstall/[redacted]") for m in messages), messages[:10])
+                # D31: the same value echoed in capitals is masked as well (pen test, 2026-12-12).
+                self.assertTrue(any(m.endswith(" shouting [secret]") for m in messages), messages[:10])
                 self.assertNotIn(SECRET, text)
+                self.assertNotIn(SECRET.upper(), text)
                 self.assertNotIn("abc.def-ghi", text)
                 # Nothing on disk holds the secret or the token either.
                 logdir = root / "data" / "apps" / "notes" / "logs"
                 for p in logdir.glob("*"):
                     raw = p.read_bytes()
                     self.assertNotIn(SECRET.encode(), raw)
+                    self.assertNotIn(SECRET.upper().encode(), raw)
                     self.assertNotIn(b"abc.def-ghi", raw)
                 self.assertIn("app.worker_started", events(gw, "notes"))
                 # Filters.

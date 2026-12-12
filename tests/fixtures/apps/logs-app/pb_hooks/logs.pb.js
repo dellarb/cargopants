@@ -15,6 +15,11 @@ routerAdd("GET", "/api/test/secret", (e) => {
     console.log("using secret " + $os.getenv("TOP_SECRET") + " and /_/#/pbinstall/abc.def-ghi");
     return e.json(200, { ok: true });
 });
+routerAdd("GET", "/api/test/secret-case", (e) => {
+    // D31: redaction ignores ASCII case, so an echo in capitals is masked too.
+    console.log("shouting " + $os.getenv("TOP_SECRET").toUpperCase());
+    return e.json(200, { ok: true });
+});
 routerAdd("GET", "/api/test/bigfile", (e) => {
     // 70 MiB: above the old 64 MiB RLIMIT_FSIZE, which killed the worker (D33).
     const path = $os.getenv("TMPDIR") + "/big.bin";

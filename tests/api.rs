@@ -1295,6 +1295,18 @@ async fn variables_secrets_and_reserved_settings() {
             StatusCode::UNPROCESSABLE_ENTITY,
             "reserved_variable",
         ),
+        // D11: launcher-owned names are refused for every caller, including the two that
+        // were missing from the platform's classifier (pen test, 2026-12-12).
+        (
+            json!({"variables": {"PB_TRUSTED_PROXY_HEADERS": {"value": "Remote-Address"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reserved_variable",
+        ),
+        (
+            json!({"variables": {"PB_CLIENT_ADDRESS": {"value": "Remote-Address"}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reserved_variable",
+        ),
         // D43: the worker client-address channel is gateway-owned. Both spellings are refused
         // before anything is stored, so no app variable can ever reach a worker under this name.
         (
@@ -1529,6 +1541,45 @@ async fn variables_secrets_and_reserved_settings() {
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
     let (s, b) = h.get(t, "/api/v1/apps/beta/variables", Some(&akey)).await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+}
+
+#[tokio::test]
+async fn a_launcher_controlled_row_from_an_older_version_is_never_passed_to_a_worker() {
+    // D11: an older version could store PB_TRUSTED_PROXY_HEADERS as an app variable. It must
+    // not reach a worker (the launcher would refuse the entry and the start would fail), and
+    // it must stay deletable so the row can be removed rather than stranded.
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    let url = "/api/v1/apps/alpha/variables";
+    let t = "/api/v1/apps/{id}/variables";
+    h.p.db.with(|c| {
+        c.execute(
+            "INSERT INTO app_variables(app_id,name,value,secret,updated_at) \
+                 VALUES('alpha','PB_TRUSTED_PROXY_HEADERS','Remote-Address',0,'t')",
+            [],
+        )
+        .unwrap()
+    });
+    let (env, _) = h.p.worker_env("alpha").await.unwrap();
+    assert!(
+        !env.iter().any(|(k, _)| k == "PB_TRUSTED_PROXY_HEADERS"),
+        "a stored launcher-controlled name reaches no worker: {env:?}"
+    );
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {"PB_TRUSTED_PROXY_HEADERS": null}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let rows =
+        h.p.db
+            .with(|c| platform_gateway::db::list_variables(c, "alpha").unwrap());
+    assert!(!rows.iter().any(|r| r.name == "PB_TRUSTED_PROXY_HEADERS"));
 }
 
 #[tokio::test]

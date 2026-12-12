@@ -64,6 +64,10 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(code(gw.api("DELETE", "/api/v1/apps/notes?confirm=notes", key=key)[2]), "forbidden_scope")
             self.assertEqual(code(gw.api("POST", "/api/v1/keys", {"name": "n", "scope": {"type": "host"}}, key=key)[2]), "forbidden_scope")
             self.assertEqual(code(gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {"PLATFORM_MODE": {"value": "disabled"}}}, key=key)[2]), "reserved_variable")
+            # D11: every launcher-owned name is refused, including the two a pen test found
+            # missing from the classifier (2026-12-12).
+            for name in ("PB_TRUSTED_PROXY_HEADERS", "PB_CLIENT_ADDRESS"):
+                self.assertEqual(code(gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {name: {"value": "Remote-Address"}}}, key=key)[2]), "reserved_variable", name)
             self.assertEqual(code(gw.api("PATCH", "/api/v1/apps/other/variables", {"variables": {"A": {"value": "1"}}}, key=key)[2]), "app_not_found")
             s, _, b = gw.api("GET", "/api/v1/info", key=key)
             self.assertEqual(b["caller"]["scope"], {"type": "app", "app": "notes"})

@@ -76,3 +76,12 @@ product name is a working title (see `docs/naming.md`).
   atomically and refuses missing or wrong keys over existing encrypted data
   without regenerating or rewriting anything. No recovery command or endpoint;
   operator handling, backup and replacement are in `docs/credentials.md`.
+- Pen-test follow-up (2026-12-12). Log redaction matches a secret value
+  ignoring ASCII case, so an echo in capitals is masked (D31 now states
+  exactly what literal matching cannot cover: partial, split, re-encoded and
+  encrypted forms, and why no matcher can). `PB_TRUSTED_PROXY_HEADERS` and
+  `PB_CLIENT_ADDRESS` join the launcher-controlled names: refused for every
+  caller, never passed to a worker, with a unit test that fails if the
+  platform list and the launcher's own list diverge. A notification
+  destination on the platform's loopback port stays accepted operator
+  behaviour (D41); no destination filtering was added.

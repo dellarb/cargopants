@@ -39,7 +39,7 @@ Each must be backed by a test in the phase named.
 | I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. | 1 |
 | I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. | 1 |
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
-| I5 | Secret values never appear in API responses, errors, logs, argv or the worker environment of another app. | 1 |
+| I5 | Secret values never appear in API responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. | 1 |
 | I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
 | I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. | 1, 2 |
 | I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). | 2 |
@@ -48,7 +48,7 @@ Each must be backed by a test in the phase named.
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |
 | I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. | 3 |
 | I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address. PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). | 3 |
-| I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values), and a slow reader or disk never blocks a worker (D31). | 3 |
+| I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. | 3 |
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
@@ -94,6 +94,16 @@ prevents two gateways on one data directory.
 - No hard per-app RAM/CPU/disk limit: ordinary Docker gives no cgroup
   delegation (D37). Memory and runtime storage are reactive, CPU is observed
   only, and the storage admission checks are described in D32–D33.
+- Log redaction is literal, ASCII-case-insensitive matching at ingest (D31).
+  A partial, split, re-encoded or encrypted form of a secret value is not
+  caught, and there is no read-time pass or stored history of earlier values.
+  The worker holds its own values anyway, so redaction bounds accidental
+  disclosure to other log readers; it is not a control against deliberate
+  exfiltration by app code.
+- Notification destinations are not filtered (D41). A host key may point a
+  webhook at any resolvable address, including the platform's own loopback
+  listener. Accepted: that key already holds host authority, the management
+  API serves no secret value or key token, and redirects are not followed.
 - A superuser token minted while the dashboard policy allowed it keeps working
   on ordinary record routes (D29 residual); the policy governs routes, not
   token lifetime. With no trusted proxy an IP restriction sees the proxy's

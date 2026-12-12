@@ -182,9 +182,12 @@ static size_t read_env(void) {
     return n;
 }
 /* The whole PLATFORM_ prefix is refused, which covers the launcher-set D44 directory names
- * (PLATFORM_APP_*) as well as the platform settings and the internal settings key. */
+ * (PLATFORM_APP_*) as well as the platform settings and the internal settings key. The list
+ * below is the platform's own D11 list; a unit test in src/validate.rs fails if the two
+ * diverge. PB_CLIENT_ADDRESS is the one name the gateway owns and the launcher still admits,
+ * only with the pinned header value (see apply_env). */
 static int allowed_name(const char *s, size_t len) {
-    static const char *controlled[] = {"HOME","TMPDIR","TZ","PATH","GOMAXPROCS","GOMEMLIMIT","GOGC","GODEBUG","GOTRACEBACK"};
+    static const char *controlled[] = {"HOME","TMPDIR","TZ","PATH","GOMAXPROCS","GOMEMLIMIT","GOGC","GODEBUG","GOTRACEBACK","PB_TRUSTED_PROXY_HEADERS"};
     if (len < 1 || len > 128 || !((s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_')) return 0;
     for (size_t i = 0; i < len; i++)
         if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_')) return 0;

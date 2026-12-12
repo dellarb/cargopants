@@ -231,24 +231,33 @@ impl Output {
 
 /// Replace every secret, then drop a leading suffix (`cut_start`) or a trailing prefix
 /// (`cut_end`) of any secret, where the excerpt was cut out of a longer stream.
+///
+/// Matching ignores ASCII case: an echo in capitals is the common accidental form, and
+/// case-folding closes it without a transform engine. Every other transform (a partial
+/// or split value, a re-encoded or encrypted one) is out of reach by design; see D31 for
+/// what this does not cover and why no matcher can.
 pub(crate) fn scrub(bytes: &[u8], secrets: &[&[u8]], cut_start: bool, cut_end: bool) -> String {
     let mut hidden = vec![false; bytes.len()];
-    for s in secrets {
-        for (i, window) in bytes.windows(s.len()).enumerate() {
-            if window == *s {
-                hidden[i..i + s.len()].fill(true);
+    if !secrets.is_empty() {
+        let folded = bytes.to_ascii_lowercase();
+        for s in secrets.iter().filter(|s| !s.is_empty()) {
+            let s = s.to_ascii_lowercase();
+            for (i, window) in folded.windows(s.len()).enumerate() {
+                if window == s.as_slice() {
+                    hidden[i..i + s.len()].fill(true);
+                }
             }
-        }
-        let max = s.len().min(bytes.len());
-        if cut_end && let Some(k) = (1..=max).rev().find(|&k| bytes.ends_with(&s[..k])) {
-            hidden[bytes.len() - k..].fill(true);
-        }
-        if cut_start
-            && let Some(k) = (1..=max)
-                .rev()
-                .find(|&k| bytes.starts_with(&s[s.len() - k..]))
-        {
-            hidden[..k].fill(true);
+            let max = s.len().min(folded.len());
+            if cut_end && let Some(k) = (1..=max).rev().find(|&k| folded.ends_with(&s[..k])) {
+                hidden[folded.len() - k..].fill(true);
+            }
+            if cut_start
+                && let Some(k) = (1..=max)
+                    .rev()
+                    .find(|&k| folded.starts_with(&s[s.len() - k..]))
+            {
+                hidden[..k].fill(true);
+            }
         }
     }
     let mut redacted = Vec::with_capacity(bytes.len());
@@ -371,7 +380,13 @@ impl Platform {
         let mut env = Vec::new();
         let mut secrets = Vec::new();
         for r in rows {
-            if crate::validate::is_reserved_prefix(&r.name) {
+            // Reserved settings never reach a worker. Nor do launcher-controlled names: the
+            // API refuses to set them, but a row written by an older version may still exist,
+            // and the launcher would refuse the entry and fail the start. Deleting such a row
+            // stays possible through the API.
+            if crate::validate::is_reserved_prefix(&r.name)
+                || crate::validate::is_launcher_controlled(&r.name)
+            {
                 continue;
             }
             let value = match (&r.value, &r.sealed) {
@@ -2306,6 +2321,33 @@ mod tests {
         o.push(format!("boot {secret} ok /_/#/pbinstall/eyJabc.def done").as_bytes());
         let s = o.summary(&secrets);
         assert_eq!(s, "boot [secret] ok /_/#/pbinstall/[redacted] done");
+        // ASCII case is not significant: an echo in other capitals, and a differently-cased
+        // fragment at either excerpt cut, are masked too (D31).
+        let mut upper = Output::default();
+        upper.push(format!("boot {} ok", secret.to_ascii_uppercase()).as_bytes());
+        assert_eq!(upper.summary(&secrets), "boot [secret] ok");
+        assert_eq!(
+            scrub(
+                b"using HUNTER2-SECRET now",
+                &[b"hunter2-secret"],
+                false,
+                false
+            ),
+            "using [secret] now"
+        );
+        assert_eq!(
+            scrub(
+                b"TER2-0123456789 tail",
+                &[b"hunter2-0123456789"],
+                true,
+                false
+            ),
+            "[secret] tail"
+        );
+        assert_eq!(
+            scrub(b"head HUNTER2-0123", &[b"hunter2-0123abcd"], false, true),
+            "head [secret]"
+        );
         assert_eq!(
             scrub(b"before abcdef after", &[b"abcd", b"cdef"], false, false),
             "before [secret] after"

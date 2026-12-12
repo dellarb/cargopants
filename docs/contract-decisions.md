@@ -354,9 +354,16 @@ and no directory.
 
 - Names `^[A-Z_][A-Z0-9_]{0,127}$`. Values: UTF-8, no NUL, ≤ 32 KiB each, ≤
   256 KiB per app in total.
-- Names the launcher controls are refused (`422 reserved_variable`): `HOME`,
-  `TMPDIR`, `TZ`, `PATH`, `GOMAXPROCS`, `GOMEMLIMIT`, `GOGC`, `GODEBUG`,
-  `GOTRACEBACK`, and any `LD_*`.
+- Names the launcher controls are refused (`422 reserved_variable`) for every
+  caller: `HOME`, `TMPDIR`, `TZ`, `PATH`, `GOMAXPROCS`, `GOMEMLIMIT`, `GOGC`,
+  `GODEBUG`, `GOTRACEBACK`, `PB_CLIENT_ADDRESS`,
+  `PB_TRUSTED_PROXY_HEADERS`, and any `LD_*`. The list is one constant
+  (`LAUNCHER_CONTROLLED` in `src/validate.rs`), the launcher refuses the same
+  names, and a unit test fails if the two lists diverge. `PB_CLIENT_ADDRESS`
+  is the one name the launcher still admits, only with the single header value
+  the gateway pins (D43). A row stored by an older version is never passed to
+  a worker (the start path skips it) and stays deletable; it cannot be set
+  again.
 - `PLATFORM_*` names are typed platform settings, host-writable only. The
   allowed set is closed: `PLATFORM_HOSTNAME`, `PLATFORM_MODE`,
   `PLATFORM_IDLE_TIMEOUT`, `PLATFORM_EXEC_TIMEOUT`, `PLATFORM_EGRESS`,
@@ -891,9 +898,17 @@ routing) depends on it.
   no level filter is given.
 - **Redaction at ingest** (before a byte is written): installer tokens
   (`pbinstall/…`), every secret variable value of the app known when the
-  worker started (`[secret]`, including a secret split by a line), and
-  platform key tokens. Secrets set after a line was written are not
-  retroactively removed (clear the logs).
+  worker started (`[secret]`), and platform key tokens. Secret matching
+  ignores ASCII case, so an echo in capitals is masked. It is literal matching
+  and nothing more: a partial or truncated value, a value split across two
+  lines or by the 8 KiB line cut, and a re-encoded (base64, URL, hex,
+  JSON-escaped) or encrypted form are not matched. Secrets set after a line
+  was written are not retroactively removed (clear the logs); there is no
+  read-time pass and no retained history of earlier values. The worker already
+  holds its own values in its environment, so redaction protects other log
+  readers and the retained bytes from accidental disclosure — it cannot stop a
+  release that deliberately transforms or splits the values it is given. For
+  those cases the only reliable control is not logging the value.
 - **A slow reader or slow disk never blocks a worker.** Pipe readers push
   to a bounded queue with `try_send` and a per-worker token bucket (1 MiB/s,
   2 MiB burst). The first rate-limit drop is reported immediately, further
@@ -910,7 +925,7 @@ routing) depends on it.
   removes all segments, then appends one `logs_cleared` lifecycle entry
   (key ID). Return `204` only after acknowledgement. Removal, write or acknowledgement failure gives `500 internal` and may leave a partial clear. App keys use both, for their own app only (D24).
 - Excerpts in `errors[].message` (D27) remain and are produced from the same
-  redaction.
+  redaction, with the same reach and the same limits.
 
 ### D32 — Storage accounting, allowance and the free-space floor
 
@@ -1302,6 +1317,11 @@ and the D49 Compose capabilities.
   URL userinfo and fragments are rejected. No destination-IP filtering is
   applied (the caller is already a host admin who can configure any
   destination; this differs from the sandboxed-worker egress broker, D35).
+  That deliberately includes the platform's own loopback listener: a webhook
+  may address the management port. Accepted as operator-authorised behaviour
+  (pen test, 2026-12-12, informational, no privilege crossed — nothing secret
+  is served there, redirects are never followed, and no further destination
+  filtering is added for it).
   SMTP `tls` is `starttls` (default; fails closed when not advertised),
   `tls` (implicit) or `none` (cleartext, trusted LAN relays without login
   only). `none` stays accepted with a username/password so existing relays

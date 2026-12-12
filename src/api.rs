@@ -1883,6 +1883,17 @@ async fn patch_variables(
             changes.push(reserved_change(&id, name, entry)?);
             continue;
         }
+        // Deleting is always allowed for a name the platform refuses to set: a
+        // launcher-controlled row can only have been written by an older version, it is
+        // never passed to a worker (`Platform::worker_env` skips it), and deleting must stay
+        // possible or such a row could never be removed.
+        if entry.is_null() {
+            changes.push(db::VarChange {
+                name: name.clone(),
+                op: db::VarOp::Delete,
+            });
+            continue;
+        }
         if validate::is_launcher_controlled(name) {
             return Err(reserved_err(
                 name,
@@ -1900,13 +1911,6 @@ async fn patch_variables(
                 "reserved_variable",
                 "this name carries the client address the gateway resolves and cannot be set",
             ));
-        }
-        if entry.is_null() {
-            changes.push(db::VarChange {
-                name: name.clone(),
-                op: db::VarOp::Delete,
-            });
-            continue;
         }
         let w = parse_write(entry)?;
         changes.push(ordinary_change(&p, &id, name, w.value, w.secret)?);
