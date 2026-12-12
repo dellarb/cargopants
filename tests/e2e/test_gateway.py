@@ -44,12 +44,84 @@ def open_stream(gw, host):
 
 
 class GatewayLifecycle(unittest.TestCase):
+    def test_app_boundaries(self):
+        with Workdir() as root:
+            g = Gateway(root / "data").start()
+            try:
+                mode = ISOLATION or "auto"
+                info = g.api("GET", "/api/v1/host/status")[2]["capabilities"]["isolation"]
+                self.assertEqual(info["mode"], mode)
+                self.assertTrue(info["app_identities"])
+                state = "disabled" if mode == "standard" else "active" if LANDLOCK_ABI >= 6 else "unavailable"
+                self.assertEqual(info["landlock"]["state"], state)
+                self.assertEqual("landlock" in info["mechanisms"], state == "active")
+                for task in Path(f"/proc/{g.proc.pid}/task").iterdir():
+                    lines = (task / "status").read_text().splitlines()
+                    for field in ("CapEff", "CapBnd", "CapPrm"):
+                        self.assertIn(f"{field}:\t00000000000000e3", lines)
+
+                def deploy(name, hook):
+                    g.create_app(name, f"{name}.{BASE}")
+                    archive = zip_release("basic", {
+                        "manifest.json": json.dumps({"version": "1", "pocketbase": "0.43.1"}),
+                        "pb_hooks/check.pb.js": hook,
+                    })
+                    self.assertEqual(g.upload(name, archive)[0], 201)
+                    s, _, body = g.activate(name, "1")
+                    self.assertEqual(s, 200, body)
+                    self.assertEqual(g.host(f"{name}.{BASE}", path="/api/health")[0], 200)
+                    return worker_pid(g.app_port(name))
+
+                victim = deploy("second", "// fixture")
+                second = g.data / "apps/second"
+                targets = [second / "pb_data/data.db", second / "releases/1/pb_public/index.html",
+                           g.data / NAMES["PLATFORM_DB_FILE"], g.data / NAMES["ENCRYPTION_KEY_FILE"],
+                           Path(f"/proc/{victim}/environ")]
+                for f in targets:
+                    self.assertTrue(f.is_file(), f)
+                urls = [f"http://127.0.0.1:{g.port}/api/v1/info",
+                        f"http://127.0.0.1:{g.app_port('second')}/api/health",
+                        "http://169.254.169.254/", "http://[::1]/"]
+                hook = """
+routerAdd("GET", "/api/check", e => {
+    const can = fn => { try { fn(); return true } catch (_) { return false } }
+    const write = path => can(() => $os.writeFile(path, "test", 384))
+    return e.json(200, {
+        control: write($os.getenv("PLATFORM_APP_DATA_DIR") + "/control"),
+        reads: TARGETS.map(p => can(() => $os.readFile(p))),
+        writes: TARGETS.slice(0,4).map(write),
+        ownRelease: write($os.getenv("PLATFORM_APP_RELEASE_DIR") + "/pb_public/new"),
+        connects: URLS.map(url => can(() => $http.send({url:url,method:"GET",timeout:1})))
+    })
+})
+""".replace("TARGETS", json.dumps(list(map(str, targets)))).replace("URLS", json.dumps(urls))
+                first = deploy("first", hook)
+                uid = (g.data / "apps/first/pb_data").stat().st_uid
+                self.assertNotEqual(uid, (second / "pb_data").stat().st_uid)
+                self.assertEqual(Path(f"/proc/{first}").stat().st_uid, uid)
+                s, _, result = g.host(f"first.{BASE}", path="/api/check")
+                self.assertEqual(s, 200, result)
+                self.assertEqual(result, dict(control=True, reads=[False]*5, writes=[False]*4,
+                                               ownRelease=False, connects=[False]*4))
+                self.assertEqual(g.api("POST", "/api/v1/apps/first/restart")[0], 200)
+                self.assertEqual(g.api("DELETE", "/api/v1/apps/first?confirm=first")[0], 200)
+                self.assertEqual(g.host(f"second.{BASE}", path="/api/health")[0], 200)
+                self.assertEqual(worker_pid(g.app_port("second")), victim)
+            finally:
+                g.stop()
+
     def test_provisioning_logs_launcher_failure_before_fifo_open(self):
         class Abi99Gateway(Gateway):
             binary = Path("/opt/abi99/bin/gateway")
 
         with Workdir() as root:
-            gw = Abi99Gateway(root / "data").start()
+            gw = Abi99Gateway(root / "data", env={env_name("ISOLATION"): "strict"})
+            if LANDLOCK_ABI < 6:
+                rc, log = gw.start(expect_failure=True)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("strict requires Landlock", log)
+                return
+            gw.start()
             try:
                 status, _, body = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
                 self.assertEqual(status, 200, body)

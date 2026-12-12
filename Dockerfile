@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
-# Runtime image: gateway + launcher + pinned PocketBase + provisioning hook. Non-root, no
-# capabilities needed, default seccomp. Build context must contain build/<arch>/pocketbase
+# Runtime image: gateway + launcher + pinned PocketBase + provisioning hook. Root entry for the
+# bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
+# own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain build/<arch>/pocketbase
 # (scripts/fetch-pocketbase.sh verifies it against pocketbase.lock). All pinned base images
 # are multi-arch indexes containing linux/arm64, and TARGETARCH (provided by BuildKit) selects
 # the matching PocketBase, so the same Dockerfile builds natively on AMD64 and ARM64 hosts;
@@ -53,10 +54,11 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY build/${TARGETARCH}/pocketbase /usr/local/bin/pocketbase
 # The entry point starts as root ONLY for the gateway's early bootstrap
 # (src/bootstrap.rs): it initializes a fresh empty /data, drops to
-# 10001:10001, clears every capability set (bounding included) and verifies
-# the drop before any listener binds or worker launches. Compose grants
-# exactly those early-boot capabilities and drops all others; the
-# long-running gateway and every worker are non-root. Never widen this.
+# 10001:10001 keeping only the supervisor capabilities (CHOWN, DAC_OVERRIDE,
+# KILL, SETGID, SETUID; D49) and verifies the drop before any listener binds
+# or worker launches. Every worker runs as its app's own uid with no
+# capabilities. Compose grants exactly the bootstrap + supervisor set and
+# drops all others. Never widen this.
 USER 0:0
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/gateway"]
@@ -74,5 +76,7 @@ RUN mkdir -p /opt/abi99/bin \
     && ln -s /usr/local/libexec /opt/abi99/libexec
 COPY tests/e2e /opt/tests/e2e
 COPY tests/fixtures /opt/tests/fixtures
-USER 10001:10001
+# The harness starts as root like the runtime entry point, so each gateway it starts
+# bootstraps and drops to 10001 with only the supervisor capabilities (D49).
+USER 0:0
 ENTRYPOINT ["python3", "-I", "/opt/tests/e2e/run.py"]

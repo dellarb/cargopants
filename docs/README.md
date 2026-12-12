@@ -14,14 +14,14 @@ The product name is a working title; see [naming.md](naming.md).
 | --- | --- |
 | [../contract/openapi.yaml](../contract/openapi.yaml) | Authoritative OpenAPI 3.1 contract (`openapi.json` is generated). |
 | [../contract/SKILL.md](../contract/SKILL.md) | Initial agent workflow guide, served as `/SKILL.md`. |
-| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D48` with rationale (D48: delivery reliability and counts. D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake by default, wake gated off; D38: capability matrix; D39: egress broker readiness). |
+| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D49` with rationale (D49 covers portable application isolation. D48: delivery reliability and counts. D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake by default, wake gated off; D38: capability matrix; D39: egress broker readiness). |
 | [permissions.md](permissions.md) | Caller × operation permission matrix (checked against the contract). |
 | [state-machine.md](state-machine.md) | App lifecycle × mode state machine and failure cases. |
 | [naming.md](naming.md) | Naming constants and operator env vars. |
 | [credentials.md](credentials.md) | The two operator credentials (encryption key and configured management key): precedence, startup refusals, Compose/env-file setup, private key backup and restore, replacing only the management key (D12, D45). |
 | [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
 | [reverse-proxy.md](reverse-proxy.md) | Caddy and Nginx Proxy Manager (untested) setup, shared network, wildcard DNS/TLS. |
-| [production.md](production.md) | Production single-container Compose example and quickstart: kernel preflight, data-dir/user-namespace ownership, HTTPS proxy defaults, resource/PID/log bounds, restart and health. |
+| [production.md](production.md) | Production single-container Compose example and quickstart: isolation modes and upgrades, data-dir/user-namespace ownership, HTTPS proxy defaults, resource/PID/log bounds, restart and health. |
 
 Test-suite performance (baseline, measurements, serial exceptions):
 [test-performance.md](test-performance.md).

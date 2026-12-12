@@ -77,10 +77,12 @@ pub struct Worker {
     pub tmp: PathBuf,
     /// D37: the memory limit the worker was started with, if any.
     pub memory_limit: Option<u64>,
-    /// D35: the egress broker serving this worker, when it was started with egress on.
+    /// D35/D49: the socket broker serving this worker (bind always, connect with egress on).
     /// D39: kept so startup waits for its positive ready signal and a later broker exit
     /// is observable as a degraded app instead of a silently unbrokered one.
     pub broker: Option<crate::egress::BrokerHandle>,
+    /// D35: started with egress on (a later broker exit then degrades outbound traffic).
+    pub egress: bool,
     /// Bounded excerpt of the worker's stderr (D37: Go's `out of memory` fatal error).
     pub tail: Arc<StdMutex<crate::lifecycle::Output>>,
     /// The worker's slot under the host cap; handed back on stop so an activation can reuse it.
@@ -324,6 +326,8 @@ pub struct Paths {
 
 pub struct ProvisionRequest<'a> {
     pub app_id: &'a str,
+    /// D49: the app's own identity, reserved before its directories are created.
+    pub uid: u32,
     pub email: &'a str,
     pub password: &'a str,
 }
@@ -346,6 +350,8 @@ pub trait Provision: Send + Sync {
 
 pub struct Platform {
     pub cfg: Config,
+    /// D49: the effective isolation mode and mechanisms, fixed at startup.
+    pub isolation: crate::isolation::Isolation,
     pub db: Db,
     pub crypto: Arc<Crypto>,
     pub paths: Paths,

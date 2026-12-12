@@ -298,6 +298,7 @@ operation on the same app is running: wait and re-read state.
   written (a secret you add later is not removed from earlier lines). A
   very chatty app has lines dropped (`app.output_dropped`). PocketBase's own
   request-log database is separate.
+- **Isolation** (D49, host only) is reported by `GET /api/v1/host/status` in `capabilities.isolation`. Check `mechanisms` and `landlock.state` for active protections. The operator selects auto, standard or strict at gateway startup.
 - **Storage and limits** (`resources` on the app, `GET /api/v1/host/status`):
   `PLATFORM_STORAGE_ALLOWANCE` makes uploads fail with `507
   storage_allowance_exceeded`; writes by your app are measured every minute

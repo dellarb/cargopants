@@ -2,19 +2,9 @@
 # compose.yaml, hardened for a long-running host. This is a standalone file
 # (not an override of compose.yaml): run it with
 #   docker compose -f compose.production.yaml up -d
-# or use scripts/quickstart-production.sh, which checks the kernel and
+# or use scripts/quickstart-production.sh, which checks the architecture and
 # env file before starting anything. See docs/production.md for sizing,
 # user-namespace, proxy, registry-image and bootstrap-key guidance.
-#
-# First start needs no second service and no manual mkdir/chown: on
-# ordinary rootful Docker the daemon may create a missing ./data
-# root-owned and empty, and the gateway binary itself initializes that
-# verified-empty directory during a strictly local early bootstrap
-# (src/bootstrap.rs) — before it binds any listener or launches any
-# worker — then drops to 10001:10001 with every capability cleared and
-# verified. Populated data is never chowned or chmodded: correct
-# ownership is left untouched and wrong ownership fails closed with
-# recovery guidance. The root entry below exists only for that bootstrap.
 #
 # The listener stays published on loopback only. Put a TLS-terminating
 # HTTPS reverse proxy on the host in front of it (it must forward the
@@ -48,13 +38,10 @@ services:
           # directory before serving. See docs/production.md for the
           # exact rules.
           create_host_path: true
-    # Root entry for the early bootstrap ONLY: the gateway drops to
-    # 10001:10001 and clears all capabilities before binding a listener,
-    # so the serving process is never root. The six capabilities are the
-    # bootstrap's complete set — chown/chmod/list a verified-empty /data
-    # (CHOWN, FOWNER, DAC_READ_SEARCH), drop the bounding set (SETPCAP),
-    # then setgid/setuid (SETGID, SETUID) — all dropped and verified gone
-    # before serving. Do not widen.
+    # Root bootstrap initializes empty storage, then drops FOWNER and SETPCAP.
+    # The gateway serves as 10001 with the five supervisor capabilities.
+    # Workers run as distinct app users with no capabilities. Set <ENV>_ISOLATION
+    # in the env file to auto (default), standard or strict. See docs/production.md.
     user: "0:0"
     # Restart after a host reboot or daemon restart, but stay stopped if
     # an operator stops the container manually.
@@ -62,7 +49,7 @@ services:
     read_only: true
     init: true
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER, SETPCAP, SETGID, SETUID]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
     security_opt: [no-new-privileges:true]
     # Conservative outer bounds for the single container (gateway plus up
     # to the host worker cap; default 10 workers). Size these with the

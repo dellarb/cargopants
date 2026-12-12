@@ -49,23 +49,19 @@ Measured spike numbers are synthetic guidance, not SLAs:
 
 Known gaps:
 
-- Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12 and ABI 8 was tested in the spike; ABI 7 has not been tested.
-- Sibling metadata remains visible to workers.
+- Landlock ABI 6 (minimum for the optional layer) is verified natively on AMD64 kernel 6.12 and ABI 8 was tested in the spike; ABI 7 has not been tested.
+- Some process metadata remains visible without Landlock (D49).
 - There is no hard per-app RAM or disk quota.
 
 ## 1. Architecture and persistence
 
 - One long-running Docker container and one persistent bind mount, `./data`.
-  First-boot storage preparation is native to the gateway binary: the
-  image entry point starts as root only for a strictly local early
-  bootstrap (exactly CHOWN, DAC_READ_SEARCH, FOWNER, SETPCAP, SETGID and
-  SETUID) that initializes a fresh empty data directory to the runtime
-  `10001:10001` pair at mode `0700`, then drops to that user, clears every
-  capability set and verifies the drop before any listener binds or any
-  worker launches. Populated data is never chowned or chmodded and
-  misowned populated data fails closed; the serving gateway and workers
-  are non-root with all capabilities dropped, Landlock/seccomp and the
-  read-only rootfs unchanged.
+  D49 requires per-app Linux identities, file permissions, seccomp,
+  no-new-privileges and a socket broker. The root entry prepares storage,
+  drops FOWNER and SETPCAP and serves as 10001 with CHOWN, DAC_OVERRIDE,
+  KILL, SETGID and SETUID. Workers have no usable capabilities. Landlock
+  ABI ≥ 6 adds a second layer in auto when available, is required in
+  strict and disabled in standard. Required setup failures refuse startup.
   No Docker socket, required sidecar, external database, nested runtime
   or build service.
 - One shared, pinned, unmodified PocketBase executable, and one worker process
@@ -316,8 +312,8 @@ GET    /api/v1/apps/{id}/logs
   The broker checks destination addresses. Private-network isolation under
   arbitrary host routing and general outbound-on operation are outside the
   validated scope (D35).
-  - With outbound on, PocketBase and the broker must both signal readiness
-    within the existing start deadline. A later broker exit fails subsequent
+  - In all modes, PocketBase and the broker must both signal readiness
+    within the existing start deadline. With outbound on, a later broker exit fails subsequent
     outbound connects closed and serves in-memory `degraded` health. Inbound
     keeps running until the next ordinary stop/start (D39).
   - Host-level notification connectivity is separate from app egress.

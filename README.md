@@ -30,16 +30,16 @@ host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
 
 ## Local Compose bootstrap
 
-On a Linux host with Docker Compose and Landlock ABI 6 or later (Linux 6.12+), run these
+On a Linux host with Docker Compose and seccomp notification support, run these
 commands from a fresh checkout. The management hostname is selected by the
 HTTP `Host` header. The data directory needs no manual setup: on
 `docker compose up` the gateway binary itself initializes a missing or
-empty `./data` to the container UID/GID (`10001:10001`, mode `0700`)
+empty `./data` to the container UID/GID (`10001:10001`, mode `0711`)
 during an early bootstrap — before any listener binds — then drops to
-that user with all capabilities cleared, and leaves existing
-correctly-owned data untouched (non-empty data with the wrong owner
-fails closed with recovery guidance — see
-[`docs/production.md`](docs/production.md)).
+that user with five supervisor capabilities. Workers run as separate
+app users. Before upgrading, back up the stopped data tree and review
+the schema and ownership migration in
+[`docs/production.md`](docs/production.md).
 
 ```sh
 scripts/fetch-pocketbase.sh
@@ -63,7 +63,7 @@ the API or the dashboard.
 For a long-running host, use the production example instead: it keeps the
 same single container and data directory, and adds an `unless-stopped`
 restart policy, a dependency-free healthcheck, bounded Docker logs,
-conservative memory/CPU/PID limits and fail-fast kernel/data-directory
+conservative memory/CPU/PID limits and architecture and data-directory
 checks in a quickstart script. See [`docs/production.md`](docs/production.md)
 (`compose.production.yaml`, `scripts/quickstart-production.sh`).
 
@@ -170,7 +170,7 @@ requests through the proxy. Nginx Proxy Manager is not tested; see
 [`docs/reverse-proxy.md`](docs/reverse-proxy.md).
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
-Native AMD64 is the supported V1 target (Landlock ABI 6+; see
+Native AMD64 is the supported V1 target (optional Landlock ABI 6+, see
 [`docs/production.md`](docs/production.md)). Native Linux ARM64 packaging is
 code-ready (Phase 9)
 but ARM64 support is **not claimed** until the native contract, Rust,

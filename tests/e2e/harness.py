@@ -1,9 +1,18 @@
 """Stdlib-only helpers for the container e2e tests: processes, HTTP, the platform DB.
 
 Synthetic data only. Everything runs inside the test image under the ordinary Docker
-restrictions (read-only rootfs, no capabilities, no network, default seccomp).
+restrictions (read-only rootfs, no network, default seccomp, no-new-privileges) with the
+production Compose capability set: the harness starts as root like the image entry point, so
+every gateway it starts bootstraps and drops to 10001 with only the supervisor capabilities
+(D49), and direct launcher tests run workers as per-app identities.
 """
+import ctypes
+import errno
+import fcntl
 import http.client as httpc
+import select
+import struct
+import threading
 import json
 import os
 import shutil
@@ -39,6 +48,22 @@ ENV_PREFIX = NAMES["ENV_PREFIX"]
 LAUNCHER = BIN / NAMES["LAUNCHER_NAME"]
 MGMT_HOST = "manage.example.test"
 BOOTSTRAP = "bootstrap-key-for-tests-0123456789-abcdef"
+GATEWAY_UID = 10001
+APP_ID_MIN = 30000
+
+
+def _landlock_abi():
+    try:
+        return int(subprocess.run([str(LAUNCHER), "--abi"], capture_output=True, text=True, timeout=10).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+LANDLOCK_ABI = _landlock_abi()
+# The launcher's LANDLOCK argument for direct launcher tests; the gateway decides its own
+# from <ENV>_ISOLATION (E2E_ISOLATION selects the mode for every gateway a test starts).
+LANDLOCK = "on" if LANDLOCK_ABI >= 6 and os.environ.get("E2E_ISOLATION") != "standard" else "off"
+ISOLATION = os.environ.get("E2E_ISOLATION")
 
 
 def env_name(suffix):
@@ -204,11 +229,14 @@ class Gateway:
             e[env_name("MANAGEMENT_LISTEN")] = f"127.0.0.1:{self.mgmt_port}"
         if self.bootstrap:
             e[env_name("BOOTSTRAP_KEY")] = self.bootstrap
+        if ISOLATION:
+            e[env_name("ISOLATION")] = ISOLATION
         e.update(self.extra_env)
         return e
 
     def start(self, expect_failure=False):
         self.data.mkdir(parents=True, exist_ok=True)
+        hand_to_gateway(self.data)
         logf = open(self.log, "ab")
         self.proc = subprocess.Popen([str(self.binary)], env=self.environ(), stdout=logf, stderr=logf, stdin=subprocess.DEVNULL)
         logf.close()
@@ -362,12 +390,177 @@ def seed_dormant_app(data, app_id, host, port, version="1"):
     c.close()
 
 
+def hand_to_gateway(data):
+    """What an operator's data directory looks like: owned by the runtime user. The harness
+    runs as root, so anything it seeded directly (rows, trees) is handed over first; the
+    gateway's own startup then applies the per-app layout (D49)."""
+    if os.geteuid() != 0:
+        return
+    for p in [Path(data), *Path(data).rglob("*")]:
+        try:
+            if p.lstat().st_uid == 0:
+                os.lchown(p, GATEWAY_UID, GATEWAY_UID)
+        except FileNotFoundError:
+            pass
+
+
+def app_layout(app, uid, release="release"):
+    """The D49 per-app layout for a hand-built app tree (direct launcher tests): the app root
+    is gateway:app 0710, pb_data and tmp belong to the app identity, the release stays
+    read-only for it."""
+    os.chown(app, GATEWAY_UID, uid)
+    os.chmod(app, 0o710)
+    for d in ("pb_data", "tmp"):
+        for p in [app / d, *(app / d).rglob("*")]:
+            os.lchown(p, uid, uid)
+        os.chmod(app / d, 0o700)
+    rel = app / release
+    if rel.exists():
+        for p in [rel, *rel.rglob("*")]:
+            os.lchown(p, GATEWAY_UID, GATEWAY_UID)
+            if not p.is_symlink():
+                os.chmod(p, 0o755 if p.is_dir() else 0o644)
+
+
+def as_app(uid):
+    """preexec_fn: become app identity `uid` with no supplementary groups, as the gateway does."""
+    def drop():
+        os.setgroups([])
+        os.setresgid(uid, uid, uid)
+        os.setresuid(uid, uid, uid)
+    return drop
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+NOTIF_RECV, NOTIF_SEND, NOTIF_ID_VALID, NOTIF_ADDFD = 0xC0502100, 0xC0182101, 0x40082102, 0x40182103
+SYS_BIND = {"x86_64": 49, "aarch64": 200}[os.uname().machine]
+SYS_CONNECT = {"x86_64": 42, "aarch64": 203}[os.uname().machine]
+
+
+class TestBroker:
+    """The gateway's socket-broker role for direct launcher tests (D35/D49), via the same
+    ioctls: binds are allowed only on TCP 127.0.0.1:<port> (answered with our own bound
+    socket injected over the worker's descriptor); connects are refused. The thread takes the
+    worker's file-system identity to read the call, as the gateway's broker does."""
+
+    def __init__(self, listener, uid, port):
+        self.listener, self.uid, self.port = listener, uid, port
+        self.done = threading.Event()
+        self.binds, self.refused = [], []
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        _libc.setfsgid(self.uid)
+        _libc.setfsuid(self.uid)
+        p = select.poll()
+        p.register(self.listener, select.POLLIN)
+        while not self.done.is_set():
+            for _, ev in p.poll(200):
+                if ev & select.POLLIN:
+                    buf = bytearray(80)
+                    try:
+                        fcntl.ioctl(self.listener, NOTIF_RECV, buf, True)
+                    except OSError:
+                        continue
+                    self.handle(buf)
+                elif ev & (select.POLLHUP | select.POLLERR):
+                    return
+
+    def answer(self, nid, err):
+        try:
+            fcntl.ioctl(self.listener, NOTIF_SEND, struct.pack("QqiI", nid, 0, -err, 0))
+        except OSError:
+            pass
+
+    def handle(self, buf):
+        nid, pid, _flags, nr, _arch, _ip = struct.unpack_from("QIIiIQ", buf, 0)
+        args = struct.unpack_from("6Q", buf, 32)
+        addr = None
+        try:
+            with open(f"/proc/{pid}/mem", "rb", buffering=0) as mem:
+                mem.seek(args[1])
+                raw = mem.read(min(args[2], 128))
+            family, port = struct.unpack_from("=H", raw, 0)[0], struct.unpack_from("!H", raw, 2)[0]
+            proto = os.getxattr(f"/proc/{pid}/fd/{args[0]}", "system.sockprotoname").rstrip(b"\0")
+            if family == socket.AF_INET:
+                addr = (proto, socket.inet_ntoa(raw[4:8]), port)
+            elif family == socket.AF_INET6:
+                addr = (proto, socket.inet_ntop(socket.AF_INET6, raw[8:24]), port)
+        except OSError:
+            pass
+        try:
+            fcntl.ioctl(self.listener, NOTIF_ID_VALID, struct.pack("Q", nid))
+        except OSError:
+            return
+        if nr == SYS_BIND and addr == (b"TCP", "127.0.0.1", self.port):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.setblocking(False)
+            s.bind(("127.0.0.1", self.port))
+            try:
+                fcntl.ioctl(self.listener, NOTIF_ADDFD, struct.pack("QIIII", nid, 1, s.fileno(), args[0], os.O_CLOEXEC))
+            except OSError:
+                s.close()
+                return
+            s.close()
+            self.binds.append(addr)
+            self.answer(nid, 0)
+        else:
+            self.refused.append((nr, addr))
+            self.answer(nid, errno.EACCES)
+
+    def stop(self):
+        self.done.set()
+
+
+def process_metadata(path):
+    """Read a synthetic worker's proc entry using its filesystem credentials."""
+    uid = path.parent.stat().st_uid
+    gid = _libc.setfsgid(uid)
+    old = _libc.setfsuid(uid)
+    try:
+        return path.read_bytes()
+    finally:
+        _libc.setfsuid(old)
+        _libc.setfsgid(gid)
+
+
+def launch(cmd, uid, port=0, block=None, **kw):
+    """Start the launcher as app identity `uid` with a socket broker on fd 3, like the gateway.
+    Returns (process, broker); broker is None if the launcher never handed over a listener."""
+    ours, theirs = socket.socketpair()
+    drop = as_app(uid)
+
+    def pre():
+        drop()
+        os.dup2(theirs.fileno(), 3)
+    proc = subprocess.Popen(cmd, close_fds=False, preexec_fn=pre, **kw)
+    theirs.close()
+    # The launcher consumes the variable block before handing over the listener.
+    if block is not None:
+        proc.stdin.write(block)
+        proc.stdin.close()
+    ours.settimeout(15)
+    broker = None
+    try:
+        _, fds, _, _ = socket.recv_fds(ours, 1, 1)
+        if fds:
+            broker = TestBroker(fds[0], uid, port)
+    except (OSError, socket.timeout):
+        pass
+    ours.close()
+    return proc, broker
+
+
 class Workdir:
-    """A fresh directory under the writable test root, removed afterwards."""
+    """A fresh directory under the writable test root, removed afterwards. Mode 0711 like
+    every ancestor of a data directory: app identities must be able to traverse it (D49)."""
 
     def __enter__(self):
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         self.dir = Path(tempfile.mkdtemp(prefix="e2e-", dir=TMP_ROOT))
+        os.chmod(self.dir, 0o711)
         return self.dir
 
     def __exit__(self, *exc):

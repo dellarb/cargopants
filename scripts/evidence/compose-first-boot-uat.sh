@@ -12,14 +12,14 @@
 #   * restart preserves seeded data and the encryption key, and stays
 #     idempotent on correctly-owned existing data;
 #   * an existing empty directory owned by the host user is initialized
-#     to 10001:10001 mode 0700; an empty correctly-owned 0777 dir is
-#     tightened to 0700; correct non-empty data is left unchanged;
+#     to 10001:10001 mode 0711; an empty correctly-owned 0777 dir is
+#     tightened to 0711; correct non-empty data keeps its contents;
 #   * non-empty data with the wrong owner (directly or through a symlink
 #     source) fails closed, untouched, and the platform never serves;
 #   * a direct --user 10001 start against a root-owned empty directory
 #     fails closed with guidance (no silent root fallback);
 #   * the running gateway process itself is uid/gid 10001 with groups
-#     [10001] and CapEff/CapPrm/CapAmb/CapInh/CapBnd all zero, on a
+#     [10001] and only supervisor capabilities, on a
 #     read-only rootfs behind a loopback-only published port.
 #
 # The image is built from this tree and tagged from the binary's own
@@ -63,7 +63,11 @@ cleanup() {
 }
 trap cleanup EXIT
 die() { echo "FAIL: $*"; exit 1; }
-owner_mode() { stat -c '%u:%g %a' "$1"; }
+owner_mode() {
+  # Check the mapping seen by the service even if the test shell runs in a user namespace.
+  docker run --rm --read-only --network none --cap-drop ALL -v "$1:/data:ro" \
+    --entrypoint stat "$IMAGE" -c '%u:%g %a' /data
+}
 assert_owner_mode() { # PATH EXPECTED LABEL
   local got; got=$(owner_mode "$1")
   [ "$got" = "$2" ] || die "$3: expected owner/mode '$2', got '$got'"
@@ -72,7 +76,7 @@ assert_owner_mode() { # PATH EXPECTED LABEL
 root_sh() { # DIR SCRIPT: run sh as root with DIR mounted at /data
   docker run --rm --user root -v "$1:/data" --entrypoint /bin/sh "$IMAGE" -c "$2" >/dev/null
 }
-root_cat() { # DIR FILE: print FILE (the host user cannot traverse a 0700 10001 dir)
+root_cat() { # DIR FILE: print FILE (only the gateway can read private files)
   docker run --rm --user root -v "$1:/data" --entrypoint /bin/sh "$IMAGE" -c "cat /data/$2"
 }
 
@@ -115,7 +119,7 @@ wait_mgmt() {
 dump_logs() { compose_reg logs --tail 30 >&2 2>/dev/null || true; }
 
 # The gateway *process* (not the bootstrap entry user) must be the runtime
-# pair with every capability set empty. Finds it by exact argv[0] match.
+# pair with exactly the supervisor capabilities. Finds it by exact argv[0] match.
 assert_gateway_state() { # CID LABEL
   local cid=$1 label=$2 status
   status=$(docker exec "$cid" /bin/sh -c '
@@ -133,12 +137,16 @@ assert_gateway_state() { # CID LABEL
   echo "$status" | grep -Eq '^Groups:[[:space:]]+10001[[:space:]]*$' \
     || { echo "$status" >&2; die "$label: gateway supplementary groups are not exactly [10001]"; }
   for cap in CapEff CapPrm CapAmb CapInh CapBnd; do
-    echo "$status" | grep -Eq "^$cap:[[:space:]]+0+$" \
-      || { echo "$status" >&2; die "$label: gateway $cap is not zero after the bootstrap drop"; }
+    case "$cap" in
+      CapEff|CapPrm|CapBnd) expected=00000000000000e3 ;;
+      *) expected=0000000000000000 ;;
+    esac
+    echo "$status" | grep -Eq "^$cap:[[:space:]]+${expected}$" \
+      || { echo "$status" >&2; die "$label: gateway $cap unexpected after the bootstrap drop"; }
   done
   echo "$status" | grep -Eq '^NoNewPrivs:[[:space:]]+1' \
     || { echo "$status" >&2; die "$label: gateway NoNewPrivs is not 1"; }
-  echo "PASS $label: gateway process uid/gid 10001, groups [10001], all capability sets zero, NoNewPrivs 1"
+  echo "PASS $label: gateway process uid/gid 10001, groups [10001], supervisor capabilities verified, NoNewPrivs 1"
 }
 
 # --- 1. Registry shape: standalone file, build: removed, no ./data ---------
@@ -166,7 +174,7 @@ PY
 compose_reg config --quiet || die "registry compose file does not validate"
 compose_reg up -d >/dev/null || { dump_logs; die "registry up with missing ./data"; }
 wait_mgmt || { dump_logs; die "registry gateway not ready with missing ./data"; }
-assert_owner_mode "$T/reg/data" "10001:10001 700" "registry missing default: ./data created and initialized by the gateway bootstrap"
+assert_owner_mode "$T/reg/data" "10001:10001 711" "registry missing default: ./data created and initialized by the gateway bootstrap"
 root_sh "$T/reg/data" 'test -f /data/platform.db' || die "gateway did not create platform.db in the initialized ./data"
 echo "PASS registry missing default: gateway answers on the management host with no proxy/trusted-proxy settings"
 
@@ -174,12 +182,12 @@ cid=$(compose_reg ps -q platform)
 [ -n "$cid" ] || die "no running platform container"
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" = "true" ] || die "platform rootfs not read-only"
 docker inspect -f '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"' || die "platform cap_drop ALL missing"
-for cap in CHOWN DAC_READ_SEARCH FOWNER SETPCAP SETGID SETUID; do
+for cap in CHOWN DAC_OVERRIDE KILL FOWNER SETPCAP SETGID SETUID; do
   docker inspect -f '{{json .HostConfig.CapAdd}}' "$cid" | grep -q "$cap" || die "platform cap_add $cap missing"
 done
 [ "$(docker inspect -f '{{(index .HostConfig.PortBindings "8080/tcp" 0).HostIp}}' "$cid")" = "127.0.0.1" ] \
   || die "platform port not loopback-only"
-echo "PASS platform hardening: read-only rootfs, cap_drop ALL + exactly the six bootstrap caps, loopback-only port"
+echo "PASS platform hardening: read-only rootfs, cap_drop ALL + exactly the seven bootstrap caps, loopback-only port"
 assert_gateway_state "$cid" "registry cold boot"
 
 # Restart preserves seeded data and the encryption key; bootstrap is a no-op
@@ -197,45 +205,45 @@ compose_reg down >/dev/null
 
 # --- 2. Image-only cold boot: docker run, absent ./data, no Compose --------
 # Same flags the Compose platform service pins (default image user is the
-# root bootstrap entry; exactly the six early caps; read-only rootfs).
+# root bootstrap entry; exactly the seven early caps; read-only rootfs).
 docker run -d --name "$IMG_NAME" --read-only --security-opt no-new-privileges:true \
-  --cap-drop ALL --cap-add CHOWN --cap-add DAC_READ_SEARCH --cap-add FOWNER \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add FOWNER \
   --cap-add SETPCAP --cap-add SETGID --cap-add SETUID \
   -p "127.0.0.1:$PORT:8080" -v "$T/imgdata:/data" \
   -e "${prefix}_MANAGEMENT_HOST=$MH" -e "${prefix}_BOOTSTRAP_KEY=$BOOT" \
   "$IMAGE" >/dev/null || die "image-only docker run failed to start"
 wait_mgmt || { docker logs "$IMG_NAME" >&2 2>/dev/null || true; die "image-only cold boot gateway not ready"; }
-assert_owner_mode "$T/imgdata" "10001:10001 700" "image-only cold boot: absent ./data daemon-created and initialized"
+assert_owner_mode "$T/imgdata" "10001:10001 711" "image-only cold boot: absent ./data daemon-created and initialized"
 assert_gateway_state "$IMG_NAME" "image-only cold boot"
 docker rm -f "$IMG_NAME" >/dev/null
 
 # --- 3. Local file, custom missing mount boots ------------------------------
 compose_loc "$T/custom/data" up -d >/dev/null || { dump_logs; die "local up with custom missing mount"; }
 wait_mgmt || { dump_logs; die "local gateway not ready on custom mount"; }
-assert_owner_mode "$T/custom/data" "10001:10001 700" "local custom missing mount: created and initialized, gateway up"
+assert_owner_mode "$T/custom/data" "10001:10001 711" "local custom missing mount: created and initialized, gateway up"
 compose_loc "$T/custom/data" down >/dev/null
 
 # --- 4. Existing empty directories ------------------------------------------
 mkdir -m 0700 "$T/empty-wrong"
 compose_loc "$T/empty-wrong" up -d >/dev/null || { dump_logs; die "empty host-owned dir: boot failed"; }
 wait_mgmt || { dump_logs; die "empty host-owned dir: gateway not ready"; }
-assert_owner_mode "$T/empty-wrong" "10001:10001 700" "existing empty host-owned dir: initialized by bootstrap"
+assert_owner_mode "$T/empty-wrong" "10001:10001 711" "existing empty host-owned dir: initialized by bootstrap"
 compose_loc "$T/empty-wrong" down >/dev/null
 
 mkdir -m 0700 "$T/empty-loose"
 root_sh "$T/empty-loose" 'chown 10001:10001 /data && chmod 0777 /data'
 compose_loc "$T/empty-loose" up -d >/dev/null || { dump_logs; die "empty correct-owned 0777 dir: boot failed"; }
 wait_mgmt || { dump_logs; die "empty correct-owned 0777 dir: gateway not ready"; }
-assert_owner_mode "$T/empty-loose" "10001:10001 700" "existing empty correct-owned 0777 dir: mode tightened to 0700"
+assert_owner_mode "$T/empty-loose" "10001:10001 711" "existing empty correct-owned 0777 dir: mode tightened to 0711"
 compose_loc "$T/empty-loose" down >/dev/null
 
-# --- 5. Correct non-empty data untouched (even at mode 0755) ----------------
+# --- 5. Preserve data and normalize the mode ----------------
 mkdir -p "$T/correct-data"
 root_sh "$T/correct-data" 'printf "keep-me\n" > /data/seeded.txt && chown 10001:10001 /data /data/seeded.txt && chmod 0755 /data'
 compose_loc "$T/correct-data" up -d >/dev/null || { dump_logs; die "correct non-empty dir: boot failed"; }
 wait_mgmt || { dump_logs; die "correct non-empty dir: gateway not ready"; }
-assert_owner_mode "$T/correct-data" "10001:10001 755" "correct non-empty dir: owner/mode left unchanged by bootstrap"
-[ "$(cat "$T/correct-data/seeded.txt")" = "keep-me" ] || die "correct non-empty data changed"
+assert_owner_mode "$T/correct-data" "10001:10001 711" "correct non-empty dir: owner preserved and mode normalized"
+[ "$(root_cat "$T/correct-data" seeded.txt)" = "keep-me" ] || die "correct non-empty data changed"
 echo "PASS correct non-empty dir: contents unchanged"
 compose_loc "$T/correct-data" down >/dev/null
 
@@ -273,7 +281,7 @@ if docker run --rm --user 10001:10001 --cap-drop ALL -v "$T/rootempty:/data" \
     "$IMAGE" >"$T/rootempty.out" 2>&1; then
   die "direct 10001 start on root-owned empty dir unexpectedly served"
 fi
-grep -Eq "cannot read or chown|cannot chown" "$T/rootempty.out" || { cat "$T/rootempty.out" >&2; die "direct 10001 start: no clear guidance"; }
+grep -Eq "started directly as 10001" "$T/rootempty.out" || { cat "$T/rootempty.out" >&2; die "direct 10001 start: no clear guidance"; }
 [ "$(owner_mode "$T/rootempty")" = "$before" ] || die "direct 10001 start: owner/mode changed"
 echo "PASS direct 10001 start on root-owned empty dir: fails closed with guidance, nothing changed"
 

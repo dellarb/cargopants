@@ -2001,7 +2001,27 @@ components:
               note: {type: string}
         capabilities:
           type: object
-          description: The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the internal scheduled-wake gate on) and resource_limits (`reactive`), each with `mode` and `reason`.
+          description: The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the internal scheduled-wake gate on) and resource_limits (`reactive`), each with `mode` and `reason`, plus the effective worker isolation (D49).
+          required: [isolation]
+          properties:
+            isolation:
+              type: object
+              description: "D49: the isolation mode from `<ENV>_ISOLATION` and the mechanisms every worker actually gets. Landlock is `active` (a second layer on every worker), `disabled` (mode standard) or `unavailable` (auto on a host without a usable Landlock; `reason` says why). Mode strict never reports `unavailable`: the platform refuses to start instead."
+              required: [mode, mechanisms, app_identities, landlock, reason]
+              properties:
+                mode: {type: string, enum: [auto, standard, strict]}
+                mechanisms:
+                  type: array
+                  items: {type: string, enum: [per-app-uid-gid, seccomp, socket-broker, no-new-privileges, landlock]}
+                app_identities: {type: boolean, description: "Every worker runs as its app's own uid/gid (always true for a serving platform)."}
+                landlock:
+                  type: object
+                  required: [state, abi, reason]
+                  properties:
+                    state: {type: string, enum: [active, disabled, unavailable]}
+                    abi: {type: [integer, "null"]}
+                    reason: {type: string}
+                reason: {type: string}
     LogLevel:
       type: string
       enum: [debug, info, warn, error]

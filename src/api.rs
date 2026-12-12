@@ -1435,15 +1435,20 @@ async fn create_app_inner(
     p.db.run(move |c| db::check_available(c, &idc, &hc, &mgmt))
         .await
         .map_err(create_error)?;
+    // D49: the app's own identity, reserved (never reused) before anything runs as it.
+    let uid =
+        p.db.run(|c| db::reserve_app_uid(c))
+            .await?
+            .ok_or_else(|| create_error(db::CreateError::NoIdentity))?;
     // Nothing owns this directory: no DB row exists (checked above, under the creation lock),
     // so a leftover is debris of a crashed creation and is moved aside.
-    if let Err(e) = p.create_app_dirs(&id) {
+    if let Err(e) = p.create_app_dirs(&id, uid) {
         if e.kind() != std::io::ErrorKind::AlreadyExists {
             p.discard_app_dir(&id);
             return Err(ApiError::internal("create app directories", e));
         }
         p.discard_app_dir(&id);
-        if let Err(e) = p.create_app_dirs(&id) {
+        if let Err(e) = p.create_app_dirs(&id, uid) {
             p.discard_app_dir(&id);
             return Err(ApiError::internal("create app directories", e));
         }
@@ -1454,6 +1459,7 @@ async fn create_app_inner(
             &p,
             ProvisionRequest {
                 app_id: &id,
+                uid,
                 email: &su.email,
                 password: &su.password,
             },
@@ -1482,7 +1488,7 @@ async fn create_app_inner(
             let base = db::host_settings(c)?.base_domain;
             let (_, resolved) =
                 validate::resolve_hostname(&template, base.as_deref()).map_err(hostname_error)?;
-            db::insert_app(c, &idc, &template, &resolved, &mode, &mgmt).map_err(create_error)
+            db::insert_app(c, &idc, &template, &resolved, &mode, &mgmt, uid).map_err(create_error)
         })
         .await;
     if let Err(e) = inserted {
@@ -1514,6 +1520,11 @@ pub(crate) fn create_error(e: db::CreateError) -> ApiError {
             StatusCode::CONFLICT,
             "hostname_taken",
             "this hostname is reserved for management",
+        ),
+        db::CreateError::NoIdentity => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "no app identity is available (D49 range exhausted)",
         ),
         db::CreateError::NoPort => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,

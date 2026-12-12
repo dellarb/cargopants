@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Minimal production quickstart for the single-container platform.
 #
-# Checks the kernel prerequisites, data-directory ownership and env file
+# Checks the Linux architecture, data-directory ownership and env file
 # before starting anything, builds the runtime image, writes the env
 # file, starts the single platform service from compose.production.yaml
 # (the gateway's native early bootstrap initializes a missing or
@@ -43,24 +43,6 @@ DATA_GID="${PLATFORM_DATA_GID:-10001}"
 
 # --- Kernel prerequisites (fail fast, before Docker is asked to run) -----
 [ "$(uname -s)" = "Linux" ] || die "a Linux host is required (got $(uname -s))"
-kernel=$(uname -r)
-major=${kernel%%.*}
-rest=${kernel#*.}
-minor=${rest%%.*}
-case "$major$minor" in
-  *[!0-9]*|'') die "cannot parse kernel version from uname -r output: $kernel" ;;
-esac
-if [ "$major" -lt 6 ] || { [ "$major" -eq 6 ] && [ "$minor" -lt 12 ]; }; then
-  die "kernel $kernel is too old: the sandbox launcher requires Landlock ABI 6 or newer (Linux 6.12+). See docs/production.md (kernel preflight)."
-fi
-[ -r /sys/kernel/security/lsm ] \
-  || die "cannot verify the active LSM list (/sys/kernel/security/lsm unreadable); Landlock must be enabled in the active LSM list"
-lsm=$(cat /sys/kernel/security/lsm)
-case ",$lsm," in
-  *,landlock,*) ;;
-  *) die "Landlock is not in the active LSM list (active LSMs: $lsm); boot with Landlock enabled, e.g. lsm=landlock,... on the kernel command line" ;;
-esac
-
 case "$(uname -m)" in
   x86_64|amd64) pb_arch=amd64 ;;
   aarch64|arm64) pb_arch=arm64 ;;

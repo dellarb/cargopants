@@ -1,15 +1,4 @@
 services:
-  # The single platform service. First start needs no second service and
-  # no manual mkdir/chown: on ordinary rootful Docker the daemon may create
-  # a missing ./data root-owned and empty, and the gateway binary itself
-  # initializes that verified-empty directory during a strictly local early
-  # bootstrap (src/bootstrap.rs) — before it binds any listener or launches
-  # any worker — then drops to 10001:10001 and clears every capability set
-  # (bounding included), verifying the drop before serving. Populated data
-  # is never chowned or chmodded: correct ownership is left untouched and
-  # wrong ownership fails closed with recovery guidance; see
-  # docs/production.md. The image entry point starts as root only so that
-  # bootstrap can run; the long-running gateway and workers are non-root.
   platform:
     build:
       context: .
@@ -34,16 +23,13 @@ services:
           # empty); the gateway's early bootstrap initializes that empty
           # directory before serving. See docs/production.md.
           create_host_path: true
-    # Root entry for the early bootstrap ONLY (see above): the gateway
-    # drops to 10001:10001 and clears all capabilities before binding a
-    # listener, so the serving process is never root. The six capabilities
-    # are the bootstrap's complete set — chown/chmod/list a verified-empty
-    # /data (CHOWN, FOWNER, DAC_READ_SEARCH), drop the bounding set
-    # (SETPCAP), then setgid/setuid (SETGID, SETUID) — all dropped and
-    # verified gone before serving. Do not widen.
+    # Root bootstrap initializes empty storage, then drops FOWNER and SETPCAP.
+    # The gateway serves as 10001 with the five supervisor capabilities.
+    # Workers run as distinct app users with no capabilities. Set <ENV>_ISOLATION
+    # in the env file to auto (default), standard or strict. See docs/production.md.
     user: "0:0"
     read_only: true
     init: true
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER, SETPCAP, SETGID, SETUID]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
     security_opt: [no-new-privileges:true]

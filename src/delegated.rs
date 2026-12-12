@@ -150,6 +150,7 @@ pub async fn settings_key(p: &Platform, app: &str) -> Result<Option<Zeroizing<St
 pub async fn sanitize_snapshot(
     p: &Platform,
     app: &str,
+    uid: u32,
     stage: &std::path::Path,
 ) -> Result<(), ApiError> {
     let Some(enrolled) = enrollment(p, app).await? else {
@@ -168,16 +169,24 @@ pub async fn sanitize_snapshot(
     provision_managed(
         p,
         app,
+        uid,
         stage,
         enrolled.identity.request("export"),
         Some(&enrolled.identity.settings_key),
     )
     .await
     .map_err(|_| conflict())?;
-    provision_managed(p, app, stage, json!({"managed": "export_finish"}), None)
-        .await
-        .map_err(|_| conflict())?;
-    std::fs::remove_dir(tmp).map_err(|_| failed())?;
+    provision_managed(
+        p,
+        app,
+        uid,
+        stage,
+        json!({"managed": "export_finish"}),
+        None,
+    )
+    .await
+    .map_err(|_| conflict())?;
+    crate::release::remove_tree(&tmp).map_err(|_| failed())?;
     Ok(())
 }
 
@@ -308,9 +317,11 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
     if let Some(w) = worker.take() {
         drop(p.stop_worker(&rt, w, "pocketbase_identity").await);
     }
+    let uid = app.uid.ok_or_else(failed)?;
     provision_managed(
         p,
         id,
+        uid,
         &p.app_dir(id),
         current
             .identity

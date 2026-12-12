@@ -39,6 +39,8 @@ pub struct Config {
     /// of sleeping between runs; `true` retains the opt-in wake-before-due
     /// branch for future hardening. Not a supported end-user feature.
     pub scheduled_wake: bool,
+    /// D49: `<ENV>_ISOLATION` (`auto`, the default; `standard`; `strict`).
+    pub isolation: crate::isolation::Mode,
 }
 
 const KNOWN: &[&str] = &[
@@ -48,6 +50,7 @@ const KNOWN: &[&str] = &[
     "MANAGEMENT_HOST",
     "BOOTSTRAP_KEY",
     "MANAGEMENT_KEY",
+    "ISOLATION",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -168,6 +171,15 @@ impl Config {
             Some("true") => true,
             Some(_) => bail!("{} must be `true` or `false`", env_name("SCHEDULED_WAKE")),
         };
+        let isolation = match get("ISOLATION").as_deref() {
+            None => crate::isolation::Mode::Auto,
+            Some(v) => crate::isolation::Mode::parse(v).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{} must be `auto`, `standard` or `strict`",
+                    env_name("ISOLATION")
+                )
+            })?,
+        };
         Ok(Config {
             data_dir,
             listen,
@@ -179,6 +191,7 @@ impl Config {
             trusted_proxies,
             cookie_secure,
             scheduled_wake,
+            isolation,
         })
     }
 }

@@ -303,19 +303,16 @@ pub struct StartError {
     pub spawned: bool,
 }
 
-/// D39: with egress off, PocketBase readiness alone gates a start. With egress on, the
-/// broker must also have positively signaled that its thread is polling the listener;
-/// a missing signal is never treated as ready, and an exited broker fails the start.
-fn broker_ready(egress: bool, broker: Option<&crate::egress::BrokerHandle>) -> bool {
-    !egress || broker.is_some_and(crate::egress::BrokerHandle::is_ready)
+/// D39/D49: every worker has a socket broker (its bind is brokered even with egress off),
+/// so readiness is PocketBase's answer AND the broker's positive signal that its thread is
+/// polling the listener; a missing signal is never treated as ready, and an exited broker
+/// fails the start.
+fn broker_ready(broker: Option<&crate::egress::BrokerHandle>) -> bool {
+    broker.is_some_and(crate::egress::BrokerHandle::is_ready)
 }
 
-fn broker_failure(egress: bool, broker: Option<&crate::egress::BrokerHandle>) -> Option<String> {
-    if egress {
-        broker.and_then(crate::egress::BrokerHandle::failure_reason)
-    } else {
-        None
-    }
+fn broker_failure(broker: Option<&crate::egress::BrokerHandle>) -> Option<String> {
+    broker.and_then(crate::egress::BrokerHandle::failure_reason)
 }
 
 pub struct Deleted {
@@ -583,12 +580,18 @@ impl Platform {
             // and activation: after a bundled-runtime change a wake, restart, revert or
             // export recovery must not run a release the platform no longer bundles.
             self.check_runtime(id, version).await?;
+            let uid = self.app_uid(id).await?;
             let app_dir = checked_dir(&self.app_dir(id))?;
             let release = self.release_path(id, version)?;
-            let tmp = app_dir.join("tmp").join("worker");
-            let mut b = std::fs::DirBuilder::new();
-            b.mode(0o700).recursive(true);
-            b.create(&tmp)?;
+            let tmp = if self.isolation.identities {
+                crate::isolation::worker_tmp(&app_dir, uid)?
+            } else {
+                let tmp = app_dir.join("tmp").join("worker");
+                let mut b = std::fs::DirBuilder::new();
+                b.mode(0o700).recursive(true);
+                b.create(&tmp)?;
+                tmp
+            };
             checked_dir(&tmp)?;
             // The port is platform-assigned; refuse one that something else already holds.
             drop(
@@ -602,10 +605,10 @@ impl Platform {
             let env = worker_address_env(env);
             let opts = self.worker_options(id, &app_dir, &release, version).await?;
             crate::cron::reset(&tmp);
-            Ok::<_, anyhow::Error>((app_dir, release, tmp, env, secrets, opts))
+            Ok::<_, anyhow::Error>((uid, app_dir, release, tmp, env, secrets, opts))
         }
         .await;
-        let (app_dir, release, tmp, env, secrets, opts) = match prepared {
+        let (uid, app_dir, release, tmp, env, secrets, opts) = match prepared {
             Ok(v) => v,
             Err(e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
@@ -645,7 +648,7 @@ impl Platform {
             .await;
         }
         match self
-            .spawn_and_wait(rt, id, &app_dir, &release, &tmp, env, &secrets, &opts)
+            .spawn_and_wait(rt, id, uid, &app_dir, &release, &tmp, env, &secrets, &opts)
             .await
         {
             Ok((child, output, broker)) => {
@@ -685,6 +688,7 @@ impl Platform {
                     tmp,
                     memory_limit: opts.memory_limit,
                     broker,
+                    egress: opts.egress,
                     tail: output,
                     capacity,
                 })
@@ -711,6 +715,7 @@ impl Platform {
         &self,
         rt: &AppRuntime,
         id: &str,
+        uid: u32,
         app_dir: &Path,
         release: &Path,
         tmp: &Path,
@@ -735,35 +740,31 @@ impl Platform {
         };
         let mut command = Command::new(&self.paths.launcher);
         let parent = std::process::id() as libc::pid_t;
-        // D35: with egress on, the launcher hands its seccomp listener back over fd 3.
-        let handoff = if opts.egress {
-            Some(std::os::unix::net::UnixStream::pair().map_err(|e| {
-                eprintln!("app {id}: egress handoff socket: {e}");
-                failed(
-                    "start",
-                    "the egress broker could not be set up".into(),
-                    false,
-                )
-            })?)
-        } else {
-            None
-        };
-        let theirs = handoff
-            .as_ref()
-            .map(|(_, t)| std::os::fd::AsRawFd::as_raw_fd(t));
-        // Install this before exec, including the launcher's blocking read of stdin.
-        // The parent PID check closes the race where the gateway dies before prctl.
+        // D35/D49: the launcher hands its seccomp listener (bind, and connect with egress
+        // on) back over fd 3; every worker has a broker.
+        let handoff = std::os::unix::net::UnixStream::pair().map_err(|e| {
+            eprintln!("app {id}: socket broker handoff socket: {e}");
+            failed(
+                "start",
+                "the socket broker could not be set up".into(),
+                false,
+            )
+        })?;
+        let theirs = std::os::fd::AsRawFd::as_raw_fd(&handoff.1);
+        // D49: become the app's own identity first (setting it clears the parent-death
+        // signal, so that is installed after), then the parent-death signal, which must be in
+        // place before exec, including the launcher's blocking read of stdin. The parent PID
+        // check closes the race where the gateway dies before prctl.
         unsafe {
             command.pre_exec(move || {
+                crate::isolation::become_app(uid)?;
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 if libc::getppid() != parent {
                     return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                 }
-                if let Some(fd) = theirs {
-                    crate::egress::install_fd3(fd)?;
-                }
+                crate::egress::install_fd3(theirs)?;
                 Ok(())
             });
         }
@@ -784,16 +785,17 @@ impl Platform {
             .arg(&opts.hooks)
             .arg(if opts.egress { "on" } else { "off" })
             .arg(opts.memory_limit.unwrap_or(0).to_string())
+            .arg(if self.isolation.landlock { "on" } else { "off" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
-                eprintln!("app {id}: spawn launcher: {e}");
+                eprintln!("app {id}: spawn launcher as identity {uid}: {e}");
                 failed(
                     "start",
-                    "the sandbox launcher could not be started".into(),
+                    "the sandbox launcher could not be started as the app's own identity".into(),
                     false,
                 )
             })?;
@@ -812,8 +814,9 @@ impl Platform {
                 let _ = stdin.write_all(&block).await;
             });
         }
-        let mut broker: Option<crate::egress::BrokerHandle> = None;
-        if let Some((ours, theirs)) = handoff {
+        let broker: Option<crate::egress::BrokerHandle>;
+        {
+            let (ours, theirs) = handoff;
             drop(theirs);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -821,7 +824,7 @@ impl Platform {
                 let _ = child.wait().await;
                 return Err(failed(
                     "start",
-                    "the egress broker could not be set up within the start deadline; the worker was not started"
+                    "the socket broker could not be set up within the start deadline; the worker was not started"
                         .into(),
                     false,
                 ));
@@ -837,17 +840,22 @@ impl Platform {
                     match crate::egress::spawn_broker(
                         id.to_string(),
                         listener,
+                        crate::egress::Policy {
+                            port: rt.port,
+                            egress: opts.egress,
+                            identity: self.isolation.identities.then_some(uid),
+                        },
                         self.resolvers.clone(),
                         self.egress_logger(rt),
                     ) {
                         Ok(handle) => broker = Some(handle),
                         Err(e) => {
-                            eprintln!("app {id}: egress broker thread: {e}");
+                            eprintln!("app {id}: socket broker thread: {e}");
                             let _ = child.kill().await;
                             let _ = child.wait().await;
                             return Err(failed(
                                 "start",
-                                "the egress broker could not be set up (broker thread could not be started); the worker was not started"
+                                "the socket broker could not be set up (broker thread could not be started); the worker was not started"
                                     .into(),
                                 false,
                             ));
@@ -855,12 +863,33 @@ impl Platform {
                     }
                 }
                 Err(e) => {
-                    eprintln!("app {id}: egress broker handoff: {e}");
+                    eprintln!("app {id}: socket broker handoff: {e}");
                     let _ = child.kill().await;
                     let _ = child.wait().await;
+                    // Let the readers see what the launcher wrote: an identity or sandbox
+                    // refusal (exit 125) explains itself on stderr.
+                    let mut detail = String::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        use tokio::io::AsyncReadExt;
+                        let mut buf = vec![0u8; 2048];
+                        if let Ok(Ok(n)) =
+                            timeout(Duration::from_millis(200), err.read(&mut buf)).await
+                        {
+                            detail = redact(&String::from_utf8_lossy(&buf[..n]))
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                        }
+                    }
                     return Err(failed(
                         "start",
-                        "the egress broker could not be set up (launcher exit 125 or no seccomp listener); the worker was not started".into(),
+                        if detail.is_empty() {
+                            "the sandbox could not be set up (launcher exit 125 or no seccomp listener); the worker was not started".into()
+                        } else {
+                            format!(
+                                "the sandbox could not be set up (launcher exit 125 or no seccomp listener); the worker was not started; launcher: {detail}"
+                            )
+                        },
                         false,
                     ));
                 }
@@ -921,7 +950,7 @@ impl Platform {
                     ));
                 }
             }
-            if let Some(reason) = broker_failure(opts.egress, broker.as_ref()) {
+            if let Some(reason) = broker_failure(broker.as_ref()) {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 sleep(Duration::from_millis(100)).await;
@@ -929,7 +958,7 @@ impl Platform {
                     "readiness",
                     report(
                         format!(
-                            "the egress broker exited before readiness ({reason}); the worker was stopped so outbound traffic stays fail closed"
+                            "the socket broker exited before readiness ({reason}); the worker was stopped so its sockets stay fail closed"
                         ),
                         &output,
                     ),
@@ -937,7 +966,7 @@ impl Platform {
                 ));
             }
             if pocketbase_ready {
-                if broker_ready(opts.egress, broker.as_ref()) {
+                if broker_ready(broker.as_ref()) {
                     // The worker keeps its stderr excerpt: Go's fatal errors go there (D37).
                     return Ok((child, errors, broker));
                 }
@@ -952,7 +981,7 @@ impl Platform {
                     && matches!(child.try_wait(), Ok(None))
                 {
                     pocketbase_ready = true;
-                    if broker_ready(opts.egress, broker.as_ref()) {
+                    if broker_ready(broker.as_ref()) {
                         return Ok((child, errors, broker));
                     }
                 }
@@ -965,15 +994,15 @@ impl Platform {
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
-        let what = if opts.egress && !broker_ready(opts.egress, broker.as_ref()) {
+        let what = if !broker_ready(broker.as_ref()) {
             if pocketbase_ready {
                 format!(
-                    "PocketBase answered /api/health but the egress broker did not signal readiness within {} s; the worker was stopped so outbound traffic stays fail closed",
+                    "PocketBase answered /api/health but the socket broker did not signal readiness within {} s; the worker was stopped so its sockets stay fail closed",
                     START_TIMEOUT.as_secs()
                 )
             } else {
                 format!(
-                    "PocketBase did not answer /api/health within {} s and the egress broker did not signal readiness; the worker was stopped",
+                    "PocketBase did not answer /api/health within {} s and the socket broker did not signal readiness; the worker was stopped",
                     START_TIMEOUT.as_secs()
                 )
             }
@@ -1125,7 +1154,12 @@ impl Platform {
                         // traffic. It is not restarted for this, and a destination
                         // being unreachable never reaches this branch (that is a
                         // per-connection error in the broker, not a broker exit).
-                        if let Some(reason) = w.broker.as_ref().and_then(|b| b.failure_reason()) {
+                        if let Some(reason) = w
+                            .broker
+                            .as_ref()
+                            .filter(|_| w.egress)
+                            .and_then(|b| b.failure_reason())
+                        {
                             rt.egress_degraded.store(true, Ordering::Release);
                             if w.broker.as_ref().is_some_and(|b| b.take_failure_report()) {
                                 self.log_event(
@@ -1745,7 +1779,7 @@ impl Platform {
 
     // ------------------------------------------------------------ creation
 
-    pub fn create_app_dirs(&self, id: &str) -> std::io::Result<()> {
+    pub fn create_app_dirs(&self, id: &str, uid: u32) -> std::io::Result<()> {
         let root = self.app_dir(id);
         let mut b = std::fs::DirBuilder::new();
         b.mode(0o700);
@@ -1753,7 +1787,24 @@ impl Platform {
         for sub in ["pb_data", "releases", "logs", "tmp"] {
             b.create(root.join(sub))?;
         }
+        // D49: the per-app ownership layout (pb_data and tmp/worker to the app identity).
+        if self.isolation.identities {
+            crate::isolation::prepare_app_tree(&root, uid)?;
+        }
         Ok(())
+    }
+
+    /// D49: the app's own identity. Fails closed when the row has none yet (rows are
+    /// assigned one at startup) or it is outside the app range.
+    pub async fn app_uid(&self, id: &str) -> Result<u32> {
+        let idc = id.to_string();
+        let row = self.db.run(move |c| db::get_app(c, &idc)).await?;
+        match row.and_then(|r| r.uid) {
+            Some(uid) if crate::isolation::is_app_id(uid) => Ok(uid),
+            _ => anyhow::bail!(
+                "the app has no isolation identity (restart the gateway to assign one)"
+            ),
+        }
     }
 
     /// Move a directory out of the way and delete it (never leaves a half-removed app dir).
@@ -1810,6 +1861,7 @@ impl Provision for Sandboxed {
             provision_superuser(
                 p,
                 req.app_id,
+                req.uid,
                 &p.app_dir(req.app_id),
                 Some((req.email, req.password)),
                 false,
@@ -1838,6 +1890,7 @@ fn fifo_open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
 pub(crate) async fn provision_superuser(
     p: &Platform,
     id: &str,
+    uid: u32,
     app_dir: &Path,
     credentials: Option<(&str, &str)>,
     importing: bool,
@@ -1851,6 +1904,7 @@ pub(crate) async fn provision_superuser(
     run_provision(
         p,
         id,
+        uid,
         app_dir,
         payload,
         importing,
@@ -1863,16 +1917,19 @@ pub(crate) async fn provision_superuser(
 pub(crate) async fn provision_managed(
     p: &Platform,
     id: &str,
+    uid: u32,
     app_dir: &Path,
     payload: serde_json::Value,
     settings_key: Option<&str>,
 ) -> Result<(), ProvisionError> {
-    run_provision(p, id, app_dir, payload, true, None, settings_key).await
+    run_provision(p, id, uid, app_dir, payload, true, None, settings_key).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_provision(
     p: &Platform,
     id: &str,
+    uid: u32,
     app_dir: &Path,
     request: serde_json::Value,
     importing: bool,
@@ -1881,7 +1938,33 @@ async fn run_provision(
 ) -> Result<(), ProvisionError> {
     use std::io::Write;
     let fail = |m: &str| ProvisionError::Failed(m.to_string());
-    let (data, tmp) = (app_dir.join("pb_data"), app_dir.join("tmp"));
+    // D49: the provisioning step runs as the app's identity in the app's (or the staged
+    // tree's) private worker tmp; its pb_data is handed to that identity first.
+    let (data, tmp) = (app_dir.join("pb_data"), app_dir.join("tmp").join("worker"));
+    if p.isolation.identities {
+        let (apps, dir, data, uid2) = (
+            p.paths.apps.clone(),
+            app_dir.to_path_buf(),
+            data.clone(),
+            uid,
+        );
+        let prepared = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            std::fs::create_dir_all(dir.join("tmp"))?;
+            crate::isolation::gate_path(&apps, &dir.join("tmp"), uid2)?;
+            crate::isolation::own_tree(&data, uid2)?;
+            crate::isolation::worker_tmp(&dir, uid2).map(|_| ())
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|r| r);
+        if let Err(e) = prepared {
+            eprintln!("provisioning {id}: preparing the app identity's directories: {e}");
+            return Err(fail("could not prepare the app's directories"));
+        }
+    } else if let Err(e) = std::fs::create_dir_all(&tmp) {
+        eprintln!("provisioning {id}: tmp: {e}");
+        return Err(fail("could not prepare the app's directories"));
+    }
     let fifo = tmp.join("provision.fifo");
     let result_file = tmp.join("provision.result");
     let cleanup = || {
@@ -1901,8 +1984,21 @@ async fn run_provision(
             );
             return Err(fail("could not create the provisioning channel"));
         }
+        if p.isolation.identities && unsafe { libc::chown(c.as_ptr(), uid, uid) } != 0 {
+            eprintln!(
+                "provisioning {}: chown FIFO: {}",
+                id,
+                std::io::Error::last_os_error()
+            );
+            let _ = std::fs::remove_file(&fifo);
+            return Err(fail("could not create the provisioning channel"));
+        }
     }
     let mut command = Command::new(&p.paths.launcher);
+    // D49: the provisioning step runs PocketBase too, so it gets the app identity as well.
+    unsafe {
+        command.pre_exec(move || crate::isolation::become_app(uid));
+    }
     command.env_clear();
     if let Some(key) = settings_key {
         command.env(crate::delegated::SETTINGS_ENV, key);
@@ -1914,6 +2010,7 @@ async fn run_provision(
         .arg(&tmp)
         .arg(&p.paths.provision_hooks)
         .arg(&p.paths.provision_migrations)
+        .arg(if p.isolation.landlock { "on" } else { "off" })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -2181,27 +2278,23 @@ mod tests {
     }
 
     #[test]
-    fn egress_off_readiness_is_pocketbase_only_and_on_requires_the_broker_signal() {
+    fn readiness_always_requires_the_socket_broker_signal() {
         use crate::egress::{BrokerHandle, BrokerState};
         let ready = BrokerHandle::synthetic(BrokerState::Ready, None);
         let starting = BrokerHandle::synthetic(BrokerState::Starting, None);
         let failed =
             BrokerHandle::synthetic(BrokerState::Failed, Some("synthetic broker failure".into()));
-        // Egress off: no broker is spawned and none is consulted.
-        assert!(broker_ready(false, None));
-        assert!(broker_ready(false, Some(&failed)));
-        assert_eq!(broker_failure(false, Some(&failed)), None);
-        // Egress on: only the positive signal counts.
-        assert!(broker_ready(true, Some(&ready)));
-        assert!(!broker_ready(true, None), "no handle, no readiness");
-        assert!(!broker_ready(true, Some(&starting)), "not yet signaled");
-        assert!(!broker_ready(true, Some(&failed)));
+        // D49: every worker's bind is brokered, egress on or off; only the positive signal counts.
+        assert!(broker_ready(Some(&ready)));
+        assert!(!broker_ready(None), "no handle, no readiness");
+        assert!(!broker_ready(Some(&starting)), "not yet signaled");
+        assert!(!broker_ready(Some(&failed)));
         assert_eq!(
-            broker_failure(true, Some(&failed)),
+            broker_failure(Some(&failed)),
             Some("synthetic broker failure".into())
         );
-        assert_eq!(broker_failure(true, Some(&starting)), None);
-        assert_eq!(broker_failure(true, Some(&ready)), None);
+        assert_eq!(broker_failure(Some(&starting)), None);
+        assert_eq!(broker_failure(Some(&ready)), None);
     }
 
     #[test]

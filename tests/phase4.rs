@@ -87,6 +87,7 @@ async fn seed_running_broker(
             .kill_on_drop(true)
             .spawn()
             .unwrap(),
+        egress: true,
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().expect("a free slot"),
     });
@@ -792,6 +793,11 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
     let healthy = spawn_broker(
         "brokerok".into(),
         listener.into(),
+        platform_gateway::egress::Policy {
+            port: 20000,
+            egress: true,
+            identity: None,
+        },
         Arc::new(Vec::new()),
         Box::new(|_, _| {}),
     )
@@ -814,6 +820,11 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
     let handle = spawn_broker(
         "brokerdead".into(),
         listener.into(),
+        platform_gateway::egress::Policy {
+            port: 20000,
+            egress: true,
+            identity: None,
+        },
         Arc::new(Vec::new()),
         Box::new(|_, _| {}),
     )

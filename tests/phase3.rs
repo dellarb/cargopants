@@ -111,6 +111,7 @@ fn fake_worker(h: &Harness, rt: &AppRuntime) -> Worker {
         tmp: std::env::temp_dir(),
         memory_limit: None,
         broker: None,
+        egress: false,
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().expect("a free slot"),
     }

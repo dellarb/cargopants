@@ -1,6 +1,8 @@
 """PB1 regressions (ported from the spike) plus the production launcher's new modes:
 release dir separate from data, provision mode (D6), fail-closed behaviour and argument checks.
-Runs the real pinned PocketBase under the real launcher."""
+Runs the real pinned PocketBase under the real launcher, each app as its own identity with the
+test socket broker on fd 3 exactly as the gateway starts it (D49), with the Landlock layer on
+when the host offers it (LANDLOCK) and off otherwise."""
 import json
 import os
 import platform
@@ -19,10 +21,16 @@ EMPTY_MIGRATIONS = Path("/usr/local/libexec/provision/empty_migrations")
 NATIVE = BIN / "native-check"
 ABI99 = BIN / "launcher-abi99"
 EMAIL = "member@example.test"
+UIDS = {}
+
+
+def uid_of(app):
+    """One stable test identity per app directory (D49 range)."""
+    return UIDS.setdefault(str(app), APP_ID_MIN + 1000 + len(UIDS))
 
 
 def make_app(root, name, release_extra=None):
-    """apps/<name>/{release,pb_data,tmp}: release tree separate from data."""
+    """apps/<name>/{release,pb_data,tmp}: release tree separate from data, in the D49 layout."""
     app = root / name
     shutil.copytree(FIXTURES / "basic", app / "release")
     (app / "pb_data").mkdir()
@@ -30,11 +38,24 @@ def make_app(root, name, release_extra=None):
     (app / "pb_data" / "marker").write_text("own fixture data")
     for rel, text in (release_extra or {}).items():
         (app / "release" / rel).write_text(text)
+    app_layout(app, uid_of(app))
     return app
 
 
-def serve_cmd(app, port, binary=POCKETBASE):
-    return [str(LAUNCHER), "serve", str(binary), str(app / "release"), str(app / "pb_data"), str(app / "tmp"), str(port)]
+def private_platform_db(path):
+    """A stand-in control-plane file with the platform's own mode (D49)."""
+    path.write_text("synthetic control plane")
+    os.chmod(path, 0o600)
+
+
+def serve_cmd(app, port, binary=POCKETBASE, hooks=None, egress="off", memory="0", landlock=None):
+    return [str(LAUNCHER), "serve", str(binary), str(app / "release"), str(app / "pb_data"), str(app / "tmp"), str(port),
+            str(hooks or app / "release" / "pb_hooks"), egress, memory, landlock or LANDLOCK]
+
+
+def provision_cmd(app, binary=POCKETBASE, landlock=None):
+    return [str(LAUNCHER), "provision", str(binary), str(app / "pb_data"), str(app / "tmp"), str(HOOKS),
+            str(EMPTY_MIGRATIONS), landlock or LANDLOCK]
 
 
 def isolation_hook(own, sibling, sibling_port, platform_db):
@@ -54,7 +75,7 @@ routerAdd("GET","/api/test/isolation", (e) => {
         siblingWrite: can(() => $os.writeFile(SIBLING_WRITE,"unexpected",384)),
         releaseWrite: can(() => $os.writeFile(RELEASE,"unexpected",384)),
         platformDbRead: can(() => $os.readFile(PLATFORM_DB)),
-        procRead: can(() => $os.readFile("/proc/self/environ")),
+        procRead: can(() => $os.readFile("/proc/1/environ")),
         command: can(() => $os.cmd("/bin/true").run()),
         siblingHttp: can(() => $http.send({url:URL,method:"GET",timeout:2})),
         inheritedSecret: $os.getenv("SUPERVISOR_SECRET") !== ""
@@ -69,10 +90,21 @@ routerAdd("GET","/api/test/isolation", (e) => {
 class Procs:
     def __init__(self):
         self.procs = []
+        self.brokers = []
 
-    def start(self, cmd, cwd, log, env=None):
-        p = subprocess.Popen(cmd, cwd=cwd, env=env or {"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret"},
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    def start(self, cmd, cwd, log, env=None, uid=None, port=0):
+        env = env or {"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret"}
+        if uid is None:  # unsandboxed positive control
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        else:
+            p, broker = launch(cmd, uid, port, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            self.brokers.append(broker)
+        self.procs.append(p)
+        return p
+
+    def start_with_stdin(self, cmd, uid, port, block, env):
+        p, broker = launch(cmd, uid, port, block=block, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        self.brokers.append(broker)
         self.procs.append(p)
         return p
 
@@ -88,6 +120,9 @@ class Procs:
     def stop_all(self):
         for p in self.procs:
             self.stop(p)
+        for b in self.brokers:
+            if b:
+                b.stop()
 
 
 def wait_health(port, proc):
@@ -116,38 +151,80 @@ class LauncherTests(unittest.TestCase):
 
     # ---- fail closed and argument checks
 
-    def test_abi_is_at_least_6(self):
+    def test_abi_probe_reports_the_host(self):
         abi = int(subprocess.check_output([str(LAUNCHER), "--abi"], text=True))
-        self.assertGreaterEqual(abi, 6)
+        if os.environ.get("E2E_NO_LANDLOCK") == "1":
+            self.assertEqual(abi, 0, "Landlock must be genuinely unavailable in this lane")
+        elif ISOLATION == "strict":
+            self.assertGreaterEqual(abi, 6)
+        else:
+            self.assertGreaterEqual(abi, 0)
         print(f"landlock_abi={abi} arch={platform.machine()} kernel={platform.release()}")
 
-    def test_fails_closed_when_the_required_abi_is_not_available(self):
+    def test_landlock_on_fails_closed_when_landlock_is_missing_or_too_old(self):
+        """D49 strict semantics: LANDLOCK on never degrades to off. ABI99 (a launcher that
+        demands ABI 99) stands in for an old kernel; this lane's own launcher with Landlock
+        genuinely unavailable must refuse the same way."""
         app = make_app(self.root, "abi99")
-        for cmd in (serve_cmd(app, free_port(), NATIVE),
-                    [str(ABI99), "provision", str(NATIVE), str(app / "pb_data"), str(app / "tmp"), str(HOOKS), str(EMPTY_MIGRATIONS)]):
-            cmd[0] = str(ABI99)
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            self.assertEqual(r.returncode, 125, r)
-            self.assertIn("require >=99", r.stderr)
-            self.assertNotIn("native_failures", r.stdout, "the target must never run")
+        cases = [(ABI99, "require >=99" if LANDLOCK_ABI else "Landlock unavailable")]
+        if LANDLOCK_ABI == 0:
+            cases.append((LAUNCHER, "Landlock unavailable"))
+        for binary, message in cases:
+            for cmd in (serve_cmd(app, free_port(), NATIVE, landlock="on"), provision_cmd(app, NATIVE, landlock="on")):
+                cmd[0] = str(binary)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, preexec_fn=as_app(uid_of(app)),
+                                   stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 125, r)
+                self.assertIn(message, r.stderr)
+                self.assertNotIn("native_failures", r.stdout, "the target must never run")
+
+    def test_refuses_any_identity_but_an_unprivileged_app_identity(self):
+        """D49: the launcher runs only as exactly one app identity with no capabilities and no
+        supplementary groups; root, the gateway's uid, a uid outside the range, mixed ids or
+        extra groups all exit 125 before anything runs."""
+        app = make_app(self.root, "ident")
+        uid = uid_of(app)
+
+        def ids(ruid, euid, suid, gid, groups=()):
+            def f():
+                os.setgroups(list(groups))
+                os.setresgid(gid, gid, gid)
+                os.setresuid(ruid, euid, suid)
+            return f
+        for label, pre in (("root", None), ("gateway", ids(GATEWAY_UID, GATEWAY_UID, GATEWAY_UID, GATEWAY_UID)),
+                           ("outside range", ids(1000, 1000, 1000, 1000)), ("uid != gid", ids(uid, uid, uid, uid + 1)),
+                           ("real root", ids(0, uid, uid, uid)), ("groups", ids(uid, uid, uid, uid, (uid + 1,)))):
+            for cmd in (serve_cmd(app, free_port(), NATIVE), provision_cmd(app, NATIVE)):
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, preexec_fn=pre, stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 125, (label, r))
+                self.assertNotIn("native_failures", r.stdout, label)
+                self.assertRegex(r.stderr, "app identity|supplementary groups|capabilities", label)
 
     def test_argument_validation_exits_125_and_runs_nothing(self):
         app = make_app(self.root, "args")
         good = serve_cmd(app, free_port(), NATIVE)
+        prov = provision_cmd(app, NATIVE)
         bad = [
             good[:-1],                                            # too few
             good + ["extra"],                                     # too many
             [good[0], "bogus"] + good[2:],                        # unknown mode
-            good[:-1] + ["80"],                                   # privileged port
-            good[:-1] + ["70000"],
-            good[:-1] + ["12ab"],
-            good[:-1] + [""],
+            good[:6] + ["80"] + good[7:],                         # privileged port
+            good[:6] + ["70000"] + good[7:],
+            good[:6] + ["12ab"] + good[7:],
+            good[:6] + [""] + good[7:],
             good[:2] + ["relative/release"] + good[3:],           # relative path
             good[:3] + ["pb_data"] + good[4:],
-            [good[0], "provision", str(NATIVE), "data", str(app / "tmp"), str(HOOKS), str(EMPTY_MIGRATIONS)],
+            good[:7] + ["hooks"] + good[8:],
+            good[:-1] + ["maybe"],                                # landlock must be on|off
+            good[:-1] + [""],
+            prov[:3] + ["data"] + prov[4:],
+            prov[:-1] + ["yes"],
+            prov[:-1],
+            [good[0], "serve"] + good[2:7],                       # the old 7-argument form is gone
         ]
         for cmd in bad:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, preexec_fn=as_app(uid_of(app)),
+                               stdin=subprocess.DEVNULL)
             self.assertEqual(r.returncode, 125, (cmd, r))
             self.assertNotIn("native_failures", r.stdout)
 
@@ -163,14 +240,11 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
                       b"PLATFORM_APP_PUBLIC_DIR=/pb_public\0", b"PLATFORM_APP_DATA_DIR=/tmp\0",
                       b"lower=1\0", b"NOEQUALS\0", b"A=unterminated", b"=empty\0"):
             r = subprocess.run(serve_cmd(app, free_port()), input=block, capture_output=True, timeout=10,
-                               env={"PATH": "/usr/bin:/bin"})
+                               env={"PATH": "/usr/bin:/bin"}, preexec_fn=as_app(uid_of(app)))
             self.assertEqual(r.returncode, 125, (block, r))
         port = free_port()
-        p = subprocess.Popen(serve_cmd(app, port), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret"})
-        self.procs.procs.append(p)
-        p.stdin.write(b"APP_VALUE=from stdin = ok\0MULTI_LINE=a\nb\0")
-        p.stdin.close()
+        p = self.procs.start_with_stdin(serve_cmd(app, port), uid_of(app), port, b"APP_VALUE=from stdin = ok\0MULTI_LINE=a\nb\0",
+                                        {"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret"})
         wait_health(port, p)
         env = pb_request(port, "/api/test/env")
         self.assertEqual(env, {"value": "from stdin = ok", "multi": "a\nb", "home": str(app / "tmp"), "tz": "UTC", "inherited": ""})
@@ -199,13 +273,9 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
         (composed.parent / "pb_public").symlink_to(app / "release" / "pb_public")
         spoof = {"PATH": "/usr/bin:/bin", "PLATFORM_APP_PUBLIC_DIR": "/pb_public", "PLATFORM_APP_DATA_DIR": "/"}
         release = app / "release"
-        for extra, hooks in (([], release / "pb_hooks"), ([str(composed), "off", "0"], composed)):
+        for hooks in (release / "pb_hooks", composed):
             port = free_port()
-            p = subprocess.Popen(serve_cmd(app, port) + extra, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, env=spoof)
-            self.procs.procs.append(p)
-            p.stdin.write(b"APP_VALUE=x\0")
-            p.stdin.close()
+            p = self.procs.start_with_stdin(serve_cmd(app, port, hooks=hooks), uid_of(app), port, b"APP_VALUE=x\0", spoof)
             wait_health(port, p)
             got = pb_request(port, "/api/test/dirs")
             expected = {"public": str(release / "pb_public"), "release": str(release), "data": str(app / "pb_data"),
@@ -225,59 +295,71 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
 
     # ---- native policy under the exact launcher policy (both modes)
 
-    def native_config(self, app, sibling, port):
+    def native_config(self, app, sibling, port, own_port=0):
         (app / "tmp" / "native-config").write_text(
-            f"{os.getpid()} {port} {sibling / 'pb_data' / 'marker'} {self.root / 'platform.db'} {app / 'release' / 'pb_public' / 'index.html'}")
+            f"{os.getpid()} {port} {sibling / 'pb_data' / 'marker'} {self.root / 'platform.db'} "
+            f"{app / 'release' / 'pb_public' / 'index.html'} - {own_port} {uid_of(sibling)} {LANDLOCK}")
 
     def test_native_policy_serve_mode(self):
         app, victim = make_app(self.root, "native"), make_app(self.root, "victim")
-        (self.root / "platform.db").write_text("synthetic control plane")
+        private_platform_db(self.root / "platform.db")
+        own = free_port()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
-            self.native_config(app, victim, listener.getsockname()[1])
-            r = subprocess.run(serve_cmd(app, free_port(), NATIVE), capture_output=True, text=True, timeout=15,
-                               env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "x"})
-        print(r.stdout)
-        self.assertEqual(r.returncode, 0, r)
-        report = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+            self.native_config(app, victim, listener.getsockname()[1], own)
+            p, broker = launch(serve_cmd(app, own, NATIVE), uid_of(app), own, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "x"}, stdin=subprocess.DEVNULL)
+            out, err = p.communicate(timeout=15)
+            broker.stop()
+        print(out)
+        self.assertEqual(p.returncode, 0, (out, err))
+        report = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         self.assertEqual(report["native_failures"], "0")
-        self.assertEqual(report["release_read"], "passed")
-        print("sibling_metadata_visible=" + report["sibling_metadata_visible"])
+        for check in ("release_read", "own_bind", "identity", "no_capabilities", "no_new_privs", "inherited_fds_closed",
+                      "setuid_root", "setuid_sibling", "foreign_environ", "foreign_mem", "sibling_dir_list"):
+            self.assertEqual(report[check], "passed", check)
+        self.assertEqual(report["sibling_metadata_visible"], "no", "D49: a sibling's directory cannot even be traversed")
+        self.assertEqual(broker.binds, [(b"TCP", "127.0.0.1", own)], "only the own port was bound, by the broker")
 
     def test_native_policy_provision_mode(self):
         app, victim = make_app(self.root, "nativeprov"), make_app(self.root, "victim2")
-        (self.root / "platform.db").write_text("synthetic control plane")
+        private_platform_db(self.root / "platform.db")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             self.native_config(app, victim, listener.getsockname()[1])
-            cmd = [str(LAUNCHER), "provision", str(NATIVE), str(app / "pb_data"), str(app / "tmp"), str(HOOKS), str(EMPTY_MIGRATIONS)]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "x"})
+            r = subprocess.run(provision_cmd(app, NATIVE), capture_output=True, text=True, timeout=15,
+                               env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "x"}, preexec_fn=as_app(uid_of(app)),
+                               stdin=subprocess.DEVNULL)
         print(r.stdout)
         self.assertEqual(r.returncode, 0, r)
         self.assertIn("provision_bind_any=passed", r.stdout)
+        self.assertIn("provision_listen=passed", r.stdout)
         self.assertIn("native_failures=0", r.stdout)
 
     # ---- real PocketBase: PB1 compatibility and isolation
 
     def start_pb(self, app, port, sandbox=True):
         log = self.log(f"{app.name}-{port}")
+        uid = None
         if sandbox:
             cmd = serve_cmd(app, port)
+            uid = uid_of(app)
         else:
             r = app / "release"
             cmd = [str(POCKETBASE), "serve", f"--http=127.0.0.1:{port}", f"--dir={app / 'pb_data'}", f"--hooksDir={r / 'pb_hooks'}",
                    f"--migrationsDir={r / 'pb_migrations'}", f"--publicDir={r / 'pb_public'}", "--hooksWatch=false", "--automigrate=false"]
         p = self.procs.start(cmd, app, log, env={"PATH": "/usr/bin:/bin", "SUPERVISOR_SECRET": "synthetic-secret",
-                                                 "HOME": str(app / "tmp"), "TMPDIR": str(app / "tmp")})
+                                                 "HOME": str(app / "tmp"), "TMPDIR": str(app / "tmp")}, uid=uid, port=port)
         ms = wait_health(port, p)
         return p, ms
 
     def isolated_pair(self, name, sandbox):
         root = self.root / name
         root.mkdir()
-        (root / "platform.db").write_text("synthetic control plane")
+        os.chmod(root, 0o711)
+        private_platform_db(root / "platform.db")
         pa, pb = free_port(), free_port()
         a, b = make_app(root, "alpha"), make_app(root, "beta")
         (a / "release" / "pb_hooks" / "isolation.pb.js").write_text(isolation_hook(a, b, pb, root / "platform.db"))
@@ -329,6 +411,7 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
     def test_realtime_files_runaway_and_portability(self):
         root = self.root / "scale"
         root.mkdir()
+        os.chmod(root, 0o711)
         apps = [make_app(root, f"app-{i}") for i in range(3)]
         ports = [free_port() for _ in apps]
         (apps[0] / "release" / "pb_hooks" / "stall.pb.js").write_text('routerAdd("GET","/api/test/stall", (e) => { while(true) {} });')
@@ -392,11 +475,12 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
         for f in (fifo, result):
             f.unlink(missing_ok=True)
         os.mkfifo(fifo, 0o600)
+        os.chown(fifo, uid_of(app), uid_of(app))
         log = self.log(f"provision-{app.name}")
-        p = subprocess.Popen([str(LAUNCHER), "provision", str(POCKETBASE), str(app / "pb_data"), str(app / "tmp"), str(HOOKS), str(EMPTY_MIGRATIONS)],
-                             env={}, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        p = subprocess.Popen(provision_cmd(app), env={}, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             preexec_fn=as_app(uid_of(app)))
         # While it waits for the FIFO the password exists nowhere in its process metadata.
-        argv_env = b"".join((Path(f"/proc/{p.pid}") / n).read_bytes() for n in ("cmdline", "environ"))
+        argv_env = b"".join(process_metadata(Path(f"/proc/{p.pid}") / n) for n in ("cmdline", "environ"))
         self.assertNotIn(password.encode(), argv_env)
         deadline = time.monotonic() + 15
         while True:
@@ -462,6 +546,7 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
     def test_provisioning_never_runs_release_hooks_or_migrations(self):
         app = make_app(self.root, "provnorel")
         (app / "release" / "pb_hooks" / "evil.pb.js").write_text('onBootstrap((e) => { e.next(); $os.writeFile(' + json.dumps(str(app / "pb_data" / "RELEASE_HOOK_RAN")) + ', "x", 384); });')
+        os.chmod(app / "release" / "pb_hooks" / "evil.pb.js", 0o644)
         rc, res, _ = self.provision(app, "root@example.test", SUPERUSER_PASSWORD)
         self.assertEqual((rc, res["ok"]), (0, True))
         self.assertFalse((app / "pb_data" / "RELEASE_HOOK_RAN").exists())

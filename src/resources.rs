@@ -215,7 +215,7 @@ impl Platform {
             "max_active_workers": self.capacity.max.load(Ordering::Acquire),
             "apps": apps,
             "limits": limits_json(),
-            "capabilities": capabilities_json(self.resolvers.len(), self.cfg.scheduled_wake),
+            "capabilities": capabilities_json(self.resolvers.len(), self.cfg.scheduled_wake, &self.isolation),
         })
     }
 
@@ -376,7 +376,11 @@ fn fs_total_bytes(path: &Path) -> std::io::Result<u64> {
 }
 
 /// D38: the capability matrix as served (`GET /host/status`).
-pub fn capabilities_json(resolvers: usize, scheduled_wake: bool) -> Value {
+pub fn capabilities_json(
+    resolvers: usize,
+    scheduled_wake: bool,
+    isolation: &crate::isolation::Isolation,
+) -> Value {
     let cron_wake = if scheduled_wake {
         json!({
             "mode": "best-effort",
@@ -391,8 +395,9 @@ pub fn capabilities_json(resolvers: usize, scheduled_wake: bool) -> Value {
     json!({
         "egress": {
             "mode": "public-only",
-            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by Landlock). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
+            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by the worker's seccomp filter, and by Landlock too when that layer is active). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
         },
+        "isolation": isolation.status_json(),
         "cron_wake": cron_wake,
         "resource_limits": {
             "mode": "reactive",

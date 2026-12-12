@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the test image and run the container e2e groups under ordinary Docker restrictions:
-# read-only rootfs, no capabilities, no-new-privileges, default seccomp, no network. The resolver
-# config points at a loopback mock the phase4 group serves (D35 DNS tests).
+# read-only rootfs, no-new-privileges, default seccomp, no network, and exactly the production
+# Compose capability set (D49: the root entry bootstraps, then the gateway keeps only its
+# supervisor capabilities and every worker runs as its app's own uid). The resolver config
+# points at a loopback mock the phase4 group serves (D35 DNS tests).
 # Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat;
 #                       plus the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
 #                       phase4-scheduled-gated phase4-memory that scripts/test.sh fans out to separate containers)
@@ -13,6 +15,11 @@
 #                      test container for the clientaddress group's HTTPS case (skipped
 #                      with a message when unset; nothing else needs the network)
 #   E2E_EXTRA=<flags>  extra `docker run` flags, e.g. --add-host if a case needs one
+#   E2E_NO_LANDLOCK=1  run on a container where Landlock is genuinely unavailable: the
+#                      container's seccomp profile makes every Landlock syscall fail with
+#                      ENOSYS at the kernel boundary, exactly what a kernel built without
+#                      Landlock returns (scripts/seccomp-no-landlock.json; D49 evidence)
+#   E2E_ISOLATION=<m>  <ENV>_ISOLATION for every gateway the tests start (auto|standard|strict)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 platform=()
@@ -35,9 +42,13 @@ fi
 extra=()
 if [ -n "${E2E_CADDY_BIN:-}" ]; then extra+=(-v "$E2E_CADDY_BIN:/usr/local/bin/e2e-caddy:ro" -e E2E_CADDY_BIN=/usr/local/bin/e2e-caddy); fi
 if [ -n "${E2E_EXTRA:-}" ]; then read -r -a more <<<"$E2E_EXTRA"; extra+=("${more[@]}"); fi
-docker run --rm "${platform[@]}" --init --read-only --network none --cap-drop ALL \
+if [ "${E2E_NO_LANDLOCK:-0}" = 1 ]; then extra+=(--security-opt "seccomp=$PWD/scripts/seccomp-no-landlock.json" -e E2E_NO_LANDLOCK=1); fi
+if [ -n "${E2E_ISOLATION:-}" ]; then extra+=(-e "E2E_ISOLATION=$E2E_ISOLATION"); fi
+docker run --rm "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
+  --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID \
+  --cap-add SETPCAP --cap-add SETUID \
   --security-opt no-new-privileges:true --memory 2g --pids-limit 512 \
-  --tmpfs /data:uid=10001,gid=10001,mode=0700,size=1g \
+  --tmpfs /data:uid=0,gid=0,mode=0711,size=1g \
   -v "$PWD/tests/e2e/resolv.conf:/etc/resolv.conf:ro" \
   "${extra[@]}" \
   -e E2E_REPORT=/data/report.json "$tag" "$@"

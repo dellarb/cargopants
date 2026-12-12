@@ -111,6 +111,12 @@ const MIGRATIONS: &[&str] = &[
         policy TEXT
     ) STRICT;
     ",
+    // 7: D49 per-app Linux identity (uid = gid). Existing rows are assigned at startup
+    // (`assign_missing_uids`) from the never-reused counter in `meta`.
+    "
+    ALTER TABLE apps ADD COLUMN uid INTEGER CHECK (uid IS NULL OR uid BETWEEN 30000 AND 59999);
+    CREATE UNIQUE INDEX apps_uid ON apps(uid);
+    ",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -742,10 +748,11 @@ pub struct AppRow {
     pub activation_intent: Option<String>,
     /// D13: JSON record of the last finished activation attempt.
     pub last_activation: Option<String>,
+    /// D49: the app's own uid = gid. `None` only until the next startup assigns it.
+    pub uid: Option<u32>,
 }
 
-const APP_COLS: &str =
-    "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation";
+const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid";
 
 fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
     Ok(AppRow {
@@ -758,6 +765,7 @@ fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
         created_at: r.get(6)?,
         activation_intent: r.get(7)?,
         last_activation: r.get(8)?,
+        uid: r.get(9)?,
     })
 }
 
@@ -785,11 +793,58 @@ pub fn set_health(c: &Connection, id: &str, health: &str) -> rusqlite::Result<()
 
 pub const PORT_RANGE: std::ops::RangeInclusive<u16> = 20000..=29999;
 
+const NEXT_UID: &str = "next_app_uid";
+
+/// D49: reserve the next app identity. Monotonic and never reused (a deleted or failed
+/// app's id is not handed out again, so leftover files or processes can never meet a new
+/// app), collision-checked against every row, and bounded by the identity range. Call in a
+/// write transaction (or alone: it is one read-modify-write under SQLite's lock).
+pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
+    use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
+    let next: u32 = meta_get(c, NEXT_UID)?
+        .and_then(|v| String::from_utf8(v).ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(APP_ID_MIN);
+    let used: Option<u32> = c.query_row("SELECT MAX(uid) FROM apps", [], |r| r.get(0))?;
+    let uid = next.max(used.map_or(APP_ID_MIN, |u| u + 1)).max(APP_ID_MIN);
+    if uid > APP_ID_MAX {
+        return Ok(None);
+    }
+    meta_set(c, NEXT_UID, (uid + 1).to_string().as_bytes())?;
+    Ok(Some(uid))
+}
+
+/// D49 upgrade: give every app without an identity one, in creation order (deterministic).
+/// Returns the ids assigned.
+pub fn assign_missing_uids(c: &mut Connection) -> rusqlite::Result<Vec<(String, u32)>> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let ids: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT id FROM apps WHERE uid IS NULL ORDER BY created_at, id")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(uid) = reserve_app_uid(&tx)? else {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "the app identity range is exhausted".into(),
+            ));
+        };
+        tx.execute("UPDATE apps SET uid = ?2 WHERE id = ?1", params![id, uid])?;
+        out.push((id, uid));
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
 pub enum CreateError {
     AppExists,
     HostnameTaken,
     ManagementHost,
     NoPort,
+    /// D49: the per-app identity range is exhausted.
+    NoIdentity,
     Db(rusqlite::Error),
 }
 impl From<rusqlite::Error> for CreateError {
@@ -830,9 +885,10 @@ pub fn insert_app(
     hostname: &str,
     mode: &str,
     management_host: &str,
+    uid: u32,
 ) -> Result<AppRow, CreateError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = insert_app_rows(&tx, id, template, hostname, mode, management_host)?;
+    let row = insert_app_rows(&tx, id, template, hostname, mode, management_host, uid)?;
     tx.commit()?;
     Ok(row)
 }
@@ -844,6 +900,7 @@ pub(crate) fn insert_app_rows(
     hostname: &str,
     mode: &str,
     management_host: &str,
+    uid: u32,
 ) -> Result<AppRow, CreateError> {
     check_available(tx, id, hostname, management_host)?;
     let used: std::collections::HashSet<u16> = {
@@ -858,8 +915,8 @@ pub(crate) fn insert_app_rows(
     // Release operations use this timestamp to detect app ID reuse.
     let at = fmt(OffsetDateTime::now_utc());
     tx.execute(
-        "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at) VALUES(?1,?2,?3,'undeployed','unknown',?4)",
-        params![id, hostname, port, at],
+        "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid) VALUES(?1,?2,?3,'undeployed','unknown',?4,?5)",
+        params![id, hostname, port, at, uid],
     )?;
     for (name, value) in [("PLATFORM_HOSTNAME", template), ("PLATFORM_MODE", mode)] {
         tx.execute(
@@ -1463,9 +1520,71 @@ mod tests {
         c
     }
     fn app(c: &mut Connection, id: &str, template: &str, host: &str) -> AppRow {
-        insert_app(c, id, template, host, "on-demand", "manage.example.test")
-            .ok()
-            .unwrap()
+        let uid = reserve_app_uid(c).unwrap().unwrap();
+        insert_app(
+            c,
+            id,
+            template,
+            host,
+            "on-demand",
+            "manage.example.test",
+            uid,
+        )
+        .ok()
+        .unwrap()
+    }
+
+    #[test]
+    fn app_identities_are_unique_monotonic_and_never_reused() {
+        use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
+        let mut c = mem();
+        let a = app(&mut c, "alpha", "alpha.#", "alpha.example.test");
+        let b = app(&mut c, "beta", "beta.#", "beta.example.test");
+        assert_eq!(a.uid, Some(APP_ID_MIN));
+        assert_eq!(b.uid, Some(APP_ID_MIN + 1));
+        // Deleting the newest app does not make its identity available again.
+        delete_app_rows(&mut c, "beta").unwrap();
+        let g = app(&mut c, "gamma", "gamma.#", "gamma.example.test");
+        assert_eq!(g.uid, Some(APP_ID_MIN + 2));
+        // A failed creation burns its reservation; nothing collides.
+        reserve_app_uid(&c).unwrap();
+        let d = app(&mut c, "delta", "delta.#", "delta.example.test");
+        assert_eq!(d.uid, Some(APP_ID_MIN + 4));
+        // The UNIQUE index refuses a duplicate even if the counter were rewound.
+        meta_set(&c, "next_app_uid", APP_ID_MIN.to_string().as_bytes()).unwrap();
+        assert_eq!(reserve_app_uid(&c).unwrap(), Some(APP_ID_MIN + 5));
+        assert!(
+            c.execute("UPDATE apps SET uid = ?1 WHERE id = 'delta'", [APP_ID_MIN])
+                .is_err()
+        );
+        // The range is bounded.
+        meta_set(&c, "next_app_uid", (APP_ID_MAX + 1).to_string().as_bytes()).unwrap();
+        assert_eq!(reserve_app_uid(&c).unwrap(), None);
+    }
+
+    #[test]
+    fn upgrade_assigns_identities_in_creation_order_once() {
+        let mut c = mem();
+        for (id, at) in [
+            ("zed", "2026-01-01T00:00:00Z"),
+            ("amy", "2026-02-01T00:00:00Z"),
+        ] {
+            c.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at) VALUES(?1,?1,?2,'undeployed','unknown',?3)",
+                params![id, if id == "zed" { 20001 } else { 20002 }, at],
+            )
+            .unwrap();
+        }
+        let assigned = assign_missing_uids(&mut c).unwrap();
+        assert_eq!(
+            assigned,
+            vec![("zed".to_string(), 30000), ("amy".to_string(), 30001)]
+        );
+        assert!(
+            assign_missing_uids(&mut c).unwrap().is_empty(),
+            "repeatable"
+        );
+        assert_eq!(get_app(&c, "amy").unwrap().unwrap().uid, Some(30001));
     }
 
     #[test]
@@ -1745,7 +1864,8 @@ mod tests {
                 "x.#",
                 "x.example.test",
                 "on-demand",
-                "m.example.test"
+                "m.example.test",
+                39999
             ),
             Err(CreateError::AppExists)
         ));
@@ -1756,7 +1876,8 @@ mod tests {
                 "alpha.#",
                 "alpha.example.test",
                 "on-demand",
-                "m.example.test"
+                "m.example.test",
+                39999
             ),
             Err(CreateError::HostnameTaken)
         ));
@@ -1767,7 +1888,8 @@ mod tests {
                 "m.example.test",
                 "m.example.test",
                 "on-demand",
-                "m.example.test"
+                "m.example.test",
+                39999
             ),
             Err(CreateError::ManagementHost)
         ));

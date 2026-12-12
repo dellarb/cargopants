@@ -16,6 +16,7 @@ pub mod egress;
 pub mod error;
 pub mod events;
 pub mod healthcheck;
+pub mod isolation;
 pub mod keys;
 pub mod lifecycle;
 pub mod logs;

@@ -12,8 +12,7 @@ fn set_process_title() {
     unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr() as libc::c_ulong, 0, 0, 0) };
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("names") => {
@@ -52,8 +51,14 @@ async fn main() -> Result<()> {
     let cfg = Config::from_env()?;
     // Before any listener binds or worker can launch: initialize a fresh
     // empty data directory if needed, then drop root (when started as root)
-    // and verify no capabilities remain. Fails closed (see bootstrap.rs).
+    // and verify the supervisor capabilities. Capability sets are per thread,
+    // so create the Tokio runtime only after the drop.
     platform_gateway::bootstrap::prepare_for_serve(&cfg.data_dir)?;
+    serve(cfg)
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn serve(cfg: Config) -> Result<()> {
     let paths = startup::default_paths(&cfg.data_dir)?;
     let p = startup::build(cfg, paths, startup::production_provisioner()).await?;
     if !p.cfg.cookie_secure {

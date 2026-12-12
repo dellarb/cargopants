@@ -41,7 +41,7 @@ Each must be backed by a test in the phase named.
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
 | I5 | Secret values never appear in API responses, errors, logs, argv or the worker environment of another app. | 1 |
 | I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
-| I7 | Workers get only: their release and the platform-composed hooks copy `tmp/app/pb_hooks/` (read, D36; its stock-sibling links grant nothing new, D47), their `pb_data` and private tmp `tmp/worker/` (read/write, D25), the PocketBase binary, `/dev/null`, `/dev/urandom`, one bound port; with egress `on` also `/etc/resolv.conf` and the CA bundle (read, D35). Landlock ABI ≥ 6 and the seccomp filter are mandatory; any setup failure exits 125 and the start fails. | 1 (port), 2 |
+| I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. | 1, 2 |
 | I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). | 2 |
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
 | I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
@@ -76,15 +76,21 @@ than trusting archive directory entries.
 
 Ports are assigned by the platform from a fixed range, checked free before
 start (the spike's pre-bind check; hostile port races remain out of scope
-because app code cannot bind other ports under Landlock). Each start
+because app code cannot bind other ports through the broker). Each start
 increments a per-app generation; leases record it. The launcher sets
 `PR_SET_PDEATHSIG` so a gateway crash kills workers; the singleton lock
 prevents two gateways on one data directory.
 
-## Known gaps carried from the spike (disclosed, not fixed by Phase 0)
+## Residual exposure
 
-- Sibling metadata (names, sizes via `stat` on paths not granted) remains
-  visible to same-UID workers; contents are not.
+- Without Landlock, workers can read world-readable image files, see
+  process metadata such as cmdline and status in proc, and access shared
+  `/dev/shm`. Keep secrets out of image files and command arguments.
+  A worker can replace itself via execve of an image binary. The filter
+  forbids forking and no-new-privileges prevents privilege gain.
+- Calling listen on an unbound socket can allocate an ephemeral port.
+  Startup rejects overlap with the worker range (20000–29999). Publish
+  only the gateway port. All workers share the container network.
 - No hard per-app RAM/CPU/disk limit: ordinary Docker gives no cgroup
   delegation (D37). Memory and runtime storage are reactive, CPU is observed
   only, and the storage admission checks are described in D32–D33.
@@ -107,7 +113,8 @@ prevents two gateways on one data directory.
 
 | Capability | If unavailable |
 | --- | --- |
-| Landlock ABI ≥ 6, seccomp | worker start refused (exit 125, `app_unavailable`); never unrestricted |
+| Per-app identity, seccomp or bind broker | worker start refused (exit 125, `app_unavailable`); never unrestricted |
+| Landlock ABI ≥ 6 | Auto reports unavailable, standard disables it, strict refuses startup. Once selected any setup failure refuses the worker. |
 | Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
 | Cron wake | kept-awake default (gate off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

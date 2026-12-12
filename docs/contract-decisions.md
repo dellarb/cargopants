@@ -1005,12 +1005,10 @@ its agreed fallback; D38 is the capability matrix.
 - `PLATFORM_EGRESS`: `off` (default) or `on`; host keys only (D5). A change
   restarts a running worker once (D11); dormant apps stay dormant. Export /
   import resets it to `off` (D18).
-- **Off** is the PB1 policy, unchanged: Landlock handles `connect` with no
-  rule, so every TCP connect fails `EACCES`; seccomp allows only TCP stream
-  sockets (no UDP, UNIX, raw, netlink, ICMP).
-- **On.** The launcher stops handling `connect` in Landlock (bind stays the
-  worker's one port), installs a seccomp *user-notification* filter for
-  `connect(2)` (wait-killable), sends the listener to the gateway over an
+- **Off** denies connect with EACCES via seccomp and permits only TCP
+  stream sockets. Active Landlock also denies connect.
+- **On.** The launcher adds connect to the mandatory bind notification
+  filter (D49), sends the listener to the gateway over an
   inherited UNIX socket (fd 3) and only then applies the main filter, which
   additionally allows UDP sockets but denies `sendto` with an address,
   `sendmsg` and `sendmmsg` (every way to name a destination other than
@@ -1180,9 +1178,7 @@ its agreed fallback; D38 is the capability matrix.
   before activation; Phase 5 import must apply the same check.
 - **CPU:** observed only (`cpu_percent`); `GOMAXPROCS=2` bounds Go's
   parallelism. Disclosed as unsupported.
-- Landlock ABI 6 (kernel 6.12) is what the native AMD64 gate runs on; the
-  launcher still refuses ABI < 6 (exit 125). Same-UID metadata visibility
-  of sibling paths is unchanged and disclosed.
+- D49 requires ABI 6 or newer whenever the Landlock layer is selected.
 
 ### D38 — Capability matrix
 
@@ -1190,24 +1186,22 @@ Served as `capabilities` and `limits` in `GET /api/v1/host/status`.
 
 | Capability | Mode | Enforcement | Constraints | Failure behaviour |
 | --- | --- | --- | --- | --- |
-| Egress `off` (default) | hard | Landlock `connect` handled with no rule; seccomp TCP-only sockets | none | every connect `EACCES` |
+| Egress `off` (default) | hard | seccomp denies connect and permits TCP sockets only | none | every connect `EACCES` |
 | Egress `on` | public-only (fallback) | seccomp user-notification broker in the gateway; gateway-made connects injected with `ADDFD` | kernel ≥ 5.14 (ADDFD send), 5.19 (wait-killable); Docker default seccomp allows `seccomp`/`ioctl`; gateway is the worker's parent (Yama ptrace scope ≤ 1) | setup failure → start fails (exit 125); broker ready signal required within the start deadline (D39); gateway gone → worker gone |
 | Cron wake (internal gate, default off) | kept-awake (default) / best effort (gate on) | discovery from the running worker; gate off: known schedules kept awake; gate on: reconciler wake window | UTC; startup registrations; PocketBase ≥ hook API of 0.40.6 | dynamic/changed jobs → always-on fallback in both states; unknown discovery is not pinned (use explicit always-on); start failure logged; no catch-up, no replay; D40 report-only late/missed monitor |
 | Memory limit | reactive | RSS sample target 2 s → kill + cooldown; `RLIMIT_DATA` backstop; `GOMEMLIMIT` | no cgroup delegation | breach → terminate, cooldown, wake later |
 | OOM preference | kernel bias | `oom_score_adj` 800 | victim selection is kernel-controlled | favours killing a worker |
 | Storage allowance | hard at upload, reactive otherwise | sample target 60 s → kill running worker + cooldown | no quotas | breach → terminate, flag |
 | CPU | unsupported | observed; `GOMAXPROCS=2` | no cgroup delegation | — |
-| Landlock ABI ≥ 6 + seccomp | hard | launcher | kernel ≥ 6.12 | start refused (exit 125) |
+| Isolation (D49) | auto, standard or strict | app identities, seccomp and broker | strict requires Landlock ABI ≥ 6 | required setup failure refuses startup |
 
 Tested kernel: Linux `6.12.118+deb13-amd64` (Landlock ABI 6), Docker 29.10.1
-default seccomp profile, `--cap-drop ALL`, `--read-only`,
-`no-new-privileges`, non-root UID 10001.
+default seccomp profile, read-only root filesystem, no-new-privileges
+and the D49 Compose capabilities.
 
 ### D39 — Egress broker readiness and post-ready broker exit
 
-- **Off is unchanged.** With `PLATFORM_EGRESS=off` no broker is spawned and
-  readiness is PocketBase's `/api/health` answer alone, as before.
-- **On requires a positive broker signal.** The broker thread signals ready
+- **All starts require the broker (D49).** The broker thread signals ready
   when it is running and about to poll the seccomp listener. A start is not
   ready — and is never routed — until PocketBase has answered `/api/health`
   *and* the broker has signaled ready. Both signals share the one D13 start
@@ -1218,7 +1212,7 @@ default seccomp profile, `--cap-drop ALL`, `--read-only`,
   and reaped, and the existing D30 cooldown/backoff applies exactly as for
   any other failed start. Failing to spawn the broker thread fails the
   start at stage `start`, as a failed handoff already did.
-- **After readiness.** If the broker thread exits while its worker is still
+- **After readiness with egress on.** If the broker exits while its worker is still
   running, the listener it owned is dropped, so later outbound connects
   fail closed (the filter never answers "continue" and the worker never
   gains unbrokered network, D35). The worker keeps serving inbound traffic
@@ -1742,3 +1736,38 @@ setting and no trust behaviour.
   PATCH semantics, no durable queue, no new network destination, and no
   change to app egress (D35) or to the sandbox. All evidence is produced with
   offline and loopback mocks; no real message is sent.
+
+### D49 — Portable application isolation
+
+A worker and its provisioning step use a persistent app UID and matching
+GID, without supplementary groups or usable capabilities. Schema 7 assigns
+existing apps in creation order (ID breaks ties). The unique counter
+allocates 30000–59999 before provisioning and never recycles a reservation,
+including after failure or deletion. Exhaustion stops new allocations.
+Back up the entire stopped data tree before upgrading. See
+[production](production.md#isolation-and-upgrades) for recovery.
+
+The gateway starts as root and switches to 10001 before creating runtime
+threads. CHOWN transfers data, DAC_OVERRIDE permits backup and removal,
+KILL stops workers and SETUID/SETGID assign identities. SETPCAP and FOWNER
+end at bootstrap. Retaining FOWNER would confer unnecessary permission
+to change other users' modes. The supervisor takes ownership before
+normalizing a directory and hands it back last. Traversal uses no-follow
+directory handles. App roots are group-searchable by that app alone.
+Releases and composed hooks remain gateway-owned.
+
+Seccomp and the bind broker are required in every mode. Each broker thread
+takes its worker's filesystem UID and GID for proc access instead of adding
+SYS_PTRACE. For explicit binds it supplies a new TCP socket bound to the
+assigned IPv4 loopback address and port. D35 governs outbound connects.
+Provisioning cannot bind, listen or connect. D39 readiness includes the
+broker even with egress off. Losing it after readiness prevents further
+brokered operations. Only outbound-enabled workers report degraded egress.
+
+A shared UID with optional Landlock would lose file isolation on hosts
+without Landlock. Per-app containers require an external runtime. Chroot
+would require SYS_CHROOT and provisioning binaries, devices, CA roots and
+resolver configuration inside each jail. Its added concealment of image
+and process metadata does not justify that complexity for trusted app code.
+See [I7 and residual exposure](threat-model.md) and the mode matrix in
+[production](production.md#isolation-and-upgrades).

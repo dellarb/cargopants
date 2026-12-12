@@ -332,6 +332,10 @@ async fn export_app(
         pocketbase: POCKETBASE_VERSION.into(),
         files: BTreeMap::new(),
     };
+    let app_uid = app
+        .uid
+        .filter(|u| crate::isolation::is_app_id(*u))
+        .ok_or_else(|| ApiError::internal("export", "the app has no isolation identity"))?;
     let app_dir = p.app_dir(&id);
     let data = app_dir.join(archive::NATIVE_DATA);
     let release_dir = p
@@ -376,7 +380,7 @@ async fn export_app(
                 })
                 .await
                 .map_err(|e| ApiError::internal("export copy", e))??;
-                crate::delegated::sanitize_snapshot(&p, &id, stage.path()).await?;
+                crate::delegated::sanitize_snapshot(&p, &id, app_uid, stage.path()).await?;
                 // The app may be removed once the operation lock is released.
                 let mut stage = stage;
                 let detached = p
@@ -681,7 +685,12 @@ async fn import_app(
         .superuser
         .as_ref()
         .map(|su| (su.email.as_str(), su.password.as_str()));
-    let provisioned = provision_superuser(&p, &id, app.path(), credentials, true).await;
+    // D49: the imported app's own identity, reserved before its data is handed to it.
+    let uid =
+        p.db.run(|c| db::reserve_app_uid(c))
+            .await?
+            .ok_or_else(|| crate::api::create_error(db::CreateError::NoIdentity))?;
+    let provisioned = provision_superuser(&p, &id, uid, app.path(), credentials, true).await;
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
     }
@@ -735,6 +744,7 @@ async fn import_app(
                 &resolved,
                 &mode,
                 &p.cfg.management_host,
+                uid,
             )
             .map_err(create_error)?;
             db::apply_variables_in(&tx, &idc, &changes, &p.cfg.management_host).map_err(
@@ -759,6 +769,10 @@ async fn import_app(
                 path: new_path,
                 owned: true,
             };
+            // D49: the published tree gets the per-app ownership layout.
+            if p.isolation.identities {
+                crate::isolation::prepare_app_tree(&published.path, uid).map_err(io_error)?;
+            }
             archive::sync_dir(&p.paths.apps)?;
             archive::sync_dir(stage.path())?;
             tx.commit()?;

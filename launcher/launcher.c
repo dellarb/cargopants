@@ -1,13 +1,24 @@
-/* Sandbox launcher: Linux Landlock ABI >= 6 + seccomp, then exec of stock PocketBase.
- * Ported from the PB1 spike launcher (docs/porting-plan.md). The trusted gateway is
- * the only caller; it passes already-validated absolute paths. No app-controlled
- * argument reaches this program. Every setup failure exits 125 and nothing runs:
- * there is no unrestricted fallback.
+/* Worker launcher: per-app identity check + seccomp (+ optional Landlock ABI >= 6), then exec
+ * of stock PocketBase. Ported from the PB1 spike launcher (docs/porting-plan.md). The trusted
+ * gateway is the only caller; it passes already-validated absolute paths. No app-controlled
+ * argument reaches this program. Every setup failure exits 125 and nothing runs: there is no
+ * unrestricted fallback.
  *
- *   launcher --abi
- *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT [HOOKS_DIR EGRESS MEMORY]
- *                      < NAME=VALUE\0...   (I8; D35-D37)
- *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR   (D6: no TCP at all)
+ *   launcher --abi          (prints the Landlock ABI, 0 when Landlock is unavailable)
+ *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT HOOKS_DIR EGRESS MEMORY LANDLOCK
+ *                      < NAME=VALUE\0...   (I8; D35-D37, D49)
+ *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR LANDLOCK  (D6: no TCP)
+ *
+ * D49: the gateway starts this program already switched to the app's own uid/gid (one
+ * persistent pair per app, no supplementary groups). The launcher refuses to run unless that
+ * identity is exactly an app identity (real = effective = saved, uid = gid, inside the app
+ * range, never root or the gateway) with every capability set empty; no_new_privs then keeps
+ * it that way. Filesystem isolation is ordinary ownership and modes on ./data; LANDLOCK `on`
+ * adds the Landlock policy below as a second layer (`off` when the gateway's isolation mode
+ * does not use it). Network isolation never depends on Landlock: in serve mode bind(2) (and,
+ * with EGRESS `on`, connect(2)) is a seccomp user notification decided by the gateway's broker
+ * over fd 3, which binds or connects its own socket to a checked address; with EGRESS `off`
+ * connect(2) is refused by the filter itself. Provision mode refuses bind, listen and connect.
  *
  * D43: the gateway forwards the resolved client address of each request in the Remote-Address
  * header. Stock PocketBase is told to read exactly that header by the image-owned provisioning
@@ -16,9 +27,6 @@
  * an inherited PB_TRUSTED_PROXY_HEADERS with any other value, or the gateway's
  * PB_CLIENT_ADDRESS with any value other than the header name, exits 125 and no worker runs.
  *
- * EGRESS is `off` (every connect denied by Landlock, PB1 policy) or `on` (D35): fd 3 is then a
- * UNIX socket from the gateway; the launcher installs a seccomp user-notification filter for
- * connect(2), hands its listener to the gateway over fd 3 and the gateway decides every connect.
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
  *
  * D44: serve publishes PLATFORM_APP_PUBLIC_DIR, PLATFORM_APP_RELEASE_DIR, PLATFORM_APP_DATA_DIR and
@@ -41,6 +49,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
+#include <grp.h>
+#include <linux/capability.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -79,10 +90,12 @@ static void deny(scmp_filter_ctx ctx, const char *name, uint32_t action) {
     if (nr != __NR_SCMP_ERROR)
         check(seccomp_rule_add(ctx,action,nr,0),name);
 }
-static void filter(int egress) {
+/* mode: 0 provision (no TCP at all), 1 serve egress off, 2 serve egress on. */
+static void filter(int mode) {
+    int egress = mode == 2;
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
     if (!ctx) die("seccomp_init");
-    uint32_t no = SCMP_ACT_ERRNO(EPERM);
+    uint32_t no = SCMP_ACT_ERRNO(EPERM), refused = SCMP_ACT_ERRNO(EACCES);
     const char *names[] = {
         "fork","vfork","unshare","setns","ptrace","process_vm_readv","process_vm_writev",
         "pidfd_getfd","pidfd_open","pidfd_send_signal","socketpair","io_uring_setup",
@@ -95,7 +108,15 @@ static void filter(int egress) {
         "sched_setscheduler","sched_setparam","sched_setattr","ioprio_set","execveat",
         "keyctl","add_key","request_key","link","linkat","symlink","symlinkat",
         "shmget","shmat","shmdt","shmctl","msgget","msgsnd","msgrcv","msgctl",
-        "semget","semop","semtimedop","semctl","mq_open","mq_unlink","mq_timedsend","mq_timedreceive"
+        "semget","semop","semtimedop","semctl","mq_open","mq_unlink","mq_timedsend","mq_timedreceive",
+        /* D49: identity is fixed by the gateway; nothing in a worker may change it. */
+        "setuid","setgid","setreuid","setregid","setresuid","setresgid","setfsuid","setfsgid",
+        "setgroups","capset","chroot","quotactl","acct","swapon","swapoff","reboot",
+        "sethostname","setdomainname","init_module","finit_module","delete_module","kexec_load",
+        "kexec_file_load","iopl","ioperm","mknod","mknodat","fanotify_init",
+        /* Only connect(2) may name a destination (brokered or refused): never sendto with an
+         * address (also TCP Fast Open), sendmsg or sendmmsg. */
+        "sendmsg","sendmmsg"
     };
     for (size_t i=0;i<sizeof(names)/sizeof(names[0]);i++) deny(ctx,names[i],no);
     deny(ctx,"clone3",SCMP_ACT_ERRNO(ENOSYS)); /* Go may fall back to clone */
@@ -110,19 +131,19 @@ static void filter(int egress) {
     check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A0(SCMP_CMP_GT,AF_INET6)),"socket family");
     for (unsigned f=AF_INET+1;f<AF_INET6;f++)
         check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A0(SCMP_CMP_EQ,f)),"socket family");
-    /* D35: with egress on, UDP is allowed for DNS only; its connect is brokered like TCP, and
-     * every way to name a destination other than connect(2) is denied. */
+    /* D35: with egress on, UDP is allowed for DNS only; its connect is brokered like TCP. */
     for (unsigned t=0;t<16;t++) if(t!=SOCK_STREAM && !(egress && t==SOCK_DGRAM))
         check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A1(SCMP_CMP_MASKED_EQ,15,t)),"socket type");
-    if (egress) {
-        check(seccomp_rule_add(ctx,no,SCMP_SYS(sendto),1,SCMP_A4(SCMP_CMP_NE,0)),"sendto address");
-        deny(ctx,"sendmsg",no);
-        deny(ctx,"sendmmsg",no);
-    }
+    check(seccomp_rule_add(ctx,no,SCMP_SYS(sendto),1,SCMP_A4(SCMP_CMP_NE,0)),"sendto address");
     for (unsigned p=1;p<IPPROTO_TCP;p++)
         check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_EQ,p)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_GT,IPPROTO_TCP)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(prlimit64),1,SCMP_A0(SCMP_CMP_NE,0)),"other process rlimits");
+    /* D49 network policy without Landlock. Egress off: every connect is refused here (loopback,
+     * siblings, the management API, private and metadata addresses, IPv4 and IPv6). Serve-mode
+     * bind is decided by the broker (notification filter, see broker_setup). Provision: no TCP. */
+    if (mode != 2) deny(ctx,"connect",refused);
+    if (mode == 0) { deny(ctx,"bind",refused); deny(ctx,"listen",refused); }
     check(seccomp_load(ctx),"seccomp_load");
     seccomp_release(ctx);
 }
@@ -199,9 +220,41 @@ static void oom_preference(void) {
     if (fd < 0 || write(fd, "800", 3) != 3) die("oom_score_adj");
     close(fd);
 }
+/* D49: the per-app identity range, the same numbers as src/isolation.rs (checked by a unit
+ * test there). uid = gid for every app; the gateway is CONTAINER_UID, never in this range. */
+#define APP_ID_MIN 30000U
+#define APP_ID_MAX 59999U
+/* Fail closed unless this process is exactly one app identity with no privilege left: real,
+ * effective and saved ids equal, uid = gid inside the app range, no supplementary groups and
+ * every capability set (effective, permitted, inheritable, ambient) empty. */
+static void verify_identity(void) {
+    uid_t ru, eu, su; gid_t rg, eg, sg;
+    if (getresuid(&ru, &eu, &su) || getresgid(&rg, &eg, &sg)) die("identity");
+    if (ru != eu || ru != su || rg != eg || rg != sg || ru != rg || ru < APP_ID_MIN || ru > APP_ID_MAX) {
+        fprintf(stderr, "worker identity %u/%u/%u:%u/%u/%u is not an app identity\n", ru, eu, su, rg, eg, sg);
+        exit(125);
+    }
+    if (getgroups(0, NULL) != 0) { fprintf(stderr, "worker has supplementary groups\n"); exit(125); }
+    struct __user_cap_header_struct h = {_LINUX_CAPABILITY_VERSION_3, 0};
+    struct __user_cap_data_struct d[2];
+    memset(d, 0, sizeof d);
+    if (syscall(SYS_capget, &h, d)) die("capget");
+    for (int i = 0; i < 2; i++)
+        if (d[i].effective || d[i].permitted || d[i].inheritable) { fprintf(stderr, "worker holds capabilities\n"); exit(125); }
+    for (int c = 0; c < 64; c++) {
+        int r = prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, c, 0, 0);
+        if (r < 0) break;
+        if (r) { fprintf(stderr, "worker holds ambient capabilities\n"); exit(125); }
+    }
+}
 static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned keep_fd3) {
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
+    verify_identity();
+    /* SIGCONT is permitted across UIDs within one session. Isolate the
+     * worker session even when Landlock signal scoping is unavailable. */
+    if (setsid() < 0) die("worker session");
+    umask(077);
     if (chdir(cwd) < 0) die("chdir");
     char settings_key[33] = {0};
     const char *key = getenv(PB_SETTINGS_KEY);
@@ -236,8 +289,9 @@ static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned ke
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) die("no_new_privs");
 }
 static int landlock_begin(int egress) {
-    /* Egress off: connect is a handled right with no rule, so every TCP connect is denied.
-     * Egress on: connect is left to the gateway's broker (D35); bind stays one port. */
+    /* D49 second layer (LANDLOCK on). Egress off: connect is a handled right with no rule, so
+     * every TCP connect is denied. Egress on: connect is left to the gateway's broker (D35); bind
+     * stays one port. The seccomp network policy below applies either way. */
     struct ruleset attr = {FS_ALL, egress ? NET_BIND : (NET_BIND | NET_CONNECT), BIT(0) | BIT(1)};
     int fd = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
     if (fd < 0) die("landlock_create_ruleset");
@@ -252,16 +306,18 @@ static void optional_rule(int fd, const char *path) {
     struct stat st;
     if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) rule(fd, path, READ);
 }
-/* D35: the connect broker. Every connect(2) waits for the gateway, which answers with its own
- * socket (connected to a checked destination) or an error; the worker's own connect never runs.
- * If the gateway is gone, the kernel fails the call: there is no unbrokered fallback. */
-static void broker_connect(void) {
+/* D35/D49: the socket broker. bind(2) always, and connect(2) with egress on, wait for the
+ * gateway, which answers with its own socket (bound to this worker's one port, or connected to
+ * a checked destination) or an error; the worker's own call never runs. If the gateway is gone,
+ * the kernel fails the call: there is no unbrokered fallback. */
+static void broker_setup(int egress) {
     struct stat st;
-    if (fstat(3, &st) < 0 || !S_ISSOCK(st.st_mode)) { fprintf(stderr, "egress broker socket missing\n"); exit(125); }
+    if (fstat(3, &st) < 0 || !S_ISSOCK(st.st_mode)) { fprintf(stderr, "socket broker missing\n"); exit(125); }
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
     if (!ctx) die("seccomp_init");
     check(seccomp_attr_set(ctx, SCMP_FLTATR_CTL_WAITKILL, 1), "seccomp wait-killable");
-    check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(connect), 0), "notify connect");
+    check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(bind), 0), "notify bind");
+    if (egress) check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(connect), 0), "notify connect");
     check(seccomp_load(ctx), "seccomp_load notify");
     int listener = seccomp_notify_fd(ctx);
     if (listener < 0) { fprintf(stderr, "no seccomp listener\n"); exit(125); }
@@ -274,37 +330,44 @@ static void broker_connect(void) {
     struct cmsghdr *c = CMSG_FIRSTHDR(&m);
     c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(c), &listener, sizeof(int));
-    if (sendmsg(3, &m, MSG_NOSIGNAL) != 1) die("egress broker handoff");
+    if (sendmsg(3, &m, MSG_NOSIGNAL) != 1) die("socket broker handoff");
     close(listener);
     close(3);
     seccomp_release(ctx);
 }
-int main(int argc, char **argv) {
+/* LANDLOCK argument: `on` makes the Landlock layer mandatory for this worker, `off` skips it. */
+static int landlock_arg(const char *v) {
+    if (!strcmp(v, "on")) return 1;
+    if (!strcmp(v, "off")) return 0;
+    fprintf(stderr, "invalid landlock mode\n"); exit(125);
+}
+static void require_landlock(void) {
     int abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
     if (abi < 0) die("Landlock unavailable");
-    if (argc == 2 && !strcmp(argv[1], "--abi")) { printf("%d\n", abi); return 0; }
-    if (abi < REQUIRED_ABI) { fprintf(stderr, "Landlock ABI %d; require >=%d\n", abi, REQUIRED_ABI); return 125; }
-    if (argc >= 2 && !strcmp(argv[1], "serve") && (argc == 7 || argc == 10)) {
+    if (abi < REQUIRED_ABI) { fprintf(stderr, "Landlock ABI %d; require >=%d\n", abi, REQUIRED_ABI); exit(125); }
+}
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--abi")) {
+        int abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
+        printf("%d\n", abi < 0 ? 0 : abi);
+        return 0;
+    }
+    if (argc == 11 && !strcmp(argv[1], "serve")) {
         char *binary = argv[2], *release = argv[3], *data = argv[4], *tmp = argv[5], *portstr = argv[6];
+        char *hooks_dir = argv[7];
         for (int i = 2; i <= 5; i++) if (!absolute(argv[i])) { fprintf(stderr, "paths must be absolute\n"); return 125; }
+        if (!absolute(hooks_dir)) { fprintf(stderr, "paths must be absolute\n"); return 125; }
         char *end; unsigned long port = strtoul(portstr, &end, 10);
         if (!*portstr || *end || port < 1024 || port > 65535) { fprintf(stderr, "invalid port\n"); return 125; }
-        /* Optional D35-D37 arguments; the 7-argument form keeps the PB1 defaults. */
-        char hooks_default[MAX_ARG];
-        if (snprintf(hooks_default, sizeof hooks_default, "%s/pb_hooks", release) >= (int)sizeof hooks_default) return 125;
-        char *hooks_dir = hooks_default;
         int egress = 0;
-        unsigned long long memory = 0;
-        if (argc == 10) {
-            hooks_dir = argv[7];
-            if (!absolute(hooks_dir)) { fprintf(stderr, "paths must be absolute\n"); return 125; }
-            if (!strcmp(argv[8], "on")) egress = 1;
-            else if (strcmp(argv[8], "off")) { fprintf(stderr, "invalid egress mode\n"); return 125; }
-            memory = strtoull(argv[9], &end, 10);
-            if (!*argv[9] || *end || (memory && (memory < (64ULL << 20) || memory > (1ULL << 40)))) {
-                fprintf(stderr, "invalid memory limit\n"); return 125;
-            }
+        if (!strcmp(argv[8], "on")) egress = 1;
+        else if (strcmp(argv[8], "off")) { fprintf(stderr, "invalid egress mode\n"); return 125; }
+        unsigned long long memory = strtoull(argv[9], &end, 10);
+        if (!*argv[9] || *end || (memory && (memory < (64ULL << 20) || memory > (1ULL << 40)))) {
+            fprintf(stderr, "invalid memory limit\n"); return 125;
         }
+        int landlock = landlock_arg(argv[10]);
+        if (landlock) require_landlock();
         char http[64], dataarg[MAX_ARG], migs[MAX_ARG], pub[MAX_ARG];
         char hooksarg[MAX_ARG], migarg[MAX_ARG], pubarg[MAX_ARG];
         if (snprintf(http, sizeof http, "--http=127.0.0.1:%lu", port) >= (int)sizeof http ||
@@ -314,7 +377,7 @@ int main(int argc, char **argv) {
             fmt(hooksarg, sizeof hooksarg, "--hooksDir=%s", hooks_dir) ||
             fmt(migarg, sizeof migarg, "--migrationsDir=%s", migs) ||
             fmt(pubarg, sizeof pubarg, "--publicDir=%s", pub)) return 125;
-        harden(tmp, tmp, read_env(), egress);
+        harden(tmp, tmp, read_env(), 1);
         /* D44: tell app hooks where this worker's own directories are, as the exact paths given to
          * PocketBase. Set after the environment was cleared and app variables applied; the names
          * are PLATFORM_*, which allowed_name() refuses, so no app variable can set or override them. */
@@ -329,46 +392,52 @@ int main(int argc, char **argv) {
             snprintf(target, sizeof target, "%llu", memory / 10 * 9);
             if (setrlimit(RLIMIT_DATA, &data_lim) < 0 || setenv("GOMEMLIMIT", target, 1)) die("memory limit");
         }
-        int fd = landlock_begin(egress);
-        rule(fd, binary, EXEC | READ);
-        rule(fd, release, READ | READDIR);   /* read-only: hooks, migrations, public, manifest */
-        if (hooks_dir != hooks_default) rule(fd, hooks_dir, READ | READDIR);  /* platform-composed copy */
-        rule(fd, data, FS_RW);
-        rule(fd, tmp, FS_RW);
-        rule(fd, "/dev/null", READ | WRITE);
-        rule(fd, "/dev/urandom", READ);
-        if (egress) {
-            optional_rule(fd, "/etc/resolv.conf");
-            optional_rule(fd, "/etc/ssl/certs/ca-certificates.crt");
+        if (landlock) {
+            int fd = landlock_begin(egress);
+            rule(fd, binary, EXEC | READ);
+            rule(fd, release, READ | READDIR);   /* read-only: hooks, migrations, public, manifest */
+            rule(fd, hooks_dir, READ | READDIR); /* platform-composed copy */
+            rule(fd, data, FS_RW);
+            rule(fd, tmp, FS_RW);
+            rule(fd, "/dev/null", READ | WRITE);
+            rule(fd, "/dev/urandom", READ);
+            if (egress) {
+                optional_rule(fd, "/etc/resolv.conf");
+                optional_rule(fd, "/etc/ssl/certs/ca-certificates.crt");
+            }
+            struct port_rule net = {NET_BIND, port};
+            if (syscall(SYS_landlock_add_rule, fd, 2, &net, 0) < 0) die("landlock port");
+            landlock_enforce(fd);
         }
-        struct port_rule net = {NET_BIND, port};
-        if (syscall(SYS_landlock_add_rule, fd, 2, &net, 0) < 0) die("landlock port");
-        landlock_enforce(fd);
-        if (egress) broker_connect();
-        filter(egress);
+        broker_setup(egress);
+        filter(egress ? 2 : 1);
         char *args[] = {binary, "serve", http, dataarg, hooksarg, migarg, pubarg,
                         "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
         execv(binary, args);
         die("exec PocketBase");
     }
-    if (argc >= 2 && !strcmp(argv[1], "provision") && argc == 7) {
+    if (argc == 8 && !strcmp(argv[1], "provision")) {
         char *binary = argv[2], *data = argv[3], *tmp = argv[4], *hooks = argv[5], *migs = argv[6];
         for (int i = 2; i <= 6; i++) if (!absolute(argv[i])) { fprintf(stderr, "paths must be absolute\n"); return 125; }
+        int landlock = landlock_arg(argv[7]);
+        if (landlock) require_landlock();
         char dataarg[MAX_ARG], hooksarg[MAX_ARG], migarg[MAX_ARG];
         if (fmt(dataarg, sizeof dataarg, "--dir=%s", data) ||
             fmt(hooksarg, sizeof hooksarg, "--hooksDir=%s", hooks) ||
             fmt(migarg, sizeof migarg, "--migrationsDir=%s", migs)) return 125;
         harden(tmp, tmp, 0, 0);
-        int fd = landlock_begin(0);
-        rule(fd, binary, EXEC | READ);
-        rule(fd, hooks, READ | READDIR);     /* image-owned provisioning hook, never ./data */
-        rule(fd, migs, READ | READDIR);      /* empty: the release's migrations never run here */
-        rule(fd, data, FS_RW);
-        rule(fd, tmp, FS_RW);                /* FIFO and result file */
-        rule(fd, "/dev/null", READ | WRITE);
-        rule(fd, "/dev/urandom", READ);
-        /* No network rule at all: every TCP bind and connect is denied. */
-        landlock_enforce(fd);
+        if (landlock) {
+            int fd = landlock_begin(0);
+            rule(fd, binary, EXEC | READ);
+            rule(fd, hooks, READ | READDIR);     /* image-owned provisioning hook, never ./data */
+            rule(fd, migs, READ | READDIR);      /* empty: the release's migrations never run here */
+            rule(fd, data, FS_RW);
+            rule(fd, tmp, FS_RW);                /* FIFO and result file */
+            rule(fd, "/dev/null", READ | WRITE);
+            rule(fd, "/dev/urandom", READ);
+            /* No network rule at all: every TCP bind and connect is denied. */
+            landlock_enforce(fd);
+        }
         filter(0);
         char *args[] = {binary, "migrate", "up", dataarg, hooksarg, migarg,
                         "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
@@ -381,6 +450,6 @@ int main(int argc, char **argv) {
         dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
         return 125;
     }
-    fprintf(stderr, "usage: launcher serve BINARY RELEASE DATA TMP PORT [HOOKS EGRESS MEMORY] | provision BINARY DATA TMP HOOKS MIGRATIONS\n");
+    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK\n");
     return 125;
 }

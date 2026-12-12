@@ -354,6 +354,7 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
         tmp: std::env::temp_dir(),
         memory_limit: None,
         broker: None,
+        egress: false,
         tail: Default::default(),
         capacity: h.p.capacity.try_acquire().unwrap(),
     });

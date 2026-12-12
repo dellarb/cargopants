@@ -270,7 +270,11 @@ class Egress(unittest.TestCase):
                 for url in (f"http://{RESOLVER}:53/hello", "http://44.0.0.1/", f"http://127.0.0.1:{gw.port}/"):
                     self.assertIn("permission denied", fetch("out-off", url).get("error", ""), url)
                 self.assertIn("operation not permitted", fetch("out-off", "http://dns-host.synthetic.test:53/hello").get("error", ""))
-                self.assertIn("permission denied", gw.host(host_of("out-off"), path="/api/test/ca")[2].get("error", ""))
+                ca = gw.host(host_of("out-off"), path="/api/test/ca")[2]
+                if LANDLOCK == "on":
+                    self.assertIn("permission denied", ca.get("error", ""))
+                else:
+                    self.assertGreater(ca.get("bytes", 0), 100_000)  # public image file
 
                 # On: DNS through the configured resolver, then a real HTTP exchange over a
                 # connection the gateway made and injected.
@@ -323,37 +327,51 @@ class Egress(unittest.TestCase):
             for d in ("pb_data", "tmp"):
                 (app / d).mkdir()
             (app / "pb_data" / "marker").write_text("own")
+            uid, sibling_uid = APP_ID_MIN + 2001, APP_ID_MIN + 2002
+            app_layout(app, uid)
             sibling = root / "sibling" / "pb_data"
             sibling.mkdir(parents=True)
+            (root / "sibling" / "tmp").mkdir()
             (sibling / "marker").write_text("sibling")
+            app_layout(root / "sibling", sibling_uid)
             (root / "platform.db").write_text("synthetic")
+            os.chmod(root / "platform.db", 0o600)
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen()
                 port = listener.getsockname()[1]
                 (app / "tmp" / "native-config").write_text(
                     f"{os.getpid()} {port} {sibling / 'marker'} {root / 'platform.db'} "
-                    f"{app / 'release' / 'pb_public' / 'index.html'} egress")
+                    f"{app / 'release' / 'pb_public' / 'index.html'} egress 0 {sibling_uid} {LANDLOCK}")
                 cmd = [str(LAUNCHER), "serve", str(NATIVE), str(app / "release"), str(app / "pb_data"),
-                       str(app / "tmp"), str(free_port()), str(app / "release" / "pb_hooks"), "on", str(64 << 20)]
-                # EGRESS=on without the broker socket: refused before anything runs.
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
-                self.assertEqual(r.returncode, 125, r)
-                self.assertIn("egress broker socket missing", r.stderr)
-                self.assertNotIn("native_failures", r.stdout)
+                       str(app / "tmp"), str(free_port()), str(app / "release" / "pb_hooks"), "on", str(64 << 20), LANDLOCK]
+                # Without the broker socket (egress on or off): refused before anything runs.
+                for egress in ("on", "off"):
+                    c = list(cmd)
+                    c[8] = egress
+                    r = subprocess.run(c, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                       preexec_fn=as_app(uid))
+                    self.assertEqual(r.returncode, 125, r)
+                    self.assertIn("socket broker missing", r.stderr)
+                    self.assertNotIn("native_failures", r.stdout)
                 # Bad egress or memory arguments are refused too.
                 for i, bad in ((8, "maybe"), (9, "1048576"), (9, "12x")):
                     c = list(cmd)
                     c[i] = bad
-                    r = subprocess.run(c, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+                    r = subprocess.run(c, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                       preexec_fn=as_app(uid))
                     self.assertEqual(r.returncode, 125, (bad, r))
                 # With a broker that refuses everything, the sandbox's egress rules hold.
                 ours, theirs = socket.socketpair()
                 done = threading.Event()
+                drop = as_app(uid)
+
+                def pre():
+                    drop()
+                    os.dup2(theirs.fileno(), 3)
                 # The gateway's fd 3 handoff (Python's own descriptors are close-on-exec).
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        text=True, close_fds=False,
-                                        preexec_fn=lambda: os.dup2(theirs.fileno(), 3))
+                                        text=True, close_fds=False, preexec_fn=pre)
                 theirs.close()
                 _, fds, _, _ = socket.recv_fds(ours, 1, 1)
                 self.assertEqual(len(fds), 1, "the launcher handed over its seccomp listener")
@@ -365,14 +383,13 @@ class Egress(unittest.TestCase):
                 ours.close()
                 for check in ("egress_udp_socket", "egress_sendto_address", "egress_sendmsg", "egress_sendmmsg",
                               "egress_udp_connect_brokered", "foreign_connect", "foreign_bind", "unix_socket",
-                              "raw_socket", "memory_backstop", "memory_target",
+                              "raw_socket", "memory_backstop", "memory_target", "udp_bind", "identity",
+                              "no_capabilities", "foreign_environ", "setuid_sibling",
                               "egress_resolv_conf_readable", "sibling_read", "platform_db_read"):
                     self.assertIn(f"{check}=passed", out, (check, out, err))
                 self.assertIn("native_failures=0", out, (out, err))
                 self.assertEqual(proc.returncode, 0, (out, err))
-                r = subprocess.run([str(LAUNCHER), "--abi"], capture_output=True, text=True)
-                note(self, f"landlock_abi={r.stdout.strip()}")
-                self.assertGreaterEqual(int(r.stdout), 6)
+                note(self, f"landlock_abi={LANDLOCK_ABI} landlock_layer={LANDLOCK}")
 
 
 class ScheduledJobs(unittest.TestCase):
@@ -591,10 +608,12 @@ class MemoryLimit(unittest.TestCase):
             shutil.copytree(FIXTURES / "phase4", app / "release")
             for d in ("pb_data", "tmp"):
                 (app / d).mkdir()
+            uid = APP_ID_MIN + 2003
+            app_layout(app, uid)
             port = free_port()
             cmd = [str(LAUNCHER), "serve", str(POCKETBASE), str(app / "release"), str(app / "pb_data"),
-                   str(app / "tmp"), str(port), str(app / "release" / "pb_hooks"), "off", str(64 << 20)]
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                   str(app / "tmp"), str(port), str(app / "release" / "pb_hooks"), "off", str(64 << 20), LANDLOCK]
+            proc, broker = launch(cmd, uid, port, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 wait_for(lambda: http(port, "GET", "/api/health", "solo.test", timeout=2)[0] == 200, 20, "PocketBase")
                 self.assertEqual(http(port, "GET", "/api/test/alloc?mb=8", "solo.test")[0], 200, "small use is fine")

@@ -528,7 +528,7 @@ pub fn compose_root(
     }
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(root)?;
+        fs::DirBuilder::new().mode(0o755).create(root)?;
     }
     copy_tree(&release_hooks, &hooks)?;
     for name in LINKED_RELEASE_DIRS {
@@ -550,7 +550,7 @@ pub fn compose_root(
 fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let mut b = fs::DirBuilder::new();
-    b.mode(0o700);
+    b.mode(0o755);
     b.create(dest)?;
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(src.to_path_buf(), dest.to_path_buf())];
     while let Some((from, to)) = stack.pop() {

@@ -28,7 +28,7 @@ Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
 
 `health` starts `unknown` and becomes `ok`/`start_failed` after each start of
 the active release (activation, wake, restart). `degraded` is never persisted:
-while a running worker's egress broker has exited, the served health reads
+while a running outbound-enabled worker has lost its broker, the served health reads
 `degraded` and `runtime` stays `running` (D39); the persisted value is the
 last start attempt's result.
 
@@ -215,3 +215,5 @@ call wakes a worker or retries a write. Host-only enrollment and rotation
 serialize with lifecycle changes and may stop a worker to run the private
 provisioning step. Key permissions, collection policy and the managed
 identity are outside the release generation and survive activations.
+
+D49 requires broker readiness for every worker before routing. With egress off, a later broker exit leaves existing inbound service running and new binds fail closed.

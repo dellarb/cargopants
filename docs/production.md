@@ -10,29 +10,19 @@ ordinary rootful Docker the daemon may create a missing `./data`
 root-owned and empty, and the gateway binary itself initializes that
 verified-empty directory during a strictly local early bootstrap —
 before it binds any listener or launches any worker — then drops to the
-non-root runtime user with every capability cleared and verified (see
-[Data directory](#data-directory-ownership-and-user-namespaces)). The
-image entry point therefore starts as root *only* for that bootstrap,
-with exactly CHOWN, DAC_READ_SEARCH, FOWNER, SETPCAP, SETGID and SETUID
-granted; the long-running service holds none of them. The local example
-remains the loopback development/testing setup; this file is for a
-long-running host.
+non-root supervisor with the verified capabilities below. Workers use
+separate app identities. See [data ownership](#data-directory-ownership-and-user-namespaces).
 
 Operator variables are written `<ENV>_NAME` below (see
 [naming.md](naming.md)); the quickstart derives the real prefix from the
 built binary, exactly like the local bootstrap in the top-level README.
 
-## Prerequisites (checked before anything starts)
+## Prerequisites
 
-The quickstart fails fast, in this order, instead of starting a stack that
-can only fail later per worker:
-
-- A Linux host whose kernel is **6.12 or newer with Landlock in the
-  active LSM list**: the sandbox launcher requires Landlock ABI 6 or
-  newer (`/sys/kernel/security/lsm` must contain `landlock`). Older or
-  unconfigured kernels fail closed per worker (see
-  the operator-held release checklist, Supported kernels);
-  the quickstart refuses to start at all so the host gets fixed first.
+- Linux with seccomp user notification, WAIT_KILLABLE_RECV and ADDFD
+  SETFD support, proc access for the parent broker, and an ephemeral
+  port range disjoint from 20000–29999. The launcher and gateway enforce
+  these requirements at runtime. Test worker startup before taking traffic.
 - Docker with Compose v2, reachable daemon, and the pinned PocketBase
   binary already fetched (`scripts/fetch-pocketbase.sh`).
 - AMD64 is the supported target; native ARM64 packaging is code-ready
@@ -40,9 +30,43 @@ can only fail later per worker:
 - A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`
   (for example `manage.example.com`).
 
-The runtime seccomp profile stays Docker's default and the Compose file
-drops all capabilities: do not add elevated capabilities to "fix" a
-kernel prerequisite — fix the kernel/host configuration instead.
+## Isolation and upgrades
+
+Keep the Docker default seccomp profile and both Compose capability lists
+as shipped. Select `<ENV>_ISOLATION` in the operator env file. Check
+`GET /api/v1/host/status` under `capabilities.isolation` for the requested
+mode, active mechanisms and Landlock probe result.
+
+| Mode | UID/GID, permissions, seccomp, no-new-privileges and socket broker | Landlock ABI ≥ 6 | Missing or older Landlock |
+| --- | --- | --- | --- |
+| `auto` (default) | Required | Used when available | Serve with base controls and report unavailable |
+| `standard` | Required | Disabled | Serve with base controls |
+| `strict` | Required | Required | Refuse gateway startup |
+
+Once selected, failure to install Landlock refuses the worker. See
+[threat model](threat-model.md) for shared kernel, network and image exposure.
+Only native AMD64 is supported. A successful host probe alone does not
+establish compatibility with all container profiles.
+
+1. Stop the old service. Back up the **entire** data tree offline with
+   numeric owners and modes, including the platform DB, key, app data and
+   releases. Save external credentials separately. Reserve host IDs
+   30000–59999 (or their namespace mappings) for the app identities.
+2. Upgrade image and Compose together. Schema 7 assigns stable app IDs
+   in creation order. The gateway normalizes `/data` and `apps` to 0711
+   for traversal, makes control files private, gates each app directory
+   and its releases and tmp by its group (0710), and transfers `pb_data`
+   and `tmp/worker` to the app (0700). Logs stay private to the gateway.
+   Allow time for the first ownership walk. An interrupted transfer
+   resumes on startup. Verify status and wake each app.
+3. For rollback stop the new service and restore the complete pre-upgrade
+   snapshot and matching credentials before starting the old image with
+   its original Compose file. Schema 6 binaries refuse schema 7. Changing
+   ownership alone cannot roll back the DB. Restoring only the old DB
+   also leaves app-owned data inaccessible to the old gateway. Verify
+   the restored `apps/*/pb_data` and `apps/*/tmp` trees belong to 10001:10001
+   inside the container. Preserve post-upgrade writes separately before
+   restoring, as the snapshot predates them.
 
 ## Quickstart
 
@@ -103,34 +127,24 @@ when nothing changed.
   The Compose files let the daemon create a missing host path
   (`create_host_path: true`, which creates it root-owned and empty).
   The image entry point starts as container root with `cap_drop: [ALL]`
-  plus exactly `CHOWN`, `DAC_READ_SEARCH`, `FOWNER`, `SETPCAP`, `SETGID`
+  plus exactly `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `KILL`, `SETPCAP`, `SETGID`
   and `SETUID`, a read-only root filesystem and `no-new-privileges`,
   and the gateway applies exactly these rules — and nothing else —
   before binding any listener or launching any worker:
 
   | `/data` as mounted | Bootstrap behaviour |
   | --- | --- |
-  | Missing (daemon-created, or a single missing path), or an existing **empty** directory | Set owner `10001:10001` (the runtime user) and mode `0700` on that one directory, verified through the opened fd. No recursion: there is nothing inside an empty directory to touch. |
-  | **Non-empty** and owned by `10001:10001` | Leave owner, mode and every file exactly as they are. Idempotent across restarts and recreations; backups restored with their ownership/modes are compatible. The encryption key file is preserved like any other existing data. |
+  | Missing (daemon-created, or a single missing path), or an existing **empty** directory | Set owner `10001:10001` (the runtime user) and mode `0711` on that one directory, verified through the opened fd. No recursion: there is nothing inside an empty directory to touch. |
+  | **Non-empty** and owned by `10001:10001` | Validate ownership. Startup then applies the D49 layout above. |
   | **Non-empty** but owned by anything else | **Fail**, before changing anything, with the actual owner and host-side recovery guidance. Existing data is never silently `chown`ed/`chmod`ed (recursively or otherwise). |
   | A symlink or not a directory | **Fail** with guidance; nothing is modified. |
   | Ownership cannot be read or changed (unsupported mapping, read-only mount, …) | **Fail** with the mapping recovery guidance below. The platform does not start. |
 
-  Only after the data directory is settled does the bootstrap drop
-  privileges: the capability bounding set first, then supplementary
-  groups, gid and uid to `10001:10001`, then the
-  inheritable/permitted/effective/ambient sets — and it verifies uid,
-  gid, groups and all five capability sets are exactly the runtime
-  state before serving. If the drop or any verification cannot be
-  guaranteed, startup fails closed with the reason in the container
-  log; there is no fallback to serving as root. The Compose healthcheck
-  probe drops the same way before probing. A process started directly
-  as `--user 10001:10001` (no root step) runs the same data validation
-  without chown rights and must already have an empty capability
-  bounding set (`--cap-drop ALL`); any other starting uid refuses.
-
-  So a fresh checkout needs no `sudo install …` step, and an existing
-  install keeps working unchanged. If initialization fails, the
+  Before creating runtime threads the gateway switches to 10001:10001,
+  retaining only CHOWN, DAC_OVERRIDE, KILL, SETGID and SETUID in effective,
+  permitted and bounding sets. FOWNER and SETPCAP are bootstrap-only.
+  The healthcheck drops all capabilities. Direct non-root gateway startup
+  refuses because it cannot assign identities. If initialization fails, the
   container exits with the reason in `docker compose logs platform`;
   fix it on the host *outside* the container — on a plain Docker host,
   for example `sudo install -d -m 0700 -o 10001 -g 10001 ./data` for a
@@ -138,18 +152,13 @@ when nothing changed.
   only; you are fixing the top-level owner of your own restored
   backup) — then re-run `docker compose up -d`. Never make the
   directory world-writable to work around an ownership error.
-- Once serving, the platform runs as `10001:10001` with no capabilities
-  (the Compose-added six are all dropped and verified gone first), and
-  the image ships `/data` owned by that pair at mode `0700` for
-  no-volume runs. `user: "0:0"` in Compose pins only the bootstrap
-  entry; it is not the serving identity.
 - **User namespaces change which host UID that is — untested here.**
   With daemon user-namespace remapping or rootless Docker, container
   UID `10001` is mapped to a host UID from the subordinate range, so
   `10001:10001` on the host is *wrong* — the directory must be owned
   by the mapped host UID/GID. Automatic initialization is **not
   claimed** for rootless/user-namespace hosts: if the mapping does not
-  cover `10001`, the bootstrap's chown fails and startup fails closed
+  cover `10001` and the app range, ownership changes can fail and startup fails closed
   as above. For such hosts, pre-create the host directory owned by
   the mapped pair (mode `0700`; from inside the container that appears
   as `10001:10001`, so the bootstrap then needs no chown), set

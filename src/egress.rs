@@ -1,13 +1,18 @@
-//! Outbound connections from workers (D35): the agreed fallback toggle, enforced by a
-//! connect broker in the gateway.
+//! Worker sockets (D35, D49): the socket broker in the gateway.
 //!
-//! With `PLATFORM_EGRESS=on` the launcher installs a seccomp user-notification filter for
-//! `connect(2)` and hands its listener to the gateway. Every connect then waits here: the
-//! gateway reads the destination from the worker, checks it, and either answers with its own
-//! socket, already connecting to that exact destination and injected over the worker's file
-//! descriptor (`SECCOMP_ADDFD_FLAG_SETFD`), or with `EACCES`. The worker's own connect is never
-//! executed, so a destination it changes after the check is never used. No capability,
-//! namespace or host Docker privilege is involved.
+//! Every worker's launcher installs a seccomp user-notification filter for `bind(2)` and,
+//! with `PLATFORM_EGRESS=on`, `connect(2)`, and hands its listener to the gateway. Each such
+//! call then waits here: the gateway reads the address from the worker, checks it, and either
+//! answers with its own socket — bound to the worker's one assigned loopback port, or already
+//! connecting to that exact destination — injected over the worker's file descriptor
+//! (`SECCOMP_ADDFD_FLAG_SETFD`), or with `EACCES`. The worker's own call is never executed, so
+//! an address it changes after the check is never used. With egress off the launcher's filter
+//! refuses `connect(2)` itself. No namespace or host Docker privilege is involved; the broker
+//! thread takes the worker's file-system identity (`setfsuid`, D49) to read the call's
+//! arguments through `/proc/<pid>`, which the kernel grants only to the same uid.
+//!
+//! Bind policy: TCP on `127.0.0.1:<assigned port>` only, so no app can listen on another
+//! app's port, on another address, or on a UDP port.
 //!
 //! Allowed: TCP to public unicast addresses (IPv4 and IPv6), and TCP or UDP to the resolvers
 //! of the container's `/etc/resolv.conf` on port 53. Everything else is refused: loopback
@@ -98,7 +103,24 @@ pub enum Proto {
     Udp,
 }
 
-/// The broker's single policy decision.
+/// One worker's socket policy.
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
+    /// The worker's one assigned loopback port.
+    pub port: u16,
+    /// Connects are brokered (on) or refused by the launcher's filter (off).
+    pub egress: bool,
+    /// D49: the worker's identity, taken as the broker thread's file-system identity.
+    /// `None` only where the gateway cannot assign identities (in-process tests).
+    pub identity: Option<u32>,
+}
+
+/// D49 bind decision: TCP, IPv4 loopback, the worker's own port. Nothing else.
+pub fn bind_allowed(proto: Proto, addr: SocketAddr, port: u16) -> bool {
+    proto == Proto::Tcp && addr == SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+/// The broker's connect policy decision.
 pub fn allowed(proto: Proto, dest: SocketAddr, resolvers: &[IpAddr]) -> bool {
     let ip = canonical(dest.ip());
     if dest.port() == DNS_PORT && resolvers.iter().any(|r| canonical(*r) == ip) {
@@ -340,14 +362,25 @@ impl BrokerHandle {
 pub fn spawn_broker(
     app: String,
     listener: OwnedFd,
+    policy: Policy,
     resolvers: Arc<Vec<IpAddr>>,
     on_block: OnBlock,
 ) -> io::Result<BrokerHandle> {
     let shared = Arc::new(BrokerShared::new());
     let thread_shared = shared.clone();
     std::thread::Builder::new()
-        .name(format!("egress-{app}"))
-        .spawn(move || broker_loop(listener, thread_shared, &resolvers, &on_block))?;
+        .name(format!("sockets-{app}"))
+        .spawn(move || {
+            // D49: this thread only. Without it the worker's /proc entries are unreadable
+            // and every call would be refused, so a failure here fails the start closed.
+            if let Some(id) = policy.identity
+                && let Err(e) = crate::isolation::assume_fs_identity(id)
+            {
+                thread_shared.set(BrokerState::Failed, Some(e.to_string()));
+                return;
+            }
+            broker_loop(listener, thread_shared, policy, &resolvers, &on_block)
+        })?;
     Ok(BrokerHandle { shared })
 }
 
@@ -360,6 +393,7 @@ enum BrokerExit {
 fn broker_loop(
     listener: OwnedFd,
     shared: Arc<BrokerShared>,
+    policy: Policy,
     resolvers: &[IpAddr],
     on_block: &OnBlock,
 ) {
@@ -395,7 +429,7 @@ fn broker_loop(
                     None => continue,
                 }
             }
-            handle(fd, &req, resolvers, on_block);
+            handle(fd, &req, policy, resolvers, on_block);
             continue;
         }
         if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
@@ -482,8 +516,10 @@ fn socket_proto(pid: u32, fd: i32) -> Option<Proto> {
     }
 }
 
-fn handle(listener: RawFd, req: &Notif, resolvers: &[IpAddr], on_block: &OnBlock) {
-    if req.data.nr as libc::c_long != libc::SYS_connect {
+fn handle(listener: RawFd, req: &Notif, policy: Policy, resolvers: &[IpAddr], on_block: &OnBlock) {
+    let nr = req.data.nr as libc::c_long;
+    let is_bind = nr == libc::SYS_bind;
+    if !is_bind && (nr != libc::SYS_connect || !policy.egress) {
         respond(listener, req.id, libc::EPERM);
         return;
     }
@@ -491,6 +527,20 @@ fn handle(listener: RawFd, req: &Notif, resolvers: &[IpAddr], on_block: &OnBlock
     // The reads above went through /proc/<pid>: only trust them if the request is still live
     // (the PID cannot have been reused while the notification is pending).
     if !still_valid(listener, req.id) {
+        return;
+    }
+    if is_bind {
+        // Go probes IPv6 support with binds to port 0; those are refused like any other
+        // address (as Landlock refused them), and Go falls back to IPv4.
+        match (caller.dest, caller.proto) {
+            (Some(addr), Some(proto)) if bind_allowed(proto, addr, policy.port) => {
+                match bind_own(addr, caller.flags & libc::O_NONBLOCK != 0) {
+                    Ok(sock) => inject(listener, req, sock, caller.flags, 0),
+                    Err(errno) => respond(listener, req.id, errno),
+                }
+            }
+            _ => respond(listener, req.id, libc::EACCES),
+        }
         return;
     }
     let (Some(dest), Some(proto)) = (caller.dest, caller.proto) else {
@@ -504,22 +554,55 @@ fn handle(listener: RawFd, req: &Notif, resolvers: &[IpAddr], on_block: &OnBlock
         return;
     }
     match connect_own(proto, dest, caller.flags & libc::O_NONBLOCK != 0) {
-        Ok((sock, error)) => {
-            let mut add = NotifAddfd {
-                id: req.id,
-                flags: ADDFD_FLAG_SETFD,
-                srcfd: sock.as_raw_fd() as u32,
-                newfd: req.data.args[0] as u32,
-                newfd_flags: (caller.flags & libc::O_CLOEXEC) as u32,
-            };
-            if unsafe { libc::ioctl(listener, NOTIF_ADDFD, &mut add) } < 0 {
-                return; // the worker went away
-            }
-            drop(sock); // the worker holds its own reference now
-            respond(listener, req.id, error);
-        }
+        Ok((sock, error)) => inject(listener, req, sock, caller.flags, error),
         Err(errno) => respond(listener, req.id, errno),
     }
+}
+
+/// Replace the worker's descriptor with our socket, then answer the call.
+fn inject(listener: RawFd, req: &Notif, sock: OwnedFd, flags: i32, error: i32) {
+    let mut add = NotifAddfd {
+        id: req.id,
+        flags: ADDFD_FLAG_SETFD,
+        srcfd: sock.as_raw_fd() as u32,
+        newfd: req.data.args[0] as u32,
+        newfd_flags: (flags & libc::O_CLOEXEC) as u32,
+    };
+    if unsafe { libc::ioctl(listener, NOTIF_ADDFD, &mut add) } < 0 {
+        return; // the worker went away
+    }
+    drop(sock); // the worker holds its own reference now
+    respond(listener, req.id, error);
+}
+
+/// D49: our own TCP socket bound to the checked loopback address, ready for the worker's
+/// `listen(2)`. `SO_REUSEADDR` as Go sets it on listeners, so a restart is not held up by
+/// connections in TIME_WAIT.
+fn bind_own(addr: SocketAddr, nonblocking: bool) -> Result<OwnedFd, i32> {
+    let mut ty = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    if nonblocking {
+        ty |= libc::SOCK_NONBLOCK;
+    }
+    let fd = unsafe { libc::socket(libc::AF_INET, ty, 0) };
+    if fd < 0 {
+        return Err(errno());
+    }
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+    let one: libc::c_int = 1;
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    let (storage, len) = sockaddr(addr);
+    if unsafe { libc::bind(fd, (&storage as *const libc::sockaddr_storage).cast(), len) } != 0 {
+        return Err(errno());
+    }
+    Ok(sock)
 }
 
 /// Open our own socket to `dest`. Non-blocking callers get it mid-connect (`EINPROGRESS`), as
@@ -664,6 +747,29 @@ pub fn ca_bundle_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const POLICY: Policy = Policy {
+        port: 20000,
+        egress: true,
+        identity: None,
+    };
+
+    #[test]
+    fn binds_are_allowed_only_on_the_workers_own_loopback_port() {
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert!(bind_allowed(Proto::Tcp, at("127.0.0.1:20005"), 20005));
+        for (proto, addr) in [
+            (Proto::Tcp, "127.0.0.1:20006"), // another app's port
+            (Proto::Tcp, "0.0.0.0:20005"),   // every interface
+            (Proto::Tcp, "127.0.0.2:20005"), // another loopback address
+            (Proto::Tcp, "[::1]:20005"),     // IPv6 loopback
+            (Proto::Tcp, "[::ffff:127.0.0.1]:20005"),
+            (Proto::Tcp, "127.0.0.1:0"),     // Go's IPv6/ephemeral probe
+            (Proto::Udp, "127.0.0.1:20005"), // UDP
+        ] {
+            assert!(!bind_allowed(proto, at(addr), 20005), "{addr}");
+        }
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -812,6 +918,7 @@ mod tests {
         let handle = spawn_broker(
             "synthetic".into(),
             listener.into(),
+            POLICY,
             Arc::new(Vec::new()),
             Box::new(|_, _| {}),
         )
@@ -845,6 +952,7 @@ mod tests {
         let handle = spawn_broker(
             "synthetic".into(),
             std::fs::File::open("/dev/null").unwrap().into(),
+            POLICY,
             Arc::new(Vec::new()),
             Box::new(|_, _| {}),
         )

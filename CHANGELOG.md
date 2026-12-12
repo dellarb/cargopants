@@ -61,23 +61,13 @@ product name is a working title (see `docs/naming.md`).
 - Log clears report incomplete operations. Deleting an app closes its log
   files before reuse. Background notification filtering stays bounded.
   Zero-attempt drops are counted separately from attempted failures.
-- Native first boot: one platform service in both Compose files (no
-  initializer service, no custom entrypoint, no manual `mkdir`/`chown`).
-  The gateway binary initializes a missing or verified-empty `./data`
-  bind mount to `10001:10001` mode `0700` during a strictly local early
-  bootstrap — before any listener binds or worker launches — the only
-  privileged step (exactly `CHOWN`/`DAC_READ_SEARCH`/`FOWNER`/`SETPCAP`/
-  `SETGID`/`SETUID` in the container capability set). It then drops to
-  `10001:10001`, clears every capability set including the bounding set,
-  and verifies uid/gid/groups/capabilities before serving, failing
-  closed if the drop cannot be guaranteed. Existing correctly-owned
-  data (encryption key included) is left untouched; non-empty data with
-  the wrong owner, a symlink `/data`, or an unsupported user-namespace
-  mapping fails closed with host-side recovery guidance and nothing is
-  changed. The read-only rootfs, `no-new-privileges`, default seccomp,
-  Landlock worker sandbox and loopback listener are unchanged.
-  Rootless/user-namespace automatic initialization remains unproven
-  (pre-create the directory with the mapped host ownership there).
+- Portable isolation (D49) assigns every app a persistent UID/GID.
+  Workers use seccomp and brokered sockets in all modes. Landlock adds a
+  second layer by default when available. The gateway initializes empty
+  storage and serves as 10001 with five supervisor capabilities.
+  **Upgrade image and Compose together.** Schema 7 and data ownership
+  changes require an offline backup for rollback. See the
+  [upgrade guide](docs/production.md#isolation-and-upgrades).
 - Operator credentials (D45): a standalone management key
   (`<ENV>_MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps

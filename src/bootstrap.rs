@@ -4,26 +4,29 @@
 //! root-owned empty `./data` bind mount can be initialized without a second
 //! service, a shell snippet, or any manual `mkdir`/`chown` (docs/production.md).
 //! This runs *before* listeners bind or any worker launches, and it is the
-//! only privileged code in the gateway:
+//! only root code in the gateway:
 //!
 //! 1. Validate the real data directory through an `O_NOFOLLOW` fd. A missing
-//!    directory is created (single level, mode `0700`); an empty directory is
-//!    initialized to the runtime `10001:10001` pair at mode `0700` (chown only
+//!    directory is created (single level, mode `0711`); an empty directory is
+//!    initialized to the runtime `10001:10001` pair at mode `0711` (chown only
 //!    when started as root); a non-empty directory owned by the runtime pair
 //!    is left byte-, owner- and mode-unchanged; anything else — populated
 //!    data with another owner, a symlink, a non-directory — fails closed
-//!    before anything is changed. Nothing is ever recursed into.
-//! 2. Drop every privilege: bounding set first (needs `CAP_SETPCAP` while
-//!    still root), then supplementary groups, gid and uid to the runtime
-//!    pair, then inheritable/permitted/effective/ambient capabilities.
-//! 3. Verify the drop (uid/gid/groups and all five capability sets) and fail
-//!    closed if anything cannot be guaranteed. Only then may the process
-//!    serve — long-running gateway and workers are never root.
+//!    before anything is changed. Later startup applies the D49 app layout.
+//! 2. Drop privileges: the bounding set first (needs `CAP_SETPCAP` while
+//!    still root) down to the supervisor set (D49,
+//!    [`crate::isolation::SUPERVISOR_CAPS`]), then supplementary groups, gid
+//!    and uid to the runtime pair, keeping only that set permitted and
+//!    effective; inheritable and ambient are cleared.
+//! 3. Verify the drop (uid/gid/groups and all five capability sets: exactly
+//!    the supervisor set, never more) and fail closed if anything cannot be
+//!    guaranteed. Only then may the process serve — the long-running gateway
+//!    is never root, and every worker runs as its own app identity with no
+//!    capabilities at all (D49).
 //!
-//! A process started directly as the runtime pair (no root step, e.g. the
-//! container test harness) runs the same validation without chown rights and
-//! must already have an empty capability bounding set, because an
-//! unprivileged process cannot drop it. Any other starting identity refuses.
+//! A process started directly as the runtime pair (no root step) cannot hold
+//! the supervisor set, so it cannot give apps their own identities and
+//! refuses to serve. Any other starting identity refuses too.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -36,7 +39,9 @@ use crate::naming::CONTAINER_UID;
 /// The runtime uid/gid pair (the same number for both; docs/naming.md).
 const TARGET_UID: u32 = CONTAINER_UID;
 const TARGET_GID: u32 = CONTAINER_UID;
-const DATA_MODE: u32 = 0o700;
+/// D49: app workers (their own uids) must be able to traverse `./data` to
+/// reach their own directories; nothing at the top level is readable to them.
+const DATA_MODE: u32 = 0o711;
 
 const PR_CAPBSET_READ: i32 = 23;
 const PR_CAPBSET_DROP: i32 = 24;
@@ -61,7 +66,7 @@ fn ids() -> (u32, u32, u32, u32) {
 enum StartMode {
     /// Root: initialize an empty data dir, then drop to the runtime pair.
     Root,
-    /// Already the runtime pair: validate only, drop capabilities.
+    /// Already the runtime pair: cannot hold the supervisor capabilities.
     Direct,
     /// Anything else never serves.
     Refuse,
@@ -84,9 +89,9 @@ fn groups_ok(groups: &[u32]) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DataAction {
-    /// Empty and correctly owned but loosely mode'd: set `0700`, nothing else.
+    /// Empty and correctly owned but differently mode'd: set `0711`, nothing else.
     TightenEmptyMode,
-    /// Empty and wrongly owned: chown to the runtime pair, then mode `0700`.
+    /// Empty and wrongly owned: chown to the runtime pair, then mode `0711`.
     InitializeEmpty,
     /// Populated and correctly owned: never touched.
     LeaveExisting,
@@ -128,7 +133,7 @@ fn decide(
 fn recovery_guidance() -> String {
     format!(
         "On a plain Docker host fix it outside the container: for a new \
-         directory `sudo install -d -m 0700 -o {TARGET_UID} -g {TARGET_GID} <data-dir>`; \
+         directory `sudo install -d -m 0711 -o {TARGET_UID} -g {TARGET_GID} <data-dir>`; \
          for your own restored backup `sudo chown {TARGET_UID}:{TARGET_GID} <data-dir>` \
          (the top-level directory only). Never make the directory world-writable. \
          See docs/production.md."
@@ -136,43 +141,43 @@ fn recovery_guidance() -> String {
 }
 
 /// Entry point for the serving process: validate the data directory, then
-/// guarantee the process is the non-root runtime user with no capabilities.
+/// guarantee the process is the non-root runtime user holding exactly the
+/// supervisor capability set (D49).
 pub fn prepare_for_serve(data_dir: &Path) -> Result<()> {
     let (ruid, euid, rgid, egid) = ids();
     match start_mode(ruid, euid, rgid, egid) {
         StartMode::Refuse => bail!(
             "bootstrap: the gateway must start as root (the image default, which \
              initializes a fresh empty data directory and drops to {TARGET_UID}:{TARGET_GID} \
-             before serving) or directly as {TARGET_UID}:{TARGET_GID}; got uid \
-             {ruid}/{euid} gid {rgid}/{egid}. Refusing to serve."
+             before serving); got uid {ruid}/{euid} gid {rgid}/{egid}. Refusing to serve."
+        ),
+        StartMode::Direct => bail!(
+            "bootstrap: started directly as {TARGET_UID}:{TARGET_GID}, so the gateway cannot \
+             hold the capabilities it needs to run each app as its own user (D49: {}). Start \
+             with the image default user (root entry, `user: \"0:0\"`) and the Compose \
+             capability set; the gateway drops to {TARGET_UID}:{TARGET_GID} before serving. \
+             See docs/production.md. Refusing to serve.",
+            supervisor_names()
         ),
         StartMode::Root => {
             init_data_dir(data_dir, true)?;
-            drop_to_runtime_pair()?;
+            drop_to_runtime_pair(crate::isolation::supervisor_mask())?;
             eprintln!(
                 "bootstrap: privileges dropped to uid {TARGET_UID} gid {TARGET_GID}; \
-                 all capabilities cleared"
+                 kept only the supervisor capabilities {}",
+                supervisor_names()
             );
-            Ok(())
-        }
-        StartMode::Direct => {
-            let groups = supplementary_groups()?;
-            ensure!(
-                groups_ok(&groups),
-                "bootstrap: unexpected supplementary groups {groups:?}; only group \
-                 {TARGET_GID} may be present. Refusing to serve."
-            );
-            init_data_dir(data_dir, false)?;
-            drop_bounding_set().context(
-                "bootstrap: cannot drop the capability bounding set without \
-                 CAP_SETPCAP; start with the image default user (root bootstrap) or \
-                 with `--cap-drop ALL`. Refusing to serve",
-            )?;
-            clear_capabilities()?;
-            verify_runtime_state()?;
             Ok(())
         }
     }
+}
+
+fn supervisor_names() -> String {
+    crate::isolation::SUPERVISOR_CAPS
+        .iter()
+        .map(|(_, n)| *n)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The Compose healthcheck execs as the container user (root); drop to the
@@ -180,7 +185,7 @@ pub fn prepare_for_serve(data_dir: &Path) -> Result<()> {
 /// A non-root start needs no change. Failure fails the probe closed.
 pub fn drop_root_for_probe() -> Result<()> {
     if ids().1 == 0 {
-        drop_to_runtime_pair()?;
+        drop_to_runtime_pair(0)?;
     }
     Ok(())
 }
@@ -274,7 +279,7 @@ fn init_data_dir(path: &Path, allow_chown: bool) -> Result<()> {
             )
         }
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
-            // Single-level creation at mode 0700; owned by root for now and
+            // Single-level creation at mode 0711; owned by root for now and
             // handed to the runtime pair below as a verified-empty directory.
             DirBuilder::new()
                 .mode(DATA_MODE)
@@ -287,7 +292,7 @@ fn init_data_dir(path: &Path, allow_chown: bool) -> Result<()> {
                     )
                 })?;
             eprintln!(
-                "bootstrap: created missing data directory {} mode 0700",
+                "bootstrap: created missing data directory {} mode 0711",
                 path.display()
             );
             open_data_dir(path)
@@ -301,7 +306,7 @@ fn init_data_dir(path: &Path, allow_chown: bool) -> Result<()> {
             if allow_chown {
                 bail!(
                     "bootstrap: cannot open {} (permission denied; {owner}): the \
-                     container capability set lacks DAC_READ_SEARCH (or the mount \
+                     container capability set lacks DAC_OVERRIDE (or the mount \
                      is read-only, or the user-namespace mapping is unsupported), \
                      so a fresh empty directory owned by another user cannot be \
                      verified or initialized. {}",
@@ -347,10 +352,10 @@ fn init_data_dir(path: &Path, allow_chown: bool) -> Result<()> {
         ),
         Ok(DataAction::LeaveExisting) => Ok(()),
         Ok(DataAction::TightenEmptyMode) => {
-            set_mode(&file, DATA_MODE).context("bootstrap: cannot set mode 0700")?;
+            set_mode(&file, DATA_MODE).context("bootstrap: cannot set mode 0711")?;
             verify_after_init(path, &file, true)?;
             eprintln!(
-                "bootstrap: set mode 0700 on empty data directory {}",
+                "bootstrap: set mode 0711 on empty data directory {}",
                 path.display()
             );
             Ok(())
@@ -369,11 +374,11 @@ fn init_data_dir(path: &Path, allow_chown: bool) -> Result<()> {
                     recovery_guidance()
                 );
             }
-            set_mode(&file, DATA_MODE).context("bootstrap: cannot set mode 0700")?;
+            set_mode(&file, DATA_MODE).context("bootstrap: cannot set mode 0711")?;
             verify_after_init(path, &file, true)?;
             eprintln!(
                 "bootstrap: initialized empty data directory {} from {uid}:{gid} \
-                 to {TARGET_UID}:{TARGET_GID} mode 0700",
+                 to {TARGET_UID}:{TARGET_GID} mode 0711",
                 path.display()
             );
             Ok(())
@@ -390,7 +395,7 @@ fn set_mode(file: &File, mode: u32) -> std::io::Result<()> {
 }
 
 /// Re-read the fd after an initialization write: still empty (for an empty
-/// action), correctly owned, and — when `expect_mode` — exactly `0700`.
+/// action), correctly owned, and — when `expect_mode` — exactly `0711`.
 fn verify_after_init(path: &Path, file: &File, expect_mode: bool) -> Result<()> {
     let (uid, gid, mode) = fstat_pair(file)?;
     ensure!(
@@ -403,7 +408,7 @@ fn verify_after_init(path: &Path, file: &File, expect_mode: bool) -> Result<()> 
         ensure!(
             mode == DATA_MODE,
             "bootstrap: {} has mode {mode:o} after initialization, expected \
-             0700; refusing to serve",
+             0711; refusing to serve",
             path.display()
         );
         ensure!(
@@ -440,15 +445,16 @@ fn capget() -> Result<(CapData, CapData)> {
     Ok((data[0], data[1]))
 }
 
-/// Drop every capability named by `PR_CAPBSET_READ` from the bounding set.
-/// Absent capabilities are skipped (dropping one unprivileged is EPERM).
-fn drop_bounding_set() -> Result<()> {
+/// Drop every capability named by `PR_CAPBSET_READ` from the bounding set,
+/// except those in `keep`. Absent capabilities are skipped (dropping one
+/// unprivileged is EPERM).
+fn drop_bounding_set(keep: u64) -> Result<()> {
     for cap in 0..64u32 {
         let present = unsafe { libc::prctl(PR_CAPBSET_READ, cap as usize, 0, 0, 0) };
         if present < 0 {
             break; // beyond CAP_LAST_CAP
         }
-        if present == 1 {
+        if present == 1 && keep & (1 << cap) == 0 {
             let rc = unsafe { libc::prctl(PR_CAPBSET_DROP, cap as usize, 0, 0, 0) };
             ensure!(
                 rc == 0,
@@ -459,15 +465,27 @@ fn drop_bounding_set() -> Result<()> {
     Ok(())
 }
 
-/// Clear inheritable/permitted/effective sets and the ambient set.
-fn clear_capabilities() -> Result<()> {
+/// Set permitted = effective = `keep`, inheritable empty, ambient cleared.
+fn set_capabilities(keep: u64) -> Result<()> {
     let header = CapHeader {
         version: CAP_VERSION_3,
         pid: 0,
     };
-    let data = [CapData::default(), CapData::default()];
+    let (lo, hi) = (keep as u32, (keep >> 32) as u32);
+    let data = [
+        CapData {
+            effective: lo,
+            permitted: lo,
+            inheritable: 0,
+        },
+        CapData {
+            effective: hi,
+            permitted: hi,
+            inheritable: 0,
+        },
+    ];
     let rc = unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) };
-    ensure!(rc == 0, "bootstrap: cannot clear capability sets");
+    ensure!(rc == 0, "bootstrap: cannot set the capability sets");
     let rc = unsafe { libc::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) };
     ensure!(
         rc == 0,
@@ -476,16 +494,18 @@ fn clear_capabilities() -> Result<()> {
     Ok(())
 }
 
-fn verify_capabilities_zero() -> Result<()> {
+/// Exactly `keep` in permitted, effective and bounding; nothing inheritable
+/// or ambient.
+fn verify_capabilities(keep: u64) -> Result<()> {
     let (lo, hi) = capget()?;
+    let eff = lo.effective as u64 | (hi.effective as u64) << 32;
+    let prm = lo.permitted as u64 | (hi.permitted as u64) << 32;
+    let inh = lo.inheritable as u64 | (hi.inheritable as u64) << 32;
     ensure!(
-        lo.effective == 0
-            && lo.permitted == 0
-            && lo.inheritable == 0
-            && hi.effective == 0
-            && hi.permitted == 0
-            && hi.inheritable == 0,
-        "bootstrap: capabilities remain after the privilege drop; refusing to serve"
+        eff == keep && prm == keep && inh == 0,
+        "bootstrap: capabilities other than the supervisor set remain after the \
+         privilege drop (effective {eff:#x}, permitted {prm:#x}, inheritable {inh:#x}, \
+         expected {keep:#x}); refusing to serve"
     );
     for cap in 0..64u32 {
         let present = unsafe { libc::prctl(PR_CAPBSET_READ, cap as usize, 0, 0, 0) };
@@ -493,7 +513,7 @@ fn verify_capabilities_zero() -> Result<()> {
             break;
         }
         ensure!(
-            present == 0,
+            present == 0 || keep & (1 << cap) != 0,
             "bootstrap: capability {cap} remains in the bounding set; refusing to serve"
         );
         let ambient =
@@ -506,7 +526,7 @@ fn verify_capabilities_zero() -> Result<()> {
     Ok(())
 }
 
-fn verify_runtime_state() -> Result<()> {
+fn verify_runtime_state(keep: u64) -> Result<()> {
     let (ruid, euid, rgid, egid) = ids();
     ensure!(
         ruid == TARGET_UID && euid == TARGET_UID && rgid == TARGET_GID && egid == TARGET_GID,
@@ -519,19 +539,26 @@ fn verify_runtime_state() -> Result<()> {
         "bootstrap: supplementary groups {groups:?} survived the privilege drop; \
          refusing to serve"
     );
-    verify_capabilities_zero()
+    verify_capabilities(keep)
 }
 
-/// Root → runtime pair. The bounding set goes first (dropping it needs
-/// CAP_SETPCAP, held only while still root); setuid then clears the
-/// permitted/effective sets by kernel rule, and the rest is cleared and
-/// verified explicitly. Any failure leaves the process unserved.
-fn drop_to_runtime_pair() -> Result<()> {
-    drop_bounding_set().context(
+/// Root → runtime pair keeping exactly `keep` (D49; `0` for the probe). The
+/// bounding set goes first (dropping it needs CAP_SETPCAP, held only while
+/// still root); KEEPCAPS carries the permitted set across setuid, then the
+/// sets are pinned to `keep` and verified. Any failure leaves the process
+/// unserved.
+fn drop_to_runtime_pair(keep: u64) -> Result<()> {
+    drop_bounding_set(keep).context(
         "bootstrap: cannot drop the capability bounding set before dropping \
          privileges (CAP_SETPCAP missing from the container capability set?); \
          refusing to serve",
     )?;
+    if keep != 0 {
+        ensure!(
+            unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) } == 0,
+            "bootstrap: cannot keep capabilities across the uid change"
+        );
+    }
     let gid = TARGET_GID as libc::gid_t;
     if unsafe { libc::setgroups(1, &gid) } != 0 {
         bail!(
@@ -551,8 +578,20 @@ fn drop_to_runtime_pair() -> Result<()> {
             std::io::Error::last_os_error()
         );
     }
-    clear_capabilities()?;
-    verify_runtime_state()
+    let missing = {
+        let (lo, hi) = capget()?;
+        keep & !(lo.permitted as u64 | (hi.permitted as u64) << 32)
+    };
+    ensure!(
+        missing == 0,
+        "bootstrap: the container does not grant the supervisor capabilities \
+         (missing mask {missing:#x}; need {}). Add them to the container's capability \
+         set (they are all in Docker's default set; see compose.yaml). Refusing to serve.",
+        supervisor_names()
+    );
+    set_capabilities(keep)?;
+    unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0) };
+    verify_runtime_state(keep)
 }
 
 #[cfg(test)]
@@ -606,8 +645,12 @@ mod tests {
             Ok(DataAction::TightenEmptyMode)
         );
         assert_eq!(
-            decide(TARGET_UID, TARGET_GID, 0o700, true, false),
+            decide(TARGET_UID, TARGET_GID, 0o711, true, false),
             Ok(DataAction::LeaveExisting)
+        );
+        assert_eq!(
+            decide(TARGET_UID, TARGET_GID, 0o700, true, false),
+            Ok(DataAction::TightenEmptyMode)
         );
         // Wrong owner, populated: refused on both start paths.
         assert_eq!(

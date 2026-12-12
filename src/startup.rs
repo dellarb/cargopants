@@ -80,7 +80,25 @@ pub async fn build(
         std::fs::set_permissions(&paths.apps, std::fs::Permissions::from_mode(0o700))?;
     }
     checked_dir(&paths.apps)?;
-    let conn = db::open(&data.join(naming::PLATFORM_DB_FILE)).context("opening the platform DB")?;
+    // D49: the isolation decision. The serving binary already refused to start without the
+    // supervisor capabilities (bootstrap); strict refuses here without Landlock.
+    let isolation = crate::isolation::Isolation::decide(
+        cfg.isolation,
+        crate::isolation::Landlock::probe(),
+        crate::isolation::supervisor_ready(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    eprintln!("{}", isolation.describe());
+    if isolation.identities {
+        crate::isolation::check_ancestors(&data)?;
+        crate::isolation::check_port_range(&db::PORT_RANGE)?;
+    }
+    let mut conn =
+        db::open(&data.join(naming::PLATFORM_DB_FILE)).context("opening the platform DB")?;
+    // D49 upgrade: every app gets its persistent identity (idempotent; creation order).
+    for (id, uid) in db::assign_missing_uids(&mut conn).context("assigning app identities")? {
+        eprintln!("isolation: app {id} assigned identity {uid}");
+    }
     let db = Db::new(conn);
 
     // Encryption key (D12): a wrong or missing key must fail before anything is written.
@@ -170,6 +188,24 @@ pub async fn build(
         );
     }
     let host = db.with(|c| db::host_settings(c))?;
+    // D49 layout: before any worker can start (none runs yet: this gateway just started and
+    // holds the singleton lock; workers of a previous gateway died with it, PDEATHSIG).
+    if isolation.identities {
+        crate::isolation::secure_data_root(&data, &paths.apps)
+            .context("securing the data directory for per-app identities")?;
+        for app in &apps {
+            let Some(uid) = app.uid else { continue };
+            if app.lifecycle == "deleting" {
+                continue;
+            }
+            let dir = paths.apps.join(&app.id);
+            if std::fs::symlink_metadata(&dir).is_err() {
+                continue;
+            }
+            crate::isolation::prepare_app_tree(&dir, uid)
+                .with_context(|| format!("preparing app {} for its identity {uid}", app.id))?;
+        }
+    }
     if cfg.scheduled_wake {
         eprintln!(
             "warning: {} is on: the internal scheduled-job wake branch is enabled for future hardening. It is not a supported end-user feature; the supported V1 behaviour is the default (gate off, known schedules kept awake).",
@@ -187,6 +223,7 @@ pub async fn build(
     let notify_transport: Arc<dyn crate::notify::Transport> =
         Arc::new(crate::notify::RealTransport::new()?);
     let p = Arc::new(Platform {
+        isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
         skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
         cfg,

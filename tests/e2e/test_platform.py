@@ -128,7 +128,7 @@ class PlatformFlows(unittest.TestCase):
                         if p.name.isdigit():
                             for n in ("cmdline", "environ"):
                                 try:
-                                    if needle in (p / n).read_bytes():
+                                    if needle in process_metadata(p / n):
                                         hits.append((p.name, n))
                                 except OSError:
                                     pass
@@ -147,7 +147,9 @@ class PlatformFlows(unittest.TestCase):
             self.assertNotIn(password, gw.log_tail(10**6))
             # Nothing is left in the private tmp dirs.
             for i in range(3):
-                self.assertEqual(sorted(x.name for x in (root / "data" / "apps" / f"leak-{i}" / "tmp").iterdir()), [])
+                tmp = root / "data" / "apps" / f"leak-{i}" / "tmp"
+                self.assertEqual(list(tmp.iterdir()), [tmp / "worker"])
+                self.assertEqual(list((tmp / "worker").iterdir()), [])
 
     def test_rejected_superuser_leaves_nothing_behind(self):
         with Workdir() as root:

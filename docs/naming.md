@@ -51,6 +51,7 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `<ENV>_ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
 | `<ENV>_DATA_DIR` | `/data` | The single bind mount. |
 | `<ENV>_LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `<ENV>_MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |

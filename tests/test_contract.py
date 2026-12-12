@@ -112,10 +112,8 @@ class ComposeNativeBootstrap(unittest.TestCase):
     initializes a missing/empty /data natively in its early bootstrap and
     drops to the runtime user before serving (see docs/production.md)."""
 
-    # The bootstrap's complete capability set: chown/chmod/list a
-    # verified-empty /data, drop the bounding set, setgid/setuid. Nothing
-    # else may be added; all of it is dropped before serving.
-    BOOTSTRAP_CAPS = {"CHOWN", "DAC_READ_SEARCH", "FOWNER", "SETPCAP", "SETGID", "SETUID"}
+    # D49 supervisor capabilities plus bootstrap-only FOWNER and SETPCAP.
+    BOOTSTRAP_CAPS = {"CHOWN", "DAC_OVERRIDE", "KILL", "FOWNER", "SETPCAP", "SETGID", "SETUID"}
 
     @classmethod
     def setUpClass(cls):
@@ -155,7 +153,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
         for services in self._both():
             platform = services["platform"]
             # Root only so the binary's bootstrap can run; it drops to
-            # 10001:10001 and clears all capabilities before serving.
+            # 10001:10001 and keeps only supervisor capabilities before serving.
             self.assertEqual(platform["user"], "0:0")
             self.assertEqual(platform["cap_drop"], ["ALL"])
             self.assertEqual(set(platform["cap_add"]), self.BOOTSTRAP_CAPS)
