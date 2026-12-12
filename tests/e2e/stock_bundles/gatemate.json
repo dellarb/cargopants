@@ -1,0 +1,16 @@
+{
+  "_comment": "D47 regression for the unmodified GateMate bundle (mounted with E2E_STOCK_BUNDLE). Synthetic values only. RATE_LIMITS=off so repeated sign-ins of the comparison are not throttled (allowed by GateMate in development).",
+  "variables": {
+    "APP_ENV": "development",
+    "PB_PUBLIC_URL": "{origin}",
+    "PB_ENCRYPTION_KEY": "synthetic-encryption-key-0123456",
+    "AUTH_METHODS": "password",
+    "RATE_LIMITS": "off",
+    "BOOTSTRAP_ADMIN_EMAIL": "staff@example.test",
+    "BOOTSTRAP_ADMIN_PASSWORD": "synthetic-password-123456"
+  },
+  "encryption_env": "PB_ENCRYPTION_KEY",
+  "login": {"collection": "users", "identity": "staff@example.test", "password": "synthetic-password-123456"},
+  "deep_link": "/admin/applications/abc123def456789",
+  "job": "gm_purge_drafts"
+}

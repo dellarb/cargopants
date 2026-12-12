@@ -192,16 +192,21 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   | `PLATFORM_APP_DATA_DIR` | the `--dir` (your `pb_data`) |
   | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
 
-  You cannot set them (`PLATFORM_` names are refused as reserved). The
-  hooks run from the host's own copy, so `pb_public` is **not** next to
-  `__hooks` in a worker; use the variable, keeping the hooks-relative
-  path only as a fallback so the same bundle still runs under stock
-  PocketBase locally, e.g. to serve a single-page app with deep links:
+  You cannot set them (`PLATFORM_` names are refused as reserved).
+- Stock layout (D47): hooks run from the host's copy of `pb_hooks`, but
+  its siblings are your release's `pb_public` and `pb_migrations` and
+  your `pb_data`, as under stock PocketBase, so the stock pattern works
+  unchanged, e.g. a single-page app with deep links:
 
   ```js
-  routerAdd("GET", "/admin/{path...}", $apis.static(
-      $os.dirFS(($os.getenv("PLATFORM_APP_PUBLIC_DIR") || (__hooks + "/../pb_public")) + "/admin"), true));
+  routerAdd("GET", "/admin/{path...}", (e) =>
+      e.fileFS($os.dirFS(`${__hooks}/../pb_public`), "admin/index.html"));
   ```
+
+  Exceptions: `__hooks` also holds the host's `_platform_cron*.js` files
+  (do not use those names); the current directory is your temp directory,
+  not the app root; image-absolute paths such as `/pb_public` do not exist;
+  release files are read-only.
 - Activation fails with `422 missing_variables` until every
   `required_variables` entry is set.
 

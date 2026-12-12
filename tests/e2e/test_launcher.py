@@ -187,13 +187,16 @@ routerAdd("GET","/api/test/dirs", (e) => e.json(200, {
     data: $os.getenv("PLATFORM_APP_DATA_DIR"), hooks: $os.getenv("PLATFORM_APP_HOOKS_DIR"), self: __hooks,
 }));
 routerAdd("GET", "/admin/{path...}", $apis.static($os.dirFS(($os.getenv("PLATFORM_APP_PUBLIC_DIR") || (__hooks + "/../pb_public")) + "/admin"), true));
+routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb_public`), "admin/index.html"));
 """
         app = make_app(self.root, "dirs", {"pb_hooks/dirs.pb.js": hook})
         (app / "release" / "pb_public" / "admin").mkdir()
         page = b"<!doctype html><title>admin spa</title>"
         (app / "release" / "pb_public" / "admin" / "index.html").write_bytes(page)
-        composed = app / "tmp" / "hooks"
+        # D47: the gateway's stock-shaped root, its pb_public a link into the release.
+        composed = app / "tmp" / "app" / "pb_hooks"
         shutil.copytree(app / "release" / "pb_hooks", composed)
+        (composed.parent / "pb_public").symlink_to(app / "release" / "pb_public")
         spoof = {"PATH": "/usr/bin:/bin", "PLATFORM_APP_PUBLIC_DIR": "/pb_public", "PLATFORM_APP_DATA_DIR": "/"}
         release = app / "release"
         for extra, hooks in (([], release / "pb_hooks"), ([str(composed), "off", "0"], composed)):
@@ -213,7 +216,8 @@ routerAdd("GET", "/admin/{path...}", $apis.static($os.dirFS(($os.getenv("PLATFOR
             for flag, key in (("--publicDir=", "public"), ("--dir=", "data"), ("--hooksDir=", "hooks")):
                 self.assertIn((flag + expected[key]).encode(), argv)
             # The GateMate case: a hook-served deep link and the same file served statically.
-            for path in ("/admin/", "/admin/settings/users"):
+            # The stock pattern alone (no variable) through the link, under the same Landlock rules.
+            for path in ("/admin/", "/admin/settings/users", "/stock/applications/42"):
                 s, _, body = http(port, "GET", path, f"127.0.0.1:{port}", raw=True)
                 self.assertEqual((s, body), (200, page), path)
             self.assertIn("Vanilla PocketBase frontend", http(port, "GET", "/", f"127.0.0.1:{port}")[2])

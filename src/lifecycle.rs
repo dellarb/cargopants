@@ -1231,19 +1231,25 @@ impl Platform {
                 ))
             })
             .await?;
-        let hooks = app_dir.join("tmp").join("hooks");
-        let (src, platform, dest) = (
-            release.join("pb_hooks"),
+        // D47: the stock-shaped worker root; `--hooksDir` is its `pb_hooks`.
+        let tmp = app_dir.join("tmp");
+        let root = tmp.join(crate::cron::ROOT_DIR);
+        let hooks = root.join("pb_hooks");
+        let (release, data, platform) = (
+            release.to_path_buf(),
+            app_dir.join("pb_data"),
             self.paths.cron_hooks.clone(),
-            hooks.clone(),
         );
         let stamp = format!("{version}\n{}", hook_stamp(&platform));
         let discovery = tokio::task::spawn_blocking(move || {
-            crate::cron::compose_hooks(&src, &platform, &dest, &stamp)
+            // The pre-D47 composed copy (`tmp/hooks`) is no longer used by any worker.
+            let _ = crate::release::remove_tree(&tmp.join("hooks"));
+            let _ = std::fs::remove_file(tmp.join("hooks.stamp"));
+            crate::cron::compose_root(&release, &data, &platform, &root, &stamp)
         })
         .await
-        .context("composing hooks")?
-        .context("composing the worker's hooks directory")?;
+        .context("composing the worker root")?
+        .context("composing the worker's stock-shaped root")?;
         Ok(WorkerOptions {
             hooks,
             egress: egress.as_deref() == Some("on"),

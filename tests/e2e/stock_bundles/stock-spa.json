@@ -1,0 +1,7 @@
+{
+  "variables": {"STAFF_EMAIL": "staff@example.test", "STAFF_PASSWORD": "synthetic-password-123456"},
+  "login": {"collection": "users", "identity": "staff@example.test", "password": "synthetic-password-123456"},
+  "deep_link": "/admin/applications/abc123def456",
+  "job": "nightly_cleanup",
+  "layout_probe": true
+}

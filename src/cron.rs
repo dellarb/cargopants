@@ -2,8 +2,8 @@
 //! schedules from the running worker, wakes an on-demand app shortly before a job is due and
 //! keeps it awake while a job runs. There is no job engine and no source parsing.
 //!
-//! Discovery: an image-owned hook (copied next to the release's `pb_hooks` in a per-app,
-//! platform-owned directory) writes PocketBase's own `$app.cron().jobs()` list into the
+//! Discovery: an image-owned hook (copied next to the release's `pb_hooks` in the per-app,
+//! platform-owned stock-shaped worker root, D47) writes PocketBase's own `$app.cron().jobs()` list into the
 //! worker's temp directory on the first request a new worker serves (the gateway's readiness
 //! check), and again every minute while it runs. It also wraps each app job so a run leaves a
 //! `run-*` marker while it executes. Expressions are evaluated here with PocketBase's own
@@ -26,7 +26,7 @@ pub const WAKE_HOLD: Duration = Duration::from_secs(20);
 pub const REPORT_JOB: &str = "__platform_cron_report__";
 /// Directory under the worker's temp dir that the hook writes.
 pub const REPORT_DIR: &str = ".platform-cron";
-/// The image-owned hook files (copied into the composed hooks directory).
+/// The image-owned hook files (copied into the composed `pb_hooks`).
 pub const HOOK_FILES: [&str; 2] = ["_platform_cron.pb.js", "_platform_cron.js"];
 const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
@@ -491,33 +491,56 @@ pub fn execution_after(prev: WakeExecution, running: usize) -> WakeExecution {
     }
 }
 
-/// Copy the release's `pb_hooks` and the image-owned reporting hook into `dest` (a
-/// platform-owned directory the worker may only read). Returns `false` when the release
-/// already uses one of the hook file names, in which case nothing is injected and discovery is
-/// unavailable for that release. `stamp` makes repeated starts of the same release cheap.
-pub fn compose_hooks(
-    release_hooks: &Path,
+/// Name of the per-app worker root under `apps/<id>/tmp/` (D47).
+pub const ROOT_DIR: &str = "app";
+/// The release directories linked next to the composed `pb_hooks`, as in a stock deployment.
+const LINKED_RELEASE_DIRS: [&str; 2] = ["pb_public", "pb_migrations"];
+
+/// D47: compose the worker's stock-shaped root at `root` (a platform-owned directory the worker
+/// may only read): `pb_hooks/` is a copy of the release's hooks plus the image-owned reporting
+/// hook (D36), and `pb_public`, `pb_migrations` and `pb_data` are links to the release's and the
+/// app's real directories, so `__hooks + "/../pb_public"` (and the other siblings) resolve as
+/// under stock PocketBase. Returns `false` when the release already uses one of the hook file
+/// names, in which case nothing is injected and discovery is unavailable for that release.
+/// `stamp` (with the link targets) makes repeated starts of the same release cheap.
+pub fn compose_root(
+    release: &Path,
+    data: &Path,
     platform_hooks: &Path,
-    dest: &Path,
+    root: &Path,
     stamp: &str,
 ) -> std::io::Result<bool> {
-    let stamp_file = dest.with_extension("stamp");
+    let release_hooks = release.join("pb_hooks");
+    let hooks = root.join("pb_hooks");
+    let stamp = format!("{stamp}\n{}\n{}", release.display(), data.display());
+    let stamp_file = root.with_extension("stamp");
     let collides = HOOK_FILES
         .iter()
         .any(|f| fs::symlink_metadata(release_hooks.join(f)).is_ok());
     if fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp)
-        && fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir())
+        && fs::symlink_metadata(&hooks).is_ok_and(|m| m.is_dir())
     {
         return Ok(!collides);
     }
     let _ = fs::remove_file(&stamp_file);
-    if fs::symlink_metadata(dest).is_ok() {
-        crate::release::remove_tree(dest)?;
+    if fs::symlink_metadata(root).is_ok() {
+        crate::release::remove_tree(root)?;
     }
-    copy_tree(release_hooks, dest)?;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(root)?;
+    }
+    copy_tree(&release_hooks, &hooks)?;
+    for name in LINKED_RELEASE_DIRS {
+        let target = release.join(name);
+        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+            std::os::unix::fs::symlink(&target, root.join(name))?;
+        }
+    }
+    std::os::unix::fs::symlink(data, root.join("pb_data"))?;
     if !collides {
         for f in HOOK_FILES {
-            fs::copy(platform_hooks.join(f), dest.join(f))?;
+            fs::copy(platform_hooks.join(f), hooks.join(f))?;
         }
     }
     fs::write(&stamp_file, stamp)?;
@@ -859,34 +882,58 @@ mod tests {
     }
 
     #[test]
-    fn composed_hooks_copy_the_release_and_refuse_a_name_collision() {
+    fn composed_root_is_stock_shaped_and_refuses_a_name_collision() {
         let dir = tempfile::tempdir().unwrap();
-        let (rel, plat, dest) = (
-            dir.path().join("rel"),
+        let (release, data, plat, root) = (
+            dir.path().join("releases/1.0.0"),
+            dir.path().join("pb_data"),
             dir.path().join("plat"),
-            dir.path().join("hooks"),
+            dir.path().join("tmp").join(ROOT_DIR),
         );
+        let rel = release.join("pb_hooks");
         fs::create_dir_all(rel.join("lib")).unwrap();
+        fs::create_dir_all(release.join("pb_public/admin")).unwrap();
+        fs::write(release.join("pb_public/admin/index.html"), "spa").unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
         fs::write(rel.join("main.pb.js"), "// app").unwrap();
         fs::write(rel.join("lib/util.js"), "// lib").unwrap();
         fs::create_dir(&plat).unwrap();
         for f in HOOK_FILES {
             fs::write(plat.join(f), "// platform").unwrap();
         }
-        assert!(compose_hooks(&rel, &plat, &dest, "v1").unwrap());
-        assert!(dest.join("lib/util.js").is_file() && dest.join(HOOK_FILES[0]).is_file());
-        // Same stamp: reused as is.
-        fs::write(dest.join("marker"), "").unwrap();
-        assert!(compose_hooks(&rel, &plat, &dest, "v1").unwrap());
-        assert!(dest.join("marker").exists());
-        // New stamp with a colliding release file: rebuilt, nothing injected.
-        fs::write(rel.join(HOOK_FILES[0]), "// the app's own").unwrap();
-        assert!(!compose_hooks(&rel, &plat, &dest, "v2").unwrap());
-        assert!(!dest.join("marker").exists());
+        assert!(compose_root(&release, &data, &plat, &root, "v1").unwrap());
+        let hooks = root.join("pb_hooks");
+        assert!(hooks.join("lib/util.js").is_file() && hooks.join(HOOK_FILES[0]).is_file());
+        // Stock siblings: the path an app computes from its hooks dir reaches the real files.
         assert_eq!(
-            fs::read_to_string(dest.join(HOOK_FILES[0])).unwrap(),
+            fs::read_to_string(hooks.join("../pb_public/admin/index.html")).unwrap(),
+            "spa"
+        );
+        assert_eq!(fs::read_link(root.join("pb_data")).unwrap(), data);
+        assert!(
+            fs::symlink_metadata(root.join("pb_migrations")).is_err(),
+            "only directories the release has are linked"
+        );
+        // Same stamp: reused as is.
+        fs::write(hooks.join("marker"), "").unwrap();
+        assert!(compose_root(&release, &data, &plat, &root, "v1").unwrap());
+        assert!(hooks.join("marker").exists());
+        // New stamp with a colliding release file: rebuilt, nothing injected; links never
+        // followed on removal.
+        fs::write(rel.join(HOOK_FILES[0]), "// the app's own").unwrap();
+        assert!(!compose_root(&release, &data, &plat, &root, "v2").unwrap());
+        assert!(!hooks.join("marker").exists());
+        assert!(release.join("pb_public/admin/index.html").is_file());
+        assert_eq!(
+            fs::read_to_string(hooks.join(HOOK_FILES[0])).unwrap(),
             "// the app's own"
         );
-        assert!(!dest.join(HOOK_FILES[1]).exists());
+        assert!(!hooks.join(HOOK_FILES[1]).exists());
+        // A moved data directory is a different composition even under the same stamp.
+        let moved = dir.path().join("pb_data2");
+        fs::create_dir(&moved).unwrap();
+        compose_root(&release, &moved, &plat, &root, "v2").unwrap();
+        assert_eq!(fs::read_link(root.join("pb_data")).unwrap(), moved);
     }
 }

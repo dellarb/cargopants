@@ -1073,7 +1073,8 @@ its agreed fallback; D38 is the capability matrix.
   schedule. Disable, the worker cap, eviction eligibility and the D30
   cooldown all apply to kept-awake starts exactly as to request wakes.
 - **Discovery from the running worker.** Each start uses a platform-owned,
-  worker-readable copy of the release's `pb_hooks` at `apps/<id>/tmp/hooks/`
+  worker-readable copy of the release's `pb_hooks` (since D47 the
+  `pb_hooks/` of the stock-shaped worker root `apps/<id>/tmp/app/`)
   plus an image-owned hook (`_platform_cron.pb.js` and its module). On the
   first request a new worker serves — the gateway's readiness check, after
   every `onBootstrap` handler — it writes PocketBase's own
@@ -1501,9 +1502,9 @@ live service was touched.
 A GateMate finding. A stock PocketBase app that serves files from
 `pb_public` in a hook (a single-page admin UI with deep links, say) had no
 supported way to find that directory: a hard-coded `/pb_public` does not
-exist in a worker, and `__hooks + "/../pb_public"` points nowhere because the
-platform runs the release's hooks from its own composed copy
-(`apps/<id>/tmp/hooks`, D36). PocketBase itself was given the right path
+exist in a worker, and `__hooks + "/../pb_public"` pointed nowhere because the
+platform ran the release's hooks from its own composed copy
+(`apps/<id>/tmp/hooks`, D36; fixed without app changes by D47). PocketBase itself was given the right path
 (`--publicDir`); app code was not.
 
 - In `serve`, the launcher sets four names after clearing the environment
@@ -1523,9 +1524,9 @@ platform runs the release's hooks from its own composed copy
 - No sandbox rule changes: the release directory (and so `pb_public`) was
   already readable, and a composed hooks directory already has its own
   read-only rule. Paths are not secrets inside the app's own sandbox.
-- Recommended hook pattern: `$os.getenv("PLATFORM_APP_PUBLIC_DIR") ||
-  (__hooks + "/../pb_public")`, the fallback only for running stock
-  PocketBase locally.
+- Since D47 these are an optional aid only: the stock hooks-relative
+  path (`__hooks + "/../pb_public"`) resolves in a worker as under stock
+  PocketBase, so a stock bundle needs none of them.
 
 ### D45 — A configured management key, applied on every start
 
@@ -1611,3 +1612,64 @@ methods and field set are fixed.
 existing authority that already implies control of how the app's own accounts
 work; widening Manage users would have given every user-manager key
 schema-defined writes it was never granted.
+
+### D47 — Stock directory layout as seen by hooks
+
+A GateMate finding, after D44. The same unmodified GateMate bundle serves
+`/admin/` and its staff deep links under stock PocketBase 0.43.1, but under
+the platform they answered 404 although the files were present: its hook
+serves the staff shell with `$os.dirFS(`${__hooks}/../pb_public`)`, and
+`__hooks` was the composed copy `apps/<id>/tmp/hooks`, whose sibling
+`pb_public` does not exist. D44's variables only help apps written for the
+platform; a stock bundle must run as it is, with no app change, route
+special case or platform-specific variable.
+
+- **Stock-shaped worker root.** Each start composes the platform-owned
+  directory `apps/<id>/tmp/app/`, laid out as a stock `pocketbase serve`
+  deployment with default directories:
+  - `pb_hooks/`: the copy of the release's `pb_hooks` plus the image-owned
+    discovery hook (D36, unchanged). `--hooksDir`, `__hooks` and
+    `PLATFORM_APP_HOOKS_DIR` (D44) are this path.
+  - `pb_public`, `pb_migrations`: links to the release's own directories
+    (only those the release has); `pb_data`: a link to `apps/<id>/pb_data`.
+  From `__hooks`, `../pb_public`, `../pb_migrations` and `../pb_data` are
+  the very directories PocketBase serves, migrates and stores.
+- **No other change.** `--dir`, `--publicDir`, `--migrationsDir` and the
+  other D44 values are the real paths as before; the launcher, its Landlock
+  rules and the seccomp filter are unchanged. The gateway creates the links;
+  the worker cannot create links (seccomp) and cannot write the root (it has
+  only the existing read rule on `pb_hooks`). Landlock judges the resolved
+  file, and every link target already had its own rule (release: read;
+  `pb_data`: read/write), so a link grants nothing. Removal never follows a
+  link. The root is rebuilt when the release version, the image-owned hook
+  content or a link target changes; the pre-D47 `tmp/hooks` copy is deleted
+  at the next start.
+- **Scheduled jobs.** D36/D40 are unchanged: the reporting hook is still a
+  file in the composed `pb_hooks`, discovery, wake, fallback and the
+  name-collision rule (`unknown`, with the reason) behave as documented. No
+  opt-in was needed: monitoring never depended on where `pb_hooks` sits.
+- **Compatibility guarantee.** A bundle that runs under stock PocketBase at
+  the bundled version (D9), from the standard layout (`pb_hooks`,
+  `pb_migrations`, `pb_public` siblings, default `pb_data`), finds the same
+  layout relative to `__hooks` in a worker and needs no platform variable.
+  Intentional exceptions:
+  1. `__hooks` also holds `_platform_cron.pb.js` and `_platform_cron.js`
+     (D36); a release that already uses either name runs without discovery.
+  2. The worker root itself cannot be listed (no read rule on
+     `tmp/app/`); each entry resolves.
+  3. The working directory is the worker's private temp directory
+     (`tmp/worker/`, D25), not the root: rely on `__hooks` or
+     `$app.dataDir()`, not on the current directory.
+  4. Image-absolute paths (`/pb_public`, `/pb_data`) do not exist.
+  5. The release and `pb_hooks` are read-only; only `pb_data` and the temp
+     directory are writable.
+  6. Platform policy still applies: the native dashboard and superuser API
+     are blocked publicly (D29), egress (D35), memory (D37), the client
+     address channel (D43) and the manifest's `pocketbase` must equal the
+     bundled version (D9).
+
+*Rationale:* fixing the layout in the platform keeps one bundle for stock
+PocketBase and the platform without weakening isolation; links to
+directories the worker could already reach were the smallest change that
+does it.
+

@@ -25,6 +25,10 @@ product name is a working title (see `docs/naming.md`).
   against authenticated plain SMTP (behaviour and defaults unchanged); release
   Compose UAT asserts the upload/rollback responses; the dashboard client-IP
   allow-list has browser coverage.
+- Stock layout (D47): a worker's hooks run from a stock-shaped root, so
+  `__hooks + "/../pb_public"` (and `../pb_migrations`, `../pb_data`) resolve as
+  under stock PocketBase; an unmodified stock bundle that serves its SPA shell
+  that way no longer answers 404. No sandbox, flag or scheduled-job change.
 - Account administration (D46): an app key with the explicitly enabled
   Administer this app switch can create and update ordinary accounts in a
   non-system auth collection, including its own schema-defined scalar fields

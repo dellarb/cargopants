@@ -89,12 +89,17 @@ class ReleaseFlows(unittest.TestCase):
         the platform-composed hooks dir (cron discovery on); no variable can override them."""
         app_dir = gw.data / "apps" / "notes"
         release = app_dir / "releases" / version
-        hooks = app_dir / "tmp" / "hooks"
+        hooks = app_dir / "tmp" / "app" / "pb_hooks"
         expected = {"public": str(release / "pb_public"), "release": str(release), "data": str(app_dir / "pb_data"),
                     "hooks": str(hooks), "self": str(hooks)}
         self.assertEqual(info["dirs"], expected)
         self.assertTrue(any((hooks / f).is_file() and not (release / "pb_hooks" / f).exists() for f in os.listdir(hooks)),
                         "the hooks dir in use is the composed copy with the platform's discovery hook")
+        # D47: the stock siblings of the hooks dir are the directories PocketBase was given.
+        for sibling, real in (("pb_public", release / "pb_public"), ("pb_migrations", release / "pb_migrations"),
+                              ("pb_data", app_dir / "pb_data")):
+            self.assertEqual((hooks / ".." / sibling).resolve(), real.resolve(), sibling)
+        self.assertFalse((app_dir / "tmp" / "hooks").exists(), "no pre-D47 copy is left")
         argv = Path(f"/proc/{worker_pid(gw.app_port('notes'))}/cmdline").read_bytes().split(b"\0")
         for flag, k in (("--publicDir=", "public"), ("--dir=", "data"), ("--hooksDir=", "hooks")):
             self.assertIn((flag + expected[k]).encode(), argv)
