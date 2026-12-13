@@ -5,6 +5,16 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Starting and stopping an app from the dashboard is now a transient runtime
+  action (D53): `POST /api/v1/apps/{id}/start` and `/stop` start and stop the
+  running worker and change no setting. Start is the ordinary wake with no
+  request behind it, so an on-demand app still idles out on its own timeout and
+  the next request wakes a stopped app exactly as before. Previously the row
+  button wrote `PLATFORM_MODE`, so Start pinned the app to `always-on` for good
+  and Stop disabled it. A `disabled` app still never starts, and a transient
+  stop of an `always-on` app is refused (`409 app_always_on`) until the
+  always-on reconciler is replaced.
+
 - Without Landlock, `/dev/shm` remains one shared, writable directory for
   every app (D52). The platform does not rewrite its mode: it cannot tell the
   runtime's own private tmpfs from a host directory shared with another

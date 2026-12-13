@@ -46,6 +46,8 @@ required key switch. App-key discovery is independent of switches.
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | – | 11 | not the primary or generated name (D51) | |
 | PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | – | 11 | atomic, no restart (D51) | |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only | |
+| POST | /api/v1/apps/{id}/start | – | ✓ | – | 3 | transient start, mode unchanged (D53) | |
+| POST | /api/v1/apps/{id}/stop | – | ✓ | – | 3 | transient stop, mode unchanged (D53) | |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only | deploy |

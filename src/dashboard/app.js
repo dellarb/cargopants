@@ -718,8 +718,9 @@
       cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, manage))) };
 
-    function shouldStop(st) {
-      return st.mode !== "disabled" && (st.mode === "always-on" || st.runtime === "running");
+    function buttonLabel(st) {
+      if (st.mode === "always-on") return "Restart";
+      return st.runtime === "running" || st.runtime === "starting" ? "Stop" : "Start";
     }
 
     row.update = function (app, fresh) {
@@ -741,34 +742,38 @@
       var storage = app.resources && app.resources.storage_bytes;
       updateText(data, storage ? api.formatBytes(storage.data) : "—");
 
-      var label = shouldStop(st) ? "Stop" : "Start";
+      var label = buttonLabel(st);
       updateText(toggle, label);
       toggle.setAttribute("aria-label", label + " " + id);
       toggle.disabled = st.lifecycle !== "deployed" || !st.active_version
-        || st.runtime === "starting" || st.runtime === "stopping";
+        || st.runtime === "starting" || st.runtime === "stopping" || st.mode === "disabled";
       toggle.title = toggle.disabled
-        ? (st.lifecycle === "undeployed" ? "Activate a release to start this app." : "App operation in progress.")
+        ? (st.lifecycle === "undeployed" ? "Activate a release to start this app."
+          : st.mode === "disabled" ? "This app is disabled; set its mode to on-demand or always-on to run it."
+          : "App operation in progress.")
         : label + " " + id;
     };
 
     toggle.addEventListener("click", function () {
-      var stop = shouldStop(row.app.state);
-      var label = stop ? "Stop" : "Start";
+      var st = row.app.state;
+      var stopping = st.mode !== "always-on" && (st.runtime === "running" || st.runtime === "starting");
+      var restarting = st.mode === "always-on";
+      var label = buttonLabel(st);
       confirmDialog({
         title: label + " " + id + "?",
-        body: stop
-          ? "This switches the app to Disabled, stops its worker and blocks incoming traffic until you enable it again."
-          : "This switches the app to Always-on. The platform will start the worker and keep it available.",
+        body: restarting
+          ? "Restarts the running worker. The app's mode and releases are unchanged."
+          : stopping
+            ? "Stops the running worker now. This changes no setting: an on-demand app starts again on the next request and idles out as usual; the next request wakes it."
+            : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
         confirmLabel: label + " app",
-        danger: stop,
+        danger: stopping,
         action: async function () {
-          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/variables", {
-            method: "PATCH",
-            body: { variables: { PLATFORM_MODE: { value: stop ? "disabled" : "always-on" } } },
-          });
+          var path = restarting ? "/restart" : stopping ? "/stop" : "/start";
+          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + path, { method: "POST", body: {} });
           if (row.node.isConnected) {
-            row.update(Object.assign({}, row.app, { state: result.state }), false);
-            toast("success", stop ? id + " is disabled." : id + " is set to always-on.");
+            row.update(Object.assign({}, row.app, { state: result }), false);
+            toast("success", label + " finished. Runtime: " + (result && result.runtime) + ".");
             refresh();
           }
         },

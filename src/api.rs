@@ -252,6 +252,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         post(restart_app).with_state(p.clone()),
     );
     r.add(
+        "POST",
+        "/api/v1/apps/{id}/start",
+        &[Host],
+        post(start_app).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/stop",
+        &[Host],
+        post(stop_app).with_state(p.clone()),
+    );
+    r.add(
         "GET",
         "/api/v1/apps/{id}/logs",
         &[Host, App],
@@ -1016,6 +1028,39 @@ async fn restart_app(
 
 fn app_exists_error() -> ApiError {
     ApiError::app_not_found()
+}
+
+/// D53: route-level start/stop. Both are transient runtime actions: neither writes the
+/// app's mode, health or any other persisted field, so the next ordinary request (or the
+/// always-on reconciler) resumes the app's normal lifecycle.
+async fn start_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let route = p.route_for_app(&id).await.ok_or_else(app_exists_error)?;
+    let task = tokio::spawn({
+        let p = p.clone();
+        async move { p.start_now(route).await }
+    });
+    task.await
+        .map_err(|e| ApiError::internal("start task", e))??;
+    Ok(ok(p.state_of(&id).await.unwrap_or(Value::Null)))
+}
+
+async fn stop_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let route = p.route_for_app(&id).await.ok_or_else(app_exists_error)?;
+    let task = tokio::spawn({
+        let p = p.clone();
+        async move { p.stop_now(route).await }
+    });
+    task.await
+        .map_err(|e| ApiError::internal("stop task", e))??;
+    Ok(ok(p.state_of(&id).await.unwrap_or(Value::Null)))
 }
 
 async fn require_app(p: &Platform, id: &str) -> Result<(), ApiError> {

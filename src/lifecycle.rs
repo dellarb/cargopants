@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -130,6 +130,31 @@ impl Drop for Lease {
         }
         rt.inflight.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// D53: map a wake-path start failure onto the API the way an ordinary request reports it,
+/// so an explicit start and a routed wake tell the operator the same thing.
+fn start_failure(e: &anyhow::Error) -> ApiError {
+    if let Some(c) = e.downcast_ref::<CooldownError>() {
+        return ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_unavailable",
+            "the application is cooling down after failed starts",
+        )
+        .header("retry-after", (c.0.as_secs() + 1).to_string());
+    }
+    if e.to_string().contains("cap reached") {
+        return ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "no worker capacity is available",
+        );
+    }
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "app_unavailable",
+        "the application could not be started",
+    )
 }
 
 /// Redact PocketBase installer tokens and platform key tokens before any worker output is
@@ -1094,6 +1119,97 @@ impl Platform {
             route.runtime.state.store(RT_STOPPED, Ordering::Release);
         }
         self.start_worker(route, slot).await
+    }
+
+    /// D53: start the app right now, exactly as an ordinary request would, but without a
+    /// request to proxy. The worker is left running and the normal lifecycle applies from
+    /// here: an on-demand app still idle-stops after `PLATFORM_IDLE_TIMEOUT`, an always-on
+    /// app keeps running, and a `disabled` app is refused (it never starts). Nothing about
+    /// the app's mode, health or policy is written, so this has no lasting effect.
+    pub async fn start_now(self: &Arc<Self>, route: Arc<AppRoute>) -> Result<(), ApiError> {
+        if !self.is_routable(&route) {
+            return Err(self.not_startable(&route).await);
+        }
+        let rt = route.runtime.clone();
+        let mut slot = rt.worker.lock().await;
+        // A worker already running is the whole point of the button; do not restart it.
+        if let Some(w) = slot.as_mut()
+            && w.child.try_wait().ok().flatten().is_none()
+        {
+            *rt.last.lock().expect("last activity") = Instant::now();
+            rt.touched.store(true, Ordering::Release);
+            return Ok(());
+        }
+        self.ensure_worker(&route, &mut slot)
+            .await
+            .map_err(|e| start_failure(&e))
+    }
+
+    /// D53: stop the app's worker now, as a transient action. Mode, health and every other
+    /// persisted field are untouched and the next ordinary request wakes it normally. An
+    /// always-on app is refused for now: the reconciler restarts a missing always-on worker
+    /// on its next tick, so a stop would report success and be undone a moment later. A
+    /// `disabled` or undeployed app has no worker to stop and is a no-op.
+    pub async fn stop_now(self: &Arc<Self>, route: Arc<AppRoute>) -> Result<(), ApiError> {
+        let rt = route.runtime.clone();
+        let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
+            return Err(self.busy(&route.id).await);
+        };
+        if route.mode == Mode::AlwaysOn {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "app_always_on",
+                "this app is always-on: the reconciler would start it again immediately; set its mode to on-demand to let it stop",
+            )
+            .state(self.state_of(&route.id).await.unwrap_or(Value::Null)));
+        }
+        let mut slot = rt.worker.lock().await;
+        let running = match slot.as_mut() {
+            Some(w) => w.child.try_wait().ok().flatten().is_none(),
+            None => false,
+        };
+        if !running {
+            if let Some(w) = slot.take() {
+                drop(w);
+                rt.state.store(RT_STOPPED, Ordering::Release);
+            }
+            return Ok(());
+        }
+        self.drain(&rt).await;
+        if let Some(w) = slot.take() {
+            self.stop_worker(&rt, w, "stop_now").await;
+        }
+        Ok(())
+    }
+
+    /// D53: whether an app may run a routed worker at all (mirrors `ensure_worker`).
+    fn is_routable(&self, route: &AppRoute) -> bool {
+        self.route_snapshot()
+            .get(&route.hostname)
+            .is_some_and(|current| {
+                Arc::ptr_eq(&current.runtime, &route.runtime)
+                    && current.lifecycle == "deployed"
+                    && current.mode != Mode::Disabled
+                    && current.active_version == route.active_version
+            })
+    }
+
+    /// The refusal for a start that the app's own state forbids, naming the reason.
+    async fn not_startable(&self, route: &AppRoute) -> ApiError {
+        let current = self.route_snapshot().get(&route.hostname).cloned();
+        let (code, message) = match current.as_deref() {
+            Some(c) if c.lifecycle != "deployed" => (
+                StatusCode::CONFLICT,
+                "this app has no active release to start",
+            ),
+            Some(c) if c.mode == Mode::Disabled => (
+                StatusCode::CONFLICT,
+                "this app is disabled and never starts; set its mode to on-demand or always-on first",
+            ),
+            _ => (StatusCode::CONFLICT, "the app route is no longer active"),
+        };
+        ApiError::new(code, "app_not_startable", message)
+            .state(self.state_of(&route.id).await.unwrap_or(Value::Null))
     }
 
     pub async fn acquire(

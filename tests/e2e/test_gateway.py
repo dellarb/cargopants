@@ -332,6 +332,103 @@ class GatewayCapacityAndEviction(unittest.TestCase):
             finally:
                 gw.stop()
 
+    def test_start_and_stop_are_transient_and_leave_the_mode_alone(self):
+        """D53: the start/stop buttons act on the running worker only.
+
+        Start is the ordinary wake with no request behind it, so an on-demand app
+        still idles out on its own timeout; Stop stops the worker but changes no
+        setting, so the next request wakes the app exactly as before. Neither
+        touches the mode, and an always-on app refuses a transient stop because
+        the reconciler would restart it at once.
+        """
+        with Workdir() as root:
+            gw = Gateway(root / "data")
+            gw.start()
+            try:
+                gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                gw.create_app("app-0")
+                gw.api("PATCH", "/api/v1/apps/app-0/variables",
+                        {"variables": {"PLATFORM_IDLE_TIMEOUT": {"value": "2"}}})
+                gw.stop()
+                seed_release(root / "data", "app-0", "1")
+                gw.start()
+
+                def state():
+                    s, _, b = gw.api("GET", "/api/v1/apps/app-0")
+                    assert s == 200, (s, b)
+                    return b["state"]
+
+                def runtime():
+                    return state()["runtime"]
+
+                # Nothing has woken the app yet, so a transient start is the only reason
+                # a worker can be running.
+                self.assertEqual(runtime(), "stopped")
+                s, _, b = gw.api("POST", "/api/v1/apps/app-0/start", {})
+                self.assertEqual(s, 200, b)
+                self.assertEqual(b["runtime"], "running")
+                self.assertEqual(b["mode"], "on-demand", "start must not pin the app")
+                self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 200)
+
+                # The idle timeout still applies: a transient start leaves no pin behind.
+                wait_for(lambda: runtime() == "stopped", 15, "a started on-demand app idles out")
+                self.assertEqual(state()["mode"], "on-demand")
+
+                # Starting an app that is already running does not restart it.
+                gw.host(host_of(0), path="/api/health")
+                self.assertEqual(runtime(), "running")
+                s, _, b = gw.api("POST", "/api/v1/apps/app-0/start", {})
+                self.assertEqual((s, b["runtime"]), (200, "running"))
+                self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 200)
+
+                # Stop stops the worker now and writes nothing.
+                s, _, b = gw.api("POST", "/api/v1/apps/app-0/stop", {})
+                self.assertEqual((s, b["runtime"]), (200, "stopped"), b)
+                self.assertEqual(b["mode"], "on-demand")
+                self.assertEqual(runtime(), "stopped")
+                # ...and an ordinary request wakes it again exactly as before: the stop
+                # was a transient action, not a policy change.
+                self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 200)
+                self.assertEqual(runtime(), "running")
+                self.assertEqual(state()["mode"], "on-demand")
+
+                # Stop leaves the app's own idle rule intact: it idles out again on its own.
+                wait_for(lambda: runtime() == "stopped", 15, "a woken on-demand app idles out")
+                self.assertEqual(state()["mode"], "on-demand")
+            finally:
+                gw.stop()
+
+    def test_a_disabled_app_never_starts_and_an_always_on_app_refuses_a_transient_stop(self):
+        """D53: the two states the buttons must not override."""
+        with Workdir() as root:
+            gw = Gateway(root / "data")
+            gw.start()
+            try:
+                gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                gw.create_app("app-0", mode="disabled")
+                gw.create_app("app-1", mode="always-on")
+                gw.stop()
+                for i in range(2):
+                    seed_release(root / "data", f"app-{i}", "1")
+                gw.start()
+
+                # Disabled is an access decision, not a runtime one: the button cannot
+                # override it, and the app stays stopped and 503.
+                s, _, b = gw.api("POST", "/api/v1/apps/app-0/start", {})
+                self.assertEqual((s, code(b)), (409, "app_not_startable"), b)
+                self.assertEqual(b["error"]["state"]["mode"], "disabled")
+                self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 503)
+
+                # Always-on is kept running by the platform, so a transient stop would be
+                # undone on the next tick: it is refused rather than reported as a success.
+                wait_for(lambda: gw.host(host_of(1), path="/api/health")[0] == 200, 20, "always-on app starts")
+                s, _, b = gw.api("POST", "/api/v1/apps/app-1/stop", {})
+                self.assertEqual((s, code(b)), (409, "app_always_on"), b)
+                self.assertEqual(b["error"]["state"]["mode"], "always-on")
+                self.assertEqual(gw.host(host_of(1), path="/api/health")[0], 200)
+            finally:
+                gw.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

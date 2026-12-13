@@ -516,6 +516,14 @@ impl Platform {
         self.routes.read().expect("routes").clone()
     }
 
+    /// D53: the route an app answers on, for a route-level action that has no hostname in
+    /// hand. One app answers on several names (D51) but shares a single route.
+    pub async fn route_for_app(&self, id: &str) -> Option<Arc<AppRoute>> {
+        let idc = id.to_string();
+        let app = self.db.run(move |c| db::get_app(c, &idc)).await.ok()??;
+        self.route_snapshot().get(&app.hostname).cloned()
+    }
+
     /// The contract's `AppState` for one app.
     pub fn state_json(&self, row: &db::AppRow, mode: &str) -> Value {
         let rt = self.existing_runtime(&row.id);

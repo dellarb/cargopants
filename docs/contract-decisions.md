@@ -1959,3 +1959,42 @@ the layer that hides what UID separation cannot.
 - *Rationale*: a fail-closed check that fails on every ordinary host is not a
   control, it is an outage; documenting an exposure nobody can silently rely
   on is more honest than shipping either version of the rewrite.
+
+### D53 — Route-level start and stop are transient runtime actions
+
+- **Choice**: `POST /api/v1/apps/{id}/start` and `POST /api/v1/apps/{id}/stop`
+  act on the **running** state of an app and nothing else. Neither writes a
+  variable, a mode, a route or any field other than the outcome of a start
+  attempt (`health`), which already records exactly that. Start runs the same
+  path as the first ordinary request — capacity reservation and idle eviction,
+  cooldown, readiness, `active_version` and D49 isolation are unchanged — but
+  with no request to proxy; a worker that is already running is left running,
+  not restarted. Stop drains ordinary requests for at most 5 s and stops the
+  worker. From the next instant the app is governed by its ordinary rules:
+  an `on-demand` app still idle-stops after `PLATFORM_IDLE_TIMEOUT`, a running
+  job and D36 schedules protect it exactly as before, and the next ordinary
+  request wakes it. Start on a `disabled` app or one with no active release is
+  `409 app_not_startable`; Stop on an `always-on` app is `409 app_always_on`.
+- **Why a separate operation and not `PLATFORM_MODE`**: the mode is *policy*
+  (`always-on`, `on-demand`, `disabled`) and is persisted, so using it as the
+  button silently converted "start now" into "pin this app to always-on for
+  good" — the mode a later deploy or operator never revisits. A transient
+  action has to be transient in the contract too, and refusing to touch the
+  mode is the only way the state machine stays honest: no transition row, no
+  `maintenance` intent, no `restart.outcome` entry.
+- **Why Stop refuses `always-on` in this change**: the always-on reconciler
+  restarts a missing worker on its next 200 ms tick, so a stop would answer
+  `200` and be undone before the operator saw it. Reporting success for an
+  action that does not hold is worse than refusing it, so the mode must be
+  `on-demand` first. Removing the reconciler's start branch (a later change)
+  makes Stop uniform across modes; see the handoff.
+- **`409 app_not_startable` is not `422`**: nothing about the request is
+  wrong, the app's own state forbids the action, which is what `Conflict`
+  already means for `app_undeployed` and `operation_in_progress`.
+- **What this is not**: it is not a policy override and not a scheduler. It
+  does not pin, does not queue, does not start at a later time, and cannot be
+  used to bypass the host worker cap — a start that finds no free slot answers
+  `503 capacity`, the same as a wake.
+- *Rationale*: operators need to start and stop an app for a moment, and the
+  platform already knows how to do both correctly; exposing those two existing
+  paths as themselves keeps the persisted policy out of a momentary action.

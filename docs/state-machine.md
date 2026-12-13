@@ -123,6 +123,18 @@ with `409 operation_in_progress`:
 | `disabled` → `always-on` | reconciler starts the worker |
 | `on-demand` ↔ `always-on` | reconciler keeps / idle-stops as usual |
 
+### Route-level start and stop (D53)
+
+`POST /apps/{id}/start` and `/stop` act on the **running** worker only. They
+are not mode transitions: no row in the table above applies, `mode`,
+`lifecycle`, `health` and `active_version` are unchanged, and no `maintenance`
+intent is written. Start is the ordinary wake path with no request to proxy, so
+an `on-demand` app still idle-stops after its timeout and an `always-on` app
+keeps running; Stop drains (≤ 5 s) and stops the worker, and the next ordinary
+request wakes it under the normal rules. Start is refused `409
+app_not_startable` for a `disabled` or undeployed app, and Stop is refused `409
+app_always_on` while the reconciler would immediately restart the worker.
+
 Enabling a mode never re-validates by itself; if the active release is
 `start_failed`, the first start reports it again.
 

@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use common::*;
-use platform_gateway::{logs, platform::*};
+use platform_gateway::{db, logs, platform::*};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -824,6 +824,135 @@ async fn explicit_restart_is_host_only_and_needs_an_active_release() {
 }
 
 // ------------------------------------------------------------------ lifecycle
+
+#[tokio::test]
+async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
+    // D53: the dashboard's Start/Stop are runtime actions, not mode writes. Start wakes the
+    // app the way a request does, Stop drains and stops the worker, and neither persists
+    // anything, so the next request resumes the app's normal lifecycle.
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    // `notes` stays undeployed: no active release, so it has nothing to start.
+
+    // Start refuses an app with no active release, and says why.
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/start",
+            "/api/v1/apps/notes/start",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "app_not_startable"),
+        "{b}"
+    );
+
+    // Stop on a stopped app is a no-op that still answers 200 (nothing to stop).
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/stop",
+            "/api/v1/apps/notes/stop",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["runtime"], "stopped");
+
+    // With a worker running, Stop stops it and writes nothing about the app's mode.
+    let running = seed_running(&h, "live", "on-demand").await;
+    assert_eq!(running.runtime_name(), "running");
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/stop",
+            "/api/v1/apps/live/stop",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["runtime"], "stopped");
+    assert_eq!(b["mode"], "on-demand", "Stop must not disable the app");
+    assert!(running.worker.lock().await.is_none(), "the worker is gone");
+    let mode =
+        h.p.db
+            .with({
+                let id = "live".to_string();
+                move |c| db::get_variable(c, &id, "PLATFORM_MODE")
+            })
+            .unwrap();
+    assert_eq!(
+        mode.as_deref(),
+        Some("on-demand"),
+        "Stop writes no PLATFORM_MODE change"
+    );
+
+    // A disabled app never starts, whatever the button says.
+    seed_running(&h, "off", "disabled").await;
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/start",
+            "/api/v1/apps/off/start",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "app_not_startable"),
+        "{b}"
+    );
+    assert_eq!(b["error"]["state"]["mode"], "disabled");
+
+    // Always-on is kept running by the reconciler, so a transient stop is refused instead
+    // of being reported as a success that is undone a tick later.
+    let always = seed_running(&h, "always", "always-on").await;
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/stop",
+            "/api/v1/apps/always/stop",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "app_always_on"),
+        "{b}"
+    );
+    assert_eq!(always.runtime_name(), "running", "it keeps running");
+
+    // Both operations are host-only, like the explicit restart they sit beside.
+    let akey = h.app_key("live").await;
+    for verb in ["start", "stop"] {
+        let template = if verb == "start" {
+            "/api/v1/apps/{id}/start"
+        } else {
+            "/api/v1/apps/{id}/stop"
+        };
+        let (s, _, b) = h
+            .api(
+                "POST",
+                template,
+                &format!("/api/v1/apps/live/{verb}"),
+                Some(&akey),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "an app key cannot {verb} its app"
+        );
+    }
+}
 
 #[tokio::test]
 async fn eviction_takes_only_the_least_recently_used_genuinely_idle_worker() {

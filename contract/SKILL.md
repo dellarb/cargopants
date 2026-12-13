@@ -85,8 +85,8 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 `caller.scope.type` is `host` (can do everything) or `app` (one app:
 `caller.scope.app`). App keys can upload releases, activate them, set
 ordinary variables and secrets, and read/clear logs for their app. They
-cannot create apps, issue keys, change `PLATFORM_*` settings, restart, export
-or delete.
+cannot create apps, issue keys, change `PLATFORM_*` settings, restart, start or
+stop an app, export or delete.
 
 ## 2. Package a release
 
@@ -177,6 +177,32 @@ when you activate it and stays disabled; only a host key can change
 **Code is reverted, data is not.** Migrations that ran are never undone
 (`data_may_have_changed: true`). Write migrations that the previous version
 can tolerate, or that are safe to re-run.
+
+## 4a. Starting and stopping an app for a moment (D53)
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/start"
+curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/stop"
+```
+
+Host keys only. These act on the **running worker only** and change no
+policy: `PLATFORM_MODE`, the active release and every other setting stay as
+they are. Start runs the same path as a first request (capacity, cooldown,
+readiness), so an `on-demand` app still sleeps after its idle timeout and an
+`always-on` app keeps running. Stop drains briefly and stops the worker; the
+next request wakes it normally. Starting an app that is already running does
+not restart it.
+
+- `409 app_not_startable`: the app has no active release, or its mode is
+  `disabled` — a disabled app never starts. Change `PLATFORM_MODE` first.
+- `409 app_always_on`: Stop on an `always-on` app. The platform keeps
+  always-on apps running, so a stop would be undone at once; set the mode to
+  `on-demand` to let it stop.
+- `503 capacity`: no worker slot is free; retry later. `503 app_unavailable`
+  with `Retry-After`: the app is cooling down after failed starts.
+
+Use this to run a job now or to quiesce an app; use the mode for anything that
+should persist.
 
 ## 5. Variables and secrets
 

@@ -1147,6 +1147,107 @@
         }
       }
     },
+    "/api/v1/apps/{id}/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "startApp",
+        "summary": "Start the active release now, as an ordinary request would (host only, D53).",
+        "description": "D53. A transient runtime action: the worker is started exactly as the\nfirst ordinary request would start it (same capacity reservation, idle\neviction, cooldown and readiness rules) but without a request to proxy.\nNothing is persisted except the outcome of the start (`health`), so the\napp resumes its normal lifecycle immediately: an `on-demand` app still\nidle-stops after `PLATFORM_IDLE_TIMEOUT`, an `always-on` app keeps\nrunning, and `mode` is unchanged either way. A worker that is already\nrunning is left alone (no restart).\n`409 app_not_startable` when the app has no active release or its mode\nis `disabled` (a disabled app never starts); `409\noperation_in_progress` when another operation holds the app; `503\ncapacity` when no slot is free; `503 app_unavailable` + `Retry-After`\nduring a start cooldown, or when the release does not start.\n",
+        "x-status": "implemented",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's state after the start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/stop": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "stopApp",
+        "summary": "Stop the active release's worker now (host only, D53).",
+        "description": "D53. A transient runtime action: ordinary requests drain for at most 5 s\nand the worker is stopped. `mode`, `health` and every other persisted\nfield are unchanged, so the next ordinary request wakes the app again\nunder its normal rules. Stopping an app that has no worker is a no-op\nand still answers `200`.\n`409 app_always_on` while `mode` is `always-on`: the reconciler restarts\na missing always-on worker on its next tick, so the stop would be undone\nimmediately; set the mode to `on-demand` first. `409\noperation_in_progress` when another operation holds the app.\n",
+        "x-status": "implemented",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's state after the stop.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/releases": {
       "parameters": [
         {
@@ -3201,7 +3302,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `managed_identity_conflict`.",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `app_always_on` (D53: a transient stop of an `always-on` app), `managed_identity_conflict`.",
         "content": {
           "application/json": {
             "schema": {
