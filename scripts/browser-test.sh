@@ -138,13 +138,30 @@ for lane in $LANES; do
       # Dashboard client-IP coverage: a stock Caddy reverse proxy (it adds X-Forwarded-For)
       # that the gateway trusts, on a private network with fixed synthetic addresses. The
       # spec sets the per-app admin-UI allow-list through the dashboard form and two
-      # throwaway containers (.21, .22) make ordinary GETs through the proxy. Override the
-      # network prefix with BROWSER_CLIENTIP_PREFIX when 172.29.61 is already in use.
+      # throwaway containers (.21, .22) make ordinary GETs through the proxy. By default
+      # Docker allocates a free subnet for this lane's network and the fixed synthetic
+      # addresses come from its first /24, so the lane cannot collide with an unrelated
+      # network already on the host (the former fixed 172.29.61.0/24 overlapped any
+      # pre-existing 172.29.0.0/16). Set BROWSER_CLIENTIP_PREFIX (three octets) to pin a
+      # specific /24 instead.
       CPORT="${BROWSER_TEST_CLIENTIP_PORT:-18081}"
-      CP="${BROWSER_CLIENTIP_PREFIX:-172.29.61}"
       echo "== lane clientip: trusted stock proxy, two synthetic client addresses"
       cleanup
-      docker network create --subnet "${CP}.0/24" "$NET" >/dev/null
+      if [ -n "${BROWSER_CLIENTIP_PREFIX:-}" ]; then
+        CP="$BROWSER_CLIENTIP_PREFIX"
+        docker network create --subnet "${CP}.0/24" "$NET" >/dev/null
+      else
+        docker network create "$NET" >/dev/null
+        subnet=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$NET" \
+          | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' | head -1 || true)
+        # The fixed synthetic addresses (.10/.11/.21/.22) need at least a /24.
+        if [ -z "$subnet" ] || [ "${subnet##*/}" -gt 24 ]; then
+          echo "browser-test.sh: Docker allocated ${subnet:-no} IPv4 subnet for $NET; set BROWSER_CLIENTIP_PREFIX to pin a /24" >&2
+          exit 2
+        fi
+        CP="${subnet%%/*}"
+        CP="${CP%.*}"
+      fi
       run_gateway --ip "${CP}.10" \
         -e "${prefix}_COOKIE_SECURE=false" \
         -e "${prefix}_TRUSTED_PROXIES=${CP}.11/32"
