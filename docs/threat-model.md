@@ -92,9 +92,16 @@ prevents two gateways on one data directory.
   `/etc/passwd` or the gateway binary). Keep secrets out of image files and
   command arguments.
 - The container's `/dev/shm` is one shared, writable tmpfs for every app.
-  Treat predictable `/dev/shm` file names as a cross-app signalling channel:
-  an app must not put secrets there, and must not trust a file it did not
-  create in this worker generation.
+  The platform does not use it: the launcher points `HOME` and `TMPDIR` at
+  the app's private `tmp/worker`, so this is incidental shared space, not a
+  dependency. Treat predictable `/dev/shm` file names as a cross-app
+  signalling channel: an app must not put secrets there, and must not trust
+  a file it did not create in this worker generation. When active, the
+  Landlock allow-list covers none of `/dev/shm` and closes this; per-app
+  UID/GID does not, because a root-owned file left by another app is
+  world-readable. D49 declines the alternative — a per-worker mount
+  namespace — because `mount` needs CAP_SYS_ADMIN in the launcher after
+  bootstrap, where every capability has been shed.
 - A worker can replace itself via execve of an image binary. The filter
   forbids forking and no-new-privileges prevents privilege gain.
 - UID separation is only as good as the launcher. A process running as the

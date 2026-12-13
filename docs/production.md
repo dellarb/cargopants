@@ -51,7 +51,10 @@ base controls and reports Landlock `unavailable`, `standard` reports it
 the host does offer ABI ≥ 6 or newer. Without the layer, workers can see
 each other's process metadata and share `/dev/shm`; see
 [threat model](threat-model.md#deep-inspection-without-landlock) for what
-was tested and what remains exposed. See
+was tested and what remains exposed. `/dev/shm` matters only if app code
+puts files there — the platform keeps `HOME` and `TMPDIR` in the app's own
+`tmp/worker` — so enable Landlock, or keep secrets and inter-app signals out
+of `/dev/shm`, on hosts that report it unavailable. See
 [threat model](threat-model.md) for shared kernel, network and image exposure.
 Only native AMD64 is supported. A successful host probe alone does not
 establish compatibility with all container profiles.

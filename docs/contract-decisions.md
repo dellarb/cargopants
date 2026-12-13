@@ -1820,6 +1820,10 @@ without Landlock. Per-app containers require an external runtime. Chroot
 would require SYS_CHROOT and provisioning binaries, devices, CA roots and
 resolver configuration inside each jail. Its added concealment of image
 and process metadata does not justify that complexity for trusted app code.
+A per-worker mount namespace would close the shared `/dev/shm` tmpfs, but
+`mount` needs CAP_SYS_ADMIN in the launcher after bootstrap, where every
+capability has been shed; the platform uses no `/dev/shm` path itself, so
+the exposure is documented instead of paid for with that capability.
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
 [production](production.md#isolation-and-upgrades). Those layers were
 inspected directly on a host without Landlock, where they carried isolation
