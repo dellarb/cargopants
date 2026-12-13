@@ -2661,7 +2661,7 @@
     var settingsCard = el("div", { class: "card" });
     settingsCard.appendChild(el("h2", null, "Host settings"));
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "example.com (blank = management hostname)" });
-    var workersInput = textInput({ type: "number", placeholder: "No cap (blank = unlimited)", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
+    var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
@@ -2676,13 +2676,28 @@
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
     };
-    settingsCard.appendChild(el("div", { class: "form-grid" },
-      el("div", { class: "full" }, field("App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept.")),
-      field("Max active workers (1–256, blank = no cap)", workersInput, "Blank means no platform-imposed cap: container and host resources still constrain how many workers can run. With a cap set and saturated, a scheduled wake can miss its run (no replay)."),
-      field("Storage floor (MiB free to preserve, 0 disables)", floorInput, mibHint(settings.storage_floor_bytes, "Uploads, activations and portability operations must leave at least this much free space.")),
-      field("Per-app retained logs (MiB)", logBytesInput, mibHint(settings.log_max_bytes, "Older log data is pruned once an app exceeds this.")),
-      field("Log retention (days)", logAgeInput),
-      field("Let apps with scheduled jobs sleep", sleepInput, "Off (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them. On: it sleeps between runs and is woken 30 s before a job is due (UTC) and kept up while it runs. Best effort: schedules the host cannot detect (unknown discovery, a hook-name collision, a changed cron timezone or interval) should use the app's always-on mode. Missed runs are not caught up.")));
+    // One row per variable: Variable | Value | Explanation. Each control carries
+    // the row's name as its aria-label, since the name cell is not a <label>.
+    function hostRow(apiName, name, control, explanation) {
+      control.setAttribute("aria-label", name);
+      return el("tr", null,
+        el("td", { class: "host-var" }, el("strong", null, name), el("span", { class: "mono" }, apiName)),
+        el("td", { class: "host-value" }, control),
+        el("td", { class: "small host-explain" }, explanation));
+    }
+    var settingsTable = el("table", { class: "host-settings-table" },
+      el("colgroup", null,
+        el("col", { style: "width: 24%" }),
+        el("col", { style: "width: 22%" }),
+        el("col", null)),
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Explanation")));
+    settingsTable.appendChild(hostRow("base_domain", "App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept."));
+    settingsTable.appendChild(hostRow("max_active_workers", "Max active workers", workersInput, "1–256; blank = no cap. Blank means no platform-imposed cap: container and host resources still constrain how many workers can run. With a cap set and saturated, a scheduled wake can miss its run (no replay)."));
+    settingsTable.appendChild(hostRow("storage_floor_bytes", "Storage floor", floorInput, mibHint(settings.storage_floor_bytes, "MiB free to preserve; 0 disables. Uploads, activations and portability operations must leave at least this much free space.")));
+    settingsTable.appendChild(hostRow("log_max_bytes", "Per-app retained logs", logBytesInput, mibHint(settings.log_max_bytes, "MiB. Older log data is pruned once an app exceeds this.")));
+    settingsTable.appendChild(hostRow("log_max_age_days", "Log retention", logAgeInput, "Days (1–3650). Log data older than this is pruned."));
+    settingsTable.appendChild(hostRow("scheduled_jobs_may_sleep", "Let apps with scheduled jobs sleep", sleepInput, "Off (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them. On: it sleeps between runs and is woken 30 s before a job is due (UTC) and kept up while it runs. Best effort: schedules the host cannot detect (unknown discovery, a hook-name collision, a changed cron timezone or interval) should use the app's always-on mode. Missed runs are not caught up."));
+    settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
@@ -2999,9 +3014,7 @@
   async function renderKeys() {
     markNav("keys");
     var page = el("div", { class: "keys-page" });
-    var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
-    newKey.disabled = true;
-    page.appendChild(pageHeader("API keys", "Host keys manage everything. Scoped app keys reach an explicit set of apps — one, several, or (with Create apps) none yet — with permissions chosen per app: deploy, start/stop/restart, ordinary variables, status and logs, never keys, PocketBase records, import/export or host settings. Only the create response and a rotation show a token, once. Only hashes are stored.", [newKey]));
+    page.appendChild(pageHeader("API keys", null));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -3042,7 +3055,9 @@
     // the empty App keys card shows.
     var canCreateApps = !!(state.caller && state.caller.scope && state.caller.scope.app_management && state.caller.scope.app_management.create_apps);
     var listCard = el("div", { class: "card" });
-    listCard.appendChild(el("h2", null, "Host keys"));
+    var newHostKey = el("button", { type: "button", class: "button primary" }, "+ New key");
+    newHostKey.addEventListener("click", function () { openKeyDialog(appOptions, null, "host"); });
+    listCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Host keys"), el("div", { class: "card-head-actions" }, newHostKey)));
     listCard.appendChild(el("p", { class: "muted small" }, liveHostKeys.length
       ? liveHostKeys.length + (liveHostKeys.length === 1 ? " key reaches the whole platform." : " keys reach the whole platform.")
       : "No host key can authenticate right now."));
@@ -3055,13 +3070,15 @@
     }
     wrap.appendChild(listCard);
 
-    // Only shown when the key list can contain them: a page of host keys alone
-    // should not carry an empty "App keys" card explaining a credential it does
-    // not have. An app-set key that can create apps gets an affordance to make
-    // its first one here, since the card would otherwise be a dead end.
-    if (liveAppKeys.length || (keys.length && !liveHostKeys.length) || canCreateApps) {
+    // Only shown when the key list can contain them — except for a host caller,
+    // who always gets the card (and its New key button) so a first app key can be
+    // made from the empty table. An app-set key that can create apps likewise
+    // gets an affordance to make its first app here.
+    if (liveAppKeys.length || (keys.length && !liveHostKeys.length) || canCreateApps || canRotate) {
       var appCard = el("div", { class: "card" });
-      appCard.appendChild(el("h2", null, "App keys"));
+      var newAppKey = el("button", { type: "button", class: "button primary" }, "+ New key");
+      newAppKey.addEventListener("click", function () { openKeyDialog(appOptions, null, "apps"); });
+      appCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "App keys"), el("div", { class: "card-head-actions" }, newAppKey)));
       appCard.appendChild(el("p", { class: "muted small" }, liveAppKeys.length
         ? liveAppKeys.length + (liveAppKeys.length === 1 ? " key reaches only the apps listed." : " keys reach only the apps listed.")
         : "No app key can authenticate right now."));
@@ -3090,9 +3107,6 @@
       deadCard.appendChild(deadBody);
       wrap.appendChild(deadCard);
     }
-
-    newKey.addEventListener("click", function () { openKeyDialog(appOptions); });
-    newKey.disabled = false;
   }
 
   /* An RFC 3339 timestamp as a `datetime-local` value in the browser's own zone. */
@@ -3104,7 +3118,7 @@
       "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
-  function openKeyDialog(appOptions, editing) {
+  function openKeyDialog(appOptions, editing, presetType) {
     closeModal();
     // D67: `editing` is a key from the list; the same wizard then saves its settings in
     // place instead of issuing a new credential. The token is never part of an edit.
@@ -3116,10 +3130,10 @@
     // dashboard cannot express that shape, so it edits the same app as a one-app set.
     var legacyApp = (initialScope.apps || []).length ? null : initialScope.app || null;
     var initialApps = editing ? (initialScope.apps || []) : [];
-    var scopeSelect = selectInput([
-      { value: "host", label: "Host key (full access) — explicit choice" },
-      { value: "apps", label: "Scoped app key (one or more apps, own permissions)" },
-    ], initialScope.type === "host" ? "host" : "apps", updateFields);
+    // No type selector: creating takes its type from the table button clicked
+    // (presetType); editing keeps the opened key's type.
+    var keyType = editing ? (initialScope.type === "host" ? "host" : "apps") : (presetType === "host" ? "host" : "apps");
+    var isAppKey = keyType === "apps";
     // D60: the explicit set. Each app is a row with an include checkbox and the five
     // existing app permissions beside it; nothing is selected by default and no app is
     // implied later, so the operator names exactly what the credential reaches.
@@ -3179,31 +3193,24 @@
         return el("span", { class: "perm-col", title: col.help || "" }, col.head);
       }));
     var appRowsStack = el("div", { class: "perm-grid" }, [permHead].concat(appScopeRows.map(function (r) { return r.row; })));
-    // D64 step 1: the optional duties. Both default off; Create needs a maximum or Unlimited.
+    // D64 step 1: the optional duties. Both default off; the maximum box reads
+    // "Unlimited" (its grey placeholder) and caps the key only when a number is entered.
     var createAppsBox = el("input", { type: "checkbox" });
     var deleteAppsBox = el("input", { type: "checkbox" });
-    var unlimitedBox = el("input", { type: "checkbox" });
-    var maxInput = textInput({ placeholder: "e.g. 5", maxlength: 7 });
+    var maxInput = textInput({ placeholder: "Unlimited", maxlength: 7 });
     maxInput.setAttribute("inputmode", "numeric");
     maxInput.setAttribute("aria-label", "Maximum number of apps");
     var limitWrap = el("div", { class: "stack" },
       field("Maximum number of apps this key may reach", maxInput,
-        "Counts every app the key can reach: the ones you choose next plus any it creates. Deleting an app frees its slot."),
-      el("label", { class: "checkbox-line" }, unlimitedBox, document.createTextNode(" Unlimited (no maximum)")));
+        "Counts every app the key can reach: the ones you choose next plus any it creates. Deleting an app frees its slot."));
     limitWrap.hidden = true;
     var dutiesWrap = el("div", { class: "stack" },
       el("strong", null, "Step 1 of 2 — what may this scoped app key do?"),
       el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
       limitWrap,
-      el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")),
-      el("span", { class: "hint" }, "Both are off by default, and you can leave them off: then choose at least one app in step 2. A key that creates apps gets Deploy only on each app it creates; it never gets PocketBase record, user or settings access. Deleting applies only to apps in the key's own set, with the usual confirmation. Hostnames, host settings, key management, import/export and backups always stay host-only."));
+      el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
     dutiesWrap.hidden = true;
-    function syncDuties() {
-      limitWrap.hidden = !createAppsBox.checked;
-      maxInput.disabled = unlimitedBox.checked;
-    }
-    createAppsBox.addEventListener("change", syncDuties);
-    unlimitedBox.addEventListener("change", syncDuties);
+    createAppsBox.addEventListener("change", function () { limitWrap.hidden = !createAppsBox.checked; });
     // D64 step 2: pick existing apps or create one on the spot. An app made here is a real
     // host app (the same call the Apps page makes) and stays even if the wizard is cancelled.
     var inlineInput = textInput({ placeholder: "new-app-id", maxlength: 32 });
@@ -3225,7 +3232,7 @@
       var mgmt = initialScope.app_management || {};
       createAppsBox.checked = !!mgmt.create_apps;
       deleteAppsBox.checked = !!mgmt.delete_apps;
-      unlimitedBox.checked = !!mgmt.unlimited;
+      // Unlimited is the blank box (grey placeholder); a stored cap is pre-filled.
       if (mgmt.max_apps) maxInput.value = String(mgmt.max_apps);
       if (editing.expires_at) {
         expirySelect.value = "at";
@@ -3281,14 +3288,13 @@
       }
     });
     function updateFields() {
-      var isSet = scopeSelect.value === "apps";
-      if (!isSet) step = 1;
-      dutiesWrap.hidden = !(isSet && step === 1);
-      appsWrap.hidden = !(isSet && step === 2);
-      scopeField.hidden = nameField.hidden = expiryField.hidden = step === 2;
+      if (!isAppKey) step = 1;
+      dutiesWrap.hidden = !(isAppKey && step === 1);
+      appsWrap.hidden = !(isAppKey && step === 2);
+      nameField.hidden = expiryField.hidden = step === 2;
       expiryWrap.hidden = step === 2 || expirySelect.value !== "at";
-      backBtn.hidden = !(isSet && step === 2);
-      createBtn.textContent = isSet
+      backBtn.hidden = !(isAppKey && step === 2);
+      createBtn.textContent = isAppKey
         ? (step === 1 ? "Next" : editing ? "Finish and save" : "Finish and create key")
         : editing ? "Save changes" : "Create key";
     }
@@ -3310,10 +3316,9 @@
       alertSlot.replaceChildren();
       updateFields();
     });
-    var scopeField = field("Scope", scopeSelect);
     var nameField = field("Key name", nameInput);
     var expiryField = field("Expiry", expirySelect);
-    var fields = el("div", { class: "stack" }, scopeField,
+    var fields = el("div", { class: "stack" },
       dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, backBtn, createBtn));
     updateFields();
@@ -3336,11 +3341,10 @@
       if (createBtn.disabled) return;
       alertSlot.replaceChildren();
       var scope = { type: "host" };
-      if (scopeSelect.value === "apps") {
+      if (isAppKey) {
         // D64: step 1 only validates the duties; nothing is issued until Finish.
         var duties = {
           createApps: createAppsBox.checked,
-          unlimited: unlimitedBox.checked,
           max: maxInput.value,
           deleteApps: deleteAppsBox.checked,
         };

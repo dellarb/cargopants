@@ -268,16 +268,23 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.equal(api.formatDateTime(null), "—");
 });
 
-test("app-set wizard duties: both default off, Create needs a positive maximum or Unlimited (D64)", () => {
+test("app-set wizard duties: both default off, a blank maximum is Unlimited and a number caps (D64)", () => {
   assert.deepEqual(api.appSetDuties({}), { ok: true, management: null });
   assert.deepEqual(api.appSetDuties({ deleteApps: true }), { ok: true, management: { delete_apps: true } });
   assert.deepEqual(api.appSetDuties({ createApps: true, max: "5" }), { ok: true, management: { create_apps: true, max_apps: 5 } });
-  assert.deepEqual(api.appSetDuties({ createApps: true, unlimited: true, deleteApps: true }), {
+  // Blank (the grey "Unlimited" placeholder) needs no separate choice.
+  for (const max of ["", "  ", undefined]) {
+    assert.deepEqual(api.appSetDuties({ createApps: true, max }), {
+      ok: true,
+      management: { create_apps: true, unlimited: true },
+    }, `max=${max}`);
+  }
+  assert.deepEqual(api.appSetDuties({ createApps: true, deleteApps: true }), {
     ok: true,
     management: { create_apps: true, unlimited: true, delete_apps: true },
   });
-  // Create alone is not enough, and a bad maximum is refused with a message.
-  for (const max of ["", "  ", "0", "-3", "2.5", "abc", "1000001", undefined]) {
+  // A non-blank bad maximum is refused with a message.
+  for (const max of ["0", "-3", "2.5", "abc", "1000001"]) {
     const r = api.appSetDuties({ createApps: true, max });
     assert.equal(r.ok, false, `max=${max}`);
     assert.match(r.error, /maximum/i);
@@ -303,7 +310,7 @@ test("app-set wizard scope: zero apps only for a creating key; the cap counts th
   assert.equal(plain.ok, true);
   assert.equal(plain.scope.apps.length, 40);
   assert.equal("app_management" in plain.scope, false);
-  assert.equal(api.appSetScope({ createApps: true, unlimited: true }, many).scope.app_management.unlimited, true);
+  assert.equal(api.appSetScope({ createApps: true }, many).scope.app_management.unlimited, true);
   // Validation failures are reported before anything could be issued.
-  assert.equal(api.appSetScope({ createApps: true }, many).ok, false);
+  assert.equal(api.appSetScope({ createApps: true, max: "abc" }, many).ok, false);
 });

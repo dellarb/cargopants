@@ -453,9 +453,12 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .page:has(.keys-page) { max-width: 120rem; }
 body:has(.keys-page) .topbar-inner { max-width: 120rem; }
 .keys-page { padding-inline: clamp(1.25rem, 2vw, 2.5rem); }
-/* With the page this wide, a 68ch lede next to the action button reads as a
-   stray narrow column: the head's own measure is already the limit. */
-.keys-page .page-head .lede { max-width: 96ch; }
+/* Host settings: one row per variable (Variable | Value | Explanation). */
+.host-settings-table td { vertical-align: middle; }
+.host-settings-table .host-var .mono { display: block; font-size: 0.75rem; font-weight: 400; color: var(--muted); margin-top: 0.15rem; }
+.host-settings-table .host-value input { width: 100%; max-width: 16rem; }
+.host-settings-table .host-value input[type="checkbox"] { width: 1rem; height: 1rem; margin: 0; }
+.host-settings-table .host-explain { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
 .keys-page .table-wrap { overflow-x: auto; }
 .keys-page table { table-layout: auto; }
 .keys-page :is(th, td):nth-child(2) { white-space: nowrap; }

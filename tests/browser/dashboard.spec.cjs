@@ -265,6 +265,13 @@ async function main() {
     await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Host" }).waitFor();
+    // Host settings are one neat table: a row per variable, with its value and
+    // explanation beside its name.
+    await page.getByRole("columnheader", { name: "Variable" }).waitFor();
+    await page.getByRole("columnheader", { name: "Explanation" }).waitFor();
+    for (const name of ["App base", "Max active workers", "Storage floor", "Per-app retained logs", "Log retention", "Let apps with scheduled jobs sleep"]) {
+      await page.locator(".host-settings-table").getByText(name, { exact: true }).waitFor();
+    }
     const age = page.getByLabel(/Log retention/);
     const before = await age.inputValue();
     await age.fill(before === "13" ? "14" : "13");
@@ -564,10 +571,10 @@ async function main() {
     // D64: the scoped-app-key wizard is the default, so creating an app is inline in
     // step 2; a failed key request keeps the app, which is selected for the retry.
     await page.goto(baseUrl + "/#/keys");
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Key name", { exact: true }).fill("popupnotes agent");
-    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps", "the scoped app key is the default");
+    assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector: the App keys button presets a scoped key");
     await dialog.getByRole("button", { name: "Next" }).click();
     await dialog.getByLabel("New app ID").fill("popupnotes");
     await dialog.getByRole("button", { name: "Create app", exact: true }).click();
@@ -595,11 +602,12 @@ async function main() {
   await step("create an app key: token shown once, gone after dismiss + reload", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     const form = page.locator("dialog form");
     await form.getByLabel("Key name", { exact: true }).fill("browser agent");
-    // The scoped app key is the default; one app in the set is the one-app case.
-    assert.equal(await form.getByLabel("Scope").inputValue(), "apps");
+    // Opened from the App keys table, so it is a scoped key; one app in the set
+    // is the one-app case, and there is no type selector to choose it with.
+    assert.equal(await form.getByLabel("Scope").count(), 0);
     await form.getByRole("button", { name: "Next" }).click();
     await form.getByLabel("Include notes").check();
     await form.getByRole("button", { name: "Finish and create key" }).click();
@@ -897,16 +905,18 @@ async function main() {
   await step("app-set key wizard: duties first, optional inline app, key issued only at Finish (D64)", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    await page.getByRole("button", { name: "+ New key" }).click();
+    assert.equal(await page.getByText(/Host keys manage everything/).count(), 0, "no blurb at the top of the keys page");
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     let dialog = page.locator("dialog");
     await dialog.getByLabel("Key name", { exact: true }).fill("operator agent");
-    await dialog.getByLabel("Scope").selectOption("apps");
-    // Step 1: both duties default off; Create needs a maximum or Unlimited.
+    // Step 1: both duties default off; the maximum box is blank/Unlimited unless
+    // a number is entered, with no separate Unlimited checkbox.
     assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
     assert.equal(await dialog.getByLabel("Delete apps").isChecked(), false);
+    assert.equal(await dialog.getByLabel(/Unlimited/).count(), 0, "no Unlimited checkbox");
     await dialog.getByLabel("Create apps").check();
-    await dialog.getByRole("button", { name: "Next" }).click();
-    await dialog.getByText(/Enter a maximum number of apps/).waitFor();
+    assert.equal(await dialog.getByLabel("Maximum number of apps", { exact: true }).inputValue(), "");
+    assert.equal(await dialog.getByLabel("Maximum number of apps", { exact: true }).getAttribute("placeholder"), "Unlimited");
     await dialog.getByLabel("Maximum number of apps", { exact: true }).fill("2");
     await dialog.getByRole("button", { name: "Next" }).click();
     // Step 2: a real app can be created here, and it stays if the wizard is cancelled.
@@ -919,12 +929,11 @@ async function main() {
     await page.getByText("wizardapp").first().waitFor();
     // A create-enabled key may be finished with no apps chosen.
     await page.goto(baseUrl + "/#/keys");
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     dialog = page.locator("dialog");
     await dialog.getByLabel("Key name", { exact: true }).fill("empty operator");
-    await dialog.getByLabel("Scope").selectOption("apps");
+    // Create with the maximum box left blank: that is Unlimited.
     await dialog.getByLabel("Create apps").check();
-    await dialog.getByLabel(/Unlimited/).check();
     await dialog.getByRole("button", { name: "Next" }).click();
     await dialog.getByRole("button", { name: "Finish and create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
@@ -934,12 +943,10 @@ async function main() {
     // D64: the scoped app key is the default and the only app-key flow here; no app is
     // preselected, and Create/Delete stay off unless chosen. With both off and no app
     // chosen, Finish refuses instead of issuing a key that reaches nothing.
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     dialog = page.locator("dialog");
-    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps", "scoped app key is the default");
-    assert.deepEqual(await dialog.getByLabel("Scope").locator("option").allInnerTexts(),
-      ["Host key (full access) — explicit choice", "Scoped app key (one or more apps, own permissions)"],
-      "no legacy one-app option in the dashboard");
+    assert.equal(await dialog.getByLabel("Scope").count(), 0,
+      "no type selector: the App keys button presets a scoped app key");
     assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
     assert.equal(await dialog.getByLabel("Delete apps").isChecked(), false);
     const preselected = await dialog.locator('input[type="checkbox"][aria-label^="Include "]').evaluateAll(
@@ -971,11 +978,11 @@ async function main() {
     await setRow.locator("span.mono", { hasText: "wizardapp" }).waitFor();
     await setRow.locator("span.mono", { hasText: "notes" }).waitFor();
 
-    // An explicit host key is still one deliberate choice in the same dialog.
-    await page.getByRole("button", { name: "+ New key" }).click();
+    // A host key is made the same way, from the Host keys table's own button.
+    await page.locator(".card", { hasText: "Host keys" }).getByRole("button", { name: "+ New key" }).click();
     dialog = page.locator("dialog");
     await dialog.getByLabel("Key name", { exact: true }).fill("explicit host");
-    await dialog.getByLabel("Scope").selectOption("host");
+    assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector in the wizard");
     await dialog.getByRole("button", { name: "Create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
@@ -999,7 +1006,7 @@ async function main() {
     const dialog = page.locator("dialog");
     // The wizard opens pre-filled from the row, not empty.
     assert.equal(await dialog.getByLabel("Key name", { exact: true }).inputValue(), "nothing agent");
-    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps");
+    assert.equal(await dialog.getByLabel("Scope").count(), 0, "an edit keeps the key's type; there is no selector");
     assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
     assert.equal(await dialog.getByLabel("Include wizardapp").isChecked(), true);
     assert.equal(await dialog.getByLabel("Include notes").isChecked(), true);
@@ -1033,7 +1040,7 @@ async function main() {
   await step("the key wizard's Admin column links grants and names superuser access (D69)", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     const dialog = page.locator("dialog");
     await dialog.getByLabel("Key name", { exact: true }).fill("full admin key");
     await dialog.getByRole("button", { name: "Next" }).click();
@@ -1106,10 +1113,9 @@ async function main() {
   await step("revoking a host key ends its browser session at once", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    await page.getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "Host keys" }).getByRole("button", { name: "+ New key" }).click();
     const form = page.locator("dialog form");
     await form.getByLabel("Key name", { exact: true }).fill("second operator");
-    await form.getByLabel("Scope").selectOption("host");
     await form.getByRole("button", { name: "Create key" }).click();
     const tokenInput = page.getByLabel(/New key token/);
     await tokenInput.waitFor();

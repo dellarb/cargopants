@@ -462,8 +462,9 @@
   }
 
   /* D64: the app-set key wizard's rules, kept pure so they are unit-tested. `duties` is
-     {createApps, unlimited, max (text), deleteApps}; both duties default off, and Create
-     needs a positive maximum or an explicit Unlimited. The API enforces the same rules. */
+     {createApps, max (text), deleteApps}; both duties default off, and the maximum box
+     is Unlimited when blank — entering a number caps the key instead. The API enforces
+     the same rules. */
   var MAX_APP_CAP = 1000000;
 
   function appSetDuties(duties) {
@@ -472,13 +473,13 @@
       return { ok: true, management: duties.deleteApps ? { delete_apps: true } : null };
     }
     var management = { create_apps: true };
-    if (duties.unlimited) {
+    var text = String(duties.max === undefined || duties.max === null ? "" : duties.max).trim();
+    if (text === "") {
       management.unlimited = true;
     } else {
-      var text = String(duties.max === undefined || duties.max === null ? "" : duties.max).trim();
       var n = /^[0-9]+$/.test(text) ? Number(text) : NaN;
       if (!(n >= 1 && n <= MAX_APP_CAP)) {
-        return { ok: false, error: "Enter a maximum number of apps (1 to " + MAX_APP_CAP + "), or choose Unlimited." };
+        return { ok: false, error: "Enter a maximum number of apps (1 to " + MAX_APP_CAP + "), or leave the box blank for Unlimited." };
       }
       management.max_apps = n;
     }
