@@ -2895,7 +2895,7 @@
     var page = el("div", null);
     var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newKey.disabled = true;
-    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app or to an explicit set of apps with permissions chosen per app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response and a rotation show a token, once. Only hashes are stored.", [newKey]));
+    page.appendChild(pageHeader("API keys", "Host keys manage everything. Scoped app keys reach an explicit set of apps — one, several, or (with Create apps) none yet — with permissions chosen per app: deploy, start/stop/restart, ordinary variables, status and logs, never keys, PocketBase records, import/export or host settings. Only the create response and a rotation show a token, once. Only hashes are stored.", [newKey]));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -2967,16 +2967,10 @@
     var dialog = el("dialog", { class: "modal", "aria-label": "New key" });
     var alertSlot = el("div", null);
     var nameInput = textInput({ placeholder: "e.g. notes agent", maxlength: 64, required: true });
-    var appInput = textInput({ placeholder: "notes" });
-    var appNameField = field("App name", appInput, "Creates an empty, on-demand app. Deploy a release to serve it.");
-    var appSelect = selectInput(appOptions.concat([{ value: "", label: "+ Create new app" }]),
-      appOptions.length ? appOptions[0].value : "", updateFields);
-    var appFieldWrap = el("div", null, field("App", appSelect));
     var scopeSelect = selectInput([
-      { value: "host", label: "Host key (full access)" },
-      { value: "app", label: "App key (one app only)" },
-      { value: "apps", label: "App set key (chosen apps, own permissions)" },
-    ], "app", updateFields);
+      { value: "host", label: "Host key (full access) — explicit choice" },
+      { value: "apps", label: "Scoped app key (one or more apps, own permissions)" },
+    ], "apps", updateFields);
     // D60: the explicit set. Each app is a row with an include checkbox and the five
     // existing app permissions beside it; nothing is selected by default and no app is
     // implied later, so the operator names exactly what the credential reaches.
@@ -3016,11 +3010,11 @@
       el("label", { class: "checkbox-line" }, unlimitedBox, document.createTextNode(" Unlimited (no maximum)")));
     limitWrap.hidden = true;
     var dutiesWrap = el("div", { class: "stack" },
-      el("strong", null, "Step 1 of 2 — what may this key do to apps?"),
+      el("strong", null, "Step 1 of 2 — what may this scoped app key do?"),
       el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
       limitWrap,
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")),
-      el("span", { class: "hint" }, "Both are off by default. A key that creates apps gets Deploy only on each app it creates; it never gets PocketBase record, user or settings access. Deleting applies only to apps in the key's own set, with the usual confirmation. Hostnames, host settings, key management, import/export and backups always stay host-only."));
+      el("span", { class: "hint" }, "Both are off by default, and you can leave them off: then choose at least one app in step 2. A key that creates apps gets Deploy only on each app it creates; it never gets PocketBase record, user or settings access. Deleting applies only to apps in the key's own set, with the usual confirmation. Hostnames, host settings, key management, import/export and backups always stay host-only."));
     dutiesWrap.hidden = true;
     function syncDuties() {
       limitWrap.hidden = !createAppsBox.checked;
@@ -3035,14 +3029,14 @@
     var inlineBtn = el("button", { type: "button", class: "button small" }, "Create app");
     var inlineCreated = false;
     var appsWrap = el("div", { class: "stack" },
-      el("strong", null, "Step 2 of 2 — which apps may this key reach?"),
+      el("strong", null, "Step 2 of 2 — which existing apps may this scoped app key reach?"),
       appRowsStack,
       el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included unless this key creates them."),
       el("div", { class: "stack" },
         field("Or create a new app now", el("div", { class: "row" }, inlineInput, inlineBtn),
           "Creates a real, empty app on this host immediately and adds it here with Deploy only. It stays on the host even if you cancel this wizard or never issue the key; cancelling does not delete it.")));
     appsWrap.hidden = true;
-    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one above, or go back and allow this key to create apps itself.");
+    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one below, or go back to step 1 and allow this key to create apps itself.");
     appsEmpty.hidden = !!appScopeRows.length;
     appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
     var step = 1;
@@ -3077,27 +3071,15 @@
         inlineBtn.click();
       }
     });
-    var customName = false;
-    nameInput.addEventListener("input", function () { customName = !!nameInput.value; });
-    appInput.addEventListener("input", updateFields);
     function updateFields() {
-      var isApp = scopeSelect.value === "app";
       var isSet = scopeSelect.value === "apps";
-      var creating = isApp && !appSelect.value;
       if (!isSet) step = 1;
-      appFieldWrap.hidden = !isApp || step === 2;
-      appNameField.hidden = !creating;
       dutiesWrap.hidden = !(isSet && step === 1);
       appsWrap.hidden = !(isSet && step === 2);
       scopeField.hidden = nameField.hidden = expiryField.hidden = step === 2;
       expiryWrap.hidden = step === 2 || expirySelect.value !== "at";
       backBtn.hidden = !(isSet && step === 2);
-      appInput.required = creating;
-      createBtn.textContent = isSet ? (step === 1 ? "Next" : "Finish and create key") : creating ? "Create app & key" : "Create key";
-      if (!customName) {
-        var id = creating && appInput.value.trim();
-        nameInput.value = id ? id + " agent" : "";
-      }
+      createBtn.textContent = isSet ? (step === 1 ? "Next" : "Finish and create key") : "Create key";
     }
     var expirySelect = selectInput([
       { value: "never", label: "Never expires" },
@@ -3120,8 +3102,8 @@
     var scopeField = field("Scope", scopeSelect);
     var nameField = field("Key name", nameInput);
     var expiryField = field("Expiry", expirySelect);
-    var fields = el("div", { class: "stack" }, scopeField, appFieldWrap,
-      appNameField, dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
+    var fields = el("div", { class: "stack" }, scopeField,
+      dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, backBtn, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
@@ -3141,9 +3123,7 @@
       if (createBtn.disabled) return;
       alertSlot.replaceChildren();
       var scope = { type: "host" };
-      if (scopeSelect.value === "app") {
-        scope = { type: "app", app: appSelect.value };
-      } else if (scopeSelect.value === "apps") {
+      if (scopeSelect.value === "apps") {
         // D64: step 1 only validates the duties; nothing is issued until Finish.
         var duties = {
           createApps: createAppsBox.checked,
@@ -3165,6 +3145,7 @@
             alertSlot.appendChild(alertBox("error", null, "Pick an expiry date/time, or choose “never”."));
             return;
           }
+          // Back preserves every choice: name, expiry and duties stay as entered.
           step = 2;
           updateFields();
           return;
@@ -3183,12 +3164,6 @@
         }
         scope = built.scope;
       }
-      var creating = scope.type === "app" && !scope.app;
-      var id = appInput.value.trim();
-      if (creating && !id) {
-        alertSlot.appendChild(alertBox("error", null, "Give the app a name."));
-        return;
-      }
       var payload = { name: nameInput.value.trim(), scope: scope, expires_at: null };
       if (!payload.name) {
         alertSlot.appendChild(alertBox("error", null, "Give the key a name."));
@@ -3205,25 +3180,11 @@
       fields.inert = true;
       cancel.disabled = true;
       try {
-        if (creating) {
-          var app = await transport.request("/api/v1/apps", { method: "POST", body: { id: id, mode: "on-demand" } });
-          if (!dialog.isConnected) return;
-          // Keep the new app selected even if issuing its key fails.
-          scope.app = app.id;
-          appOptions.push({ value: app.id, label: app.id });
-          appSelect.add(new Option(app.id, app.id, false, true), appSelect.options.length - 1);
-          customName = true;
-          appNameField.hidden = true;
-          appInput.required = false;
-        }
         var created = await transport.request("/api/v1/keys", { method: "POST", body: payload });
         if (!dialog.isConnected) return;
         showTokenOnce(created.token);
         renderKeys();
       } catch (err) {
-        if (creating && scope.app) {
-          alertSlot.appendChild(alertBox("info", null, "App " + scope.app + " was created. Retry to create its key."));
-        }
         alertSlot.appendChild(errorAlert(err));
       } finally {
         setBusy(createBtn, false);

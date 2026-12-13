@@ -561,27 +561,35 @@ async function main() {
   });
 
   await step("create app and key, retrying only the failed key request", async () => {
+    // D64: the scoped-app-key wizard is the default, so creating an app is inline in
+    // step 2; a failed key request keeps the app, which is selected for the retry.
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("button", { name: "+ New key" }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.locator("select").nth(1).selectOption("");
-    await dialog.getByLabel(/App name/).fill("popupnotes");
-    assert.equal(await dialog.getByLabel("Key name").inputValue(), "popupnotes agent");
+    await dialog.getByLabel("Key name", { exact: true }).fill("popupnotes agent");
+    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps", "the scoped app key is the default");
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.getByLabel("New app ID").fill("popupnotes");
+    await dialog.getByRole("button", { name: "Create app", exact: true }).click();
+    await dialog.getByText(/App popupnotes was created on the host/).waitFor();
+    assert.equal(await dialog.getByLabel("Include popupnotes").isChecked(), true);
     await page.route("**/api/v1/keys", route => route.fulfill({
       status: 403, json: { error: { code: "forbidden_scope", message: "Test rejection" } },
     }), { times: 1 });
     allowHttpErrors = true;
     try {
-      await dialog.getByRole("button", { name: "Create app & key" }).click();
-      await dialog.getByText(/App popupnotes was created/).waitFor();
+      await dialog.getByRole("button", { name: "Finish and create key" }).click();
+      await dialog.getByText(/forbidden_scope/).waitFor();
     } finally {
       allowHttpErrors = false;
     }
-    assert.equal(await dialog.locator("select").nth(1).inputValue(), "popupnotes");
-    await dialog.getByRole("button", { name: "Create key" }).click();
+    assert.equal(await dialog.getByLabel("Include popupnotes").isChecked(), true, "the created app stays selected for the retry");
+    await dialog.getByRole("button", { name: "Finish and create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
-    await page.locator("tr", { hasText: "popupnotes agent" }).getByText("app: popupnotes").waitFor();
+    const popupRow = page.locator("tr", { hasText: "popupnotes agent" });
+    await popupRow.getByText("apps: 1").waitFor();
+    await popupRow.locator("span.mono", { hasText: "popupnotes" }).waitFor();
   });
 
   await step("create an app key: token shown once, gone after dismiss + reload", async () => {
@@ -590,11 +598,11 @@ async function main() {
     await page.getByRole("button", { name: "+ New key" }).click();
     const form = page.locator("dialog form");
     await form.getByLabel("Key name", { exact: true }).fill("browser agent");
-    await form.getByLabel("Scope").selectOption("app");
-    // Second select in the form is the app picker (its label's accessible
-    // name absorbs the option text, so address it structurally).
-    await form.locator("select").nth(1).selectOption("notes");
-    await form.getByRole("button", { name: "Create key" }).click();
+    // The scoped app key is the default; one app in the set is the one-app case.
+    assert.equal(await form.getByLabel("Scope").inputValue(), "apps");
+    await form.getByRole("button", { name: "Next" }).click();
+    await form.getByLabel("Include notes").check();
+    await form.getByRole("button", { name: "Finish and create key" }).click();
     const tokenInput = page.getByLabel(/New key token/);
     await tokenInput.waitFor();
     const token = await tokenInput.inputValue();
@@ -919,6 +927,56 @@ async function main() {
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     await page.locator("tr", { hasText: "empty operator" }).getByText(/can create apps \(unlimited\)/).waitFor();
+
+    // D64: the scoped app key is the default and the only app-key flow here; no app is
+    // preselected, and Create/Delete stay off unless chosen. With both off and no app
+    // chosen, Finish refuses instead of issuing a key that reaches nothing.
+    await page.getByRole("button", { name: "+ New key" }).click();
+    dialog = page.locator("dialog");
+    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps", "scoped app key is the default");
+    assert.deepEqual(await dialog.getByLabel("Scope").locator("option").allInnerTexts(),
+      ["Host key (full access) — explicit choice", "Scoped app key (one or more apps, own permissions)"],
+      "no legacy one-app option in the dashboard");
+    assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
+    assert.equal(await dialog.getByLabel("Delete apps").isChecked(), false);
+    const preselected = await dialog.locator('input[type="checkbox"][aria-label^="Include "]').evaluateAll(
+      boxes => boxes.filter(b => b.checked).map(b => b.getAttribute("aria-label")));
+    assert.deepEqual(preselected, [], "no app is preselected");
+    await dialog.locator("select").first().waitFor({ state: "visible" });
+    await page.waitForTimeout(400); // let the dialog's fade-in finish before capturing
+    await page.screenshot({ path: path.join(evidenceDir, "key-wizard-step1-duties.png") });
+    await dialog.getByLabel("Key name", { exact: true }).fill("nothing agent");
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await page.screenshot({ path: path.join(evidenceDir, "key-wizard-step2-set.png") });
+    await dialog.getByRole("button", { name: "Finish and create key" }).click();
+    await dialog.getByText(/Choose at least one app, or allow this key to create apps/).waitFor();
+    await page.screenshot({ path: path.join(evidenceDir, "key-wizard-refusal.png") });
+    assert.equal(await page.getByLabel(/New key token/).count(), 0, "no key issued on refusal");
+    // Back keeps the choices already entered; nothing was issued at either step.
+    await dialog.getByRole("button", { name: "Back" }).click();
+    assert.equal(await dialog.getByLabel("Key name", { exact: true }).inputValue(), "nothing agent");
+    assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.getByLabel("Include wizardapp").check();
+    await dialog.getByLabel("Include notes").check();
+    await dialog.getByRole("button", { name: "Finish and create key" }).click();
+    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByRole("button", { name: /Dismiss/ }).click();
+    // One key, several apps (the multi-app case).
+    const setRow = page.locator("tr", { hasText: "nothing agent" });
+    await setRow.getByText("apps: 2").waitFor();
+    await setRow.locator("span.mono", { hasText: "wizardapp" }).waitFor();
+    await setRow.locator("span.mono", { hasText: "notes" }).waitFor();
+
+    // An explicit host key is still one deliberate choice in the same dialog.
+    await page.getByRole("button", { name: "+ New key" }).click();
+    dialog = page.locator("dialog");
+    await dialog.getByLabel("Key name", { exact: true }).fill("explicit host");
+    await dialog.getByLabel("Scope").selectOption("host");
+    await dialog.getByRole("button", { name: "Create key" }).click();
+    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByRole("button", { name: /Dismiss/ }).click();
+    await page.locator("tr", { hasText: "explicit host" }).getByText(/host/).first().waitFor();
   });
 
   await step("revoking a host key ends its browser session at once", async () => {

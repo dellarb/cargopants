@@ -166,10 +166,20 @@ Rules an operator should know before handing one out:
   scope, permissions, tokens, expiry and behaviour; the new scope is additive
   in the contract.
 
-The dashboard's keys page offers the same three scopes. The app-set key is a
-two-step wizard: step 1 sets Create apps (with a maximum or Unlimited) and
-Delete apps; step 2 picks existing apps with their per-app permissions, or
-creates a new app on the spot. The key is issued only when you press Finish.
+The dashboard's keys page offers two scopes: a host key, and the scoped app key.
+The scoped app key is the default and the only app-key flow in the dashboard;
+it covers **one app or several** in the same two-step wizard, so there is no
+separate one-app entry there. The API keeps accepting
+`{"type":"app","app":"<id>"}` and existing single-app keys keep working and
+are listed as before, but new app keys are issued as app sets
+(`{"type":"apps","apps":[...]}`).
+
+Step 1 sets Create apps (with a maximum or Unlimited) and Delete apps — both off
+by default — plus the key's name and expiry; step 2 picks existing apps with
+their per-app permissions, or creates a new app on the spot. With Create apps
+and Delete apps off you must choose at least one app; with Create apps on you
+may finish with none. No app is preselected. Back keeps every choice already
+made, and the key is issued only when you press Finish.
 An app created in step 2 is a real host app and **stays if you cancel the
 wizard**; it is never silently deleted. The key list shows the set, the duties
 and each app's permissions, and the usual Revoke and Rotate controls apply.
