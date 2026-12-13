@@ -2907,11 +2907,15 @@ deletion (D64 duties remain separate), hostnames, import or export.
   accepted cost of the grant; revoke accounts through the same routes or the host.
 - **Out of scope.** One-click dashboard sign-in as a native superuser.
 - **Dashboard.** The key wizard shows one row per app (Deploy, Read, Edit, Users,
-  Admin) with the superuser access spelled out in Admin's label. Checking Admin checks
-  the four ordinary boxes; clearing an ordinary box clears Admin; checking all four
-  by hand never checks Admin. Checking Edit checks Read and clearing Read clears Edit
-  (interface-only; the API stores exactly what it is sent). An edit that does not touch
-  a row keeps its stored grants.
+  Full Admin) with the superuser access spelled out in Full Admin's label. There is no
+  separate include checkbox: a row is in the key's set exactly when at least one of its
+  five switches is on, so a stored grant set always grants something. Checking Full Admin
+  checks the four ordinary boxes; clearing an ordinary box clears Full Admin; checking all
+  four by hand never checks Full Admin. Checking Edit checks Read and clearing Read clears
+  Edit (interface-only; the API stores exactly what it is sent). An edit that does not
+  touch a row keeps its stored grants. Each heading carries a tooltip (its accessible name
+  too) stating what that switch reaches, so the grid needs no explanatory paragraph. The
+  rename to Full Admin is the wizard's own label; the contract keeps `administer_app`.
 
 *Supersedes D46's statement that no switch implies another, for Administer only.*
 

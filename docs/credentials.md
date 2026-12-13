@@ -176,11 +176,16 @@ are listed as before, but new app keys are issued as app sets
 
 Step 1 sets Create apps (with a maximum or Unlimited) and Delete apps — both off
 by default — plus the key's name and expiry; step 2 picks existing apps with
-their per-app permissions, or creates a new app on the spot. With Create apps
-and Delete apps off you must choose at least one app; with Create apps on you
-may finish with none. No app is preselected. Back keeps every choice already
-made, and the key is issued only when you press Finish.
-An app created in step 2 is a real host app and **stays if you cancel the
+their per-app permissions. With Create apps and Delete apps off you must choose
+at least one app; with Create apps on you may finish with none. No app is
+preselected: a row is in the key's set exactly when at least one of its five
+switches is ticked, and the heading of each switch explains what it reaches on
+hover. The fifth switch, **Full Admin**, is the whole app including its native
+PocketBase superusers; ticking it ticks the other four. Back keeps every choice
+already made, and the key is issued only when you press Finish.
+**New app** replaces the wizard window with a one-field pane (the dialog scrolls;
+the grid needs the room) and returns with the app in the list. An app created there
+is a real host app, arrives with the full grant, and **stays if you cancel the
 wizard**; it is never silently deleted. The key list shows the set, the duties
 and each app's permissions, and the usual Revoke and Rotate controls apply.
 Rotate asks for confirmation, states that the current token stops working at

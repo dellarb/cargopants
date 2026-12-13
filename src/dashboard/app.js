@@ -3220,15 +3220,21 @@
     ["administer_app", "admin"],
   ];
 
-  /* D69: the wizard's columns, one per switch. Admin is the full grant for one app and its
-     label says so, including the native superuser accounts. */
+  /* D69: the wizard's columns, one per switch. Full Admin is the full grant for one app
+     and its label says so, including the native superuser accounts. Each column carries
+     `help`: the heading's tooltip and the checkbox's accessible description, so the wizard
+     needs no paragraph of explanation beneath the grid. */
   var KEY_PERMISSION_COLUMNS = [
-    { key: "deploy", name: "Deploy", head: "Deploy" },
-    { key: "read_records", name: "Read", head: "Read" },
-    { key: "edit_records", name: "Edit", head: "Edit" },
-    { key: "manage_users", name: "Users", head: "Users" },
-    { key: "administer_app", name: "Admin", head: "Admin (full app access)",
-      help: "full access to this app: everything else here, app settings, custom accounts and its PocketBase superuser accounts" },
+    { key: "deploy", name: "Deploy", head: "Deploy",
+      help: "Releases, start/stop/restart, variables and logs" },
+    { key: "read_records", name: "Read", head: "Read",
+      help: "Read the app's PocketBase records" },
+    { key: "edit_records", name: "Edit", head: "Edit",
+      help: "Create, change and delete the app's PocketBase records (includes Read)" },
+    { key: "manage_users", name: "Users", head: "Users",
+      help: "Create, change and delete the app's PocketBase user records" },
+    { key: "administer_app", name: "Full Admin", head: "Full Admin",
+      help: "Everything here: the other four, app settings, custom accounts and native PocketBase superusers" },
   ];
 
   function permissionSummary(permissions) {
@@ -3557,24 +3563,29 @@
     // Creating a host key is titled for what it is (and warned about below); creating
     // an app key and editing any key keep their existing titles.
     dialog.setAttribute("aria-label", editing ? "Edit key" : keyType === "host" ? "New Host Admin Key" : "New key");
-    // D60: the explicit set. Each app is a row with an include checkbox and the five
-    // existing app permissions beside it; nothing is selected by default and no app is
-    // implied later, so the operator names exactly what the credential reaches.
-    function makeAppRow(opt, checked) {
-      var include = el("input", { type: "checkbox" });
-      include.setAttribute("aria-label", "Include " + opt.value);
+    // The wizard's heading also moves to "New app" while the pane is open, so the dialog
+    // always names what it is showing.
+    function wizardTitle() {
+      return editing ? "Edit key settings" : keyType === "host" ? "New Host Admin Key" : "New key";
+    }
+    // D60: the explicit set. Each app is a row with the five app permissions beside it and
+    // no separate include checkbox: an app is in the set exactly when at least one of its
+    // switches is on, since inclusion and permission are then one decision. Nothing is
+    // selected by default and no app is implied later, so the operator names exactly what
+    // the credential reaches, and a row with nothing ticked stays out of the set entirely.
+    function makeAppRow(opt) {
       var permissions = {};
       var cells = KEY_PERMISSION_COLUMNS.map(function (col) {
         var box = el("input", { type: "checkbox" });
         box.setAttribute("aria-label", col.name + " on " + opt.value + (col.help ? " (" + col.help + ")" : ""));
-        box.disabled = !checked;
-        box.checked = col.key === "deploy";
+        box.checked = false;
         permissions[col.key] = box;
         return el("label", { class: "perm-cell" }, box, el("span", { class: "perm-text" }, col.name));
       });
-      // Interface-only linking: Admin selects the four ordinary grants, clearing any ordinary
-      // grant clears Admin, Edit needs Read and clearing Read clears Edit. Selecting all four
-      // by hand never selects Admin; the API stores exactly what is sent.
+      // Interface-only linking: Full Admin selects the four ordinary grants, clearing any
+      // ordinary grant clears Full Admin, Edit needs Read and clearing Read clears Edit.
+      // Selecting all four by hand never selects Full Admin; the API stores exactly what
+      // is sent.
       function link(changed) {
         var p = permissions;
         if (changed === "administer_app") {
@@ -3585,16 +3596,12 @@
         }
         if (changed === "edit_records" && p.edit_records.checked) p.read_records.checked = true;
         if (changed === "read_records" && !p.read_records.checked) p.edit_records.checked = false;
-        // Clearing any ordinary grant means the row is no longer full Admin.
+        // Clearing any ordinary grant means the row is no longer full Full Admin.
         if (!p[changed].checked) p.administer_app.checked = false;
       }
       Object.keys(permissions).forEach(function (key) {
         permissions[key].addEventListener("change", function () { link(key); });
       });
-      include.addEventListener("change", function () {
-        Object.keys(permissions).forEach(function (key) { permissions[key].disabled = !include.checked; });
-      });
-      include.checked = !!checked;
       // Load a stored grant set. Full Admin holds every ordinary grant, so it shows them
       // checked; saving then states the same effective grants.
       function setPermissions(perms) {
@@ -3604,16 +3611,24 @@
           ["deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { permissions[k].checked = true; });
         }
       }
+      // Every app gets the full grant when an operator creates it from this wizard, so the
+      // new key can drive the app it just made; the operator can untick before Finish.
+      function setAll() {
+        Object.keys(permissions).forEach(function (key) { permissions[key].checked = true; });
+      }
+      function included() {
+        return Object.keys(permissions).some(function (key) { return permissions[key].checked; });
+      }
       var row = el("div", { class: "perm-row" },
-        el("label", { class: "checkbox-line perm-app" }, include, el("span", { class: "mono" }, opt.value)),
+        el("span", { class: "perm-app mono" }, opt.value),
         cells);
-      return { app: opt.value, include: include, permissions: permissions, row: row, setPermissions: setPermissions };
+      return { app: opt.value, permissions: permissions, row: row, setPermissions: setPermissions, setAll: setAll, included: included };
     }
-    var appScopeRows = appOptions.map(function (opt) { return makeAppRow(opt, false); });
+    var appScopeRows = appOptions.map(function (opt) { return makeAppRow(opt); });
     var permHead = el("div", { class: "perm-row perm-head", "aria-hidden": "true" },
       el("span", null, "App"),
       KEY_PERMISSION_COLUMNS.map(function (col) {
-        return el("span", { class: "perm-col", title: col.help || "" }, col.head);
+        return el("span", { class: "perm-col", title: col.help || "", "aria-label": col.help || null }, col.head);
       }));
     var appRowsStack = el("div", { class: "perm-grid" }, [permHead].concat(appScopeRows.map(function (r) { return r.row; })));
     // D64 step 1: the optional duties. Both default off; the maximum box reads
@@ -3634,21 +3649,16 @@
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
     dutiesWrap.hidden = true;
     createAppsBox.addEventListener("change", function () { limitWrap.hidden = !createAppsBox.checked; });
-    // D64 step 2: pick existing apps or create one on the spot. An app made here is a real
-    // host app (the same call the Apps page makes) and stays even if the wizard is cancelled.
-    var inlineInput = textInput({ placeholder: "new-app-id", maxlength: 32 });
-    inlineInput.setAttribute("aria-label", "New app ID");
-    var inlineBtn = el("button", { type: "button", class: "button small" }, "Create app");
+    // D64 step 2: pick existing apps, or create one that replaces the wizard window (the
+    // dialog scrolls, and the grid needs the room). An app made there is a real host app
+    // (the same call the Apps page makes) and stays even if the wizard is cancelled.
+    var newAppBtn = el("button", { type: "button", class: "button small" }, "New app");
     var inlineCreated = false;
     var savedSettings = false;
     var appsWrap = el("div", { class: "stack" },
       el("strong", null, "Step 2 of 2 — which existing apps may this scoped app key reach?"),
       appRowsStack,
-      el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included unless this key creates them."),
-      el("span", { class: "hint" }, "Admin is full access to that one app: it includes the other four, the app's settings and custom accounts, and creating, changing and removing its native PocketBase superusers, which stay after the key is revoked. It never includes host access, keys, or creating or deleting apps."),
-      el("div", { class: "stack" },
-        field("Or create a new app now", el("div", { class: "row" }, inlineInput, inlineBtn),
-          "Creates a real, empty app on this host immediately and adds it here with Deploy only. It stays on the host even if you cancel this wizard or never issue the key; cancelling does not delete it.")));
+      el("div", { class: "row" }, newAppBtn));
     appsWrap.hidden = true;
     if (editing) {
       nameInput.value = editing.name || "";
@@ -3666,50 +3676,92 @@
         var row = appScopeRows.filter(function (r) { return r.app === entry.app; })[0];
         if (!row) {
           appOptions.push({ value: entry.app, label: entry.app });
-          row = makeAppRow({ value: entry.app, label: entry.app }, false);
+          row = makeAppRow({ value: entry.app, label: entry.app });
           appScopeRows.push(row);
           appRowsStack.appendChild(row.row);
         }
-        row.include.checked = true;
         row.setPermissions(entry.permissions);
-        Object.keys(row.permissions).forEach(function (key) { row.permissions[key].disabled = false; });
       });
     }
-    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one below, or go back to step 1 and allow this key to create apps itself.");
+    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one with New app, or go back to step 1 and allow this key to create apps itself.");
     appsEmpty.hidden = !!appScopeRows.length;
     appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
     var step = 1;
-    inlineBtn.addEventListener("click", async function () {
+    // D64: New app swaps the whole dialog for a one-field pane and comes back here with the
+    // app in the grid. The wizard's own state is only hidden, never rebuilt, so every choice
+    // already made survives the round trip.
+    var title = el("h2", null, wizardTitle());
+    var inlineInput = textInput({ placeholder: "new-app-id", maxlength: 32 });
+    inlineInput.setAttribute("aria-label", "New app ID");
+    // A plain button, not a submit: setBusy disables it mid-request, and a disabled submit
+    // button never fires the form's submit event at all.
+    var inlineBtn = el("button", { type: "button", class: "button primary" }, "Create app");
+    var paneBack = el("button", { type: "button", class: "button" }, "Back to apps");
+    var paneAlert = el("div", null);
+    var pane = el("form", null,
+      el("p", { class: "muted small" }, "Creates a real, empty app on this host immediately. It stays even if you cancel this wizard."),
+      field("App name", inlineInput),
+      paneAlert,
+      el("div", { class: "modal-actions" }, paneBack, inlineBtn));
+    pane.hidden = true;
+    newAppBtn.addEventListener("click", function () { showPane(true); });
+    paneBack.addEventListener("click", function () { showPane(false); });
+    inlineBtn.addEventListener("click", function () { pane.requestSubmit ? pane.requestSubmit() : createApp(); });
+    function showPane(open) {
+      paneAlert.replaceChildren();
+      if (open) inlineInput.value = "";
+      pane.hidden = !open;
+      form.hidden = open;
+      title.textContent = open ? "New app" : wizardTitle();
+      // The wizard's own visibility (step 1/2 fields) is recomputed, so returning from the
+      // pane lands on the step it left and never on a half-hidden form.
+      updateFields();
+      dialog.scrollTop = 0;
+      (open ? inlineInput : newAppBtn).focus();
+    }
+    // Escape in the pane returns to the wizard rather than closing it; a create in flight
+    // keeps the pane (and the wizard) open.
+    pane.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || inlineBtn.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      showPane(false);
+    }, true);
+    pane.addEventListener("submit", function (event) {
+      event.preventDefault();
+      createApp();
+    });
+    async function createApp() {
+      if (inlineBtn.disabled) return;
       var id = inlineInput.value.trim();
-      alertSlot.replaceChildren();
+      paneAlert.replaceChildren();
       if (!id) {
-        alertSlot.appendChild(alertBox("error", null, "Give the new app an ID."));
+        paneAlert.appendChild(alertBox("error", null, "Give the new app an ID."));
         return;
       }
       setBusy(inlineBtn, true, "Creating…");
+      paneBack.disabled = true;
       try {
         var app = await transport.request("/api/v1/apps", { method: "POST", body: { id: id, mode: "on-demand" } });
         if (!dialog.isConnected) return;
         inlineCreated = true;
         appOptions.push({ value: app.id, label: app.id });
-        var row = makeAppRow({ value: app.id, label: app.id }, true);
+        // A new app arrives with the full grant, so the key can drive the app it just made;
+        // the operator can untick anything before Finish.
+        var row = makeAppRow({ value: app.id, label: app.id });
+        row.setAll();
         appScopeRows.push(row);
         appRowsStack.appendChild(row.row);
         appsEmpty.hidden = true;
-        inlineInput.value = "";
-        alertSlot.appendChild(alertBox("info", null, "App " + app.id + " was created on the host and added to this key (Deploy only). It remains even if you cancel."));
+        showPane(false);
+        row.row.scrollIntoView({ block: "nearest" });
       } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
+        paneAlert.appendChild(errorAlert(err));
       } finally {
         setBusy(inlineBtn, false);
+        paneBack.disabled = false;
       }
-    });
-    inlineInput.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        inlineBtn.click();
-      }
-    });
+    }
     function updateFields() {
       if (!isAppKey) step = 1;
       dutiesWrap.hidden = !(isAppKey && step === 1);
@@ -3753,6 +3805,13 @@
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("cancel", function (event) {
+      // While the New app pane is up, Escape returns to the wizard instead of closing it
+      // (the pane's own handler already stopped the event; this is the belt and braces).
+      if (!pane.hidden) {
+        event.preventDefault();
+        if (!inlineBtn.disabled) showPane(false);
+        return;
+      }
       if (createBtn.disabled || !form.isConnected) event.preventDefault();
     });
     dialog.addEventListener("close", function () {
@@ -3762,7 +3821,7 @@
       if ((inlineCreated || (editing && savedSettings)) &&
           state.authenticated && api.parseRoute(location.hash).view === "keys") renderKeys();
     });
-    dialog.append(el("h2", null, editing ? "Edit key settings" : keyType === "host" ? "New Host Admin Key" : "New key"), form);
+    dialog.append(title, form, pane);
     modalRoot.appendChild(dialog);
     dialog.showModal();
     form.addEventListener("submit", async function (event) {
@@ -3796,7 +3855,7 @@
           updateFields();
           return;
         }
-        var chosen = appScopeRows.filter(function (r) { return r.include.checked; }).map(function (r) {
+        var chosen = appScopeRows.filter(function (r) { return r.included(); }).map(function (r) {
           var permissions = {};
           KEY_PERMISSION_COLUMNS.forEach(function (col) {
             permissions[col.key] = r.permissions[col.key].checked;

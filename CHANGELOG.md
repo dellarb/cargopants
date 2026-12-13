@@ -5,6 +5,14 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D73)
 
+- The scoped app-key wizard's step 2 is one grid with no prose beneath it: an app is in
+  the key's set exactly when at least one of its five switches is ticked (the separate
+  include checkbox is gone, so an entry can no longer be addressed with no grant), the
+  fifth switch is named **Full Admin** in the wizard, and every heading explains its own
+  reach as a tooltip. **New app** replaces the wizard window with a one-field pane and
+  returns with the app listed under the full grant. Presentation only; the API, stored
+  scope and `administer_app` are unchanged.
+
 - The keys page leads with **App keys** and puts **Host Admin Keys** below them.
   Creating a host key is titled "New Host Admin Key" and opens with a red warning
   that it can make major changes affecting all applications, pointing to an app
