@@ -2527,9 +2527,15 @@ the layer that hides what UID separation cannot.
   app still removes its keys (D4) without needing this parameter.
 - **The dashboard splits the list by purpose and by life.**
   `GET /api/v1/keys` still returns every row (D4), unchanged. The keys page
-  draws the live rows in two tables — **Host keys** (`scope.type` of `host`)
-  and **App keys** (every other scope) — with identical columns and widths, so
-  the two read as one grid split by what a key can reach. Revoked and expired
+  draws the live rows in two tables — **App keys** (every other scope) first
+  and **Host Admin Keys** (`scope.type` of `host`) second — with identical
+  columns and widths, so the two read as one grid split by what a key can
+  reach, with the scoped credential an agent usually needs first. Creating a
+  host key is titled "New Host Admin Key" and opens with a red warning that
+  such a key can make major changes affecting all applications, pointing the
+  operator to an app key for agents or for uploading and managing
+  applications instead; app-key creation and editing an existing key keep
+  their existing titles and show no such warning. Revoked and expired
   rows go in the collapsed "Revoked and expired keys" panel at the bottom,
   with a Delete action per row. Only the presentation moves: the API's audit
   view is still complete for any client that asks for it, and neither table

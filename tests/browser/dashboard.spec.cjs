@@ -645,6 +645,9 @@ async function main() {
     await page.goto(baseUrl + "/#/keys");
     await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
     const dialog = page.getByRole("dialog");
+    // An app key keeps the plain title and shows no host warning.
+    await dialog.getByRole("heading", { name: "New key", exact: true }).waitFor();
+    assert.equal(await dialog.getByText(/Host Admin Keys can make major changes/).count(), 0, "an app key shows no host warning");
     await dialog.getByLabel("Key name", { exact: true }).fill("popupnotes agent");
     assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector: the App keys button presets a scoped key");
     await dialog.getByRole("button", { name: "Next" }).click();
@@ -1052,16 +1055,29 @@ async function main() {
     await setRow.locator("span.mono", { hasText: "wizardapp" }).waitFor();
     await setRow.locator("span.mono", { hasText: "notes" }).waitFor();
 
-    // A host key is made the same way, from the Host keys table's own button.
-    await page.locator(".card", { hasText: "Host keys" }).getByRole("button", { name: "+ New key" }).click();
+    // App keys are drawn above Host Admin Keys.
+    const appHeadingBox = await page.getByRole("heading", { name: "App keys" }).boundingBox();
+    const hostHeadingBox = await page.getByRole("heading", { name: "Host Admin Keys" }).boundingBox();
+    assert.ok(appHeadingBox && hostHeadingBox && appHeadingBox.y < hostHeadingBox.y, "App keys above Host Admin Keys");
+
+    // A host key is made the same way, from the Host Admin Keys table's own button.
+    await page.locator(".card", { hasText: "Host Admin Keys" }).getByRole("button", { name: "+ New key" }).click();
     dialog = page.locator("dialog");
+    // Creating a host key says so in its title and opens with the red warning.
+    await dialog.getByRole("heading", { name: "New Host Admin Key" }).waitFor();
+    assert.equal(await dialog.getAttribute("aria-label"), "New Host Admin Key");
+    const hostWarning = dialog.locator(".alert.error", { hasText: "Host Admin Keys can make major changes" });
+    await hostWarning.waitFor();
+    assert.match(await hostWarning.innerText(), /Warning/);
+    assert.match(await hostWarning.innerText(), /Generate an App Key instead for agents, or for uploading and managing applications/);
+    await page.screenshot({ path: path.join(evidenceDir, "new-host-admin-key.png") });
     await dialog.getByLabel("Key name", { exact: true }).fill("explicit host");
     assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector in the wizard");
     await dialog.getByRole("button", { name: "Create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     // The host key lands in the host table, not among the app keys.
-    const hostTable = page.locator(".card", { hasText: "Host keys" }).locator("table");
+    const hostTable = page.locator(".card", { hasText: "Host Admin Keys" }).locator("table");
     const hostRow = hostTable.locator("tr", { hasText: "explicit host" });
     await hostRow.getByText("host", { exact: true }).waitFor();
     await hostRow.getByText(/every app and every host operation/).waitFor();
@@ -1070,6 +1086,13 @@ async function main() {
       0,
       "a host key must not be listed among the app keys"
     );
+    // Editing that host key afterwards shows no creation warning.
+    await hostRow.getByRole("button", { name: "Edit" }).click();
+    const editDialog = page.locator("dialog");
+    await editDialog.getByRole("heading", { name: "Edit key settings" }).waitFor();
+    assert.equal(await editDialog.getByText(/Host Admin Keys can make major changes/).count(), 0, "editing a host key shows no creation warning");
+    await editDialog.getByRole("button", { name: "Cancel" }).click();
+    await editDialog.waitFor({ state: "detached" });
   });
 
   await step("Edit a key's settings in place through the same wizard; its token is unchanged (D67)", async () => {
@@ -1187,7 +1210,7 @@ async function main() {
   await step("revoking a host key ends its browser session at once", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    await page.locator(".card", { hasText: "Host keys" }).getByRole("button", { name: "+ New key" }).click();
+    await page.locator(".card", { hasText: "Host Admin Keys" }).getByRole("button", { name: "+ New key" }).click();
     const form = page.locator("dialog form");
     await form.getByLabel("Key name", { exact: true }).fill("second operator");
     await form.getByRole("button", { name: "Create key" }).click();

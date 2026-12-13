@@ -3284,7 +3284,7 @@
     var listCard = el("div", { class: "card" });
     var newHostKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newHostKey.addEventListener("click", function () { openKeyDialog(appOptions, null, "host"); });
-    listCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Host keys"), el("div", { class: "card-head-actions" }, newHostKey)));
+    listCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Host Admin Keys"), el("div", { class: "card-head-actions" }, newHostKey)));
     listCard.appendChild(el("p", { class: "muted small" }, liveHostKeys.length
       ? liveHostKeys.length + (liveHostKeys.length === 1 ? " key reaches the whole platform." : " keys reach the whole platform.")
       : "No host key can authenticate right now."));
@@ -3295,7 +3295,9 @@
       tableWrap.appendChild(buildKeysTable(liveHostKeys, false, canRotate, appOptions));
       listCard.appendChild(tableWrap);
     }
-    wrap.appendChild(listCard);
+    // App keys are drawn first, below, and this Host Admin Keys card second, so the
+    // scoped credential an agent usually needs is the first thing on the page. The
+    // card is built here but appended after the app card.
 
     // Only shown when the key list can contain them — except for a host caller,
     // who always gets the card (and its New key button) so a first app key can be
@@ -3320,6 +3322,7 @@
       }
       wrap.appendChild(appCard);
     }
+    wrap.appendChild(listCard);
 
     if (deadKeys.length) {
       var deadCard = el("details", { class: "card", id: "revoked-keys" });
@@ -3361,6 +3364,9 @@
     // (presetType); editing keeps the opened key's type.
     var keyType = editing ? (initialScope.type === "host" ? "host" : "apps") : (presetType === "host" ? "host" : "apps");
     var isAppKey = keyType === "apps";
+    // Creating a host key is titled for what it is (and warned about below); creating
+    // an app key and editing any key keep their existing titles.
+    dialog.setAttribute("aria-label", editing ? "Edit key" : keyType === "host" ? "New Host Admin Key" : "New key");
     // D60: the explicit set. Each app is a row with an include checkbox and the five
     // existing app permissions beside it; nothing is selected by default and no app is
     // implied later, so the operator names exactly what the credential reaches.
@@ -3545,8 +3551,14 @@
     });
     var nameField = field("Key name", nameInput);
     var expiryField = field("Expiry", expirySelect);
+    // Only a newly created host key gets the red warning: it can change every app on
+    // the host, where an app key is what an agent or deployment needs. Editing an
+    // existing host key is not creating that reach, so it shows no warning.
+    var hostWarning = (!editing && keyType === "host")
+      ? alertBox("error", "Warning", "Host Admin Keys can make major changes affecting all applications. Generate an App Key instead for agents, or for uploading and managing applications.")
+      : null;
     var fields = el("div", { class: "stack" },
-      dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
+      hostWarning, dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, backBtn, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
@@ -3560,7 +3572,7 @@
       if ((inlineCreated || (editing && savedSettings)) &&
           state.authenticated && api.parseRoute(location.hash).view === "keys") renderKeys();
     });
-    dialog.append(el("h2", null, editing ? "Edit key settings" : "New key"), form);
+    dialog.append(el("h2", null, editing ? "Edit key settings" : keyType === "host" ? "New Host Admin Key" : "New key"), form);
     modalRoot.appendChild(dialog);
     dialog.showModal();
     form.addEventListener("submit", async function (event) {

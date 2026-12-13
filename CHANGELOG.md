@@ -5,6 +5,11 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D73)
 
+- The keys page leads with **App keys** and puts **Host Admin Keys** below them.
+  Creating a host key is titled "New Host Admin Key" and opens with a red warning
+  that it can make major changes affecting all applications, pointing to an app
+  key for agents or application management instead. Presentation only; no API change.
+
 - Every worker start is told its primary public URL in `<ENV>_PUBLIC_URL_PRIMARY`
   (`https://<primary hostname>`, D72), so an app no longer needs a hand-kept
   `PB_PUBLIC_URL`-style variable to build absolute links. It is platform-set only (the
