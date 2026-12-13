@@ -87,6 +87,56 @@ registered once, if ever, and ignored afterwards. The management key can
 replace that flow entirely — keep the variable set instead of saving a key and
 deleting the line.
 
+## Scoped keys: one app, or an explicit set of apps
+
+Agent credentials are issued by a **host** key (`POST /api/v1/keys`, D4, D60);
+the token is returned once and only its SHA-256 is stored. There are three
+scopes:
+
+- `{"type":"host"}` — everything. Keep the number of these small.
+- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle
+  unless `permissions` is given.
+- `{"type":"apps","apps":[...]}` — one explicit set of app IDs, each with its
+  own permissions object from the same five app permissions:
+
+```json
+{"name":"release bot",
+ "scope":{"type":"apps","apps":[
+   {"app":"notes","permissions":{"deploy":true}},
+   {"app":"blog","permissions":{"read_records":true}},
+   {"app":"shop","permissions":{}}]},
+ "expires_at":null}
+```
+
+Rules an operator should know before handing one out:
+
+- **An app is either listed or unreachable.** An app outside the set answers
+  `404 app_not_found`, exactly like an app that does not exist, so the holder
+  learns nothing about the rest of the inventory. An app listed with `{}` is
+  deliberately addressed but permitted nothing (`403 forbidden_scope` on
+  every app route).
+- **Permissions never combine.** The addressed app's own object is the whole
+  authority for that request; naming ten apps does not let one duty on one
+  app cover another.
+- **No future apps, no wildcard and no host powers.** Apps created later are
+  not included. The key cannot create or delete apps, change hostnames or
+  host settings, restart/start/stop, export/import, read or change backups,
+  or issue or revoke keys. It cannot open a dashboard session.
+- **Revocation** is the existing `DELETE /api/v1/keys/{key_id}` and is
+  immediate; create the replacement before revoking the old key, and keep
+  `expires_at` bounded for anything that runs unattended.
+- **Deleting an app removes it from every set** in the same transaction. If an
+  app with the same ID is created later it is a new identity: the old key does
+  not regain access, and a fresh key must be issued. Delete or rotate the key
+  when its app no longer needs an agent.
+- **Upgrading is lossless.** Existing host and single-app keys keep their
+  scope, permissions, tokens, expiry and behaviour; the new scope is additive
+  in the contract.
+
+The dashboard's keys page offers the same three scopes, with a checkbox per
+app and the app's permissions beside it; the key list shows the set, and the
+usual Revoke control applies.
+
 ## Compose and env-file setup
 
 Both Compose files already load an optional env file (`.env` by default,

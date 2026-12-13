@@ -448,6 +448,367 @@ async fn scopes_are_enforced_centrally_for_every_route() {
 }
 
 #[tokio::test]
+async fn app_set_keys_keep_each_app_duty_separate() {
+    // D60: one credential, an explicit app set, and a separately chosen permission set per
+    // app. Benign duties only: deploy on `alpha`, read records on `bravo`, none on
+    // `charlie`, and `delta` is not in the set at all.
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    for id in ["alpha", "bravo", "charlie", "delta"] {
+        h.create_app(id).await;
+    }
+    let (s, created) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({
+                "name": "fleet agent",
+                "scope": {"type": "apps", "apps": [
+                    {"app": "charlie", "permissions": {}},
+                    {"app": "alpha", "permissions": {"deploy": true}},
+                    {"app": "bravo", "permissions": {"read_records": true}},
+                ]},
+                "expires_at": null
+            }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let token = created["token"].as_str().unwrap().to_string();
+    let perms = |deploy, read, edit, users, admin| {
+        json!({"deploy": deploy, "read_records": read, "edit_records": edit,
+               "manage_users": users, "administer_app": admin})
+    };
+    // The scope comes back as the explicit set, sorted by app ID, with every bit stated.
+    assert_eq!(
+        created["scope"],
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": perms(true, false, false, false, false)},
+            {"app": "bravo", "permissions": perms(false, true, false, false, false)},
+            {"app": "charlie", "permissions": perms(false, false, false, false, false)},
+        ]}),
+        "{created}"
+    );
+
+    // Discovery reports the same set, not a single app and not a host scope.
+    let (s, info) = h.get("/api/v1/info", "/api/v1/info", Some(&token)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(info["caller"]["scope"], created["scope"]);
+
+    // List and status are limited to the named apps; an app outside the set is as
+    // unreachable as a missing one.
+    let (s, list) = h.get("/api/v1/apps", "/api/v1/apps", Some(&token)).await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<&str> = list["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["alpha", "bravo", "charlie"], "{list}");
+    // Status is the deploy duty's own route; denials are checked with raw requests because
+    // the contract does not list 403 on every app-scope operation (a pre-existing gap, not
+    // introduced here).
+    let raw_call = |method: &'static str, path: String, key: String| {
+        let router = h.shared.clone();
+        async move { raw(&router, method, MGMT, &path, Some(&key), None).await }
+    };
+    let (s, _) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(&token))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    for (app, want) in [
+        // `deploy` is the duty GET /apps/{id} requires; bravo has only read_records.
+        ("bravo", StatusCode::FORBIDDEN),
+        // charlie is deliberately in the set with no duties at all.
+        ("charlie", StatusCode::FORBIDDEN),
+        ("delta", StatusCode::NOT_FOUND),
+    ] {
+        let (s, _, b) = raw_call("GET", format!("/api/v1/apps/{app}"), token.clone()).await;
+        assert_eq!(s, want, "GET /apps/{app}: {b}");
+        if want == StatusCode::NOT_FOUND {
+            assert_eq!(code(&b), "app_not_found");
+        }
+        if want == StatusCode::FORBIDDEN {
+            assert_eq!(code(&b), "forbidden_scope");
+        }
+    }
+
+    // A deploy duty works through the revalidated variable write on its own app only.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/alpha/variables",
+            &token,
+            json!({"variables": {"GREETING": {"value": "hello", "secret": false}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for app in ["bravo", "charlie"] {
+        let (s, b) = h
+            .send(
+                "PATCH",
+                "/api/v1/apps/{id}/variables",
+                &format!("/api/v1/apps/{app}/variables"),
+                &token,
+                json!({"variables": {"GREETING": {"value": "hello", "secret": false}}}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{app}: {b}");
+    }
+    // ... and a read-records duty passes the delegated gate on bravo only. The worker is
+    // absent in this harness, so a request that clears authorisation stops at
+    // `pocketbase_unavailable`; a request without the duty stops at 403 first.
+    for (app, allowed) in [("bravo", true), ("alpha", false)] {
+        let (s, b) = h
+            .get(
+                "/api/v1/apps/{id}/pocketbase/records/{collection}",
+                &format!("/api/v1/apps/{app}/pocketbase/records/pbc_123"),
+                Some(&token),
+            )
+            .await;
+        if allowed {
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{app}: {b}");
+            assert_eq!(code(&b), "pocketbase_unavailable");
+        } else {
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "forbidden_scope"),
+                "{app}"
+            );
+        }
+    }
+
+    // Host-only paths stay out of reach: no app creation or deletion, hostnames, restart,
+    // export, backups, host settings, key issuing or revocation, and no session.
+    for (method, path, body) in [
+        ("GET", "/api/v1/keys", None),
+        (
+            "POST",
+            "/api/v1/keys",
+            Some(json!({"name": "x", "scope": {"type": "host"}})),
+        ),
+        ("DELETE", "/api/v1/keys/k_aaaaaaaaaaaaaaaa", None),
+        ("POST", "/api/v1/apps", Some(json!({"id": "echo"}))),
+        ("DELETE", "/api/v1/apps/alpha?confirm=alpha", None),
+        ("POST", "/api/v1/apps/alpha/restart", Some(json!({}))),
+        ("POST", "/api/v1/apps/alpha/export", Some(json!({}))),
+        ("GET", "/api/v1/apps/alpha/backups", None),
+        ("POST", "/api/v1/apps/alpha/restores", Some(json!({}))),
+        (
+            "POST",
+            "/api/v1/apps/alpha/hostnames",
+            Some(json!({"hostname": "a.example.test"})),
+        ),
+        ("GET", "/api/v1/host/settings", None),
+        (
+            "POST",
+            "/api/v1/sessions",
+            Some(json!({"key": token.clone()})),
+        ),
+    ] {
+        let router = h.shared.clone();
+        let body = body.map(|b| ("application/json", b.to_string().into_bytes()));
+        let (s, _, b) = raw(&router, method, MGMT, path, Some(&token), body).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "{method} {path}"
+        );
+    }
+
+    // Issuing needs real apps, a non-empty list and no duplicates; a missing app is a 404.
+    for (body, want) in [
+        (
+            json!({"name": "n", "scope": {"type": "apps", "apps": []}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "apps"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "apps", "apps": [{"app": "alpha"}, {"app": "alpha"}]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "apps", "apps": [{"app": "Bad_Id"}]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "apps", "apps": [{"app": "alpha"}], "permissions": {"deploy": true}}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "app", "app": "alpha", "apps": [{"app": "bravo"}]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"name": "n", "scope": {"type": "apps", "apps": [{"app": "alpha"}, {"app": "zulu"}]}}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (s, b) = h
+            .send(
+                "POST",
+                "/api/v1/keys",
+                "/api/v1/keys",
+                BOOTSTRAP,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(s, want, "{body}: {b}");
+    }
+    let too_many: Vec<Value> = (0..33).map(|i| json!({"app": format!("app{i}")})).collect();
+    let (s, _) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "n", "scope": {"type": "apps", "apps": too_many}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The key is listed with its whole set and filterable by any app it names.
+    let (_, all) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    let listed = all["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == created["id"])
+        .expect("the app-set key is listed");
+    assert_eq!(listed["scope"], created["scope"]);
+    let (_, filtered) = h
+        .get("/api/v1/keys", "/api/v1/keys?app=bravo", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(filtered["keys"].as_array().unwrap().len(), 1, "{filtered}");
+
+    // Revocation is the existing control and takes effect immediately.
+    let (s, _, body) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{}", created["id"].as_str().unwrap()),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert!(body["revoked_at"].is_string());
+    assert_eq!(body["scope"], created["scope"]);
+    let (s, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(&token))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+
+    // A deleted app leaves every set, so a later app reusing the ID inherits nothing.
+    let (s, second) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "fleet two", "scope": {"type": "apps", "apps": [
+                {"app": "alpha", "permissions": {"deploy": true}},
+                {"app": "bravo", "permissions": {"deploy": true}}]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{second}");
+    let second = second["token"].as_str().unwrap().to_string();
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/bravo?confirm=bravo",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    h.create_app("bravo").await;
+    for (app, want) in [("alpha", StatusCode::OK), ("bravo", StatusCode::NOT_FOUND)] {
+        let (s, b) = h
+            .get(
+                "/api/v1/apps/{id}",
+                &format!("/api/v1/apps/{app}"),
+                Some(&second),
+            )
+            .await;
+        assert_eq!(s, want, "after recreation, {app}: {b}");
+    }
+    let (_, filtered) = h
+        .get("/api/v1/keys", "/api/v1/keys?app=bravo", Some(BOOTSTRAP))
+        .await;
+    assert!(
+        filtered["keys"].as_array().unwrap().is_empty(),
+        "{filtered}"
+    );
+
+    // Existing single-app keys are untouched: same scope JSON, same routes, no union.
+    let alpha_key = h.app_key("alpha").await;
+    let bravo_key = h.app_key("bravo").await;
+    for (key, own, other) in [
+        (alpha_key.as_str(), "alpha", "bravo"),
+        (bravo_key.as_str(), "bravo", "alpha"),
+    ] {
+        let (s, _) = h
+            .get(
+                "/api/v1/apps/{id}",
+                &format!("/api/v1/apps/{own}"),
+                Some(key),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{own} legacy key");
+        let (s, b) = h
+            .get(
+                "/api/v1/apps/{id}",
+                &format!("/api/v1/apps/{other}"),
+                Some(key),
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "app_not_found"),
+            "{own}"
+        );
+    }
+    let (_, all) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    for key in all["keys"].as_array().unwrap() {
+        if key["name"] == "alpha agent" || key["name"] == "bravo agent" {
+            let app = if key["name"] == "alpha agent" {
+                "alpha"
+            } else {
+                "bravo"
+            };
+            assert_eq!(key["scope"], json!({"type": "app", "app": app}), "{key}");
+        }
+    }
+
+    // A key whose every app is gone keeps no authority and says so: an empty set, never a
+    // wider one (the contract allows the list to shrink to empty, not to grow).
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/alpha?confirm=alpha",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, info) = h.get("/api/v1/info", "/api/v1/info", Some(&second)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(info["caller"]["scope"], json!({"type": "apps", "apps": []}));
+    let (s, list) = h.get("/api/v1/apps", "/api/v1/apps", Some(&second)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(list["apps"].as_array().unwrap().is_empty(), "{list}");
+}
+
+#[tokio::test]
 async fn key_lifecycle_and_lockout_rule() {
     let h = Harness::new().await;
     h.set_base_domain("example.test").await;

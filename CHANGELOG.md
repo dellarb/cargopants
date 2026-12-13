@@ -5,6 +5,28 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Multi-app keys (D60): one credential can now be scoped to an explicit set of
+  app identities, each with its own subset of the existing five app permissions
+  (`POST /api/v1/keys` with `{"scope":{"type":"apps","apps":[...]}}`), so an
+  operator can issue, for example, deploy on one app, read records on another
+  and nothing on a third. There is no role engine, no wildcard, no rule that
+  includes apps created later and no host power: issuance and revocation stay
+  host-only through the existing endpoints. App identity is pinned by the
+  immutable app ID, never by a name or hostname. On every route with an app ID
+  only the addressed app's own entry counts — an app outside the set answers
+  `404 app_not_found` exactly like a missing one, an entry without the route's
+  permission answers `403 forbidden_scope`, and permissions never combine
+  across apps. `GET /api/v1/apps` and `/api/v1/info` report the same set, and
+  the existing revalidation boundaries (variables, release upload/delete,
+  activation, delegated PocketBase calls) now ask for that app's entry inside
+  the transaction. Deleting an app removes it from every set in the same
+  transaction, so a later app reusing the ID inherits nothing. Host keys,
+  bootstrap/management keys and single-app keys keep their stored form,
+  tokens and behaviour unchanged; the schema change is a lossless upgrade that
+  is verified before foreign keys come back on. The dashboard keys page gains
+  the third scope (a checkbox and per-app permissions per app), shows the set
+  in the list and revokes through the existing control.
+
 - Local backups and same-app restore (D59): each app can opt into local ZIP
   backups of its active release pair (`pb_data` with its consistent databases
   and local uploads, plus the active release tree), taken together while the

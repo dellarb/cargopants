@@ -163,7 +163,46 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX app_backups_history ON app_backups(app_id, trigger, created_at DESC);
     ",
+    // 10: D60 multi-app keys. `keys` is rebuilt only to widen its scope CHECK (SQLite has
+    // no ALTER for that); every existing row is copied unchanged, so host and legacy app
+    // keys keep their scope and permission bits. A multi-app key has `scope_type='apps'`,
+    // no `app_id`, and one `key_app_scopes` row per addressed app: the explicit set is the
+    // whole authority, so nothing is implied by an app's name, hostname or later creation.
+    "
+    CREATE TABLE keys_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        scope_type TEXT NOT NULL CHECK (scope_type IN ('host','app','apps')),
+        app_id TEXT REFERENCES apps(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        revoked_at TEXT,
+        last_used_at TEXT,
+        app_permissions INTEGER NOT NULL DEFAULT 0 CHECK (app_permissions BETWEEN 0 AND 63),
+        CHECK ((scope_type = 'host' AND app_id IS NULL)
+            OR (scope_type = 'app' AND app_id IS NOT NULL)
+            OR (scope_type = 'apps' AND app_id IS NULL))
+    ) STRICT;
+    INSERT INTO keys_new(id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions)
+        SELECT id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions FROM keys;
+    DROP TABLE keys;
+    ALTER TABLE keys_new RENAME TO keys;
+    CREATE INDEX keys_app ON keys(app_id);
+    CREATE TABLE key_app_scopes (
+        key_id TEXT NOT NULL REFERENCES keys(id) ON DELETE CASCADE,
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        permissions INTEGER NOT NULL CHECK (permissions BETWEEN 0 AND 31),
+        PRIMARY KEY (key_id, app_id)
+    ) STRICT;
+    CREATE INDEX key_app_scopes_app ON key_app_scopes(app_id);
+    ",
 ];
+
+/// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
+/// with foreign keys off, and the copy is verified with `foreign_key_check` before they come
+/// back on, so a bad copy refuses to start instead of shipping.
+const REBUILD_MIGRATION: usize = 10;
 
 /// D58: the optional release note, present once the release table exists. Migration 2
 /// creates the column for a fresh database and every later migration adds it when it is
@@ -191,16 +230,45 @@ pub fn migrate(c: &mut Connection) -> Result<()> {
         );
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
-        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(sql)?;
-        // D58: the release table carries the optional note once the release schema exists
-        // (migration 2). Idempotent by inspection, so an intermediate build's database
-        // migrates cleanly instead of failing on a duplicate column.
-        if i >= 1 && !has_column(&tx, "releases", "notes")? {
-            tx.execute_batch(RELEASES_HAVE_NOTES)?;
+        // D60: a table rebuild cannot run with foreign keys enforced (the DROP would cascade
+        // into `sessions`). The pragma is a no-op inside a transaction, so it is set around it.
+        let rebuild = i + 1 == REBUILD_MIGRATION;
+        if rebuild {
+            c.pragma_update(None, "foreign_keys", "OFF")?;
         }
-        tx.pragma_update(None, "user_version", i + 1)?;
-        tx.commit()?;
+        let outcome = migrate_step(c, i, sql);
+        if rebuild {
+            let checked = outcome.and_then(|()| foreign_keys_sound(c));
+            c.pragma_update(None, "foreign_keys", "ON")?;
+            checked?;
+        } else {
+            outcome?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_step(c: &mut Connection, i: usize, sql: &str) -> Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(sql)?;
+    // D58: the release table carries the optional note once the release schema exists
+    // (migration 2). Idempotent by inspection, so an intermediate build's database
+    // migrates cleanly instead of failing on a duplicate column.
+    if i >= 1 && !has_column(&tx, "releases", "notes")? {
+        tx.execute_batch(RELEASES_HAVE_NOTES)?;
+    }
+    tx.pragma_update(None, "user_version", i + 1)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// D60: after a table rebuild, every remaining foreign key must still resolve.
+fn foreign_keys_sound(c: &Connection) -> Result<()> {
+    let broken: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get(0)
+    })?;
+    if broken > 0 {
+        bail!("the D60 key-scope migration left {broken} broken foreign key(s); refusing to start");
     }
     Ok(())
 }
@@ -299,6 +367,14 @@ pub struct KeyRow {
     pub revoked_at: Option<String>,
     pub last_used_at: Option<String>,
     pub app_permissions: u8,
+}
+
+/// D60: one app's entry in a multi-app key's explicit scope list. `permissions` holds the
+/// same five app bits as a single-app key (`0` is a deliberate "no duty on this app").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyAppScope {
+    pub app: String,
+    pub permissions: u8,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -477,12 +553,70 @@ fn insert_management_key(tx: &Transaction, id: &str, token_hash: &str) -> rusqli
     Ok(())
 }
 
-pub fn insert_key(c: &mut Connection, k: &KeyRow) -> rusqlite::Result<()> {
+fn insert_key_row(c: &Connection, k: &KeyRow) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO keys(id,name,token_hash,scope_type,app_id,created_at,expires_at,app_permissions) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![k.id, k.name, k.token_hash, k.scope_type, k.app_id, k.created_at, k.expires_at, k.app_permissions],
     )?;
     Ok(())
+}
+
+pub fn insert_key(c: &mut Connection, k: &KeyRow) -> rusqlite::Result<()> {
+    insert_key_row(c, k)
+}
+
+/// D60: the key row and its explicit per-app scopes commit together, so a multi-app key
+/// can never exist with half a scope list.
+pub fn insert_scoped_key(
+    c: &mut Connection,
+    k: &KeyRow,
+    scopes: &[KeyAppScope],
+) -> rusqlite::Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    insert_key_row(&tx, k)?;
+    for s in scopes {
+        tx.execute(
+            "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,?3)",
+            params![k.id, s.app, s.permissions],
+        )?;
+    }
+    tx.commit()
+}
+
+/// D60: the explicit scope list, ordered by app ID. Empty for a host or single-app key.
+pub fn key_app_scopes(c: &Connection, key_id: &str) -> rusqlite::Result<Vec<KeyAppScope>> {
+    let mut stmt = c.prepare(
+        "SELECT app_id, permissions FROM key_app_scopes WHERE key_id = ?1 ORDER BY app_id",
+    )?;
+    stmt.query_map([key_id], |r| {
+        Ok(KeyAppScope {
+            app: r.get(0)?,
+            permissions: r.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+/// D60: what this key may do on the addressed app, from that app's own entry only. `None`
+/// means the key holds no scope for it (absent, or removed with a deleted app), so every
+/// caller must fail closed. Host and single-app keys are unchanged: the latter answers for
+/// its own app and nothing else, and no two entries are ever combined.
+pub fn key_app_permission(
+    c: &Connection,
+    key: &KeyRow,
+    app_id: &str,
+) -> rusqlite::Result<Option<u8>> {
+    match key.scope_type.as_str() {
+        "app" if key.app_id.as_deref() == Some(app_id) => Ok(Some(key.app_permissions)),
+        "apps" => c
+            .query_row(
+                "SELECT permissions FROM key_app_scopes WHERE key_id = ?1 AND app_id = ?2",
+                params![key.id, app_id],
+                |r| r.get(0),
+            )
+            .optional(),
+        _ => Ok(None),
+    }
 }
 
 pub fn key_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<KeyRow>> {
@@ -504,8 +638,11 @@ pub fn key_by_id(c: &Connection, id: &str) -> rusqlite::Result<Option<KeyRow>> {
 }
 
 pub fn list_keys(c: &Connection, app: Option<&str>) -> rusqlite::Result<Vec<KeyRow>> {
+    // D60: a multi-app key is listed for an app only when that app is in its explicit set.
     let mut stmt = c.prepare(&format!(
-        "SELECT {KEY_COLS} FROM keys WHERE (?1 IS NULL OR app_id = ?1) ORDER BY created_at, id"
+        "SELECT {KEY_COLS} FROM keys WHERE ?1 IS NULL OR app_id = ?1
+           OR EXISTS(SELECT 1 FROM key_app_scopes s WHERE s.key_id = keys.id AND s.app_id = ?1)
+         ORDER BY created_at, id"
     ))?;
     stmt.query_map([app], key_row)?.collect()
 }
@@ -1493,7 +1630,8 @@ pub struct PatchResult {
 /// Apply one validated bulk patch atomically (D11). `PLATFORM_*` entries arrive here
 /// already type-checked; a `Delete` of a reserved name is turned into its default by
 /// the caller. The caller holds the per-app operation lock. App-key writes
-/// require the key to still be active when the transaction begins.
+/// require the key to still be active and to still hold this app's scope (D60) when the
+/// transaction begins.
 pub fn apply_variables(
     c: &mut Connection,
     app_id: &str,
@@ -1502,9 +1640,10 @@ pub fn apply_variables(
 ) -> Result<PatchResult, PatchError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(key_id) = app_key_id {
-        let key = key_by_id(&tx, key_id)?
-            .filter(|key| key.app_id.as_deref() == Some(app_id))
-            .ok_or(PatchError::Key(KeyError::Invalid))?;
+        let key = key_by_id(&tx, key_id)?.ok_or(PatchError::Key(KeyError::Invalid))?;
+        if key_app_permission(&tx, &key, app_id)?.is_none() {
+            return Err(PatchError::Key(KeyError::Invalid));
+        }
         key.check_active().map_err(PatchError::Key)?;
     }
     let result = apply_variables_in(&tx, app_id, changes)?;
@@ -1649,7 +1788,8 @@ pub enum InsertRelease {
 }
 
 /// Check that the app is still the instance the request started with (`created_at`) and,
-/// for app keys, that the key is still active for it, inside the caller's transaction.
+/// for app keys, that the key still holds this app's scope (D60) and is active, inside the
+/// caller's transaction.
 pub fn authorise_release_upload(
     tx: &Connection,
     app_id: &str,
@@ -1657,10 +1797,12 @@ pub fn authorise_release_upload(
     app_key_id: Option<&str>,
 ) -> rusqlite::Result<Result<AppRow, InsertRelease>> {
     if let Some(key_id) = app_key_id {
-        let Some(key) = key_by_id(tx, key_id)?.filter(|k| k.app_id.as_deref() == Some(app_id))
-        else {
+        let Some(key) = key_by_id(tx, key_id)? else {
             return Ok(Err(InsertRelease::Key(KeyError::Invalid)));
         };
+        if key_app_permission(tx, &key, app_id)?.is_none() {
+            return Ok(Err(InsertRelease::Key(KeyError::Invalid)));
+        }
         if let Err(e) = key.check_active() {
             return Ok(Err(InsertRelease::Key(e)));
         }
@@ -1753,10 +1895,12 @@ pub fn delete_release(
 ) -> rusqlite::Result<DeleteRelease> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(key_id) = app_key_id {
-        let Some(key) = key_by_id(&tx, key_id)?.filter(|k| k.app_id.as_deref() == Some(app_id))
-        else {
+        let Some(key) = key_by_id(&tx, key_id)? else {
             return Ok(DeleteRelease::Key(KeyError::Invalid));
         };
+        if key_app_permission(&tx, &key, app_id)?.is_none() {
+            return Ok(DeleteRelease::Key(KeyError::Invalid));
+        }
         if let Err(e) = key.check_active() {
             return Ok(DeleteRelease::Key(e));
         }
@@ -2522,6 +2666,121 @@ mod tests {
             last_used_at: None,
             app_permissions: 0,
         }
+    }
+
+    #[test]
+    fn multi_app_scopes_survive_upgrade_and_follow_their_apps() {
+        // A schema-9 database with a host key and a legacy single-app key upgrades without
+        // losing either; migration 10 only widens the scope CHECK.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..9].iter().enumerate() {
+            old.execute_batch(sql).unwrap();
+            old.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        for (id, port) in [("alpha", 20001), ("bravo", 20002)] {
+            old.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES(?1,?2,?3,'undeployed','t')",
+                params![id, format!("{id}.example.test"), port],
+            )
+            .unwrap();
+        }
+        insert_key(&mut old, &host_key("k_host000000000000", "h1", None)).unwrap();
+        // A live dashboard session references the key row by foreign key: the rebuild must
+        // not take it with the dropped table.
+        old.execute(
+            "INSERT INTO sessions(id,token_hash,key_id,created_at,expires_at,last_seen_at) VALUES('s1','sh1','k_host000000000000','t','t','t')",
+            [],
+        )
+        .unwrap();
+        let mut legacy = host_key("k_legacy0000000000", "h2", None);
+        legacy.scope_type = "app".into();
+        legacy.app_id = Some("alpha".into());
+        legacy.app_permissions = 1;
+        insert_key(&mut old, &legacy).unwrap();
+        migrate(&mut old).unwrap();
+        let host = key_by_id(&old, "k_host000000000000").unwrap().unwrap();
+        assert_eq!(host.scope_type, "host");
+        assert_eq!(key_app_permission(&old, &host, "alpha").unwrap(), None);
+        let sessions: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE key_id=?1",
+                ["k_host000000000000"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sessions, 1, "the rebuilt keys table keeps its sessions");
+        let legacy = key_by_id(&old, "k_legacy0000000000").unwrap().unwrap();
+        assert_eq!(legacy.scope_type, "app");
+        assert_eq!(legacy.app_id.as_deref(), Some("alpha"));
+        assert_eq!(legacy.app_permissions, 1);
+        assert_eq!(key_app_permission(&old, &legacy, "alpha").unwrap(), Some(1));
+        assert_eq!(key_app_permission(&old, &legacy, "bravo").unwrap(), None);
+
+        // The explicit set: per-app bits, no union, ordered by app ID, listed per app.
+        let mut key = host_key("k_set0000000000000", "h3", None);
+        key.scope_type = "apps".into();
+        key.app_id = None;
+        insert_scoped_key(
+            &mut old,
+            &key,
+            &[
+                KeyAppScope {
+                    app: "bravo".into(),
+                    permissions: 2,
+                },
+                KeyAppScope {
+                    app: "alpha".into(),
+                    permissions: 1,
+                },
+            ],
+        )
+        .unwrap();
+        let key = key_by_id(&old, "k_set0000000000000").unwrap().unwrap();
+        let scopes = key_app_scopes(&old, &key.id).unwrap();
+        assert_eq!(
+            scopes,
+            vec![
+                KeyAppScope {
+                    app: "alpha".into(),
+                    permissions: 1
+                },
+                KeyAppScope {
+                    app: "bravo".into(),
+                    permissions: 2
+                },
+            ]
+        );
+        assert_eq!(key_app_permission(&old, &key, "alpha").unwrap(), Some(1));
+        assert_eq!(key_app_permission(&old, &key, "bravo").unwrap(), Some(2));
+        assert_eq!(key_app_permission(&old, &key, "charlie").unwrap(), None);
+        let listed: Vec<String> = list_keys(&old, Some("bravo"))
+            .unwrap()
+            .into_iter()
+            .map(|k| k.id)
+            .collect();
+        assert!(listed.contains(&key.id));
+        assert!(!listed.contains(&legacy.id) && !listed.contains(&host.id));
+
+        // Deleting an app removes its entry in the same transaction; a later app that
+        // reuses the ID is a new identity and inherits nothing.
+        delete_app_rows(&mut old, "alpha").unwrap();
+        let key = key_by_id(&old, "k_set0000000000000").unwrap().unwrap();
+        assert_eq!(key_app_permission(&old, &key, "alpha").unwrap(), None);
+        assert_eq!(key_app_permission(&old, &key, "bravo").unwrap(), Some(2));
+        old.execute(
+            "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES('alpha','alpha.example.test',20001,'undeployed','again')",
+            [],
+        )
+        .unwrap();
+        let key = key_by_id(&old, "k_set0000000000000").unwrap().unwrap();
+        assert_eq!(key_app_permission(&old, &key, "alpha").unwrap(), None);
+        assert!(
+            !list_keys(&old, Some("alpha"))
+                .unwrap()
+                .iter()
+                .any(|k| k.id == key.id)
+        );
     }
 
     #[test]

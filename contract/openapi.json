@@ -557,7 +557,7 @@
             "name": "app",
             "in": "query",
             "required": false,
-            "description": "Only keys scoped to this app.",
+            "description": "Only keys scoped to this app (its own app, or an app in a key's explicit set, D60).",
             "schema": {
               "$ref": "#/components/schemas/AppId"
             }
@@ -598,7 +598,7 @@
           "keys"
         ],
         "operationId": "createKey",
-        "summary": "Create a host or app key (host keys only, D4). Token shown once.",
+        "summary": "Create a host key, a single-app key or an explicit app-set key (host keys only, D4, D60). Token shown once.",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -4443,6 +4443,7 @@
         }
       },
       "KeyScope": {
+        "description": "What a key addresses. `host` is full management. `app` is one app, with the legacy\nDeploy bundle when `permissions` is omitted. `apps` (D60) is one explicit set of app\nidentities, each with its own permission object: the addressed app's entry is the\nkey's whole authority, an app not listed has none (`404 app_not_found`), and duties\nnever add up across apps. There is no wildcard and no future-app inclusion.\n",
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -4453,9 +4454,34 @@
             "type": "string",
             "enum": [
               "host",
-              "app"
+              "app",
+              "apps"
             ]
           },
+          "app": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/AppKeyPermissions"
+          },
+          "apps": {
+            "description": "Only with `type: apps`: 1–32 distinct app IDs at creation, each with its own\npermissions (an omitted object keeps the legacy Deploy bundle, an explicit\nempty object is a deliberate no-duty entry). Deleting an app removes its entry,\nso a returned list can shrink to empty — that key then reaches no app at all.\nReturned sorted by app ID.\n",
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/KeyAppScope"
+            }
+          }
+        }
+      },
+      "KeyAppScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app",
+          "permissions"
+        ],
+        "properties": {
           "app": {
             "$ref": "#/components/schemas/AppId"
           },

@@ -60,7 +60,9 @@
   }
 
   function isAppCaller(info) {
-    return Boolean(info && info.caller && info.caller.scope && info.caller.scope.type === "app");
+    // D60: both app-key shapes are app-scoped; neither may become a host session.
+    var type = info && info.caller && info.caller.scope && info.caller.scope.type;
+    return type === "app" || type === "apps";
   }
 
   /* Parse a fetch Response into JSON, or throw ApiError. responseType "blob"

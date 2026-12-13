@@ -82,11 +82,30 @@ and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 ```
 
-`caller.scope.type` is `host` (can do everything) or `app` (one app:
-`caller.scope.app`). App keys can upload releases, activate them, set
-ordinary variables and secrets, and read/clear logs for their app. They
-cannot create apps, issue keys, change `PLATFORM_*` settings, restart, start or
-stop an app, export or delete.
+`caller.scope.type` is `host` (can do everything), `app` (one app:
+`caller.scope.app`), or `apps` (an explicit set: `caller.scope.apps`, one
+`{app, permissions}` entry each). App keys can upload releases, activate them,
+set ordinary variables and secrets, and read/clear logs for the apps they
+name. They cannot create apps, issue keys, change `PLATFORM_*` settings,
+restart, start or stop an app, export or delete.
+
+An app-set key (D60) is one token for several apps, each with its own subset
+of the five app permissions. Issue one with a host key:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"name":"release bot","scope":{"type":"apps","apps":[
+        {"app":"notes","permissions":{"deploy":true}},
+        {"app":"blog","permissions":{"read_records":true}}]},"expires_at":null}' \
+  "$API/api/v1/keys"
+```
+
+Only the addressed app's entry counts. An app outside the set answers
+`404 app_not_found` (like an app that does not exist); an app in the set
+without the route's permission answers `403 forbidden_scope`; and permissions
+never combine across apps. Nothing is implied for apps created later. Revoke
+it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
+from every set, and a later app that reuses the ID inherits nothing.
 
 ## 2. Package a release
 

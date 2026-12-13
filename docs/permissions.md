@@ -14,9 +14,13 @@ Callers:
 - **host**: a host key (bearer) or a dashboard session made from one. A
   session is host scope; cookie-authenticated writes also need the CSRF
   token (D10).
-- **app**: an app key, for **its own app**. The same key addressing any other
-  app gets `404 app_not_found`; any `host`-only route gets
-  `403 forbidden_scope` (D5).
+- **app**: an app key. It is scoped either to **one app** or to an **explicit
+  set of apps**, each app with its own subset of the five app permissions
+  (D60). On a route with an app ID, only the addressed app's own entry counts:
+  an app outside the key's scope gets `404 app_not_found` (indistinguishable
+  from a missing app), and an app in scope without the route's permission gets
+  `403 forbidden_scope`. Duties never add up across apps. Any `host`-only route
+  gets `403 forbidden_scope` (D5).
 
 `✓` allowed, `–` refused. Phase = implementing phase. The app permission column names the independent
 required key switch. App-key discovery is independent of switches.
@@ -35,9 +39,9 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
 | POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | | |
 | GET | /api/v1/keys | – | ✓ | – | 1 | | |
-| POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4) | |
-| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3) | |
-| GET | /api/v1/apps | – | ✓ | ✓ | 1 | app key sees only its app; optional passive refresh leaves session idle time unchanged (D10) | deploy |
+| POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4); a key may name one app or an explicit app set (D60) | |
+| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape | |
+| GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
 | POST | /api/v1/apps | – | ✓ | – | 1 | optional human superuser, otherwise managed identity (D6) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
@@ -93,4 +97,5 @@ required key switch. App-key discovery is independent of switches.
 | Read secret values | nobody (write-only) |
 | Add, remove or make primary a hostname; change the app base (D51) | host |
 | See key tokens | only the creator, once, in the create response |
+| Choose which apps a key reaches and which permissions it holds on each | host (D60); existing host, bootstrap/management and single-app keys keep their scope |
 | Enroll a PocketBase app, select native record fields or rotate the managed identity (D42) | host |

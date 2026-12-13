@@ -2388,3 +2388,62 @@ the layer that hides what UID separation cannot.
 - **Unchanged elsewhere.** Export/import (D17/D18) is untouched and a backup
   archive is not a portable archive: it has no `export.json`, no variables and
   no hostnames, and it is never served over HTTP.
+
+## Keys
+
+### D60 — One credential for an explicit set of apps, each with its own permissions
+
+- **Choice: a third key scope, `apps`, that names apps explicitly.** `POST
+  /api/v1/keys` with `{"scope":{"type":"apps","apps":[{"app":"a",
+  "permissions":{"deploy":true}},{"app":"b","permissions":{"read_records":true}}]}}`
+  issues **one** token for several apps, where each app carries its own
+  subset of the existing five app permissions (D42: `deploy`,
+  `read_records`, `edit_records`, `manage_users`, `administer_app`). Nothing
+  new is invented: there is no role engine, no permission outside that set,
+  no wildcard, no group and no rule that includes apps created later. An app
+  that is not listed has no authority at all, and an entry with an empty
+  permissions object is a deliberate "none on this app" (addressed, denied).
+- **Identity, not names.** The set stores the app IDs that the contract and
+  every route already use. Hostnames, domains and display names are never
+  consulted, so a renamed route cannot change what a key reaches.
+- **Authority is per addressed app, never a union.** On a route with an app
+  ID, the key is checked against **that app's own entry only**: an app outside
+  the set answers `404 app_not_found` exactly as a single-app key addressing
+  another app does (no inventory disclosure), and an app in the set without
+  the route's permission answers `403 forbidden_scope`. Permission bits from
+  different entries are never OR-ed or maximised. Routes that need an app
+  duty but address no app are refused for this scope.
+- **Scopes, not a broader host key.** The new key reaches the same app routes
+  a single-app key reaches (releases, activation, ordinary variables, status,
+  logs, and the delegated PocketBase record/user/settings routes with the
+  matching permission) and nothing more. `GET /api/v1/apps` lists only the
+  apps in the set; `/api/v1/info` reports the same set. Host-only routes —
+  app creation and deletion, hostnames, restart/start/stop, export/import,
+  backups and restores, host settings and notifications, and key issuance or
+  revocation — stay `403 forbidden_scope`. A session cannot be minted from it.
+- **Issuance and revocation stay host-only, existing keys unchanged.** Only a
+  host key creates, lists or revokes keys (D4), and the existing `DELETE
+  /api/v1/keys/{key_id}` is the one revocation path. Host keys, the
+  bootstrap/management keys (D3, D45), and single-app keys keep their exact
+  stored form and behaviour; their tokens, hashes, expiry and revalidation
+  boundaries are untouched. The contract change is additive (`scope.type:
+  apps`), so a pre-D60 client sees nothing different.
+- **Fail closed on absence, expiry, revocation and deletion.** Deleting an app
+  removes its entry from every set in the same transaction (the row references
+  the app with `ON DELETE CASCADE`), so a later app that reuses the same ID is
+  a new identity and inherits nothing: the credential answers `404` for it.
+  A key whose apps are all gone keeps no authority. The existing revalidation
+  boundaries (variables patch, release upload/delete, activation, delegated
+  calls) now ask for *this app's* entry inside the transaction, so a key
+  revoked or narrowed meanwhile cannot finish an operation it started.
+- **Upgrade is lossless.** Migration 10 rebuilds the `keys` table only to
+  widen its scope `CHECK` (SQLite has no `ALTER` for that) under the
+  documented foreign-key-off rebuild procedure, verifies every remaining
+  foreign key before re-enabling them, and copies every row unchanged; the
+  explicit sets live in their own `key_app_scopes` table. A database from any
+  earlier build therefore keeps all host and single-app keys, and needs no
+  data fix-up.
+- **Dashboard.** The existing keys page gains a third scope option: choose
+  each app with a checkbox and choose that app's permissions beside it; the
+  list shows the set and its per-app bits, and revocation stays the existing
+  control.

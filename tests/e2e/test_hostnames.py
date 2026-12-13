@@ -156,9 +156,11 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE app_hostnames")
             c.execute("ALTER TABLE releases DROP COLUMN notes")
             # Later migrations' tables must not survive the rewind either: a real version 7
-            # database never had them, and a truthful user_version is what migration assumes.
+            # database never had them (nor D60's key_app_scopes), and a truthful user_version
+            # is what migration assumes.
             c.execute("DROP TABLE IF EXISTS app_backups")
             c.execute("DROP TABLE IF EXISTS app_backup_settings")
+            c.execute("DROP TABLE IF EXISTS key_app_scopes")
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
         gw.start()

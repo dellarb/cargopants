@@ -360,6 +360,10 @@
       var scope = state.caller.scope || {};
       var bits = ["host key " + state.caller.key_id];
       if (scope.type === "app") bits = ["app key " + state.caller.key_id];
+      if (scope.type === "apps") {
+        var named = (scope.apps || []).map(function (entry) { return entry.app; });
+        bits = ["app-set key " + state.caller.key_id + " (" + named.join(", ") + ")"];
+      }
       if (state.caller.expires_at) bits.push("expires " + new Date(state.caller.expires_at).toLocaleString());
       bits.push("via " + (state.caller.via || transport.mode));
       callerEl.textContent = bits.join(" · ");
@@ -2715,12 +2719,28 @@
 
   /* ---------- Keys page ---------- */
 
+  /* D60: one app's permission bits as a short, readable list. */
+  var KEY_PERMISSION_LABELS = [
+    ["deploy", "deploy"],
+    ["read_records", "read"],
+    ["edit_records", "edit"],
+    ["manage_users", "users"],
+    ["administer_app", "admin"],
+  ];
+
+  function permissionSummary(permissions) {
+    permissions = permissions || {};
+    var on = KEY_PERMISSION_LABELS.filter(function (p) { return permissions[p[0]]; })
+      .map(function (p) { return p[1]; });
+    return on.length ? on.join(", ") : "none";
+  }
+
   async function renderKeys() {
     markNav("keys");
     var page = el("div", null);
     var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newKey.disabled = true;
-    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored.", [newKey]));
+    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app or to an explicit set of apps with permissions chosen per app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored.", [newKey]));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -2759,7 +2779,16 @@
         var scope = key.scope || {};
         var scopeCell = el("td", null);
         if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
-        else scopeCell.appendChild(badge("app: " + (scope.app || "?"), ""));
+        else if (scope.type === "apps") {
+          // D60: the whole credential is this explicit list; show every app beside
+          // the permissions chosen for it so a review needs no second request.
+          scopeCell.appendChild(badge("apps: " + (scope.apps || []).length, "info"));
+          (scope.apps || []).forEach(function (entry) {
+            scopeCell.appendChild(el("div", { class: "small" },
+              el("span", { class: "mono" }, entry.app),
+              el("span", { class: "muted" }, " — " + permissionSummary(entry.permissions))));
+          });
+        } else scopeCell.appendChild(badge("app: " + (scope.app || "?"), ""));
         var actionCell = el("td", { "data-label": "" });
         if (key.supplied) {
           // The token comes from the operator's environment, so the API refuses a
@@ -2823,15 +2852,48 @@
     var scopeSelect = selectInput([
       { value: "host", label: "Host key (full access)" },
       { value: "app", label: "App key (one app only)" },
+      { value: "apps", label: "App set key (chosen apps, own permissions)" },
     ], "app", updateFields);
+    // D60: the explicit set. Each app is a row with an include checkbox and the five
+    // existing app permissions beside it; nothing is selected by default and no app is
+    // implied later, so the operator names exactly what the credential reaches.
+    var appScopeRows = appOptions.map(function (opt) {
+      var include = el("input", { type: "checkbox" });
+      include.setAttribute("aria-label", "Include " + opt.value);
+      var permissions = {};
+      var boxes = KEY_PERMISSION_LABELS.map(function (p) {
+        var box = el("input", { type: "checkbox" });
+        box.setAttribute("aria-label", p[1] + " on " + opt.value);
+        box.disabled = true;
+        box.checked = p[0] === "deploy";
+        permissions[p[0]] = box;
+        return el("label", { class: "checkbox-line small" }, box, document.createTextNode(" " + p[1]));
+      });
+      include.addEventListener("change", function () {
+        boxes.forEach(function (wrapper) { wrapper.firstChild.disabled = !include.checked; });
+      });
+      var row = el("div", { class: "stack" },
+        el("label", { class: "checkbox-line" }, include, document.createTextNode(" " + opt.value)),
+        el("div", { class: "row" }, boxes));
+      return { app: opt.value, include: include, permissions: permissions, row: row };
+    });
+    var appsWrap = el("div", null,
+      el("div", { class: "stack" }, appScopeRows.map(function (r) { return r.row; })),
+      el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included."));
+    appsWrap.hidden = true;
+    if (!appScopeRows.length) {
+      appsWrap.appendChild(el("p", { class: "muted small" }, "Create an app first; there is nothing to scope a set to."));
+    }
     var customName = false;
     nameInput.addEventListener("input", function () { customName = !!nameInput.value; });
     appInput.addEventListener("input", updateFields);
     function updateFields() {
       var isApp = scopeSelect.value === "app";
+      var isSet = scopeSelect.value === "apps";
       var creating = isApp && !appSelect.value;
       appFieldWrap.hidden = !isApp;
       appNameField.hidden = !creating;
+      appsWrap.hidden = !isSet;
       appInput.required = creating;
       createBtn.textContent = creating ? "Create app & key" : "Create key";
       if (!customName) {
@@ -2851,7 +2913,7 @@
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
     var fields = el("div", { class: "stack" }, field("Scope", scopeSelect), appFieldWrap,
-      appNameField, field("Key name", nameInput), field("Expiry", expirySelect), expiryWrap);
+      appNameField, appsWrap, field("Key name", nameInput), field("Expiry", expirySelect), expiryWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
@@ -2866,7 +2928,26 @@
       event.preventDefault();
       if (createBtn.disabled) return;
       alertSlot.replaceChildren();
-      var scope = scopeSelect.value === "app" ? { type: "app", app: appSelect.value } : { type: "host" };
+      var scope = { type: "host" };
+      if (scopeSelect.value === "app") {
+        scope = { type: "app", app: appSelect.value };
+      } else if (scopeSelect.value === "apps") {
+        var chosen = appScopeRows.filter(function (r) { return r.include.checked; });
+        if (!chosen.length) {
+          alertSlot.appendChild(alertBox("error", null, "Choose at least one app for the set."));
+          return;
+        }
+        scope = {
+          type: "apps",
+          apps: chosen.map(function (r) {
+            var permissions = {};
+            KEY_PERMISSION_LABELS.forEach(function (p) {
+              permissions[p[0]] = r.permissions[p[0]].checked;
+            });
+            return { app: r.app, permissions: permissions };
+          }),
+        };
+      }
       var creating = scope.type === "app" && !scope.app;
       var id = appInput.value.trim();
       if (creating && !id) {

@@ -293,14 +293,25 @@ impl Platform {
     }
 
     /// App keys are revalidated under the operation lock: a key issued for a deleted
-    /// app (whose ID was reused) or revoked meanwhile cannot drive the operation (D5).
+    /// app (whose ID was reused), a multi-app key whose scope for this app is gone, or a
+    /// key revoked meanwhile cannot drive the operation (D5, D60).
     async fn recheck_app_key(&self, id: &str, app_key: Option<&str>) -> Result<(), ApiError> {
         let Some(key_id) = app_key.map(str::to_string) else {
             return Ok(());
         };
         let idc = id.to_string();
-        let key = self.db.run(move |c| db::key_by_id(c, &key_id)).await?;
-        match key.filter(|k| k.app_id.as_deref() == Some(idc.as_str())) {
+        let found = self
+            .db
+            .run(move |c| {
+                let key = db::key_by_id(c, &key_id)?;
+                let scoped = match &key {
+                    Some(k) => db::key_app_permission(c, k, &idc)?.is_some(),
+                    None => false,
+                };
+                Ok::<_, rusqlite::Error>(key.filter(|_| scoped))
+            })
+            .await?;
+        match found {
             None => Err(crate::api::key_error(db::KeyError::Invalid)),
             Some(k) => k.check_active().map_err(crate::api::key_error),
         }

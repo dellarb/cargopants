@@ -101,6 +101,24 @@ test("bearer login refuses an app-scoped key for the host dashboard", async () =
   assert.equal(transport.isAuthenticated(), false);
 });
 
+test("bearer login refuses an app-set key too (D60)", async () => {
+  const info = hostInfo();
+  info.caller = {
+    key_id: "k_cccccccccccccccc",
+    scope: { type: "apps", apps: [{ app: "notes", permissions: { deploy: true } }] },
+    expires_at: null,
+    via: "bearer",
+  };
+  const transport = new api.BearerTransport(stubFetch(async () => jsonResponse(200, info)));
+  assert.equal(api.isAppCaller(info), true);
+  assert.equal(api.isHostCaller(info), false);
+  await assert.rejects(transport.login("app-set-token"), (err) => {
+    assert.equal(err.code, "forbidden_scope");
+    return true;
+  });
+  assert.equal(transport.isAuthenticated(), false);
+});
+
 test("a mid-session 401 clears credentials and notifies the shell once", async () => {
   let hits = 0;
   const fetchImpl = stubFetch(async (path) => {

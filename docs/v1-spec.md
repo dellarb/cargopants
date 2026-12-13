@@ -140,9 +140,13 @@ Known gaps:
   expiry (including never) and revocation. Only hashes are stored, and a key is
   shown only when it is created.
   - **Host keys** provision and manage everything.
-  - **App keys** are scoped to one app. They can manage releases,
-    activation, app variables/secrets, status and logs. They can never delete
-    the app, change platform-admin settings or manually restart.
+  - **App keys** are scoped to one app, or to one **explicit set of apps**
+    with a separately chosen subset of the app permissions per app (D60). They
+    can manage releases, activation, app variables/secrets, status and logs on
+    the apps they name, and nothing else; an app outside the set is as
+    unreachable as a missing one, and no two apps' permissions combine. They
+    can never delete an app, change platform-admin settings, create apps or
+    manually restart.
   - Only host keys issue and revoke keys (confirmed in Phase 0, D4).
   - Lockout rule and bootstrap details: D3.
 - **Dashboard sessions:** a host key is exchanged for a temporary, secure

@@ -257,9 +257,8 @@ fn audit(p: &Platform, id: &str, caller: &Caller, operation: &str, status: Statu
     if crate::validate::app_id(id).is_err() || p.existing_runtime(id).is_none() {
         return;
     }
-    let actor = match caller {
-        Caller::Host { key_id, .. } | Caller::App { key_id, .. } => key_id.as_str(),
-        Caller::Anonymous => return,
+    let Some(actor) = caller.key_id() else {
+        return;
     };
     p.logs.lifecycle(
         id,
@@ -651,14 +650,21 @@ impl Native<'_> {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Result<Value, ApiError> {
-        if let Caller::App { key_id, .. } = self.caller {
+        if let Caller::App { key_id, .. } | Caller::Apps { key_id, .. } = self.caller {
             let key_id = key_id.clone();
+            let app = self.app.to_string();
             let key = self
                 .p
                 .db
-                .run(move |c| db::key_by_id(c, &key_id))
+                .run(move |c| {
+                    let key = db::key_by_id(c, &key_id)?;
+                    let scoped = match &key {
+                        Some(k) => db::key_app_permission(c, k, &app)?.is_some(),
+                        None => false,
+                    };
+                    Ok::<_, rusqlite::Error>(key.filter(|_| scoped))
+                })
                 .await?
-                .filter(|key| key.app_id.as_deref() == Some(self.app))
                 .ok_or_else(|| key_error(db::KeyError::Invalid))?;
             key.check_active().map_err(key_error)?;
         }

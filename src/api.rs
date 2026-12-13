@@ -49,6 +49,41 @@ pub enum Caller {
         permissions: u8,
         expires_at: Option<String>,
     },
+    /// D60: one credential with an explicit app set, each app carrying its own permission
+    /// bits. Only the addressed app's entry counts, so duties never add up across apps.
+    Apps {
+        key_id: String,
+        scopes: Vec<db::KeyAppScope>,
+        expires_at: Option<String>,
+    },
+}
+
+impl Caller {
+    pub fn key_id(&self) -> Option<&str> {
+        match self {
+            Caller::Host { key_id, .. }
+            | Caller::App { key_id, .. }
+            | Caller::Apps { key_id, .. } => Some(key_id),
+            Caller::Anonymous => None,
+        }
+    }
+
+    /// The permission bits this caller holds for one app, or `None` when the app is not in
+    /// its scope (D60: fail closed, never the union of several entries). A found entry with
+    /// no bits is `Some(0)`: addressed but not permitted.
+    fn permission_for(&self, app: &str) -> Option<u8> {
+        match self {
+            Caller::App {
+                app: bound,
+                permissions,
+                ..
+            } if bound == app => Some(*permissions),
+            Caller::Apps { scopes, .. } => {
+                scopes.iter().find(|s| s.app == app).map(|s| s.permissions)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -583,21 +618,22 @@ async fn authorize(
     }
     match &caller {
         Caller::Host { .. } if !allows(Host) => return Err(ApiError::forbidden_scope()),
-        Caller::App { .. } if !allows(App) => return Err(ApiError::forbidden_scope()),
-        Caller::App {
-            app, permissions, ..
-        } => {
-            // Another app's ID is indistinguishable from a missing one (no inventory disclosure).
-            if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id")
-                && id != app
-            {
-                return Err(ApiError::app_not_found());
-            }
-            if st
-                .app_permission
-                .is_some_and(|permission| permissions & permission as u8 == 0)
-            {
-                return Err(ApiError::forbidden_scope());
+        Caller::App { .. } | Caller::Apps { .. } if !allows(App) => {
+            return Err(ApiError::forbidden_scope());
+        }
+        caller @ (Caller::App { .. } | Caller::Apps { .. }) => {
+            if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id") {
+                // D60: the addressed app's own entry decides. An app outside the scope is
+                // indistinguishable from a missing one (no inventory disclosure).
+                let Some(permissions) = caller.permission_for(id) else {
+                    return Err(ApiError::app_not_found());
+                };
+                if st
+                    .app_permission
+                    .is_some_and(|permission| permissions & permission as u8 == 0)
+                {
+                    return Err(ApiError::forbidden_scope());
+                }
             }
         }
         _ => {}
@@ -644,18 +680,32 @@ async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, Ap
             p.db.run(move |c| db::touch_key(c, &id, &db::now_string()))
                 .await;
     }
-    Ok(match row.app_id {
-        Some(app) => Caller::App {
+    Ok(match (row.scope_type.as_str(), row.app_id) {
+        ("apps", _) => {
+            // D60: the explicit set is loaded once per request; an empty set (every app
+            // deleted) leaves the key with no authority at all.
+            let id = row.id.clone();
+            let scopes = p.db.run(move |c| db::key_app_scopes(c, &id)).await?;
+            Caller::Apps {
+                key_id: row.id,
+                scopes,
+                expires_at: row.expires_at,
+            }
+        }
+        ("app", Some(app)) => Caller::App {
             key_id: row.id,
             app,
             permissions: row.app_permissions,
             expires_at: row.expires_at,
         },
-        None => Caller::Host {
+        ("host", None) => Caller::Host {
             key_id: row.id,
             expires_at: row.expires_at,
             session: None,
         },
+        // The schema's CHECK cannot produce another shape. If one ever appeared it would be
+        // refused rather than read as a host key.
+        _ => return Err(invalid()),
     })
 }
 
@@ -692,7 +742,7 @@ async fn resolve_session(
     let idle = time::Duration::seconds(sessions::IDLE_TIMEOUT_SECONDS);
     let alive = expires.is_some_and(|t| t > now)
         && last_seen.is_some_and(|t| t + idle > now)
-        && row.key.app_id.is_none()
+        && row.key.scope_type == "host"
         && row.key.check_active().is_ok();
     if !alive {
         let id = row.id.clone();
@@ -846,6 +896,13 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             expires_at,
         } => {
             v["caller"] = json!({"key_id": key_id, "scope": app_key_scope(&app, permissions), "expires_at": expires_at, "via": "bearer"});
+        }
+        Caller::Apps {
+            key_id,
+            scopes,
+            expires_at,
+        } => {
+            v["caller"] = json!({"key_id": key_id, "scope": apps_key_scope(&scopes), "expires_at": expires_at, "via": "bearer"});
         }
     }
     ok(v)
@@ -1176,11 +1233,7 @@ async fn clear_logs(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_app(&p, &id).await?;
-    let key_id = match &caller {
-        Caller::App { key_id, .. } => Some(key_id.clone()),
-        Caller::Host { key_id, .. } => Some(key_id.clone()),
-        Caller::Anonymous => None,
-    };
+    let key_id = caller.key_id().map(str::to_string);
     let store = p.logs.clone();
     tokio::task::spawn_blocking(move || store.clear_blocking(&id, key_id.as_deref()))
         .await
@@ -1210,8 +1263,9 @@ async fn create_session(
             .await?
             .ok_or_else(|| key_error(db::KeyError::Invalid))?;
     row.check_active().map_err(key_error)?;
-    // Sessions are host scope only; an app key never becomes one.
-    if row.app_id.is_some() {
+    // Sessions are host scope only; an app key or an app-set key never becomes one
+    // (D60: `apps` keys have no single `app_id`, so the scope type decides).
+    if row.scope_type != "host" {
         return Err(ApiError::forbidden_scope());
     }
     let token = sessions::new_token();
@@ -1269,18 +1323,37 @@ async fn delete_session(
 
 // ---------------------------------------------------------------- keys
 
+fn permissions_json(permissions: u8) -> Value {
+    json!(AppPermissions::from_bits(permissions))
+}
+
 fn app_key_scope(app: &str, permissions: u8) -> Value {
     let mut scope = json!({"type": "app", "app": app});
     if permissions & AppPermissions::GRANULAR != 0 {
-        scope["permissions"] = json!(AppPermissions::from_bits(permissions));
+        scope["permissions"] = permissions_json(permissions);
     }
     scope
 }
 
-fn key_json(k: &db::KeyRow, supplied: bool) -> Value {
-    let scope = match &k.app_id {
-        Some(a) => app_key_scope(a, k.app_permissions),
-        None => json!({"type": "host"}),
+/// D60: the explicit app set as the contract states it: one entry per app, each with the
+/// permissions chosen for that app alone.
+fn apps_key_scope(scopes: &[db::KeyAppScope]) -> Value {
+    json!({
+        "type": "apps",
+        "apps": scopes
+            .iter()
+            .map(|s| json!({"app": s.app, "permissions": permissions_json(s.permissions)}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn key_json(k: &db::KeyRow, scopes: &[db::KeyAppScope], supplied: bool) -> Value {
+    let scope = match k.scope_type.as_str() {
+        "apps" => apps_key_scope(scopes),
+        _ => match &k.app_id {
+            Some(a) => app_key_scope(a, k.app_permissions),
+            None => json!({"type": "host"}),
+        },
     };
     json!({
         "id": k.id, "name": k.name, "scope": scope, "created_at": k.created_at,
@@ -1304,15 +1377,32 @@ async fn list_keys(
     let (rows, supplied) =
         p.db.run(move |c| {
             let supplied = db::supplied_key_id(c)?;
-            Ok::<_, rusqlite::Error>((db::list_keys(c, q.app.as_deref())?, supplied))
+            let rows = db::list_keys(c, q.app.as_deref())?;
+            let mut with_scopes = Vec::with_capacity(rows.len());
+            for r in rows {
+                let scopes = match r.scope_type.as_str() {
+                    "apps" => db::key_app_scopes(c, &r.id)?,
+                    _ => Vec::new(),
+                };
+                with_scopes.push((r, scopes));
+            }
+            Ok::<_, rusqlite::Error>((with_scopes, supplied))
         })
         .await?;
     Ok(ok(json!({
         "keys": rows
             .iter()
-            .map(|k| key_json(k, supplied.as_deref() == Some(k.id.as_str())))
+            .map(|(k, scopes)| key_json(k, scopes, supplied.as_deref() == Some(k.id.as_str())))
             .collect::<Vec<_>>()
     })))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyScopeAppReq {
+    app: String,
+    #[serde(default, deserialize_with = "app_permissions_object")]
+    permissions: Option<AppPermissions>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1323,6 +1413,8 @@ struct KeyScopeReq {
     app: Option<String>,
     #[serde(default, deserialize_with = "app_permissions_object")]
     permissions: Option<AppPermissions>,
+    /// D60: the explicit app set. Present only on an `apps` key; nothing is implied.
+    apps: Option<Vec<KeyScopeAppReq>>,
 }
 fn app_permissions_object<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -1345,24 +1437,77 @@ async fn create_key(
 ) -> Result<Response, ApiError> {
     validate::key_name(&req.name)
         .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
+    let field = |name: &str| json!({"field": name});
+    if req.scope.kind != "apps" && req.scope.apps.is_some() {
+        return Err(
+            ApiError::validation("scope.apps requires scope.type `apps`")
+                .details(field("scope.apps")),
+        );
+    }
+    if req.scope.kind == "apps" && (req.scope.app.is_some() || req.scope.permissions.is_some()) {
+        return Err(
+            ApiError::validation("an apps key takes scope.apps only, not scope.app")
+                .details(field("scope.apps")),
+        );
+    }
+    let mut app_scopes: Vec<db::KeyAppScope> = Vec::new();
+    if let Some(list) = req.scope.apps {
+        if list.is_empty() || list.len() > keys::MAX_APP_SCOPES {
+            return Err(ApiError::validation(format!(
+                "scope.apps must hold between 1 and {} apps",
+                keys::MAX_APP_SCOPES
+            ))
+            .details(field("scope.apps")));
+        }
+        for entry in &list {
+            validate::app_id(&entry.app)
+                .map_err(|m| ApiError::validation(m).details(field("scope.apps")))?;
+            if app_scopes.iter().any(|s| s.app == entry.app) {
+                return Err(ApiError::validation(format!(
+                    "scope.apps lists {} more than once",
+                    entry.app
+                ))
+                .details(field("scope.apps")));
+            }
+            // D60: each app carries its own permission set; an omitted set keeps the
+            // legacy deploy bundle, and an explicit empty set is a deliberate no-duty entry.
+            let permissions = entry
+                .permissions
+                .map_or(AppPermission::Deploy as u8, |p| p.bits());
+            app_scopes.push(db::KeyAppScope {
+                app: entry.app.clone(),
+                permissions,
+            });
+        }
+        app_scopes.sort_by(|a, b| a.app.cmp(&b.app));
+    }
     let app_id = match (req.scope.kind.as_str(), req.scope.app) {
         ("host", None) => None,
         ("host", Some(_)) => {
-            return Err(ApiError::validation("a host key has no app")
-                .details(json!({"field": "scope.app"})));
+            return Err(ApiError::validation("a host key has no app").details(field("scope.app")));
         }
         ("app", Some(a)) => {
             validate::app_id(&a)
-                .map_err(|m| ApiError::validation(m).details(json!({"field": "scope.app"})))?;
+                .map_err(|m| ApiError::validation(m).details(field("scope.app")))?;
             Some(a)
         }
         ("app", None) => {
-            return Err(ApiError::validation("an app key needs scope.app")
-                .details(json!({"field": "scope.app"})));
+            return Err(
+                ApiError::validation("an app key needs scope.app").details(field("scope.app"))
+            );
+        }
+        ("apps", None) if !app_scopes.is_empty() => None,
+        ("apps", _) => {
+            return Err(ApiError::validation(
+                "an apps key needs scope.apps: a non-empty list of {app, permissions} entries",
+            )
+            .details(field("scope.apps")));
         }
         _ => {
-            return Err(ApiError::validation("scope.type must be `host` or `app`")
-                .details(json!({"field": "scope.type"})));
+            return Err(
+                ApiError::validation("scope.type must be `host`, `app` or `apps`")
+                    .details(field("scope.type")),
+            );
         }
     };
     let app_permissions = match (app_id.is_some(), req.scope.permissions) {
@@ -1391,7 +1536,14 @@ async fn create_key(
         id: keys::new_key_id(),
         name: req.name,
         token_hash: keys::hash(&token),
-        scope_type: if app_id.is_some() { "app" } else { "host" }.into(),
+        scope_type: if !app_scopes.is_empty() {
+            "apps"
+        } else if app_id.is_some() {
+            "app"
+        } else {
+            "host"
+        }
+        .into(),
         app_id,
         created_at: db::now_string(),
         expires_at,
@@ -1400,15 +1552,26 @@ async fn create_key(
         app_permissions,
     };
     let r = row.clone();
+    let scopes = app_scopes.clone();
     let inserted =
         p.db.run(move |c| {
-            if let Some(app) = &r.app_id {
+            // D60: every named app must exist and not be mid-deletion; a missing one makes
+            // the whole request a 404, exactly like a single-app key for a missing app.
+            let named: Vec<&String> = match &r.app_id {
+                Some(app) => vec![app],
+                None => scopes.iter().map(|s| &s.app).collect(),
+            };
+            for app in named {
                 match db::get_app(c, app)? {
                     Some(a) if a.lifecycle != "deleting" => {}
                     _ => return Ok(false),
                 }
             }
-            db::insert_key(c, &r)?;
+            if scopes.is_empty() {
+                db::insert_key(c, &r)?;
+            } else {
+                db::insert_scoped_key(c, &r, &scopes)?;
+            }
             Ok::<_, rusqlite::Error>(true)
         })
         .await?;
@@ -1417,7 +1580,7 @@ async fn create_key(
     }
     // D56: the row is committed; notify with label/scope metadata only.
     p.notify_key_event(crate::notify::Category::KeyCreated, &row);
-    let mut v = key_json(&row, false);
+    let mut v = key_json(&row, &app_scopes, false);
     v["token"] = Value::String(token);
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
@@ -1451,7 +1614,13 @@ async fn revoke_key(
             if !already_revoked {
                 p.notify_key_event(crate::notify::Category::KeyRevoked, &k);
             }
-            Ok(ok(key_json(&k, false)))
+            let scopes = if k.scope_type == "apps" {
+                let id = k.id.clone();
+                p.db.run(move |c| db::key_app_scopes(c, &id)).await?
+            } else {
+                Vec::new()
+            };
+            Ok(ok(key_json(&k, &scopes, false)))
         }
         db::RevokeOutcome::NotFound => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -1483,7 +1652,10 @@ async fn list_apps(
     let apps: Vec<Value> = rows
         .iter()
         .filter(|r| match &caller {
+            // D60: an app-scoped key sees the apps its own credential names, in the same
+            // shape a single-app key sees its one app.
             Caller::App { app, .. } => &r.id == app,
+            Caller::Apps { scopes, .. } => scopes.iter().any(|s| s.app == r.id),
             _ => true,
         })
         .map(|r| p.app_json(r, settings.remove(&r.id).as_ref()))
@@ -2281,7 +2453,7 @@ async fn patch_variables(
         ));
     }
     let app_key_id = match caller {
-        Caller::App { key_id, .. } => Some(key_id),
+        Caller::App { key_id, .. } | Caller::Apps { key_id, .. } => Some(key_id),
         _ => None,
     };
     // Pass 1: the central rule for app keys, before any other validation (D5).
@@ -2574,7 +2746,7 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
 
 fn app_key_of(caller: &Caller) -> Option<String> {
     match caller {
-        Caller::App { key_id, .. } => Some(key_id.clone()),
+        Caller::App { key_id, .. } | Caller::Apps { key_id, .. } => Some(key_id.clone()),
         _ => None,
     }
 }
