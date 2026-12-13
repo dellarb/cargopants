@@ -5,18 +5,6 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
-- Optional host-only PocketBase console (D71): with `<ENV>_CONSOLE_HOST` set, a
-  signed-in host admin opens one app's stock PocketBase dashboard from the dashboard
-  ("Open PocketBase Admin"), already signed in as the app's managed identity, on a
-  separate origin that never serves app content. The managed password and every
-  PocketBase token stay in the gateway; the session is bound to one app, re-checked
-  against the host session on every request and closed on logout or revocation. One
-  automatic attempt, then the unmodified PocketBase login behind the same gate; a
-  manual "Use PocketBase login" option signs in with an own native superuser account.
-  Scoped keys, Full Admin included, have no access, and public admin routing is
-  unchanged. `scripts/console-browser-test.sh` is the real-browser check to re-run on
-  every PocketBase bump.
-
 - Every app has its own managed PocketBase identity by default (D70): new apps
   (with or without a human superuser, including scoped creation) and every import get
   a fresh one, with no delegated access until a host enrolls the app. Existing apps

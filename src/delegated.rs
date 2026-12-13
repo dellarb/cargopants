@@ -120,35 +120,6 @@ async fn enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiEr
     .transpose()
 }
 
-/// D71: the managed identity's login for the host-only console, read server-side and held
-/// only for the one call that exchanges it. `None` when the app has no identity yet or a
-/// rotation is pending; never created or changed here.
-pub(crate) async fn console_credentials(
-    p: &Platform,
-    app: &str,
-) -> Result<Option<(Zeroizing<String>, Zeroizing<String>, String)>, ApiError> {
-    let Some(enrolled) = enrollment(p, app).await? else {
-        return Ok(None);
-    };
-    if enrolled.identity.next.is_some() {
-        return Ok(None);
-    }
-    Ok(Some((
-        Zeroizing::new(enrolled.identity.email.clone()),
-        Zeroizing::new(enrolled.identity.password.clone()),
-        enrolled.identity.id.clone(),
-    )))
-}
-
-/// D71: the record id of the app's managed identity, so the console can refuse to change it.
-pub(crate) async fn managed_identity_id(p: &Platform, app: &str) -> Option<String> {
-    enrollment(p, app)
-        .await
-        .ok()
-        .flatten()
-        .map(|e| e.identity.id.clone())
-}
-
 // Provision before publishing an app, then commit the sealed identity in the
 // same transaction as its app row. A crash leaves only removable staging data.
 pub(crate) async fn provision_new_identity(

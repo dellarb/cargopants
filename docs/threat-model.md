@@ -66,29 +66,6 @@ dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes.
 The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`; re-verify it on every version bump.
 
-## Host-only console origin (D71)
-
-When `<ENV>_CONSOLE_HOST` is set, one more hostname is answered by the gateway itself
-and never by an app. It carries the stock PocketBase dashboard for one app at a time,
-for a signed-in host admin only. What it relies on, and what it does not claim:
-
-- The console origin is separate from the management host and from every app host, so
-  an app's page cannot read its storage or cookie. A sibling subdomain can still *send*
-  requests to it, so state-changing requests need the console's own `Origin`, and
-  cross-site requests may only be top-level navigations.
-- The managed identity's password and PocketBase tokens stay in the gateway. The browser
-  holds an HttpOnly console cookie and a made-up, unaccepted token-shaped value; a
-  compromised console tab can act as the managed identity while the session lives (at most
-  20 minutes, cut off at host logout, revocation or expiry) but cannot take the credential
-  away with it.
-- An automatic console is a full superuser of that one app's database for its lifetime, and
-  it is not subject to the app's admin allow-list. Scoped keys, Full Admin included, cannot
-  open it. The manual native login is the unmodified PocketBase login and holds the operator's
-  own token in browser storage like any PocketBase.
-- It does not protect against a host admin who is themselves hostile (they can already
-  administer superusers and read logs), against a compromised gateway, or against a
-  compromised browser profile on the operator's machine.
-
 ## Archive path safety
 
 See D7. Additionally: the platform resolves every path it writes relative to

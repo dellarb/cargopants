@@ -58,7 +58,6 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 | `<ENV>_LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `<ENV>_MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
 | `<ENV>_MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
-| `<ENV>_CONSOLE_HOST` | unset = console off | Optional hostname (FQDN) of the host-only PocketBase console origin (D71). Must differ from the management host and from every app hostname; served on the listener that serves the management host and never routed to an app. |
 | `<ENV>_BOOTSTRAP_KEY` | unset | First-start host key; ignored after that first registration (D3), regardless of other keys. |
 | `<ENV>_MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. |
 | `<ENV>_ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |

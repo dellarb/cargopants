@@ -2280,77 +2280,6 @@
         }
       }
     },
-    "/api/v1/apps/{id}/console": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/AppIdPath"
-        }
-      ],
-      "post": {
-        "tags": [
-          "apps"
-        ],
-        "operationId": "openPocketbaseConsole",
-        "summary": "Open the app's stock PocketBase dashboard from the dashboard session (D71).",
-        "description": "Optional, host-only and browser-only. Needs `<ENV>_CONSOLE_HOST` (otherwise\n`404 console_disabled`) and a **dashboard session**: a bearer host key has no\nsign-in to tie a console to (`403 session_required`), and no scoped key, Administer\nthis app (Full Admin) included, can call it. The app needs an active release\n(`409 console_unavailable`).\n\nThe answer is a single-use ticket valid for 60 seconds, as a `host` and a `path`\non the separate console origin; the dashboard opens `<scheme>://<host><path>` in a\nnew tab. Redeeming it creates a console session bound to this app and to the\ndashboard session that asked, then redirects to `/_/`. With `login: automatic`\n(the default) the gateway signs in once, server-side, as the app's managed identity\n(D42) and the stock dashboard opens already signed in; no PocketBase credential,\ntoken or password reaches the browser. If that single attempt fails or exceeds its\nbound, the attempt is discarded and the unmodified PocketBase login is shown behind\nthe same host gate. With `login: native` the automatic attempt is skipped and the\noperator signs in with their own native superuser account.\n\nOn the console origin (not API operations) the gateway also answers\n`403 console_ticket_invalid` (unknown, used or expired ticket),\n`403 console_cross_site` (a request that did not come from the console itself),\n`403 console_forbidden` (an operation an automatic session may not perform, such as\nminting a superuser token or changing the managed identity),\n`401 console_session_ended` (host sign-in or console lifetime ended; page\nnavigations are redirected to the dashboard sign-in) and\n`502 console_incompatible` (the stock dashboard document no longer matches the\nadapter). Every console action is audited by operator key and dashboard session,\nnever by credential.\n",
-        "x-status": "implemented",
-        "x-phase": 10,
-        "x-scopes": [
-          "host"
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConsoleOpen"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "A console ticket.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConsoleTicket"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          },
-          "422": {
-            "$ref": "#/components/responses/Unprocessable"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          }
-        }
-      }
-    },
     "/api/v1/apps/{id}/superusers": {
       "parameters": [
         {
@@ -4017,7 +3946,7 @@
         }
       },
       "Forbidden": {
-        "description": "`forbidden_scope`, `reserved_variable`, `csrf_failed`, `session_required` (D71: the console needs a dashboard session).",
+        "description": "`forbidden_scope`, `reserved_variable`, `csrf_failed`.",
         "content": {
           "application/json": {
             "schema": {
@@ -4027,7 +3956,7 @@
         }
       },
       "NotFound": {
-        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `console_disabled` (D71: no console host is configured), `not_found` (no such endpoint).",
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `not_found` (no such endpoint).",
         "content": {
           "application/json": {
             "schema": {
@@ -4037,7 +3966,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `console_unavailable` (D71: no active release to open a console on), `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -4087,7 +4016,7 @@
         }
       },
       "Unavailable": {
-        "description": "`capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable), `console_busy` (D71: too many console openings or sessions at once).",
+        "description": "`capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable).",
         "content": {
           "application/json": {
             "schema": {
@@ -5199,52 +5128,6 @@
           }
         }
       },
-      "ConsoleOpen": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "login": {
-            "type": "string",
-            "enum": [
-              "automatic",
-              "native"
-            ],
-            "default": "automatic",
-            "description": "`automatic`: one server-side sign-in as the managed identity, falling back to the unmodified PocketBase login. `native`: skip it and sign in with an own native superuser account."
-          }
-        }
-      },
-      "ConsoleTicket": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "host",
-          "path",
-          "login",
-          "expires_at"
-        ],
-        "properties": {
-          "host": {
-            "type": "string",
-            "description": "The console origin's hostname (`<ENV>_CONSOLE_HOST`). Open it on the scheme and port the dashboard itself was reached on."
-          },
-          "path": {
-            "type": "string",
-            "description": "Path and query to open on `host`. The query carries a single-use ticket, valid for 60 seconds; it is not a PocketBase credential."
-          },
-          "login": {
-            "type": "string",
-            "enum": [
-              "automatic",
-              "native"
-            ]
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
       "SuperuserCreate": {
         "type": "object",
         "additionalProperties": false,
@@ -5641,10 +5524,6 @@
                 "type": "string",
                 "format": "date-time",
                 "description": "Only for `via: session`: the absolute end of the session."
-              },
-              "console_enabled": {
-                "type": "boolean",
-                "description": "Only for `via: session` (D71): whether the host-only PocketBase console is enabled on this host (`<ENV>_CONSOLE_HOST` is set)."
               }
             }
           }

@@ -129,7 +129,6 @@ unattended (CI, a disposable test host, a fresh VPS):
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MANAGEMENT_HOST` | *(required)* | Dedicated management hostname. |
-| `CONSOLE_HOST` | *(unset)* | Optional separate hostname for the host-only PocketBase console (D71). Set `<ENV>_CONSOLE_HOST` in the env file to turn it on; see [reverse-proxy.md](reverse-proxy.md). |
 | `PLATFORM_DATA_PATH` | `./data` | Host data directory bind-mounted at `/data`. |
 | `PLATFORM_DATA_UID` / `PLATFORM_DATA_GID` | `10001` | Host owner the quickstart tries for a data directory it creates itself, and the owner it warns about (see user namespaces below). `docker compose up` on its own initializes a missing/empty directory to the in-container `10001:10001` regardless. |
 | `PLATFORM_IMAGE` | `platform:runtime` | Image reference for the single platform service. The default is the locally built tag; for a registry install set it to the published reference (see Registry-image installs below). |

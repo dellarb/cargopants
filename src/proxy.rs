@@ -175,63 +175,32 @@ pub async fn proxy(
             "the native dashboard and superuser API are not available for this app from this address",
         );
     }
-    if let Some(answer) = state_answer(&route) {
-        return answer;
-    }
-    forward(p, host, route, peer, req, None).await
-}
-
-/// State-dependent answers (docs/state-machine.md). None of these wakes a worker.
-pub fn state_answer(route: &AppRoute) -> Option<Response> {
+    // State-dependent answers (docs/state-machine.md). None of these wakes a worker.
     match route.lifecycle.as_str() {
         "undeployed" => {
-            return Some(err(
+            return err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "app_undeployed",
                 "this app has no active release yet",
-            ));
+            );
         }
-        "maintenance" => return Some(maintenance()),
+        "maintenance" => return maintenance(),
         "deleting" => {
-            return Some(err(
+            return err(
                 StatusCode::NOT_FOUND,
                 "unknown_host",
                 "no application is served on this host",
-            ));
+            );
         }
         _ => {}
     }
     if route.mode == Mode::Disabled {
-        return Some(err(
+        return err(
             StatusCode::SERVICE_UNAVAILABLE,
             "app_disabled",
             "this app is disabled",
-        ));
+        );
     }
-    None
-}
-
-/// D71: how a console request differs from public traffic. Everything else about reaching
-/// the worker (capacity, start, lease, retry, streaming) is shared with `proxy`.
-pub struct ConsoleForward {
-    /// The server-side upstream credential of an adapter session. `None`: the unmodified
-    /// native login, whose own `Authorization` header from the browser passes through.
-    pub bearer: Option<zeroize::Zeroizing<String>>,
-    /// Flips to `true` when the session is closed; ends any stream still open.
-    pub closed: tokio::sync::watch::Receiver<bool>,
-    /// A `<script>` element to place in the dashboard's HTML document, if this request is
-    /// for it. The response is refused rather than served un-injected when it cannot be.
-    pub inject: Option<String>,
-}
-
-pub async fn forward(
-    p: Arc<Platform>,
-    host: String,
-    route: Arc<AppRoute>,
-    peer: Option<std::net::IpAddr>,
-    req: Request<Body>,
-    console: Option<ConsoleForward>,
-) -> Response {
     let Ok(global) = p.requests.clone().try_acquire_owned() else {
         return err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -325,34 +294,6 @@ pub async fn forward(
     let url = format!("http://127.0.0.1:{}{}", route.runtime.port, path);
     let mut headers = clean_headers(&parts.headers, true);
     headers.remove(header::CONTENT_LENGTH);
-    if let Some(c) = &console {
-        // D71: the console cookie never reaches a worker. An adapter session replaces
-        // whatever the browser sent with its own server-held credential; the unmodified
-        // native login keeps the browser's `Authorization` (its own account's token).
-        headers.remove(header::COOKIE);
-        if let Some(token) = &c.bearer {
-            headers.remove(header::AUTHORIZATION);
-            if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {}", token.as_str())) {
-                v.set_sensitive(true);
-                headers.insert(header::AUTHORIZATION, v);
-            }
-        }
-        if c.inject.is_some() {
-            // The document is rewritten, so it must arrive whole and unconditional.
-            for n in [
-                header::IF_NONE_MATCH,
-                header::IF_MODIFIED_SINCE,
-                header::RANGE,
-                header::IF_RANGE,
-            ] {
-                headers.remove(n);
-            }
-            headers.insert(
-                header::ACCEPT_ENCODING,
-                HeaderValue::from_static("identity"),
-            );
-        }
-    }
     headers.insert(
         header::HOST,
         HeaderValue::from_str(&host).expect("validated hostname"),
@@ -440,67 +381,7 @@ pub async fn forward(
     };
     drop(upstream);
     let status = response.status();
-    let mut headers = clean_headers(response.headers(), false);
-    if console.is_some() {
-        // D71: the console origin answers to nobody else's pages, and no worker header
-        // can invite another origin in or set a cookie on the console origin.
-        let names: Vec<_> = headers
-            .keys()
-            .filter(|n| n.as_str().starts_with("access-control-") || *n == header::SET_COOKIE)
-            .cloned()
-            .collect();
-        for n in names {
-            headers.remove(n);
-        }
-        headers.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'none'"),
-        );
-        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-        headers.insert(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("no-referrer"),
-        );
-    }
-    if let Some(script) = console.as_ref().and_then(|c| c.inject.as_deref()) {
-        let html = headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/html"));
-        if status != StatusCode::OK || !html {
-            return err(
-                StatusCode::BAD_GATEWAY,
-                "console_incompatible",
-                "the PocketBase dashboard document is not the one the console adapter expects",
-            );
-        }
-        let body = match timeout(exec, response.bytes()).await {
-            Ok(Ok(b)) if b.len() <= 2 * 1024 * 1024 => b,
-            _ => {
-                return err(
-                    StatusCode::BAD_GATEWAY,
-                    "console_incompatible",
-                    "the PocketBase dashboard document could not be read",
-                );
-            }
-        };
-        let Some(page) = inject_script(&body, script) else {
-            return err(
-                StatusCode::BAD_GATEWAY,
-                "console_incompatible",
-                "the PocketBase dashboard document is not the one the console adapter expects",
-            );
-        };
-        headers.remove(header::CONTENT_LENGTH);
-        headers.remove(header::CONTENT_ENCODING);
-        headers.remove(header::ETAG);
-        headers.remove(header::LAST_MODIFIED);
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        let mut out = Response::new(Body::from(page));
-        *out.status_mut() = status;
-        *out.headers_mut() = headers;
-        return out;
-    }
+    let headers = clean_headers(response.headers(), false);
     let sse = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -510,30 +391,17 @@ pub async fn forward(
         lease.mark_streaming();
     }
     let mut source = response.bytes_stream();
-    let mut closed = console.map(|c| c.closed);
     let stream = async_stream::stream! {
         // The lease lives until EOF, error or downstream cancellation, including SSE:
         // idle shutdown never depends on response headers alone.
         let _lease = lease;
         let deadline = tokio::time::Instant::now() + exec;
         loop {
-            // D71: a closed console session ends its streams, not only its next request.
-            let cancelled = async {
-                match closed.as_mut() {
-                    Some(rx) => { let _ = rx.wait_for(|v| *v).await; }
-                    None => std::future::pending::<()>().await,
+            let next = if sse { source.next().await } else {
+                match tokio::time::timeout_at(deadline, source.next()).await {
+                    Ok(v) => v,
+                    Err(_) => { yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "response deadline")); break; }
                 }
-            };
-            let next = tokio::select! {
-                _ = cancelled => { yield Err(std::io::Error::other("console session closed")); break; }
-                next = async {
-                    if sse { Some(source.next().await) } else {
-                        tokio::time::timeout_at(deadline, source.next()).await.ok()
-                    }
-                } => match next {
-                    Some(v) => v,
-                    None => { yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "response deadline")); break; }
-                },
             };
             match next {
                 Some(Ok(bytes)) => yield Ok(bytes),
@@ -546,24 +414,6 @@ pub async fn forward(
     *out.status_mut() = status;
     *out.headers_mut() = headers;
     out
-}
-
-/// Place `script` right after the opening `<head>` tag, or `None` when there is none to find.
-fn inject_script(html: &[u8], script: &str) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(html).ok()?;
-    let lower = text.to_ascii_lowercase();
-    let start = lower.find("<head")?;
-    // `<header>` is not `<head>`.
-    let after = lower.as_bytes().get(start + 5)?;
-    if !matches!(after, b'>' | b' ' | b'\t' | b'\n' | b'\r') {
-        return None;
-    }
-    let end = start + lower[start..].find('>')? + 1;
-    let mut out = String::with_capacity(text.len() + script.len());
-    out.push_str(&text[..end]);
-    out.push_str(script);
-    out.push_str(&text[end..]);
-    Some(out.into_bytes())
 }
 
 #[cfg(test)]
@@ -579,20 +429,6 @@ mod tests {
             );
         }
         m
-    }
-
-    #[test]
-    fn script_goes_after_the_head_tag_or_nowhere() {
-        let page =
-            br#"<!doctype html><html><head lang="x"><title>t</title></head><body></body></html>"#;
-        let out = inject_script(page, "<script src=\"/s\"></script>").unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            r#"<!doctype html><html><head lang="x"><script src="/s"></script><title>t</title></head><body></body></html>"#
-        );
-        assert!(inject_script(b"<html><header></header></html>", "x").is_none());
-        assert!(inject_script(b"no markup", "x").is_none());
-        assert!(inject_script(&[0xff, 0xfe], "x").is_none());
     }
 
     #[test]

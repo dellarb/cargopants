@@ -1008,36 +1008,7 @@
         if (done) renderApp(app.id, requestedTab);
       });
     });
-    var actions = el("div", { class: "actions row" });
-    // D71: the optional host-only PocketBase console, only when the host enabled it and
-    // the app has a release to open it on. The ticket the API returns is single-use and is
-    // not a PocketBase credential; the window is opened inside the click so a blocker
-    // sees a user gesture, then pointed at the console origin.
-    if (transport.caller && transport.caller.console_enabled && app.state && app.state.active_version) {
-      var openConsole = function (login) {
-        var win = window.open("", "_blank");
-        if (win) win.opener = null;
-        transport
-          .request("/api/v1/apps/" + encodeURIComponent(app.id) + "/console", { method: "POST", body: { login: login } })
-          .then(function (ticket) {
-            var url = location.protocol + "//" + ticket.host + (location.port ? ":" + location.port : "") + ticket.path;
-            if (win) win.location.replace(url);
-            else window.open(url, "_blank", "noopener");
-          })
-          .catch(function (err) {
-            if (win) win.close();
-            toast("error", "Could not open PocketBase: " + (err && err.message ? err.message : "request failed"));
-          });
-      };
-      var consoleBtn = el("button", { type: "button", class: "button", "data-console": "automatic" }, "Open PocketBase Admin");
-      consoleBtn.addEventListener("click", function () { openConsole("automatic"); });
-      var nativeBtn = el("button", { type: "button", class: "button small", "data-console": "native", title: "Open PocketBase's own sign-in and use your own superuser account" }, "Use PocketBase login");
-      nativeBtn.addEventListener("click", function () { openConsole("native"); });
-      actions.appendChild(consoleBtn);
-      actions.appendChild(nativeBtn);
-    }
-    actions.appendChild(restartBtn);
-    titleRow.appendChild(actions);
+    titleRow.appendChild(el("div", { class: "actions row" }, restartBtn));
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
     APP_TABS.forEach(function (tab) {

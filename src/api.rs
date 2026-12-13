@@ -434,12 +434,6 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(create_superuser).with_state(r.p.clone()),
     );
-    r.add(
-        "POST",
-        "/api/v1/apps/{id}/console",
-        &[Host],
-        post(crate::console::open).with_state(r.p.clone()),
-    );
     use crate::delegated;
     r.add(
         "PUT",
@@ -987,6 +981,7 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         },
         "links": {"openapi": OPENAPI_PATH, "skill": SKILL_PATH},
     });
+    let _ = &p;
     match caller {
         Caller::Anonymous => {}
         Caller::Host {
@@ -1001,8 +996,6 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
                 v["caller"]["via"] = json!("session");
                 v["caller"]["csrf_token"] = json!(s.csrf_token);
                 v["caller"]["session_expires_at"] = json!(s.expires_at);
-                // D71: whether the host-only PocketBase console is enabled, for the button.
-                v["caller"]["console_enabled"] = json!(p.cfg.console_host.is_some());
             }
         }
         Caller::App {
@@ -1440,10 +1433,7 @@ async fn delete_session(
             "no dashboard session cookie on this request",
         ));
     };
-    let host_session = s.id.clone();
     p.db.run(move |c| db::delete_session(c, &s.id)).await?;
-    // D71: a console opened from this sign-in ends with it.
-    crate::console::close_for_logout(&p, &host_session);
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,

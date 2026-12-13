@@ -45,19 +45,6 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    // D71: the console origin is answered here and nowhere else, on the listener that serves
-    // the management host. It is never proxied to an app, whatever an app is named.
-    if d.p.cfg.console_host.as_deref() == Some(host.as_str()) {
-        if d.serves_management {
-            return crate::console::handle(d.p.clone(), peer, req).await;
-        }
-        return ApiError::new(
-            StatusCode::MISDIRECTED_REQUEST,
-            "misdirected_request",
-            "this listener does not serve the console hostname",
-        )
-        .into_response();
-    }
     let is_management = host == d.p.cfg.management_host;
     if is_management && d.serves_management {
         return d.mgmt.clone().oneshot(req).await.into_response();

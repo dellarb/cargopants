@@ -430,8 +430,6 @@ pub struct Platform {
     /// D35/D66: the container's DNS resolvers and its own interface addresses, the network
     /// context every worker's socket broker decides on.
     pub net: Arc<crate::egress::Net>,
-    /// D71: host-only console tickets and sessions (memory only).
-    pub console: crate::console::Console,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
