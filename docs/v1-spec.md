@@ -409,7 +409,7 @@ GET    /api/v1/apps/{id}/logs
 - **Notifications:** host-level, through three channels (Phase 6, D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
-  - Telegram (bot token and chat ID)
+  - Telegram (bot token and chat ID), formatted for readability (D74)
   - SMTP
 
   Events are resource breach, failed activation, crash, recovery failure and

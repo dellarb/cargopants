@@ -3003,3 +3003,28 @@ change. Apps that ignore it, and apps that already set their own variable such a
   Landlock rule, seccomp rule or network path changes, and no new API shape beyond the
   name being reserved. D51's sentence that nothing changes in PocketBase's own URL
   settings stands: the platform publishes a value and touches no setting.
+
+### D74 — Telegram messages are formatted; the other channels keep the plain body
+
+**Choice.** Telegram delivery renders an HTML message (`parse_mode: HTML`) instead
+of the shared plain-text body: a bold emoji title with the plain-language kind
+label and app, the producer's sentence, one detail line built from the same
+allowlisted fields (byte counts humanised, `snake_case` values spaced, timestamps
+shown as `YYYY-MM-DD HH:MM UTC`), and the machine event name in a monospace
+footer. No JSON reaches the chat. Webhook and SMTP keep the existing plain-text
+body unchanged, so custom templates, the ntfy preset and SMTP framing are
+unaffected.
+
+- **Escaping is load-bearing.** Every interpolated value (title, message, detail,
+  footer) is HTML-escaped before interpolation, so producer text can never become
+  Telegram markup. The rendered message never exceeds Telegram's 4096-character
+  limit: only the message sentence shrinks.
+- **Plain fallback.** If Telegram rejects the formatted message with error 400
+  (nothing was delivered), delivery resends once with the plain body and no
+  `parse_mode` — the same "not accepted yet, safe to retry" reasoning as D48.
+  No other error is resent by this path; D48 retries are unchanged.
+- **Test messages** carry their own identity (`Test notification`) instead of
+  borrowing the `crash` kind and `app.worker_started` event they previously
+  claimed; other channels are unchanged.
+- **No contract surface changes.** The API, settings shape, event kinds and
+  bounds are untouched; this is presentation of the Telegram payload only.

@@ -6242,6 +6242,7 @@
               "null"
             ],
             "additionalProperties": false,
+            "description": "Messages are formatted (HTML) for readability; see D74.",
             "required": [
               "chat_id"
             ],

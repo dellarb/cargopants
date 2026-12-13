@@ -135,6 +135,53 @@ impl Category {
     pub fn parse(s: &str) -> Option<Category> {
         Category::ALL.into_iter().find(|c| c.as_str() == s)
     }
+
+    /// D74: the plain-language label shown in a Telegram title.
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::ResourceBreach => "Resource limit",
+            Category::ActivationFailed => "Deployment failed",
+            Category::Crash => "Crash",
+            Category::RecoveryFailed => "Recovery failed",
+            Category::LowStorage => "Low disk space",
+            Category::WorkerStarted => "Worker started",
+            Category::WorkerStopped => "Worker stopped",
+            Category::WorkerRestarted => "Worker restarted",
+            Category::ScheduledWake => "Scheduled wake",
+            Category::ScheduledWakeLate => "Scheduled wake late",
+            Category::ScheduledWakeMissed => "Scheduled wake missed",
+            Category::ScheduledWakeFailed => "Scheduled wake failed",
+            Category::AppCreated => "App created",
+            Category::AppUpdated => "App updated",
+            Category::AppDeployed => "App deployed",
+            Category::AppDeleted => "App deleted",
+            Category::KeyCreated => "Key created",
+            Category::KeyRevoked => "Key revoked",
+        }
+    }
+
+    /// D74: the severity emoji prefixed to a Telegram title.
+    pub fn emoji(self) -> &'static str {
+        match self {
+            Category::ResourceBreach
+            | Category::ActivationFailed
+            | Category::Crash
+            | Category::LowStorage => "🔴",
+            Category::RecoveryFailed => "🟣",
+            Category::WorkerStarted | Category::AppDeployed => "🟢",
+            Category::WorkerStopped => "⚪",
+            Category::WorkerRestarted => "🔄",
+            Category::ScheduledWake => "⏰",
+            Category::ScheduledWakeLate
+            | Category::ScheduledWakeMissed
+            | Category::ScheduledWakeFailed => "🟠",
+            Category::AppCreated => "✨",
+            Category::AppUpdated => "✏️",
+            Category::AppDeleted => "🗑️",
+            Category::KeyCreated => "🔑",
+            Category::KeyRevoked => "🔒",
+        }
+    }
 }
 
 /// D41/D56 mapping from the internal D34 events to a subscribable kind.
@@ -699,7 +746,8 @@ impl Notification {
         )
     }
 
-    /// Plain-text body shared by Telegram, ntfy and SMTP.
+    /// Plain-text body shared by ntfy and SMTP, and Telegram's plain
+    /// fallback (D74).
     pub fn body_text(&self) -> String {
         let mut s = format!(
             "{}\nevent: {}\ncategory: {}\napp: {}\ntime: {}\n\n{}",
@@ -723,6 +771,179 @@ impl Notification {
         }
         s
     }
+
+    /// D74: the Telegram rendering (HTML `parse_mode`): a bold title, the
+    /// producer's sentence, one plain detail line built from the same
+    /// allowlisted fields, and the machine event name as a footer. No
+    /// JSON reaches the chat; every interpolated value is HTML-escaped.
+    /// The result never exceeds Telegram's 4096-character limit: only
+    /// the message sentence shrinks.
+    pub fn telegram_text(&self) -> String {
+        let is_test = self.fields.get("test").and_then(Value::as_bool) == Some(true);
+        let (title, mut message, detail, footer) = if is_test {
+            (
+                "🧪 Test notification — host".to_string(),
+                "Sent from notification settings to check this Telegram connector.".to_string(),
+                "test · nothing was changed".to_string(),
+                "test".to_string(),
+            )
+        } else {
+            let (emoji, label) = match self.category {
+                Category::ResourceBreach if self.event.contains("storage") => {
+                    ("🟠", "Storage allowance")
+                }
+                c => (c.emoji(), c.label()),
+            };
+            let detail = self
+                .fields
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .filter(|(k, _)| k.as_str() != "event")
+                        .filter_map(|(k, v)| field_text(k, v))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                })
+                .unwrap_or_default();
+            (
+                format!(
+                    "{emoji} {label} — {}",
+                    self.app.as_deref().unwrap_or("host")
+                ),
+                self.message.clone(),
+                detail,
+                self.event.clone(),
+            )
+        };
+        loop {
+            let mut s = format!("<b>{}</b>\n{}", html_escape(&title), html_escape(&message));
+            if !detail.is_empty() {
+                s.push_str(&format!("\n{}", html_escape(&detail)));
+            }
+            s.push_str(&format!("\n<code>{}</code>", html_escape(&footer)));
+            let excess = s.chars().count().saturating_sub(4096);
+            if excess == 0 {
+                return s;
+            }
+            let keep = message.chars().count().saturating_sub(excess + 3);
+            message = truncate(&message, keep);
+            if keep == 0 {
+                // Detail values are each capped in `field_text`, so this
+                // is unreachable in practice; never loop forever.
+                return s.chars().take(4096).collect();
+            }
+        }
+    }
+}
+
+/// D74: escape a value interpolated into a Telegram HTML message.
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn human_bytes(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.1} GB", n as f64 / 1073741824.0)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / 1048576.0)
+    } else if n >= 1 << 10 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// D74: one allowlisted field as a `label value` detail fragment, or
+/// `None` when the field says nothing (an absent optional value).
+fn field_text(key: &str, value: &Value) -> Option<String> {
+    let label = match key {
+        "key_name" => "name".to_string(),
+        "scope_type" => "scope".to_string(),
+        "rss_bytes" => "rss".to_string(),
+        "limit_bytes" => "limit".to_string(),
+        "total_bytes" => "total".to_string(),
+        "allowance_bytes" => "allowance".to_string(),
+        "free_bytes" => "free".to_string(),
+        "floor_bytes" => "floor".to_string(),
+        "uptime_seconds" => "uptime".to_string(),
+        "lead_seconds" => "lead".to_string(),
+        "due_at" => "due".to_string(),
+        "ready_at" => "ready".to_string(),
+        "expires_at" => "expires".to_string(),
+        "revoked_at" => "revoked".to_string(),
+        other => other.replace('_', " "),
+    };
+    let text = match value {
+        Value::Null => match key {
+            "expires_at" => return Some("no expiry".to_string()),
+            "ready_at" => "never".to_string(),
+            _ => return None,
+        },
+        Value::Bool(b) => {
+            return Some(if *b {
+                label.clone()
+            } else {
+                format!("not {label}")
+            });
+        }
+        Value::Number(n) => {
+            if key.ends_with("_bytes") {
+                n.as_u64().map(human_bytes).unwrap_or_else(|| n.to_string())
+            } else if key.ends_with("_seconds") {
+                format!("{n} s")
+            } else {
+                n.to_string()
+            }
+        }
+        Value::String(s) => {
+            if matches!(key, "due_at" | "ready_at" | "expires_at" | "revoked_at")
+                && s.is_ascii()
+                && s.len() >= 16
+                && s.as_bytes().get(10) == Some(&b'T')
+            {
+                format!("{} {} UTC", &s[..10], &s[11..16])
+            } else if matches!(
+                key,
+                "reason"
+                    | "change"
+                    | "outcome"
+                    | "mode"
+                    | "scope_type"
+                    | "resource"
+                    | "enforcement"
+                    | "execution"
+            ) {
+                s.replace('_', " ")
+            } else {
+                s.clone()
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(o) => {
+            let granted = o
+                .iter()
+                .filter(|(_, v)| *v == &Value::Bool(true))
+                .map(|(k, _)| k.replace('_', " "))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if granted.is_empty() {
+                "none".to_string()
+            } else {
+                granted
+            }
+        }
+    };
+    if text.is_empty() {
+        return None;
+    }
+    let text = truncate(&text, 160);
+    Some(truncate(&format!("{label} {text}"), 180))
 }
 
 /// D48: a fresh random per-delivery id (OS CSPRNG, `getrandom` as elsewhere);
@@ -1457,7 +1678,8 @@ impl Transport for RealTransport {
             );
             let payload = json!({
                 "chat_id": cfg.chat_id,
-                "text": truncate(&msg.body_text(), 4096),
+                "text": msg.telegram_text(),
+                "parse_mode": "HTML",
                 "disable_web_page_preview": true,
             });
             let resp = self.post_json(&url, &payload).await?;
@@ -1470,6 +1692,23 @@ impl Transport for RealTransport {
                     .unwrap_or(status.as_u16() as i64);
                 // D48: the Bot API rate limit (429) and provider-side 5xx
                 // are transient — the message was not sent.
+                if code == 400 {
+                    // D74: Telegram rejected the formatted message, so
+                    // nothing was delivered; resend once as plain text.
+                    let plain = json!({
+                        "chat_id": cfg.chat_id,
+                        "text": truncate(&msg.body_text(), 4096),
+                        "disable_web_page_preview": true,
+                    });
+                    if let Ok(resp) = self.post_json(&url, &plain).await
+                        && resp.status().is_success()
+                    {
+                        let body: Value = resp.json().await.unwrap_or(Value::Null);
+                        if body.get("ok").and_then(Value::as_bool) == Some(true) {
+                            return Ok(());
+                        }
+                    }
+                }
                 let msg = format!("telegram error {code}");
                 return Err(if code == 429 || (500..=599).contains(&code) {
                     DeliveryError::transient(&msg)
@@ -2480,6 +2719,59 @@ mod tests {
         for c in Category::ALL {
             assert_eq!(Category::parse(c.as_str()), Some(c), "{}", c.as_str());
         }
+    }
+
+    #[test]
+    fn telegram_text_is_formatted_escaped_and_bounded() {
+        // Markup in a producer string can never become Telegram markup,
+        // and no JSON reaches the chat.
+        let n = Notification::from_event(
+            "blog",
+            Event::Crashed,
+            "worker <b>exited</b> & gone",
+            &json!({"reason": "crashed", "status": "signal 9", "uptime_seconds": 340, "generation": 4}),
+        )
+        .unwrap();
+        let text = n.telegram_text();
+        assert!(text.starts_with("<b>🔴 Crash — blog</b>"), "{text}");
+        assert!(
+            text.contains("worker &lt;b&gt;exited&lt;/b&gt; &amp; gone"),
+            "{text}"
+        );
+        assert!(text.contains("uptime 340 s"), "{text}");
+        assert!(text.ends_with("<code>app.crashed</code>"), "{text}");
+        assert!(!text.contains("fields:"), "{text}");
+        // Every kind renders a titled, bounded message.
+        for c in Category::ALL {
+            let n = Notification::synthetic(
+                c.as_str(),
+                c,
+                Some("blog".to_string()),
+                "message",
+                json!({}),
+                None,
+            );
+            let text = n.telegram_text();
+            assert!(
+                text.starts_with(&format!("<b>{} ", c.emoji())),
+                "{c:?}: {text}"
+            );
+            assert!(text.chars().count() <= 4096, "{c:?}");
+        }
+        // A message that escapes fivefold still fits Telegram's limit.
+        let n = Notification::synthetic(
+            "app.crashed",
+            Category::Crash,
+            Some("blog".to_string()),
+            &"&".repeat(9000),
+            json!({}),
+            None,
+        );
+        assert!(n.telegram_text().chars().count() <= 4096);
+        // The operator test has its own identity, not crash/worker_started.
+        let t = Notification::test_message().telegram_text();
+        assert!(t.starts_with("<b>🧪 Test notification — host</b>"), "{t}");
+        assert!(!t.contains("crash"), "{t}");
     }
 
     #[test]

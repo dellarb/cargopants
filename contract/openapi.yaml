@@ -3029,6 +3029,7 @@ components:
         telegram:
           type: [object, "null"]
           additionalProperties: false
+          description: "Messages are formatted (HTML) for readability; see D74."
           required: [chat_id]
           properties:
             bot_token: {type: [string, "null"], writeOnly: true, maxLength: 256}

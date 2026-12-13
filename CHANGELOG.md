@@ -25,6 +25,12 @@ product name is a working title (see `docs/naming.md`).
   left untouched, and every other managed failure still answers
   `409 managed_identity_conflict`.
 
+- Telegram notifications are formatted for readability (D74): an emoji title
+  with the plain-language kind and app, the producer's sentence, and one detail
+  line instead of the plain-text dump with raw JSON fields. If Telegram rejects
+  the formatted message, delivery resends once as plain text. Webhook and SMTP
+  bodies are unchanged.
+
 - Two fixes from the independent authorization review. An in-place key edit can no
   longer demote or expire the last live non-expiring host key: it is refused with the
   same `409 last_host_key` revocation gives (D3, D67), checked in the update's own

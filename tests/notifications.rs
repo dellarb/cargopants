@@ -627,6 +627,9 @@ async fn test_endpoint_uses_real_loopback_transports_and_sanitizes_errors() {
         "{req}"
     );
     assert!(req.contains("\"chat_id\":\"42\""), "{req}");
+    assert!(req.contains("\"parse_mode\":\"HTML\""), "{req}");
+    assert!(req.contains("Test notification"), "{req}");
+    assert!(!req.contains("failed start"), "{req}");
     server.await.unwrap();
 
     // A dead loopback port: delivered=false, and the error never carries

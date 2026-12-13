@@ -224,7 +224,10 @@ class Notifications(unittest.TestCase):
         tg = http_mock.bodies("/sendMessage")[-1]
         self.assertEqual(tg["path"], f"/bot{TOKEN}/sendMessage")
         self.assertEqual(json.loads(tg["body"])["chat_id"], "-42")
-        self.assertIn("test notification", json.loads(tg["body"])["text"])
+        tg_body = json.loads(tg["body"])
+        self.assertEqual(tg_body.get("parse_mode"), "HTML")
+        self.assertIn("Test notification", tg_body["text"])
+        self.assertNotIn("fields:", tg_body["text"])
 
         s, _, b = test_channel("smtp")
         self.assertEqual((s, b.get("delivered")), (200, True), b)
@@ -287,10 +290,10 @@ class Notifications(unittest.TestCase):
         # Host low-storage event ignores the per-app toggle (notes is off).
         s, _, b = gw.set_vars("notes", {"PLATFORM_NOTIFY": {"value": "off"}})
         self.assertEqual(s, 200, b)
-        lows_before = len(http_mock.bodies("low_storage"))
+        lows_before = len(http_mock.bodies("host.storage_floor_crossed"))
         s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 1 << 49})
         self.assertEqual(s, 200, b)
-        wait_for(lambda: len(http_mock.bodies("low_storage")) > lows_before, 30,
+        wait_for(lambda: len(http_mock.bodies("host.storage_floor_crossed")) > lows_before, 30,
                  "host low-storage delivery despite notes toggle off")
         s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 1 << 20})
         self.assertEqual(s, 200, b)
