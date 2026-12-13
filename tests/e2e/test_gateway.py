@@ -1,7 +1,7 @@
 """PB2 regressions (ported from the spike): the gateway's worker lifecycle, now driven through
 the management API and platform DB instead of a JSON fixture config. Real PocketBase under the
 real launcher; apps are provisioned through the API (D6), releases are seeded because release
-upload arrives in Phase 2."""
+upload is covered by the releases suite."""
 import concurrent.futures
 import http.client as httpc
 import json

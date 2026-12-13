@@ -48,7 +48,7 @@ pub struct FakeProvisioner {
     pub managed: Mutex<Vec<(String, String, String, String)>>,
     /// Upcoming managed steps to fail, so a retry can be observed.
     pub fail_managed: AtomicUsize,
-    /// Upcoming managed steps that report verified drift (D72).
+    /// Upcoming managed steps that report verified drift (D71).
     pub drift_managed: AtomicUsize,
 }
 impl Provision for FakeProvisioner {

@@ -64,19 +64,23 @@ establish compatibility with all container profiles.
    numeric owners and modes, including the platform DB, key, app data and
    releases. Save external credentials separately. Reserve host IDs
    30000–59999 (or their namespace mappings) for the app identities.
-2. Upgrade image and Compose together. Schema 7 assigns stable app IDs
-   in creation order. The gateway normalizes `/data` and `apps` to 0711
-   for traversal, makes control files private, gates each app directory
-   and its releases and tmp by its group (0710), and transfers `pb_data`
-   and `tmp/worker` to the app (0700). Logs stay private to the gateway.
-   Allow time for the first ownership walk. An interrupted transfer
-   resumes on startup. Verify status and wake each app. Schema 8 (D51)
-   copies every app's existing hostname into the routing table as its primary,
-   so no URL stops working, then adds each app's generated
+2. Upgrade image and Compose together. The current platform DB schema
+   is 12. Schema 7 assigns stable app IDs in creation order (D49); schema
+   8 (D51) copies every app's existing hostname into the routing table as
+   its primary, so no URL stops working, then adds each app's generated
    `<app-id>.<app base>` name (the management hostname is the base when no
    app base is set). Startup reports skipped names, including conflicts
-   with another app and additions that would exceed 16 names. To make
-   room, remove an unused alias and reapply the app base. Check `GET /api/v1/apps`: `hostnames` lists every name,
+   with another app and additions that would exceed 16 names; to make
+   room, remove an unused alias and reapply the app base. Schemas 9–12
+   (D59 backup settings and history, D60 multi-app key scopes, D64
+   app-management duties, D69 the full Administer-this-app grant) are
+   additive and need no operator action. The gateway normalizes `/data`
+   and `apps` to 0711 for traversal, makes control files private, gates
+   each app directory and its releases and tmp by its group (0710), and
+   transfers `pb_data` and `tmp/worker` to the app (0700). Logs stay
+   private to the gateway. Allow time for the first ownership walk. An
+   interrupted transfer resumes on startup. Verify status and wake each
+   app. Check `GET /api/v1/apps`: `hostnames` lists every name,
    and retained or custom names you no longer want go with
    `DELETE /api/v1/apps/{id}/hostnames/{hostname}` (see
    [reverse-proxy.md](reverse-proxy.md)). New generated names need DNS and
@@ -84,12 +88,12 @@ establish compatibility with all container profiles.
    working in the meantime.
 3. For rollback stop the new service and restore the complete pre-upgrade
    snapshot and matching credentials before starting the old image with
-   its original Compose file. Schema 7 binaries refuse schema 8, so there is
-   no downgrade in place: names, custom hostnames and primary changes made
-   after the upgrade exist only in the new DB and are lost by the restore
-   (apps then answer on the single hostname they had). Schema 6 binaries
-   refuse schema 7. Changing
-   ownership alone cannot roll back the DB. Restoring only the old DB
+   its original Compose file. A binary older than the database refuses
+   to start against it (the current schema is 12), so there is no
+   downgrade in place: hostnames, backups, key scopes and every other
+   post-upgrade change exist only in the new DB and are lost by the
+   restore (apps then answer on the single hostname they had before D51).
+   Changing ownership alone cannot roll back the DB. Restoring only the old DB
    also leaves app-owned data inaccessible to the old gateway. Verify
    the restored `apps/*/pb_data` and `apps/*/tmp` trees belong to 10001:10001
    inside the container. Preserve post-upgrade writes separately before

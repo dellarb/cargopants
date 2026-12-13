@@ -218,7 +218,7 @@ class LauncherTests(unittest.TestCase):
             good[:10] + ["maybe", ""],                            # landlock must be on|off
             good[:10] + ["", ""],
             good[:-1],                                            # the public URL argument is required
-            # D73: the public URL is exactly https://<lowercase host>, or empty.
+            # D72: the public URL is exactly https://<lowercase host>, or empty.
             *(good[:-1] + [u] for u in (
                 "http://a.example.test", "https://", "https://A.example.test", "https://a.example.test:8443",
                 "https://a.example.test/", "https://u@a.example.test", "https://a.example.test.", "https://-a.test",
@@ -259,7 +259,7 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
         self.procs.stop(p)
 
     def test_worker_is_told_its_primary_public_url(self):
-        """D73: the launcher publishes the PUBLIC_URL argument under the derived name, after app variables;
+        """D72: the launcher publishes the PUBLIC_URL argument under the derived name, after app variables;
         the name is refused in the variable block (any spelling), inherited values are cleared, and an
         empty argument publishes nothing."""
         name = NAMES["PUBLIC_URL_ENV"]

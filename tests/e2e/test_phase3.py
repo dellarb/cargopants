@@ -1,4 +1,4 @@
-"""Phase 3 gate flows over real HTTP with the real gateway, sandbox and pinned PocketBase:
+"""Lifecycle, policy, log and resource flows over real HTTP with the real gateway, sandbox and pinned PocketBase:
 the native dashboard policy and spoofed headers, retained logs (capture, redaction, floods,
 retention, a slow reader), idle eviction, mode and restart behaviour, durability across a
 gateway crash, live resources, the storage protections and the raised file-size cap."""
@@ -470,8 +470,8 @@ class LifecycleAndResources(unittest.TestCase):
                 written = data / "apps" / "app-0" / "tmp" / "worker" / "big.bin"
                 self.assertEqual(written.stat().st_size, 70 * 1024 * 1024)
                 self.assertTrue(worker_pid(gw.app_port("app-0")), "the worker survived the large write")
-                # The app's own writes are sampled and flagged (reactive). Phase 4 (D37) also
-                # terminates a running worker at its next storage sample: see test_phase4.
+                # The app's own writes are sampled and flagged (reactive). Termination
+                # (D37) also stops a running worker at its next storage sample: see test_phase4.
                 set_ok(gw, "app-0", PLATFORM_STORAGE_ALLOWANCE="1048576")
                 res = app_state(gw, "app-0")["resources"]
                 self.assertGreater(res["storage_bytes"]["data"], 70 * 1024 * 1024)

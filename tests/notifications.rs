@@ -1,4 +1,4 @@
-//! Phase 6 notifications (D41): sealed host settings, masking, merge
+//! Host notifications (D41): sealed host settings, masking, merge
 //! semantics, the per-app toggle, consumer filtering/cooldown/failure
 //! logging, and the test endpoint against loopback mocks only. Synthetic
 //! events are recorded by a fake transport; the only real sockets are

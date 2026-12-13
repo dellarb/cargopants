@@ -1,4 +1,4 @@
-/* Dashboard configuration seam (Phase 7).
+/* Dashboard configuration seam.
  *
  * authMode "session" (the default now that the D10 session endpoints are
  * served): the host key is exchanged once at POST /api/v1/sessions for an

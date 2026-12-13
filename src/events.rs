@@ -1,5 +1,5 @@
-//! Stable internal event types (D34) for Phase 6 notifications. They are recorded as
-//! lifecycle log entries (`fields.event`); Phase 6 delivery (D41, `notify.rs`) attaches at
+//! Stable internal event types (D34). They are recorded as lifecycle log
+//! entries (`fields.event`); delivery (D41, `notify.rs`) attaches at
 //! that same call for the subscribed kinds and must never block or recurse into it (I16).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

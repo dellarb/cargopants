@@ -2585,7 +2585,7 @@ async fn create_superuser(
             .uid
             .ok_or_else(|| ApiError::internal("superuser", "missing app identity"))?;
         // An app from before default provisioning gets its managed identity here, once.
-        // D72: verified drift of that identity does not block this operation — a host
+        // D71: verified drift of that identity does not block this operation — a host
         // creating a human account does not need the managed credential. The drift was
         // reported and the stored identity is untouched; a rotation repairs it.
         let settings_key = crate::delegated::ensure_identity(&p, &id, uid).await?;
@@ -2615,7 +2615,7 @@ async fn create_superuser(
                 "provisioning_failed",
                 "could not provision the superuser",
             ),
-            // D72: drift is reported for the managed identity only. The human step never
+            // D71: drift is reported for the managed identity only. The human step never
             // answers it, so if it ever did the operation failed as a whole.
             ProvisionError::Drift => ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2920,7 +2920,7 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
         };
         out.push(json!({"name": name, "secret": false, "value": value, "reserved": true, "read_only": false, "updated_at": at}));
     }
-    // D73: the platform-set public URL is shown, never writable (`read_only`). Its value is what
+    // D72: the platform-set public URL is shown, never writable (`read_only`). Its value is what
     // the next start publishes; `null` when no valid primary was found (the variable is unset).
     let url = crate::lifecycle::primary_public_url(&app.hostnames);
     out.push(json!({

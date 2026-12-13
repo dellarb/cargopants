@@ -37,9 +37,11 @@ Known gaps:
 - Some process metadata remains visible without Landlock (D49). The
   other layers were inspected on such a host: see the [threat
   model](threat-model.md#deep-inspection-without-landlock).
-- The container's `/dev/shm` is one shared, writable directory without
+- The container's `/dev/shm` is shared between app identities without
   Landlock (D52); the platform does not change its mode, and no `/dev/shm`
-  mount blocks startup. See
+  mount blocks startup. The shipped Compose files mount their own
+  root-owned `0700` tmpfs there, which closes it for workers on hosts
+  without Landlock (D68). See
   [production](production.md#devshm-isolation).
 - There is no hard per-app RAM or disk quota.
 
@@ -134,7 +136,7 @@ Known gaps:
     backups or PocketBase delegation. An app-set key issued with the optional
     app-management duties may create apps (capped, Deploy-only grant) or
     delete apps already in its set (D64); a single-app key never can.
-  - Only host keys issue and revoke keys (confirmed in Phase 0, D4).
+  - Only host keys issue and revoke keys (D4).
   - Lockout rule and bootstrap details: D3.
 - **Dashboard sessions:** a host key is exchanged for a temporary, secure
   browser session.
@@ -144,8 +146,8 @@ Known gaps:
     URLs or logs.
   - Document how TLS termination interacts with secure cookies.
 - **Discovery** on the management hostname: `GET /api/v1/info`,
-  `GET /openapi.json`, `GET /SKILL.md`. Anonymous visibility is a Phase 0
-  contract detail (D19, `GET /api/v1/info`); never expose operator config, secrets or app inventory
+  `GET /openapi.json`, `GET /SKILL.md`. Anonymous visibility is a contract
+  detail (D19, `GET /api/v1/info`); never expose operator config, secrets or app inventory
   anonymously.
 - Core paths (the full set is finalised in the contract and
   [`permissions.md`](permissions.md)):
@@ -161,7 +163,7 @@ GET    /api/v1/apps/{id}/active
 PUT    /api/v1/apps/{id}/active              # {"version":"1.2.0"}
 DELETE /api/v1/apps/{id}/releases/{version}  # inactive only
 PATCH  /api/v1/apps/{id}/variables           # atomic bulk update
-POST   /api/v1/apps/{id}/restart             # host key only
+POST   /api/v1/apps/{id}/restart             # host key, or app key with Deploy (D64)
 GET    /api/v1/apps/{id}/logs
 ```
 
@@ -188,19 +190,21 @@ GET    /api/v1/apps/{id}/logs
   private managed superuser with encrypted credentials before creation commits.
   - A supplied password is never retained, and never appears in argv, logs,
     responses or process metadata.
-  - Host callers can create additional native superusers later through the API.
+  - Native superusers can be managed later through the API: by host
+    callers, and by an app key holding Administer this app (D69), including
+    a separate human login a host creates on its own authority (D71).
     Other account management stays native in PocketBase.
   - Never falsely claim that the superuser was created.
   - Never expose a setup token or an uninitialised superuser route.
   - The mechanism must work with the stock runtime under the sandbox, with no
-    blanket bypass. Phase 0 names it in D6 (stock `superuser upsert` takes argv, so
-    it must not be used as-is).
+    blanket bypass. D6 names the mechanism (stock `superuser upsert` takes
+    argv, so it must not be used as-is).
 - **Variables** live in separate host and app tables.
   - The app table holds both ordinary config and reserved `PLATFORM_*`
     settings, which only host admins can write. Only ordinary variables reach
     the worker environment, beside platform-set values the launcher adds: the
     app's directories (D44) and its primary public URL
-    `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D73), read at each
+    `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72), read at each
     start, never settable by an app.
   - There is no inheritance engine and no external secrets provider.
   - Platform settings cover hostname, mode, idle/execution timeouts, egress
@@ -277,7 +281,7 @@ GET    /api/v1/apps/{id}/logs
 - **Recovery:** if activation fails, try the previous code once against the
   same data. If that also fails, disable the app and report both failures.
   - With no prior release, report the failure. The exact resulting state
-    (undeployed / failed / disabled) is part of the Phase 0 state machine
+    (undeployed / failed / disabled) is part of the state machine
     ([`state-machine.md`](state-machine.md), D14).
   - No migration rollback, automatic database rollback or recovery engine.
     (Opt-in per-app local backups and the manual same-app restore are the D59
@@ -293,7 +297,9 @@ GET    /api/v1/apps/{id}/logs
 ## 5. Lifecycle, security and resources
 
 - **Modes (admin-only):** `on-demand`, `always-on`, `disabled`.
-  - Explicit restart is admin-only. App keys can trigger implicit restarts
+  - Explicit restart is a host key, or an app key with Deploy on that app
+    (D64); start and stop are likewise transient runtime actions a Deploy
+    holder may call (D53). App keys can also trigger implicit restarts
     through deploys and variable changes.
   - Host Start and Stop preserve mode (D53). Stop suspends automatic recovery
     of an always-on app until a successful launch, mode change or platform
@@ -406,10 +412,10 @@ GET    /api/v1/apps/{id}/logs
   - Validate a restore on a separate clean install and on vanilla PocketBase.
     No cloning or full host backup. Per-app local backups are the D59 add-on
     below; they are not a host backup and never leave the data mount.
-- **Notifications:** host-level, through three channels (Phase 6, D41):
+- **Notifications:** host-level, through three channels (D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
-  - Telegram (bot token and chat ID), formatted for readability (D74)
+  - Telegram (bot token and chat ID), formatted for readability (D73)
   - SMTP
 
   Events are resource breach, failed activation, crash, recovery failure and

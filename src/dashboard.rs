@@ -6,7 +6,7 @@
 //!
 //! Credentials: the browser code keeps a pasted host key only in memory (see
 //! `dashboard/api.js`). The planned session transport (D10) is a client-side seam only;
-//! the session endpoints themselves are implemented by the Phase 7 second slice.
+//! the session endpoints themselves are implemented server-side.
 
 use crate::naming::{
     DASHBOARD_API_SCRIPT_PATH, DASHBOARD_CONFIG_SCRIPT_PATH, DASHBOARD_PATH, DASHBOARD_SCRIPT_PATH,

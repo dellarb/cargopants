@@ -1,4 +1,4 @@
-/* Real-browser dashboard coverage (Phase 7).
+/* Real-browser dashboard coverage.
  *
  * Drives the served dashboard in headless Chromium against a REAL gateway
  * container (scripts/browser-test.sh builds and starts it): browser-session

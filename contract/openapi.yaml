@@ -1059,7 +1059,7 @@ paths:
       description: |
         Always lists the supported platform settings (`reserved: true`) with
         their current or default value, the read-only platform-set public URL
-        (`read_only: true`, D73), then the ordinary variables. Secret
+        (`read_only: true`, D72), then the ordinary variables. Secret
         values are never returned, to any caller.
       x-status: implemented
       x-phase: 1
@@ -1084,7 +1084,7 @@ paths:
         `PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and
         `PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,
         no variable can set. The worker is also told its primary public
-        URL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D73),
+        URL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),
         read at each start (a primary change restarts nothing); that name is
         launcher-controlled in any spelling, so setting it is
         `422 reserved_variable`. After commit, if an ordinary variable
@@ -1418,7 +1418,7 @@ paths:
         Host only. The app worker is stopped for provisioning and can wake on
         the next request. Existing accounts are preserved. The password is
         never stored by the platform, logged or returned. Authorized
-        independently of the app's managed identity (D72): verified drift of
+        independently of the app's managed identity (D71): verified drift of
         that identity is reported for repair and does not refuse this request,
         and the stored identity is never altered by it. An email that already
         exists is `409 superuser_exists`, never a silent reset. Any other
@@ -2447,7 +2447,7 @@ components:
         secret: {type: boolean}
         value: {type: [string, "null"], description: "`null` when `secret` is true, or for the platform-set public URL when the app has no valid primary hostname."}
         reserved: {type: boolean, description: True for `PLATFORM_*` settings and the platform-set public URL.}
-        read_only: {type: boolean, description: "True for platform-set values no caller can write (D73: `<ENV>_PUBLIC_URL_PRIMARY`, listed with the URL the next start publishes; `updated_at` is the app's creation time). Clients should show it disabled."}
+        read_only: {type: boolean, description: "True for platform-set values no caller can write (D72: `<ENV>_PUBLIC_URL_PRIMARY`, listed with the URL the next start publishes; `updated_at` is the app's creation time). Clients should show it disabled."}
         updated_at: {type: string, format: date-time}
     Variables:
       type: object
@@ -3029,7 +3029,7 @@ components:
         telegram:
           type: [object, "null"]
           additionalProperties: false
-          description: "Messages are formatted (HTML) for readability; see D74."
+          description: "Messages are formatted (HTML) for readability; see D73."
           required: [chat_id]
           properties:
             bot_token: {type: [string, "null"], writeOnly: true, maxLength: 256}

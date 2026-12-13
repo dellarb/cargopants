@@ -1,4 +1,4 @@
-"""Dashboard serving and sessions (Phase 7) against the real gateway binary.
+"""Dashboard serving and sessions against the real gateway binary.
 
 This group proves the served-asset contract (management host only, headers,
 error shape) and drives — over the same HTTP calls the browser UI makes — the

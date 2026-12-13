@@ -13,7 +13,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// Ordered, append-only. `PRAGMA user_version` is the number applied.
 const MIGRATIONS: &[&str] = &[
-    // 1: Phase 1 schema.
+    // 1: Initial schema.
     "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
     CREATE TABLE host_settings (
@@ -54,7 +54,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX keys_app ON keys(app_id);
     ",
-    // 2: Phase 2 releases and the activation intent / last outcome (D13, D20).
+    // 2: Releases and the activation intent / last outcome (D13, D20).
     "
     CREATE TABLE releases (
         app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
@@ -69,7 +69,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE apps ADD COLUMN activation_intent TEXT;
     ALTER TABLE apps ADD COLUMN last_activation TEXT;
     ",
-    // 3: Phase 4 scheduled-job discovery per app (D36); removed with the app.
+    // 3: Scheduled-job discovery per app (D36); removed with the app.
     "
     CREATE TABLE cron_schedules (
         app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
@@ -80,7 +80,7 @@ const MIGRATIONS: &[&str] = &[
         updated_at TEXT NOT NULL
     ) STRICT;
     ",
-    // 4: Phase 7 dashboard sessions (D10). Only the token hash is stored; a session
+    // 4: Dashboard sessions (D10). Only the token hash is stored; a session
     // disappears with the key it was made from.
     "
     CREATE TABLE sessions (
@@ -93,7 +93,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX sessions_key ON sessions(key_id);
     ",
-    // 5: Phase 6 host notification settings (D41). The whole settings object
+    // 5: Host notification settings (D41). The whole settings object
     // (channels incl. credentials, event selection) is one sealed blob.
     "
     CREATE TABLE notification_settings (
@@ -197,7 +197,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX key_app_scopes_app ON key_app_scopes(app_id);
     ",
-    // D64: what an app-set key may do to the app set itself. A separate table, so no
+    // 11: D64: what an app-set key may do to the app set itself. A separate table, so no
     // existing key row is rewritten; a key without a row can neither create nor delete.
     "
     CREATE TABLE key_app_management (

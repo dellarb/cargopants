@@ -32,35 +32,35 @@ sandbox allows and never claims more.
 
 ## Invariants
 
-Each must be backed by a test in the phase named.
+Each must be backed by a test.
 
-| # | Invariant | Phase |
-| --- | --- | --- |
-| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase; unknown hosts wake nothing. | 1 |
-| I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. | 1 |
-| I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. | 1 |
-| I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. | 1 |
-| I5 | Secret values never appear in API responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. | 1 |
-| I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). | 1 |
-| I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. | 1, 2 |
-| I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). | 2 |
-| I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). | 2 |
-| I10 | Releases are immutable after publish; the active one cannot be deleted. | 2 |
-| I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). | 1 (port), 2 |
-| I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. | 3 |
-| I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address. PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). | 3 |
-| I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. | 3 |
-| I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
-| I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
-| I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
-| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. | 4 |
-| I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). | 4 |
-| I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. | 10 |
+| # | Invariant |
+| --- | --- |
+| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase; unknown hosts wake nothing. |
+| I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. |
+| I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. |
+| I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. |
+| I5 | Secret values never appear in API responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. |
+| I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). |
+| I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. |
+| I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). |
+| I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). |
+| I10 | Releases are immutable after publish; the active one cannot be deleted. |
+| I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). |
+| I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
+| I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address. PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
+| I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. |
+| I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. |
+| I16 | Notification delivery never blocks lifecycle work and never recurses. |
+| I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
+| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
+| I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
+| I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
 ## Reserved management routes
 
-The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and (Phase
-7) the dashboard at `/`. Nothing on it falls through to an app. On app hosts
+The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and the
+dashboard at `/`. Nothing on it falls through to an app. On app hosts
 the platform reserves **no** paths; the only interception is the native
 dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes.
 The route list was verified against PocketBase 0.43.1 and is pinned by the
@@ -124,8 +124,9 @@ prevents two gateways on one data directory.
   Workers can also read world-readable image files (for example
   `/etc/passwd` or the gateway binary). Keep secrets out of image files and
   command arguments.
-- The container's `/dev/shm` is one shared, writable tmpfs for every app.
-  The platform does not use it: the launcher points `HOME` and `TMPDIR` at
+- The container's `/dev/shm` is one shared, writable tmpfs for every app
+  identity, unless Landlock is active or the shipped Compose files' `0700`
+  entry is used (below). The platform does not use it: the launcher points `HOME` and `TMPDIR` at
   the app's private `tmp/worker`, so this is incidental shared space, not a
   dependency. Ordinary Docker mounts it root-owned at mode `1777` and does
   not change that: without Landlock it stays a shared, writable directory,
@@ -170,9 +171,11 @@ prevents two gateways on one data directory.
   on ordinary record routes (D29 residual); the policy governs routes, not
   token lifetime. With no trusted proxy an IP restriction sees the proxy's
   address, so it cannot tell clients apart (D28).
-- PocketBase sees every request from `127.0.0.1`; forwarded client addresses
-  are not passed to it, so its own per-IP rate limiting and logs cannot tell
-  clients apart.
+- PocketBase sees the address the gateway resolves for each request (D43,
+  I12): with no trusted proxies configured that is the proxy's own address
+  for every client, so PocketBase's per-IP rate limiting and logs cannot
+  tell clients behind the proxy apart; with `<ENV>_TRUSTED_PROXIES` set to
+  the proxy, each client's own address is passed instead.
 - Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12; ABI 8 was tested in the spike; ABI 7 is untested.
 - The no-Landlock configuration is verified only for amd64/x86_64 on kernel
   7.0.14 (LXC, shared PVE host kernel) against PocketBase 0.43.1; other

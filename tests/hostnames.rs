@@ -599,7 +599,7 @@ async fn management_host_change_moves_generated_names_without_dropping_old_ones(
 
 #[tokio::test]
 async fn the_published_public_url_follows_the_primary_and_cannot_be_set_by_an_app() {
-    // D73: every start publishes `https://<primary>`; a primary change is seen by the next
+    // D72: every start publishes `https://<primary>`; a primary change is seen by the next
     // start, a custom primary is published as is, and no stored variable can stand in for it.
     let h = Harness::new().await;
     let name = platform_gateway::naming::public_url_env();

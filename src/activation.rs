@@ -1,4 +1,4 @@
-//! Phase 2 operations: release upload and deletion (D7, D8, D20), transactional
+//! Release upload and deletion (D7, D8, D20), transactional
 //! activation with drain, stop, start, readiness and a single code-only revert
 //! (D13–D15), the variable restart (D11), and startup recovery of interrupted
 //! operations and staging debris.

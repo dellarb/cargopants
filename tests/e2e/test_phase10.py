@@ -17,7 +17,7 @@ from test_phase5 import export, import_app
 
 
 class DelegatedAdministration(unittest.TestCase):
-    # Reuse the same synthetic native users, files and restore fixture as Phase 5.
+    # Reuse the same synthetic native users, files and restore fixture as the portability tests.
     gateway = test_phase5.Portability.gateway
     setup_notes = test_phase5.Portability.setup_notes
     assert_content = test_phase5.Portability.assert_content
@@ -382,7 +382,7 @@ class DelegatedAdministration(unittest.TestCase):
                              ["recovery@example.test"])
 
     def test_human_login_survives_managed_identity_drift(self):
-        """D72: a drifted managed identity is reported, not used to refuse a host creating a
+        """D71: a drifted managed identity is reported, not used to refuse a host creating a
         human superuser, and it is never altered or reset by that request."""
         with Workdir() as root:
             gw = self.gateway(root / "source")

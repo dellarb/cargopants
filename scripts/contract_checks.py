@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 0 consistency checks for the contract and governing docs.
+"""Consistency checks for the contract and governing docs.
 
 Each check returns a list of problem strings; empty means pass. Used by
 tests/test_contract.py and runnable directly:

@@ -1,4 +1,4 @@
-"""Phase 6 notifications (D41) over real HTTP with local fake destinations only.
+"""Host notifications (D41) over real HTTP with local fake destinations only.
 
 The gateway runs in this container and delivers to loopback mocks served
 by this test process (an HTTP capture server and a hand-rolled SMTP

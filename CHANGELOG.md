@@ -3,10 +3,10 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
+## V1 candidate (decisions D1–D73)
 
 - Every worker start is told its primary public URL in `<ENV>_PUBLIC_URL_PRIMARY`
-  (`https://<primary hostname>`, D73), so an app no longer needs a hand-kept
+  (`https://<primary hostname>`, D72), so an app no longer needs a hand-kept
   `PB_PUBLIC_URL`-style variable to build absolute links. It is platform-set only (the
   name is reserved in any spelling), follows the primary at the next start without
   restarting anything, and is left unset if no valid primary is found. Existing variables
@@ -18,14 +18,14 @@ product name is a working title (see `docs/naming.md`).
   managed account is never shown, never used for that sign-in and never changed. An
   email that already exists stays `409 superuser_exists`, never a silent reset. After
   success the page offers the app's stock admin at `/_/` when its policy allows it,
-  explains a policy that is off or IP-restricted, and never changes it (D72).
-- That action is authorized on its own (D72). Verified drift of the app's managed
+  explains a policy that is off or IP-restricted, and never changes it (D71).
+- That action is authorized on its own (D71). Verified drift of the app's managed
   identity — its native record no longer matches the stored credential — is logged
   with the repair (rotate) and no longer refuses the request; the stored identity is
   left untouched, and every other managed failure still answers
   `409 managed_identity_conflict`.
 
-- Telegram notifications are formatted for readability (D74): an emoji title
+- Telegram notifications are formatted for readability (D73): an emoji title
   with the plain-language kind and app, the producer's sentence, and one detail
   line instead of the plain-text dump with raw JSON fields. If Telegram rejects
   the formatted message, delivery resends once as plain text. Webhook and SMTP
@@ -279,14 +279,14 @@ product name is a working title (see `docs/naming.md`).
   ordinary worker, whose idle timeout is unchanged. Nothing changes with
   `scheduled_jobs_may_sleep` off, where the app is kept awake anyway.
 
-- Phase 0-5: contract, sandboxed per-app PocketBase workers behind a hostname
+- Contract, sandboxed per-app PocketBase workers behind a hostname
   gateway, immutable release upload and transactional activation, per-app
   variables with write-only secrets, proxy trust and native-admin policy,
   bounded logs, resource limits, egress broker, scheduled-job handling,
   passphrase-protected export/import.
-- Phase 6 (D41): host notifications (webhook/ntfy, Telegram, SMTP) from sealed
+- Host notifications (D41) (webhook/ntfy, Telegram, SMTP) from sealed
   settings with bounded delivery.
-- Phase 7: management dashboard with browser sessions and CSRF.
+- Management dashboard with browser sessions and CSRF.
 - Dashboard UI refinement: page headers with primary actions, a labelled host
   summary strip, one-line app list with clickable rows and labelled status
   chips, underline tabs, grouped settings, single-reading local timestamps
@@ -294,13 +294,13 @@ product name is a working title (see `docs/naming.md`).
   table records, bottom-sheet dialogs). No API or behaviour change.
 - Notifications card: delivery health (D48 counters) opens from a button in the
   card head as a dialog instead of an unstyleable `<details>` expander.
-- Phase 9 (optional): ARM64 packaging is code-ready; **ARM64 support is not
+- ARM64 (optional): ARM64 packaging is code-ready; **ARM64 support is not
   claimed**.
-- Phase 10 (optional, **default off**): delegated PocketBase administration
-  (D42). Per-app opt-in; no app is enrolled and no key has these switches unless
+- Delegated PocketBase administration (optional, **default off**, D42):
+  per-app opt-in; no app is enrolled and no key has these switches unless
   a host configures it. Unreleased pending an independent review and operator
   go; the native dashboard handoff is not provided.
-- Phase 11 (D51): automatic app hostnames. The app ID is the routing name:
+- Automatic app hostnames (D51). The app ID is the routing name:
   every app routes `<app-id>.<app base>` (the management hostname is the base
   unless an app base is set) plus optional custom FQDNs, all at once, with one
   movable primary (API and dashboard: add, remove, Make primary). First saved
@@ -309,8 +309,7 @@ product name is a working title (see `docs/naming.md`).
   conflict to the operator. `PLATFORM_HOSTNAME` and `#` templates are gone.
   Schema 8 migrates existing hostnames in place; an older binary refuses the
   new schema, so rollback is the pre-upgrade backup.
-- Closeout: the Phase 10 static scan fails honestly on missing inputs or
-  findings; a slow delegated call no longer holds the worker lock against
+- Closeout: the static scan fails honestly on missing inputs or findings; a slow delegated call no longer holds the worker lock against
   ordinary app traffic (calls for one app stay serialized); the dashboard warns
   against authenticated plain SMTP (behaviour and defaults unchanged); release
   Compose UAT asserts the upload/rollback responses; the dashboard client-IP

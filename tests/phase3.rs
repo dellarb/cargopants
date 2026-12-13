@@ -1,4 +1,4 @@
-//! Phase 3 API tests without PocketBase: proxy-header handling and the native dashboard
+//! API tests without PocketBase: proxy-header handling and the native dashboard
 //! policy (D28, D29, I12, I13), the new settings, logs and resource endpoints (D30–D33),
 //! idle eviction, the cooldown, and the drain on a mode change. Workers here are `sleep`
 //! processes; real workers run in the container e2e suite.
@@ -484,7 +484,7 @@ async fn phase_3_settings_validate_apply_and_survive_a_restart() {
         )
         .await;
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
-    // PLATFORM_NOTIFY validates on/off since Phase 6 (D41), like egress (Phase 4).
+    // PLATFORM_NOTIFY validates on/off (D41), like egress (D35).
     let (s, b) = set_var(&h, "notes", "PLATFORM_NOTIFY", json!({"value": "1"})).await;
     assert_eq!(
         (s, code(&b)),

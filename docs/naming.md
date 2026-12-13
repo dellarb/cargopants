@@ -7,12 +7,15 @@ symbolic names below, never the literal values.
 
 ## Rules
 
-- Code defines every constant below exactly once, in one module (Phase 1:
-  `src/naming.rs` in the gateway crate; the launcher receives values as
-  arguments, never its own copy). Everything else derives from them.
+- Code defines every constant below exactly once, in one module
+  (`src/naming.rs` in the gateway crate; the launcher receives values as
+  arguments, never its own copy). Everything else derives from them. One
+  exception: `WORKER_ADDRESS_HEADER` and its lowercase twin are defined in
+  `src/access.rs`, beside the D43 policy that consumes them.
 - The literal working-title string may appear only in: this table, that one
   module, and the image/Compose name in packaging (which reads it from the
-  same place in Phase 8). `scripts/check-naming.py` enforces this.
+  same place). `tests/test_contract.py::test_naming_rule`, run through
+  `scripts/check.sh`, enforces this.
 - Docs write operator variables as `<ENV>_NAME` (e.g. `<ENV>_BOOTSTRAP_KEY`).
   The served skill doc and OpenAPI description are rendered with the real
   prefix substituted at build time from the constant; the checked-in sources
@@ -22,29 +25,32 @@ symbolic names below, never the literal values.
 
 | Constant | Current value | Used for | Fixed by |
 | --- | --- | --- | --- |
-| `PRODUCT_NAME` | `Esky` | Display name in `/api/v1/info`, dashboard title, log banner | Phase 0 |
-| `BINARY_NAME` | `esky` | Gateway executable name, process title | Phase 0 |
-| `LAUNCHER_NAME` | `${BINARY_NAME}-launcher` | Sandbox launcher executable (derived) | Phase 0 |
-| `ENV_PREFIX` (`<ENV>`) | `ESKY` | Operator env vars `<ENV>_*` (table below) | Phase 0 |
-| `IMAGE_NAME` | `esky` | Local image / Compose service name | Phase 0 |
-| `KEY_TOKEN_PREFIX` | `esky` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Phase 0 |
-| `SESSION_COOKIE` | `__Host-esky_session` (secure) / `esky_session` (insecure mode) | Dashboard session cookie | Phase 0 |
-| `SKILL_NAME` | `pocketbase-hosting` | `name:` in `/SKILL.md` front matter (neutral, not product-derived) | Phase 0 |
+| `PRODUCT_NAME` | `Esky` | Display name in `/api/v1/info`, dashboard title, log banner | Contract set |
+| `BINARY_NAME` | `esky` | Gateway executable name, process title | Contract set |
+| `LAUNCHER_NAME` | `${BINARY_NAME}-launcher` | Sandbox launcher executable (derived) | Contract set |
+| `ENV_PREFIX` (`<ENV>`) | `ESKY` | Operator env vars `<ENV>_*` (table below) | Contract set |
+| `IMAGE_NAME` | `esky` | Local image / Compose service name | Contract set |
+| `KEY_TOKEN_PREFIX` | `esky` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
+| `SESSION_COOKIE_SECURE` | `__Host-esky_session` | Dashboard session cookie (secure mode) | D10 |
+| `SESSION_COOKIE_INSECURE` | `esky_session` | Dashboard session cookie (plain-HTTP local mode) | D10 |
+| `SKILL_NAME` | `pocketbase-hosting` | `name:` in `/SKILL.md` front matter (neutral, not product-derived) | Contract set |
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
-| `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | Phase 3 follow-up |
-| `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | Phase 0 |
-| `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | Phase 11 |
-| `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every backup archive (D59) | Phase 11 |
-| `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Phase 0 |
-| `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Phase 0 |
+| `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | D43 |
+| `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | D12 |
+| `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | D59 |
+| `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every backup archive (D59) | D59 |
+| `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Contract set |
+| `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Contract set |
 | `API_BASE` | `/api/v1` | Management API base path | Spec (fixed) |
 | `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
-| `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | Phase 0 |
-| `CONTAINER_UID` | `10001` | Non-root runtime UID/GID (the gateway's early bootstrap drops to this pair and verifies it before serving) | Phase 0 (from spike) |
-| `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | Phase 7 |
-| `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | Phase 7 |
+| `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | D10 |
+| `NOTES_HEADER` | `X-Release-Notes` | Optional plain-text release note on release upload (D58) | D58 |
+| `PUBLIC_URL_PRIMARY` (`<ENV>_PUBLIC_URL_PRIMARY`) | — | Worker env var told the app's primary public URL at each start (D72) | D72 |
+| `CONTAINER_UID` | `10001` | Non-root runtime UID/GID (the gateway's early bootstrap drops to this pair and verifies it before serving) | Contract set (spike baseline) |
+| `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | D10 |
+| `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | D10 |
 
 ## Operator environment variables
 

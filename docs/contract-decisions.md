@@ -1,11 +1,16 @@
-# Contract decisions (Phase 0)
+# Contract decisions
 
 Each decision resolves an edge the spec left open. Format: **choice**, then
 *rationale*. IDs (`D1`…) are referenced from the spec, the OpenAPI contract
 ([`../contract/openapi.yaml`](../contract/openapi.yaml)), the
 [state machine](state-machine.md) and the [permission matrix](permissions.md).
 None of these materially changes approved behaviour; the items needing an
-operator answer are collected in the Phase 0 handoff.
+operator answer are collected in the operator-held handoff
+(`docs/handoffs/phase-0.md`, outside this repository).
+
+Numbering note: one number was dropped with a reverted add-on before any
+release; the three decisions after D70 are renumbered D71–D73 (nothing has
+been released, so no external references exist).
 
 ## Identity and routing
 
@@ -151,10 +156,9 @@ transaction as the write. See [permissions.md](permissions.md).
   cookies are still set by default because browsers see HTTPS. Plain-HTTP
   local testing needs `<ENV>_COOKIE_SECURE=false`, which is logged as a
   warning at start.
-- Session endpoints are part of the contract now; implementation is Phase 7
-  unless Phase 1 needs them earlier.
+- Session endpoints are part of the contract.
 
-**Phase 7 implementation notes (within the text above, none changes it):**
+**Implementation notes (within the text above, none changes it):**
 
 - *Reverse proxies.* Nothing in session handling reads `X-Forwarded-*` or the
   trusted-proxy list. HTTPS-ness is the `<ENV>_COOKIE_SECURE` setting
@@ -222,15 +226,15 @@ token is ever generated, because PocketBase prints an installer token only
 when `serve` starts with zero superusers, and every created app has one
 before any `serve`.
 
-Evidence (Phase 0, unsandboxed, AMD64, pinned v0.40.6, digest-verified):
+Evidence (unsandboxed, AMD64, pinned v0.40.6, digest-verified):
 FIFO + `migrate up` + hook created a superuser that could then authenticate
 via `auth-with-password`; a 7-char password failed with exit 1 and the
 message `password: Must be at least 8 character(s).`; `serve` against data
-with zero superusers printed a `/_/#/pbinstall/<JWT>` URL to stdout. Phase 1
-must re-verify under the launcher on both architectures (the launcher needs a
-provision mode with no `--http` and the FIFO path readable).
+with zero superusers printed a `/_/#/pbinstall/<JWT>` URL to stdout. This must hold under the launcher on both architectures
+(the launcher needs a provision mode with no `--http` and the FIFO path
+readable).
 
-Defence in depth: worker stdout/stderr capture (Phase 3) redacts any
+Defence in depth: worker stdout/stderr capture redacts any
 `pbinstall/` token, and activation refuses to `serve` an app whose
 provisioning is not recorded as complete.
 
@@ -240,7 +244,7 @@ the sandboxed hook to create an additional account. Duplicate emails return
 `409 superuser_exists`. Existing accounts and managed credentials are preserved.
 A stopped worker wakes normally on the next request.
 
-Imports (Phase 5): native superusers come from the imported `pb_data`. A
+Imports: native superusers come from the imported `pb_data`. A
 `superuser` in the import request is optional; it is **created only if the
 email does not already exist** (otherwise `409 superuser_exists`), and the
 import always provisions a fresh managed identity (D70). A sanitized export with no human superuser contains no
@@ -282,7 +286,7 @@ uninitialised superuser route never exists.
   not cover, is `422 archive_invalid` before any entry is read. Extraction
   keeps its own independent checks (path, type, size, magic and no-follow
   create) and does not rely on this one.
-- Limits (defaults; host settings in Phase 3): archive ≤ 64 MiB, ≤ 10,000
+- Limits (defaults; overridable host settings): archive ≤ 64 MiB, ≤ 10,000
   entries, uncompressed total ≤ 512 MiB, single file ≤ 128 MiB, per-entry
   compression ratio ≤ 200:1. Declared sizes are checked before writing and
   actual decompressed bytes are counted while writing; exceeding either
@@ -302,7 +306,7 @@ normalised tree: `hex(SHA-256(file bytes)) + "  " + path + "\n"` (the
 entries, empty directories, timestamps, modes, compression and ZIP metadata
 do not affect the hash. So the same content re-zipped by a different tool has
 the same hash, and two different trees never share one (modulo SHA-256).
-Phase 2 ships a golden-vector test.
+A golden-vector test pins this.
 
 ### D9 — Manifest and compatibility normalisation
 
@@ -409,7 +413,7 @@ and no directory.
   code is not reverted (code did not change). The worker stays stopped with
   `health: start_failed`; mode is unchanged. Response `422 restart_failed`
   with `details.committed: true` and the persisted (redacted) variables in
-  `state`. A later request or correction retries normally (Phase 3 cooldown
+  `state`. A later request or correction retries normally (the cooldown
   applies to always-on).
 
 ### D12 — Encryption key
@@ -436,13 +440,12 @@ backup and restore are in [credentials.md](credentials.md).
 ### D21 — Host settings, not free-form host variables
 
 Host-level state is a closed set of typed settings stored in the host
-variables table and exposed at `/api/v1/host/settings`: `base_domain`
-(Phase 1), `max_active_workers` (Phase 1, default 10 — superseded by D54),
-and the Phase 3
+variables table and exposed at `/api/v1/host/settings`: `base_domain`,
+`max_active_workers` (formerly default 10 — superseded by D54), and the
 settings `storage_floor_bytes`, `log_max_bytes`, `log_max_age_days`. There is no free-form host variable API because nothing consumes it:
 host values never reach workers and there is no inheritance; a host
 setting added by a later decision joins this same closed set and schema.
-Notification channels (Phase 6) are a separate typed resource.
+Notification channels (D41) are a separate typed resource.
 
 ## Activation
 
@@ -655,10 +658,10 @@ App keys can read and clear their own app's logs, as the spec allows ("status
 and logs"). Clearing records one lifecycle entry (`logs_cleared`, key ID,
 time) that cannot itself be cleared by the same call.
 
-## Phase 2 implementation decisions
+## Worker, release and activation implementation decisions
 
-These make D7, D11 and D13 concrete where Phase 2 had to choose. None changes
-approved behaviour.
+These make D7, D11 and D13 concrete where implementation had to choose. None
+changes approved behaviour.
 
 ### D25 — Worker environment and private temp directory
 
@@ -700,9 +703,9 @@ bug cannot override the sandbox environment.
   applies to entries larger than 1 MiB; smaller entries are bounded by the
   total and per-file caps instead, because a few KiB of repeated bytes
   legitimately compress beyond 200:1.
-- Until Phase 3 makes it a host setting, the free-space floor is 256 MiB.
-  Upload needs archive + declared size above the floor; activation needs the
-  floor itself.
+- The free-space floor is a host setting (`storage_floor_bytes`, default
+  256 MiB, D32). Upload needs archive + declared size above the floor;
+  activation needs the floor itself.
 - An upload checks the app instance it saw before reading the body, and
   revalidates any app key before an existing-version response or publication.
   The insert transaction repeats both checks. Release deletion revalidates
@@ -742,10 +745,10 @@ recovery rule and never leaves a row without its tree.
 - **Shutdown:** if the gateway is stopping during an activation, nothing is
   persisted; the intent stays, and the next start records `interrupted`.
 
-## Phase 3 decisions
+## Lifecycle, dashboard policy, logs and resources
 
-These pin what Phase 3 (lifecycle, native dashboard policy, logs, resources)
-had to choose. They were written before the code and the code cites them.
+These pin what lifecycle, native dashboard policy, logs and resources had
+to choose. They were written before the code and the code cites them.
 
 ### D28 — Reverse proxies and the client address (I12)
 
@@ -849,9 +852,8 @@ routing) depends on it.
 ### D30 — Lifecycle durability, mode changes, restart, eviction, cooldown
 
 - Modes and timeouts are `PLATFORM_*` settings in the platform DB and are
-  durable by construction; Phase 3 adds `PLATFORM_EXEC_TIMEOUT` (whole
-  seconds, 1–600, default 30): the gateway's deadline for an ordinary
-  response. SSE streams are exempt. A timeout does not stop app code (known).
+  durable by construction; `PLATFORM_EXEC_TIMEOUT` (whole seconds, 1–600,
+  default 30) is the gateway's deadline for an ordinary response. SSE streams are exempt. A timeout does not stop app code (known).
 - **Mode change to `disabled`** on an app with a running worker uses the
   operation lock, then persists the setting, enters `maintenance` (intent
   `kind: "mode"`), drains ordinary requests for ≤ 5 s (D13), stops the
@@ -970,9 +972,9 @@ routing) depends on it.
   - **Reactive where the app writes:** the sampler logs
     `app.storage_allowance_exceeded` (warn, at most once per 10 min) and the
     app's `resources.storage_over_allowance` is true. Nothing is terminated
-    and wakes are not blocked in Phase 3 (blocking would stop the owner from
-    cleaning up). Phase 4 terminates a *running* worker over its allowance
-    (D37); a dormant app is still only flagged.
+    and wakes are not blocked (blocking would stop the owner from cleaning
+    up). A *running* worker over its allowance is terminated (D37); a
+    dormant app is still only flagged.
   - Activation writes nothing new and is not blocked by the allowance.
 - `storage_floor_bytes` (host setting, default 256 MiB, 0 allowed) replaces
   the fixed constant. Uploads need `free ≥ floor + archive + declared
@@ -999,7 +1001,7 @@ routing) depends on it.
 | single file 2 GiB | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
 | storage allowance | hard for uploads; **reactive** for app writes | D32 |
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
-| memory | **reactive** (Phase 4, D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
+| memory | **reactive** (D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
 | OOM preference | kernel `oom_score_adj` 800 | biases victim selection toward workers |
 | CPU | observed only | sampled `cpu_percent`, no limit; `GOMAXPROCS=2` |
 
@@ -1012,11 +1014,11 @@ routing) depends on it.
   running workers from `/proc/<pid>` (the launcher `exec`s PocketBase).
   The target intervals are 2 s for RSS/CPU and 60 s for storage. A *hard* limit
   rejects at admission; a *reactive* limit only logs, flags and (D37)
-  terminates, always behind the D30 cooldown. Nothing in Phase 3 is called a
+  terminates, always behind the D30 cooldown. Nothing here is called a
   quota.
 - No metrics history: only the latest sample is kept.
 
-### D34 — Internal event types (for Phase 6; no delivery)
+### D34 — Internal event types (recorded only; delivery is D41)
 
 Stable `type` strings, carried as `fields.event` in lifecycle log entries and
 defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
@@ -1024,19 +1026,19 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 `app.restarted`, `app.mode_changed`, `app.cooldown_started`,
 `app.activated`, `app.activation_failed`, `app.logs_cleared`,
 `app.output_dropped`, `app.storage_allowance_exceeded`,
-`host.storage_floor_crossed`, and from Phase 4 `app.resource_limit_exceeded`
+`host.storage_floor_crossed`, `app.resource_limit_exceeded`
 (D37; `fields.resource` is `memory` or `storage`), `app.cron_wake_failed`
 (D36; timed wakes and, with scheduled sleep off, kept-awake starts),
 `app.egress_blocked` (D35, at most one entry a minute with a count) and `app.egress_broker_failed` (D39, once per broker exit, with a
 non-secret `reason`), plus from the D40 wake monitor `app.cron_wake_late`
 and `app.cron_wake_missed` (at most one each per due minute). Emitting
 writes the lifecycle entry only;
-Phase 6 attaches delivery to the same call and must never block it (I16).
+Delivery (D41) attaches to the same call and must never block it (I16).
 
-## Phase 4 decisions
+## Conditional capabilities: egress, scheduled jobs, resources
 
-Conditional capabilities (spec §5, Phase 4 card). Each is implemented with
-its agreed fallback; D38 is the capability matrix.
+Conditional capabilities (spec §5). Each is implemented with its agreed
+fallback; D38 is the capability matrix.
 
 ### D35 — Egress: the agreed public-only fallback toggle
 
@@ -1098,7 +1100,7 @@ its agreed fallback; D38 is the capability matrix.
   requested destination IP. Host routing, NAT and forwarding determine where
   an allowed connection ultimately goes. Private-network isolation under
   arbitrary host routing is outside this guarantee.
-- **Validation scope.** The operator-held Phase 4 handoff records
+- **Validation scope.** The operator-held handoff for this work records
   policy checks and local synthetic DNS/HTTP evidence. General outbound-on
   operation remains unvalidated. The default remains `off`.
 - Refused connections are logged as `app.egress_blocked` (warn, at most one
@@ -1236,7 +1238,7 @@ its agreed fallback; D38 is the capability matrix.
   refresh the reported value but never defer that timer.
   The free-space floor is checked before an upload writes anything (the body is held in memory,
   ≤ 64 MiB, and extraction is admitted with declared sizes and headroom) and
-  before activation; Phase 5 import must apply the same check.
+  before activation; import applies the same check.
 - **CPU:** observed only (`cpu_percent`); `GOMAXPROCS=2` bounds Go's
   parallelism. Disclosed as unsupported.
 - D49 requires ABI 6 or newer whenever the Landlock layer is selected.
@@ -1337,7 +1339,7 @@ and the D49 Compose capabilities.
   still owns execution, and an app that repeatedly misses its due minute
   belongs in explicit `always-on`.
 
-### D41 — Notifications (Phase 6): sealed host settings, event mapping, bounded delivery
+### D41 — Notifications: sealed host settings, event mapping, bounded delivery
 
 - **Channels and settings.** Three host-level channels — webhook (custom
   headers/body plus an `ntfy` preset), Telegram, SMTP — configured as one
@@ -1910,7 +1912,7 @@ the layer that hides what UID separation cannot.
   /apps/{id}/primary-hostname` moves it in one update. The primary is a
   platform label only: nothing is redirected, no worker restarts, and
   PocketBase's Application URL, hooks, OAuth settings and email links are
-  untouched (D73 publishes the primary to the next worker start as a read-only
+  untouched (D72 publishes the primary to the next worker start as a read-only
   variable; it still sets no PocketBase setting) (opting in to managing PocketBase's URL is a separate later slice,
   to be proven on stock PocketBase first). The primary and the generated
   name cannot be removed (`409 hostname_primary` / `hostname_generated`).
@@ -2932,7 +2934,7 @@ delegated routes still answer `403` until a host enrolls the app (D42).
   rotation has stored its candidate password, the lazy ensure leaves the native
   password alone so the rotation itself finishes the swap.
 
-### D72 — Host human-account creation is authorized on its own
+### D71 — Host human-account creation is authorized on its own
 
 **Choice.** A host creating a separate human PocketBase superuser
 (`POST /api/v1/apps/{id}/superusers`, D6) is authorized independently of the app's
@@ -2957,7 +2959,7 @@ managed identity (D70). Verified drift of that identity does not block it.
   `forbidden_scope`), no proxy or automatic sign-in is added, and the app's
   `PLATFORM_ADMIN_UI` policy is reported by the dashboard but never changed by it.
 
-### D73 — The worker is told its primary public URL
+### D72 — The worker is told its primary public URL
 
 **Choice.** Every serve start publishes one more platform-set variable,
 `<ENV>_PUBLIC_URL_PRIMARY`, whose value is `https://<primary hostname>`: the app's
@@ -3004,7 +3006,7 @@ change. Apps that ignore it, and apps that already set their own variable such a
   name being reserved. D51's sentence that nothing changes in PocketBase's own URL
   settings stands: the platform publishes a value and touches no setting.
 
-### D74 — Telegram messages are formatted; the other channels keep the plain body
+### D73 — Telegram messages are formatted; the other channels keep the plain body
 
 **Choice.** Telegram delivery renders an HTML message (`parse_mode: HTML`) instead
 of the shared plain-text body: a bold emoji title with the plain-language kind

@@ -1,4 +1,4 @@
-"""Phase 4 gate flows with the real gateway, launcher, broker and pinned PocketBase, under the
+"""Egress, scheduled-job and resource flows with the real gateway, launcher, broker and pinned PocketBase, under the
 ordinary Docker restrictions and `--network none`: egress off/on (D35) against local mocks only
 (a loopback DNS server on the configured resolver address and an HTTP mock on its port 53;
 "public" destinations are unreachable because the container has no network), scheduled-job

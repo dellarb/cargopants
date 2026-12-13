@@ -1,4 +1,4 @@
-//! Phase 4 API and lifecycle tests without PocketBase: the egress and memory settings
+//! API and lifecycle tests without PocketBase: the egress and memory settings
 //! (D35, D37), the scheduled-job wake plan and its eviction/idle protection (D36), and the
 //! reactive memory and storage terminations (D37). Workers here are `sleep` processes; the
 //! real launcher, broker and PocketBase hook run in the container e2e group `phase4`.

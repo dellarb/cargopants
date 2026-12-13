@@ -34,7 +34,7 @@ pub const SKILL_PATH: &str = "/SKILL.md";
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
 /// Optional plain-text release note on `POST /apps/{id}/releases` (D58).
 pub const NOTES_HEADER: &str = "X-Release-Notes";
-/// Dashboard document and its static assets, served on the management host only (Phase 7).
+/// Dashboard document and its static assets, served on the management host only.
 pub const DASHBOARD_PATH: &str = "/";
 pub const DASHBOARD_CONFIG_SCRIPT_PATH: &str = "/assets/config.js";
 pub const DASHBOARD_SCRIPT_PATH: &str = "/assets/app.js";
@@ -47,7 +47,7 @@ pub fn env_name(suffix: &str) -> String {
     format!("{ENV_PREFIX}_{suffix}")
 }
 
-/// D73: the worker environment variable that publishes the app's primary public URL,
+/// D72: the worker environment variable that publishes the app's primary public URL,
 /// `<ENV_PREFIX>_PUBLIC_URL_PRIMARY`. The launcher is built with this exact name
 /// (`PUBLIC_URL_ENV` in `gateway names`), so C never spells the product.
 pub fn public_url_env() -> String {

@@ -80,7 +80,9 @@ can still use the API directly for their app).
   cookie carry a CSRF token; scripts keep using bearer keys unchanged.
 - **Apps:** live status and resources; provision an empty app with its
   initial superuser; upload release ZIPs, activate (with the 58 s timeout
-  polled via `GET /active`), delete inactive releases; restart.
+  polled via `GET /active`), delete inactive releases; start, stop and
+  restart; and an "Open PocketBase Admin" shortcut to the app's stock
+  admin when its policy allows it.
 - **Variables & settings:** atomic bulk edits with secrets masked
   (write-only — a secret is shown as bullets and must be re-entered to
   change), plus the `PLATFORM_*` settings with reset-to-default.
@@ -118,7 +120,7 @@ detail to a per-run folder and prints only a short summary:
 scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
-scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 (a full run fans phase4 out as its five shards; see tests/e2e/run.py)
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4 out as its shards; see tests/e2e/run.py)
 scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
 scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)

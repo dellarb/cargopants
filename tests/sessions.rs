@@ -1,4 +1,4 @@
-//! Dashboard sessions (Phase 7 integration, D10): exchange, cookie flags, CSRF/Origin,
+//! Dashboard sessions (integration, D10): exchange, cookie flags, CSRF/Origin,
 //! bearer precedence, idle/absolute expiry, key revocation/expiry, logout, and that an
 //! ordinary TLS proxy needs no platform setting. In-process against a real `Platform`;
 //! the real-browser run is `scripts/browser-test.sh`.

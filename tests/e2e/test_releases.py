@@ -1,4 +1,4 @@
-"""Phase 2 gate flows over real HTTP with the real gateway, sandbox and pinned PocketBase:
+"""Release flows over real HTTP with the real gateway, sandbox and pinned PocketBase:
 upload (idempotent, conflicting, malicious, incompatible), variables and leak-free secret
 injection, activation, a version switch that keeps data, broken hooks and migrations,
 code-only recovery and its honest limits, failed restarts, disable behaviour, activation

@@ -29,7 +29,7 @@
  *
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
  *
- * D73: serve also publishes PUBLIC_URL_ENV (the build-time name, `gateway names`) as the app's primary
+ * D72: serve also publishes PUBLIC_URL_ENV (the build-time name, `gateway names`) as the app's primary
  * public URL, from the PUBLIC_URL argument: "" publishes nothing (fail closed); otherwise it must be
  * https://<lowercase host>, no port, path or userinfo, or the launcher exits 125. The name is refused
  * from the variable block (allowed_name), so it can only come from that argument.
@@ -205,7 +205,7 @@ static int allowed_name(const char *s, size_t len) {
         if (strlen(controlled[i]) == len && !strncmp(s, controlled[i], len)) return 0;
     return 1;
 }
-/* D73: "" (publish nothing) or exactly https://<host>: lowercase letters, digits, '.' and '-', labels
+/* D72: "" (publish nothing) or exactly https://<host>: lowercase letters, digits, '.' and '-', labels
  * that do not start or end with '-', no port, userinfo, path or trailing dot, at most 253 host bytes. */
 static int public_url_ok(const char *u) {
     if (!*u) return 1;
@@ -413,7 +413,7 @@ int main(int argc, char **argv) {
          * are PLATFORM_*, which allowed_name() refuses, so no app variable can set or override them. */
         if (setenv("PLATFORM_APP_PUBLIC_DIR", pub, 1) || setenv("PLATFORM_APP_RELEASE_DIR", release, 1) ||
             setenv("PLATFORM_APP_DATA_DIR", data, 1) || setenv("PLATFORM_APP_HOOKS_DIR", hooks_dir, 1)) die("environment");
-        /* D73: the primary public URL, after app variables and from argv only: the name is refused in
+        /* D72: the primary public URL, after app variables and from argv only: the name is refused in
          * the variable block, so nothing stored or inherited can have set it; empty publishes nothing. */
         if (*public_url && setenv(PUBLIC_URL_ENV, public_url, 1)) die("environment");
         if (memory) {

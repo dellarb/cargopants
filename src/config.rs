@@ -32,7 +32,7 @@ pub struct Config {
     /// D28: peers whose `X-Forwarded-For` is read, only to find the client address for the
     /// per-app dashboard allow-list. Optional; never needed for HTTPS or routing.
     pub trusted_proxies: Vec<Cidr>,
-    /// Consumed by the Phase 7 session cookie.
+    /// Consumed by the dashboard session cookie.
     pub cookie_secure: bool,
     /// D49: `<ENV>_ISOLATION` (`auto`, the default; `standard`; `strict`).
     pub isolation: crate::isolation::Mode,

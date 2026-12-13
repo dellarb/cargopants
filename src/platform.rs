@@ -38,7 +38,7 @@ pub const MAX_EXEC_SECONDS: u64 = 600;
 pub const STABLE_UPTIME: Duration = Duration::from_secs(60);
 /// D30: an idle worker must have been quiet this long to be evicted.
 pub const MIN_EVICT_IDLE: Duration = Duration::from_secs(1);
-/// Host free-space floor for uploads and activation (D7). Phase 3 makes it a host setting.
+/// Host free-space floor for uploads and activation (D7), a host setting.
 pub const DEFAULT_STORAGE_FLOOR_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -215,7 +215,7 @@ pub struct AppRuntime {
     /// Keeps a worker port tied to this app until upstream requests have headers.
     pub upstream: tokio::sync::RwLock<()>,
     /// Per-app operation lock (D13): held by create-provisioning, deletion, and the
-    /// Phase 2 operations. A second operation gets 409 immediately.
+    /// release operations. A second operation gets 409 immediately.
     pub op_lock: Arc<Mutex<()>>,
     /// Serialises release publication and release deletion with app deletion.
     pub releases: Mutex<()>,

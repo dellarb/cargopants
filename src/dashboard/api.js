@@ -1,4 +1,4 @@
-/* Dashboard API client + transports (Phase 7, slice one).
+/* Dashboard API client + transports.
  *
  * Two transports behind one interface:
  *  - BearerTransport (active): a host key pasted at login is validated against

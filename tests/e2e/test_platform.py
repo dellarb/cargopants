@@ -1,4 +1,4 @@
-"""Phase 1 gate flows over real HTTP with the real gateway, sandbox and PocketBase:
+"""Platform flows over real HTTP with the real gateway, sandbox and PocketBase:
 bootstrap, empty apps and keys, 503 on undeployed hosts, host separation, secrets,
 persistence, deletion, fail-closed startup."""
 import base64
@@ -242,8 +242,8 @@ class PlatformFlows(unittest.TestCase):
                 self.assertNotIn(secret, json.dumps(b))
                 row = next(v for v in b["variables"] if v["name"] == "API_TOKEN")
                 self.assertEqual((row["secret"], row["value"]), (True, None))
-            # Everything persisted: settings, app, keys. Phase 3 adds the storage floor and the
-            # log bounds (D31/D32), which keep their defaults across the restart; the
+            # Everything persisted: settings, app, keys. The storage floor and the
+            # log bounds (D31/D32) keep their defaults across the restart; the
             # scheduled-sleep host setting (D36) likewise stays off.
             self.assertEqual(gw.api("GET", "/api/v1/host/settings")[2],
                              {"base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,

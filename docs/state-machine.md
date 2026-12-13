@@ -227,7 +227,7 @@ and is never reported as an activation.
   ready within the start deadline, or exits before readiness, fails the start
   through the ordinary `start_failed` + D30 cooldown path.
 
-## Invariants (tested from Phase 2)
+## Invariants
 
 1. `maintenance` exists only while the per-app lock is held or an intent row
    is present; startup recovery clears every intent before serving.

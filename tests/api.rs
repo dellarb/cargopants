@@ -70,7 +70,7 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // Phase 10 is an optional API alongside the V1 operations; Phase 11 (D51) is served.
+    // The add-on operation blocks below are served alongside the core operations.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
@@ -1759,7 +1759,7 @@ async fn state_dependent_answers_for_app_hostnames() {
     h.set_base_domain("example.test").await;
     h.create_app("alpha").await;
     let host = "alpha.example.test";
-    // Seeded as Phase 2 will leave them: an active release recorded in the DB.
+    // Seeded as a deployed app looks: an active release recorded in the DB.
     let set = |lifecycle: &str| {
         h.p.db.with(|c| {
             c.execute(
@@ -1982,7 +1982,7 @@ async fn variables_secrets_and_reserved_settings() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    // D73: the platform-set public URL is listed beside the settings, read-only.
+    // D72: the platform-set public URL is listed beside the settings, read-only.
     let url_env = platform_gateway::naming::public_url_env();
     let mut expected = vec![
         "PLATFORM_ADMIN_UI",
@@ -4273,9 +4273,9 @@ async fn lazy_identity_retry_reuses_the_stored_credentials() {
     assert!(identity(&h).0["next"].is_string());
 }
 
-// ---------------------------------------------------------------- D72: host human-account creation
+// ---------------------------------------------------------------- D71: host human-account creation
 
-/// D72: host human-account creation is authorized on its own. Verified drift of the app's
+/// D71: host human-account creation is authorized on its own. Verified drift of the app's
 /// managed identity is reported for repair and does not block it: the stored identity is
 /// left byte-identical (never reset or replaced), the human step still runs, and an
 /// unrelated managed failure is still an error.

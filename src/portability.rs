@@ -729,7 +729,7 @@ async fn import_app(
                     invalid("PocketBase could not open and verify the staged data")
                 }
                 ProvisionError::Storage(e) => e,
-                // D72: drift names the managed identity's native record, which a staged
+                // D71: drift names the managed identity's native record, which a staged
                 // import tree has not got; it is never this path's answer.
                 ProvisionError::Required | ProvisionError::Drift => unreachable!(),
             });

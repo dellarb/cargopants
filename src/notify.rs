@@ -1,4 +1,4 @@
-//! Host notifications (D41, Phase 6): sealed host settings, event mapping,
+//! Host notifications (D41): sealed host settings, event mapping,
 //! and bounded, non-blocking delivery to webhook/ntfy, Telegram and SMTP.
 //!
 //! Producers (`Platform::log_event`, the host-floor edge) only ever
@@ -136,7 +136,7 @@ impl Category {
         Category::ALL.into_iter().find(|c| c.as_str() == s)
     }
 
-    /// D74: the plain-language label shown in a Telegram title.
+    /// D73: the plain-language label shown in a Telegram title.
     pub fn label(self) -> &'static str {
         match self {
             Category::ResourceBreach => "Resource limit",
@@ -160,7 +160,7 @@ impl Category {
         }
     }
 
-    /// D74: the severity emoji prefixed to a Telegram title.
+    /// D73: the severity emoji prefixed to a Telegram title.
     pub fn emoji(self) -> &'static str {
         match self {
             Category::ResourceBreach
@@ -747,7 +747,7 @@ impl Notification {
     }
 
     /// Plain-text body shared by ntfy and SMTP, and Telegram's plain
-    /// fallback (D74).
+    /// fallback (D73).
     pub fn body_text(&self) -> String {
         let mut s = format!(
             "{}\nevent: {}\ncategory: {}\napp: {}\ntime: {}\n\n{}",
@@ -772,7 +772,7 @@ impl Notification {
         s
     }
 
-    /// D74: the Telegram rendering (HTML `parse_mode`): a bold title, the
+    /// D73: the Telegram rendering (HTML `parse_mode`): a bold title, the
     /// producer's sentence, one plain detail line built from the same
     /// allowlisted fields, and the machine event name as a footer. No
     /// JSON reaches the chat; every interpolated value is HTML-escaped.
@@ -836,7 +836,7 @@ impl Notification {
     }
 }
 
-/// D74: escape a value interpolated into a Telegram HTML message.
+/// D73: escape a value interpolated into a Telegram HTML message.
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -855,7 +855,7 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
-/// D74: one allowlisted field as a `label value` detail fragment, or
+/// D73: one allowlisted field as a `label value` detail fragment, or
 /// `None` when the field says nothing (an absent optional value).
 fn field_text(key: &str, value: &Value) -> Option<String> {
     let label = match key {
@@ -1693,7 +1693,7 @@ impl Transport for RealTransport {
                 // D48: the Bot API rate limit (429) and provider-side 5xx
                 // are transient — the message was not sent.
                 if code == 400 {
-                    // D74: Telegram rejected the formatted message, so
+                    // D73: Telegram rejected the formatted message, so
                     // nothing was delivered; resend once as plain text.
                     let plain = json!({
                         "chat_id": cfg.chat_id,

@@ -1,4 +1,4 @@
-//! Phase 2 API tests without PocketBase: release upload (D7, D8, D20), deletion (I10),
+//! Release API tests without PocketBase: release upload (D7, D8, D20), deletion (I10),
 //! activation preflight and failure outcomes (D13–D15), the variable restart rules (D11),
 //! and startup recovery of interrupted operations and staging debris. The launcher path
 //! does not exist here, so every start attempt fails; successful starts run in the

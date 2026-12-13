@@ -31,7 +31,7 @@ example in step with `pocketbase.lock`.
 
 Everything above also works in the browser dashboard served at the
 management URL root (`/`): sign in with the host key, then use Apps (create,
-upload, activate, variables/settings, logs, export/import, danger-zone
+upload, activate, start/stop, variables/settings, logs, export/import, danger-zone
 delete), Host (settings, live status, honest limit kinds) and Keys (create
 with the token shown once, revoke). The authoritative API behaviour is the
 served agent guide — `GET /SKILL.md` on your management host — and the

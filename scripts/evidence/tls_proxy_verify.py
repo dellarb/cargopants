@@ -1,4 +1,4 @@
-"""Real TLS reverse-proxy verification for Phase 3 (synthetic data only, local only).
+"""Real TLS reverse-proxy verification (synthetic data only, local only).
 
 Vanilla Caddy in front of the gateway's ordinary HTTP listener:
   * `reverse_proxy` with NO `header_up`/`header` directives of any kind: the proxy's

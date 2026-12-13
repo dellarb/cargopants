@@ -1,6 +1,6 @@
 //! Worker lifecycle (ported from the PB2 spike): per-app lock, start dedup, readiness,
 //! generations, leases, SSE-aware idle stop, capacity, always-on reconcile; plus the
-//! Phase 1 app operations that touch the filesystem: provisioning (D6) and deletion (D16).
+//! app operations that touch the filesystem: provisioning (D6) and deletion (D16).
 
 use crate::{
     db,
@@ -45,7 +45,7 @@ fn worker_address_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     env
 }
 
-/// D73: the public URL a worker is told: `https://` plus the app's primary hostname (D51),
+/// D72: the public URL a worker is told: `https://` plus the app's primary hostname (D51),
 /// lowercase, no port, path or trailing slash; empty (publish nothing) when the app has no
 /// primary row or its name is not a plain hostname. The scheme is always https: a browser reaches
 /// the app through the operator's TLS front, never through the gateway's own listener.
@@ -105,7 +105,7 @@ pub struct WorkerOptions {
     /// D66: LAN egress. Only widens the destinations a brokered connect may reach.
     pub lan: bool,
     pub memory_limit: Option<u64>,
-    /// D73: `https://<primary hostname>`, or empty when no valid primary is found (published
+    /// D72: `https://<primary hostname>`, or empty when no valid primary is found (published
     /// nothing, fail closed). Read from the routed names at this start.
     pub public_url: String,
     /// False when the reporting hook could not be added (a release file uses its name).
@@ -271,8 +271,7 @@ fn redact_key_tokens(text: &str) -> String {
     out
 }
 
-/// Bounded capture of a worker's stdout/stderr: the first and the last few KiB
-/// (Phase 3 replaces this with real logs).
+/// Bounded capture of a worker's stdout/stderr: the first and the last few KiB.
 #[derive(Default)]
 pub struct Output {
     head: Vec<u8>,
@@ -551,7 +550,7 @@ impl Platform {
             // API refuses to set them, but a row written by an older version may still exist,
             // and the launcher would refuse the entry and fail the start. Deleting such a row
             // stays possible through the API.
-            // (D73's published URL name is launcher-controlled in any spelling.)
+            // (D72's published URL name is launcher-controlled in any spelling.)
             if crate::validate::is_reserved_prefix(&r.name)
                 || crate::validate::is_launcher_controlled(&r.name)
             {
@@ -575,7 +574,7 @@ impl Platform {
         Ok((env, secrets))
     }
 
-    /// D73: the URL a start of this app publishes, read from the routed names now, so a primary
+    /// D72: the URL a start of this app publishes, read from the routed names now, so a primary
     /// change is seen by the next start (a running worker keeps the value it started with).
     pub async fn public_url(&self, id: &str) -> Result<String> {
         let idc = id.to_string();
@@ -994,7 +993,7 @@ impl Platform {
             .arg(if opts.egress { "on" } else { "off" })
             .arg(opts.memory_limit.unwrap_or(0).to_string())
             .arg(if self.isolation.landlock { "on" } else { "off" })
-            // D73: after the variable block in effect (the launcher applies it last, from argv).
+            // D72: after the variable block in effect (the launcher applies it last, from argv).
             .arg(&opts.public_url)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2740,7 +2739,7 @@ mod tests {
 
     #[test]
     fn the_public_url_is_https_plus_the_one_primary_and_fails_closed() {
-        // D73: only the primary, lowercase, no port; empty when there is not exactly one
+        // D72: only the primary, lowercase, no port; empty when there is not exactly one
         // primary or the name is not a plain hostname.
         let row = |h: &str, primary: bool| db::HostnameRow {
             hostname: h.into(),

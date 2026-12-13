@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the Phase 0 contract gate in a pinned Python container.
+# Run the contract gate in a pinned Python container.
 # Usage: scripts/check.sh [linux/amd64|linux/arm64]   (default: host arch)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,7 +22,7 @@ else
 fi
 # The tag also carries the platform suffix (when one is given) so a host-arch
 # image is never silently reused for a --platform run, and vice versa. The
-# no-platform default tag is unchanged (Phase 9).
+# no-platform default tag is unchanged.
 image="platform-contract-ci:$tag$arch_suffix"
 if [ "$build_needed" = 1 ] || [ -z "$(docker images -q "$image")" ]; then
   docker build -q "${platform[@]}" -t "$image" -f scripts/contract.Dockerfile scripts >/dev/null

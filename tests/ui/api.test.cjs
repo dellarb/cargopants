@@ -315,7 +315,7 @@ test("app-set wizard scope: zero apps only for a creating key; the cap counts th
   assert.equal(api.appSetScope({ createApps: true, max: "abc" }, many).ok, false);
 });
 
-/* D72: creating a human PocketBase superuser is a host action. The dashboard hides the
+/* D71: creating a human PocketBase superuser is a host action. The dashboard hides the
  * action for every other caller, and the server refuses them on the same route, so the
  * two can never disagree about who is offered it. */
 /* The Open PocketBase Admin shortcut is a plain link, not an auth boundary: it is
@@ -388,7 +388,7 @@ test("lifecycle actions: toggle follows runtime; base rule disables with its rea
   assert.equal(api.lifecycleActions(undefined).start.disabled, true);
 });
 
-test("only a host caller is offered human login creation (D72)", () => {
+test("only a host caller is offered human login creation (D71)", () => {
   assert.equal(api.isHostCaller(hostInfo()), true);
   assert.equal(api.isHostCaller(appInfo()), false);
   // An app-set key reaches several apps but is still not a host.

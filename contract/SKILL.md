@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, local backups and same-app restore, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
+status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, start/stop/restart, logs, export and import, local backups and same-app restore, notifications, native PocketBase account administration for delegated apps, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -383,7 +383,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
 
   You cannot set them (`PLATFORM_` names are refused as reserved).
-- Your public URL (D73): every start sets `<ENV>_PUBLIC_URL_PRIMARY` to
+- Your public URL (D72): every start sets `<ENV>_PUBLIC_URL_PRIMARY` to
   `https://<the app's primary hostname>` (lowercase, no port, no trailing slash;
   custom or generated, whichever is primary). Use it to build absolute links
   (invites, password resets, OAuth callbacks, `settings.meta.appURL`) instead of a
@@ -419,9 +419,11 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   ordinary requests for up to 5 s, then stops the worker
   (`restart.outcome: stopped`). `PLATFORM_EXEC_TIMEOUT` (1–600 s, default 30)
   bounds an ordinary response.
-- `POST /api/v1/apps/$APP/restart` (host key only) restarts the active
-  release; it answers `409 app_undeployed` without one and `422
-  restart_failed` if it does not start.
+- `POST /api/v1/apps/$APP/restart` (host key, or an app key with Deploy on
+  this app, D64) restarts the active release; it answers `409
+  app_undeployed` without one and `422 restart_failed` if it does not
+  start. `POST .../start` and `POST .../stop` are the transient runtime
+  actions behind the same permission (D53).
 - When a worker cap is configured and full, a wake evicts the least recently
   used *genuinely idle* on-demand worker. If nothing is idle you get `503
   capacity`; nothing is queued, retry later. With no cap configured

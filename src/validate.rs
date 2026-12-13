@@ -162,7 +162,7 @@ pub const LAUNCHER_CONTROLLED: &[&str] = &[
 pub fn is_launcher_controlled(n: &str) -> bool {
     LAUNCHER_CONTROLLED.contains(&n)
         || n.starts_with("LD_")
-        // D73: the published primary public URL; its name derives from the naming module.
+        // D72: the published primary public URL; its name derives from the naming module.
         || n.eq_ignore_ascii_case(&crate::naming::public_url_env())
 }
 
@@ -390,7 +390,7 @@ mod tests {
         ] {
             assert!(is_launcher_controlled(n), "{n}");
         }
-        // D73: the derived name, in any spelling, and the launcher is built with it.
+        // D72: the derived name, in any spelling, and the launcher is built with it.
         let url_env = crate::naming::public_url_env();
         assert!(is_launcher_controlled(&url_env));
         assert!(is_launcher_controlled(&url_env.to_ascii_lowercase()));

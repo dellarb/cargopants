@@ -20,7 +20,7 @@ use zip::{CompressionMethod, ZipArchive};
 /// The three native directories; anything else at the top level except the manifest is refused.
 pub const NATIVE_DIRS: [&str; 3] = ["pb_hooks", "pb_migrations", "pb_public"];
 
-/// D7 default limits (host settings in Phase 3).
+/// D7 default limits (host settings).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub archive_bytes: u64,

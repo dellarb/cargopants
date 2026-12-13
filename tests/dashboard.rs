@@ -1,4 +1,4 @@
-//! Dashboard serving tests (Phase 7, slice one): the static UI is served only on the
+//! Dashboard serving tests: the static UI is served only on the
 //! management hostname, carries a locked-down CSP, and leans on the existing API for
 //! every flow. Browser execution evidence lives with the Playwright spec in
 //! tests/browser/ (run separately; see scripts/browser-test.sh) — these tests cover
@@ -153,7 +153,7 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
             "dashboard is missing flow hook: {needle}"
         );
     }
-    // Notifications shipped with Phase 6 (D41): the card and its endpoints
+    // Notifications (D41): the card and its endpoints
     // are wired, and it never echoes a stored credential back into a field
     // (the masked-keep behaviour is covered by tests/notifications.rs).
     assert!(

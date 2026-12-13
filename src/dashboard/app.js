@@ -1,4 +1,4 @@
-/* Management dashboard UI (Phase 7, slice one).
+/* Management dashboard UI.
  *
  * A dependency-free single-page app over the existing management API. It adds
  * no backend and no authorisation of its own: every action is an API call the
@@ -379,7 +379,7 @@
     });
   }
 
-  /* D72: only a host caller may create a human PocketBase superuser. The server enforces
+  /* D71: only a host caller may create a human PocketBase superuser. The server enforces
    * it (/apps/{id}/superusers is host-scope only); this hides the action for everyone else
    * instead of offering a button that can only fail. The rule itself lives in api.js so it
    * is unit-tested. */
@@ -1010,7 +1010,7 @@
 
   /* ---------- App detail ---------- */
 
-  /* D72: create a separate human PocketBase superuser for one app, through the host-only
+  /* D71: create a separate human PocketBase superuser for one app, through the host-only
    * route. The password is held only in the local variables of this dialog: both fields
    * are cleared before the request is sent, nothing is stored, and the result never
    * repeats it. An email that already exists is refused by the server (409
@@ -2007,7 +2007,7 @@
     var all = (data && data.variables) || [];
     var ordinary = all.filter(function (v) { return !v.reserved; });
     var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
-    /* D73: platform-set, read-only values (the primary public URL): shown greyed out, never editable. */
+    /* D72: platform-set, read-only values (the primary public URL): shown greyed out, never editable. */
     var platformSet = all.filter(function (v) { return v.read_only; });
 
     /* --- Ordinary variables (staged, one atomic PATCH) --- */

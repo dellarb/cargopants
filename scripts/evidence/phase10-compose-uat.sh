@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bounded disposable Phase 8/10 Compose UAT on native AMD64.
+# Bounded disposable Compose UAT on native AMD64.
 # Synthetic data only; the bootstrap value stays in a temp env file and is
 # never printed. Follows the documented flows in examples/curl-workflow.sh.
 #
