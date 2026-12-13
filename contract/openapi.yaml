@@ -554,9 +554,10 @@ paths:
       description: |
         Synchronous (≤ 20 s). Creates directories, provisions the PocketBase
         superuser through the sandboxed bootstrap step, then commits the app
-        as `undeployed`. A supplied superuser creates a human account. When
-        omitted, a private managed identity is created and its credentials are
-        encrypted in the platform database. No worker runs afterwards. On failure
+        as `undeployed`. A supplied superuser creates a human account. Every app
+        also gets its own private managed identity (D70), created before the app
+        is published, with its credentials encrypted in the platform database and
+        no delegated policy. No worker runs afterwards. On failure
         the app is not created. Supplied passwords are never stored, logged or echoed.
 
         An app-set key (D64) may call this only when it was issued with

@@ -30,13 +30,19 @@ impl Provision for FakeProvisioner {
     fn provision_managed<'a>(
         &'a self,
         _p: &'a Platform,
-        _id: &'a str,
+        id: &'a str,
         _uid: u32,
         _path: &'a Path,
         _payload: Value,
         _settings_key: &'a str,
     ) -> BoxFuture<'a, Result<(), ProvisionError>> {
-        Box::pin(async { Ok(()) })
+        // Apps named `nomanaged…` cannot get their managed identity.
+        Box::pin(async move {
+            if id.starts_with("nomanaged") {
+                return Err(ProvisionError::Failed("managed step failed".into()));
+            }
+            Ok(())
+        })
     }
     fn provision<'a>(
         &'a self,

@@ -710,32 +710,29 @@ async fn import_app(
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
     }
-    let managed = if matches!(provisioned, Err(ProvisionError::Required)) {
-        Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
-    } else {
-        None
+    // Every import gets a fresh managed identity (D42); nothing of the source's is carried.
+    let managed = match provisioned {
+        Ok(()) | Err(ProvisionError::Required) => {
+            Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
+        }
+        Err(e) => {
+            return Err(match e {
+                ProvisionError::Exists => ApiError::new(
+                    StatusCode::CONFLICT,
+                    "superuser_exists",
+                    "the native superuser email already exists",
+                ),
+                ProvisionError::Rejected(m) => {
+                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+                }
+                ProvisionError::Failed(_) => {
+                    invalid("PocketBase could not open and verify the staged data")
+                }
+                ProvisionError::Storage(e) => e,
+                ProvisionError::Required => unreachable!(),
+            });
+        }
     };
-    if managed.is_none() {
-        provisioned.map_err(|e| match e {
-            ProvisionError::Exists => ApiError::new(
-                StatusCode::CONFLICT,
-                "superuser_exists",
-                "the native superuser email already exists",
-            ),
-            ProvisionError::Required => ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "superuser_required",
-                "this app needs a PocketBase superuser",
-            ),
-            ProvisionError::Rejected(m) => {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
-            }
-            ProvisionError::Failed(_) => {
-                invalid("PocketBase could not open and verify the staged data")
-            }
-            ProvisionError::Storage(e) => e,
-        })?;
-    }
     archive::check_deadline(deadline)?;
     check_allowance(app.path(), storage_allowance)?;
     // Reserve room for SQLite rows and their journal as well as the staged files.

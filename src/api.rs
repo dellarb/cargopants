@@ -2486,7 +2486,14 @@ async fn create_app_inner(
                 }
             });
         }
-        (None, Some(su.email))
+        // The managed identity is default state, not delegation: every app gets its own.
+        match crate::delegated::provision_new_identity(&p, &id, uid, &p.app_dir(&id)).await {
+            Ok(sealed) => (Some(sealed), Some(su.email)),
+            Err(e) => {
+                p.discard_app_dir(&id);
+                return Err(e);
+            }
+        }
     } else {
         match crate::delegated::provision_new_identity(&p, &id, uid, &p.app_dir(&id)).await {
             Ok(sealed) => (Some(sealed), None),
@@ -2562,7 +2569,6 @@ async fn create_superuser(
             return Err(p.busy(&id).await);
         }
         let mut worker = rt.worker.lock().await;
-        let settings_key = crate::delegated::settings_key(&p, &id).await?;
         p.drain(&rt).await;
         if let Some(w) = worker.take() {
             drop(p.stop_worker(&rt, w, "superuser_provisioning").await);
@@ -2570,6 +2576,8 @@ async fn create_superuser(
         let uid = app
             .uid
             .ok_or_else(|| ApiError::internal("superuser", "missing app identity"))?;
+        // An app from before default provisioning gets its managed identity here, once.
+        let settings_key = Some(crate::delegated::ensure_identity(&p, &id, uid).await?);
         let result = crate::lifecycle::provision_additional_superuser(
             &p,
             &id,

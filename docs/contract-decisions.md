@@ -242,8 +242,7 @@ A stopped worker wakes normally on the next request.
 Imports (Phase 5): native superusers come from the imported `pb_data`. A
 `superuser` in the import request is optional; it is **created only if the
 email does not already exist** (otherwise `409 superuser_exists`), and the
-import provisions a fresh managed identity if the data would otherwise have
-zero superusers. A sanitized export with no human superuser contains no
+import always provisions a fresh managed identity (D70). A sanitized export with no human superuser contains no
 superusers and should be imported through the platform before serving it.
 
 *Rationale:* stock `superuser upsert` takes the password in argv. A hook run
@@ -1470,8 +1469,7 @@ before publication. The private hook also replaces the staged settings row
 with sanitized plaintext so a second sandboxed step can load it without the
 source host's encryption key and compact the staged native database.
 Local native backups are excluded from enrolled exports. Imports have no
-delegation policy. Import provisions a fresh managed identity if there is no
-native superuser. Otherwise, subsequent enrollment provisions it. Existing
+delegation policy and always get a fresh managed identity (D70). Existing
 native accounts are preserved.
 
 App settings expose only display name and approved SMTP fields. SMTP
@@ -2903,3 +2901,24 @@ deletion (D64 duties remain separate), hostnames, import or export.
   a row keeps its stored grants.
 
 *Supersedes D46's statement that no switch implies another, for Administer only.*
+
+### D70 — Every app has its own managed identity by default
+
+**Choice.** The private managed PocketBase superuser (D42) is default state, not
+delegation. Every new app, with or without a supplied human superuser and including
+scoped creation (D64), and every successful import gets its own freshly generated
+identity, sealed in the platform database exactly like an enrolled one. Existence is
+separate from policy: no policy, endpoint or grant is enabled by it, and
+delegated routes still answer `403` until a host enrolls the app (D42).
+
+- **Atomic.** The identity is provisioned before publication and its row commits in
+  the same transaction as the app row. A failure at any step discards the staged
+  directory and stores no credential.
+- **Imports carry nothing over.** Export sanitization (D42) is unchanged; the
+  import never reads a source identity or policy, and native human accounts are
+  preserved.
+- **Existing apps.** No backfill and no restart on upgrade. An app without an
+  identity gets one, once, on the first authorized operation that already stops its
+  worker for it: host superuser recovery, enrollment, or rotation. An existing
+  identity is never replaced. A failed native step keeps the sealed row, so a retry
+  reuses the same credentials.

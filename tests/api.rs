@@ -1573,6 +1573,27 @@ async fn app_provisioning_listing_isolation_and_503() {
     assert!(body.get("superuser").is_none());
     let managed: i64 = h.p.db.run(|c| c.query_row("SELECT count(*) FROM delegated_admin WHERE app_id = 'name-only' AND policy IS NULL", [], |r| r.get(0))).await.unwrap();
     assert_eq!(managed, 1);
+    // Default state: a human superuser does not replace the managed identity, and the
+    // identity carries no policy (no delegated access until a host enrolls the app).
+    let managed: i64 = h.p.db.run(|c| c.query_row("SELECT count(*) FROM delegated_admin WHERE app_id IN ('alpha','beta') AND policy IS NULL", [], |r| r.get(0))).await.unwrap();
+    assert_eq!(managed, 2);
+    // A failed managed step publishes nothing and stores no credential; the retry succeeds.
+    let su_ok = json!({"email": "n@example.test", "password": "correct-horse-battery"});
+    for body in [
+        json!({"id": "nomanaged"}),
+        json!({"id": "nomanaged", "superuser": su_ok}),
+    ] {
+        let (s, b) = h
+            .send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, body)
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed")
+        );
+        let rows: i64 = h.p.db.run(|c| c.query_row("SELECT (SELECT count(*) FROM delegated_admin WHERE app_id='nomanaged')+(SELECT count(*) FROM apps WHERE id='nomanaged')", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(rows, 0);
+        assert!(!h.p.app_dir("nomanaged").exists());
+    }
     // Conflicts and validation.
     let su = json!({"email": "a@example.test", "password": "correct-horse-battery"});
     let cases = [

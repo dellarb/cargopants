@@ -164,6 +164,37 @@ pub(crate) fn insert_new_identity(
     Ok(())
 }
 
+/// Identity existence is separate from policy. An app that predates default provisioning
+/// gets its identity (no policy, no access) the first time an authorized operation that
+/// already stops its worker needs it; an existing identity is never touched. The sealed
+/// row is stored first so a failed native step is retried with the same credentials.
+pub(crate) async fn ensure_identity(
+    p: &Platform,
+    app: &str,
+    uid: u32,
+) -> Result<Zeroizing<String>, ApiError> {
+    if let Some(existing) = enrollment(p, app).await? {
+        return Ok(Zeroizing::new(existing.identity.settings_key.clone()));
+    }
+    let created = Enrollment {
+        identity: Identity::new(),
+        policy: None,
+    };
+    store(p, app, &created).await?;
+    p.provisioner
+        .provision_managed(
+            p,
+            app,
+            uid,
+            &p.app_dir(app),
+            created.identity.request("ensure"),
+            &created.identity.settings_key,
+        )
+        .await
+        .map_err(|_| conflict())?;
+    Ok(Zeroizing::new(created.identity.settings_key.clone()))
+}
+
 async fn store(p: &Platform, app: &str, enrolled: &Enrollment) -> Result<(), ApiError> {
     let bytes = Zeroizing::new(serde_json::to_vec(&enrolled.identity).expect("managed identity"));
     let sealed = p
@@ -355,14 +386,19 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
     }
     let mut worker = rt.worker.lock().await;
     let rotate = policy.is_none();
+    // A rotation of an app that never had an identity just creates one.
+    let mut fresh = false;
     let mut current = match enrollment(p, id).await? {
         Some(current) => current,
-        None if rotate => return Err(failed()),
-        None => Enrollment {
-            identity: Identity::new(),
-            policy: None,
-        },
+        None => {
+            fresh = true;
+            Enrollment {
+                identity: Identity::new(),
+                policy: None,
+            }
+        }
     };
+    let rotate = rotate && !fresh;
     if rotate && current.identity.next.is_none() {
         current.identity.next = Some(random_hex::<24>());
     }

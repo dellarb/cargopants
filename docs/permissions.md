@@ -51,7 +51,7 @@ required key switch. App-key discovery is independent of switches.
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
-| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser, otherwise managed identity (D6); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-only grant, capped by `max_apps` (D64) | |
+| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-only grant, capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |

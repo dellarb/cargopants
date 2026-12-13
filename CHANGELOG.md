@@ -5,6 +5,11 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Every app has its own managed PocketBase identity by default (D70): new apps
+  (with or without a human superuser, including scoped creation) and every import get
+  a fresh one, with no delegated access until a host enrolls the app. Existing apps
+  get theirs lazily on host superuser recovery, enrollment or rotation.
+
 - Administer this app is the full app grant (D69): `administer_app` now holds
   Deploy, Read, Edit and Users, app settings and custom accounts, and manages the
   app's native PocketBase superusers through `/pocketbase/superusers` (list, create,

@@ -136,9 +136,13 @@ class DelegatedAdministration(unittest.TestCase):
             self.request(source, "PUT", "/policy", 204, policy)
             self.request(source, "GET", "/settings", 503)
             self.assertEqual(source.host(HOST)[0], 200)
+            # The managed identity exists from creation; enrolling adds policy, not a second one.
             enrolled = self.native_superusers(source.port, HOST)
-            self.assertEqual(len(enrolled - original), 1)
-            self.assertEqual(len(enrolled), len(original) + 1)
+            self.assertEqual(enrolled, original)
+            humans = {row["id"] for row in self.request(
+                source, "GET", "/superusers", 200, key=self.key(source, "listing", administer_app=True)["token"])["items"]}
+            source_managed = original - humans
+            self.assertEqual(len(source_managed), 1)
             self.exercise(source, legacy, record, collection, policy)
             self.request(source, "PUT", "/policy", 204, policy)
             self.request(source, "POST", "/identity/rotate", 204)
@@ -161,7 +165,7 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 200, blob[:300] if status != 200 else None)
             vanilla = root / "vanilla"
             with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-                managed_id = next(iter(enrolled - original)).encode()
+                managed_id = next(iter(source_managed)).encode()
                 for name in archive.namelist():
                     if name.startswith("pb_data/data.db"):
                         self.assertNotIn(managed_id, archive.read(name))
@@ -179,12 +183,15 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 200, activation)
             self.assert_content(destination.port, DEST, record)
             self.assertEqual(destination.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, key=DEST_KEY)[0], 200)
-            self.assertEqual(self.native_superusers(destination.port, DEST), original)
+            # The import gets its own fresh identity: the source's is not carried and no
+            # delegated access exists until a host enrolls the app.
+            fresh = self.native_superusers(destination.port, DEST)
+            self.assertEqual(len(fresh), len(original))
+            self.assertEqual(fresh & original, original - source_managed)
+            self.request(destination, "GET", "/settings", 403, key=DEST_KEY)
             self.request(destination, "PUT", "/policy", 204, policy, key=DEST_KEY)
             self.assertEqual(destination.host(DEST)[0], 200)
-            fresh = self.native_superusers(destination.port, DEST)
-            self.assertEqual(len(fresh - original), 1)
-            self.assertEqual(fresh & enrolled, original)
+            self.assertEqual(self.native_superusers(destination.port, DEST), fresh)
             imported_settings = self.request(destination, "GET", "/settings", 200, key=DEST_KEY)
             self.assertEqual(imported_settings["appName"], "Synthetic display name")
             self.assertEqual(imported_settings["smtp"]["host"], "localhost")
@@ -197,7 +204,7 @@ class DelegatedAdministration(unittest.TestCase):
                     wait_for(lambda: http(port, "GET", "/api/health", "127.0.0.1")[0] == 200,
                              10, "vanilla PocketBase readiness")
                     self.assert_content(port, "127.0.0.1", record, admin=True)
-                    self.assertEqual(self.native_superusers(port, "127.0.0.1"), original)
+                    self.assertEqual(self.native_superusers(port, "127.0.0.1"), original - source_managed)
                 finally:
                     process.terminate()
 
@@ -290,8 +297,10 @@ class DelegatedAdministration(unittest.TestCase):
             original = self.native_superusers(gw.port, HOST)
             self.request(gw, "PUT", "/policy", 204, {"collections": {}})
             self.assertEqual(gw.host(HOST)[0], 200)
-            managed = self.native_superusers(gw.port, HOST) - original
+            self.assertEqual(self.native_superusers(gw.port, HOST), original)
             admin = self.key(gw, "admin", administer_app=True)["token"]
+            humans = {row["id"] for row in self.request(gw, "GET", "/superusers", 200, key=admin)["items"]}
+            managed = original - humans
             ordinary = self.key(gw, "ordinary", deploy=True, read_records=True, edit_records=True,
                                 manage_users=True)["token"]
             password = "synthetic-superuser-pw-1"
@@ -371,6 +380,32 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(gw.host(HOST)[0], 200)  # the provisioning stopped the worker; wake it
             self.assertEqual([row["email"] for row in call("GET", "/superusers", 200)["items"]],
                              ["recovery@example.test"])
+
+    def test_existing_app_gets_identity_on_first_need(self):
+        """An app without a managed identity gets one on host recovery, once, with no policy."""
+        with Workdir() as root:
+            gw = self.gateway(root / "source")
+            self.setup_notes(gw)
+            with gw.db() as c:
+                c.execute("DELETE FROM delegated_admin WHERE app_id = 'notes'")
+            self.request(gw, "GET", "/settings", 403)
+            self.assertEqual(gw.host(HOST)[0], 200)
+
+            def sealed():
+                with gw.db() as c:
+                    return c.execute("SELECT identity, policy FROM delegated_admin WHERE app_id = 'notes'").fetchone()
+
+            self.assertIsNone(sealed())
+            status, _, result = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                       {"email": "r1@example.test", "password": "synthetic-superuser-pw-1"})
+            self.assertEqual(status, 201, result)
+            first = sealed()
+            self.assertIsNone(first["policy"])
+            status, _, result = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                       {"email": "r2@example.test", "password": "synthetic-superuser-pw-1"})
+            self.assertEqual(status, 201, result)
+            self.assertEqual(tuple(sealed()), tuple(first))
+            self.request(gw, "GET", "/settings", 403)
 
     def test_revoked_expired_and_disabled_dispatch(self):
         with Workdir() as root:
