@@ -53,6 +53,10 @@ Known gaps:
 - Some process metadata remains visible without Landlock (D49). The
   other layers were inspected on such a host: see the [threat
   model](threat-model.md#deep-inspection-without-landlock).
+- The container's `/dev/shm` is one shared, writable directory without
+  Landlock (D52); the platform does not change its mode, and no `/dev/shm`
+  mount blocks startup. See
+  [production](production.md#devshm-isolation).
 - There is no hard per-app RAM or disk quota.
 
 ## 1. Architecture and persistence

@@ -53,8 +53,9 @@ each other's process metadata and share `/dev/shm`; see
 [threat model](threat-model.md#deep-inspection-without-landlock) for what
 was tested and what remains exposed. `/dev/shm` matters only if app code
 puts files there — the platform keeps `HOME` and `TMPDIR` in the app's own
-`tmp/worker` — so enable Landlock, or keep secrets and inter-app signals out
-of `/dev/shm`, on hosts that report it unavailable. See
+`tmp/worker` — and the platform does not change its mode (D52, below). Enable
+Landlock, or keep secrets and inter-app signals out of `/dev/shm`, on hosts
+that report it unavailable. See
 [threat model](threat-model.md) for shared kernel, network and image exposure.
 Only native AMD64 is supported. A successful host probe alone does not
 establish compatibility with all container profiles.
@@ -193,6 +194,44 @@ when nothing changed.
   quickstart's writability probe (it runs the runtime user against the
   actual mount) as the authoritative test. Rootless/user-owner
   behaviour of the automatic path is **not proven** by the AMD64 UAT.
+
+### `/dev/shm` without Landlock
+
+Docker mounts the container's `/dev/shm` as a root-owned tmpfs at mode `1777`.
+Without Landlock it therefore stays one shared, writable directory for every
+app identity: predictable names in it are a cross-app signalling channel, and
+a root-owned file another app left there is world-readable. The platform does
+not change it. Nothing you mount at `/dev/shm` blocks startup — the check
+would have had to decide which mounts are the runtime's own, and every
+ordinary one fails it (D52):
+
+- Docker's `/dev/shm` is a **separate tmpfs mount** from `/dev` with a
+  different device number, so "same filesystem as the container's `/dev`"
+  rejects the normal case.
+- Every check that does accept it — "it is tmpfs", "it is a mount", "the
+  runtime made it" — also accepts a `volumes: /dev/shm:/dev/shm` bind, which
+  may be a host directory shared with another container. A bind shares its
+  source's device number, and a host tmpfs is a tmpfs.
+- Accepting `1777` as an existing protection is not available either: that
+  mode is the exposure.
+
+So the platform documents the limit instead of shipping a rewrite that either
+weakens a shared mount or refuses to start on every ordinary host. What that
+means for you:
+
+| Setup | What protects `/dev/shm` |
+| --- | --- |
+| `auto` on a host whose Landlock probe succeeds, or `strict` | Landlock, which denies workers `/dev/shm` entirely. |
+| `auto`/`standard` on a host without Landlock | Nothing beyond per-app UID/GID. Keep secrets and inter-app signals out of `/dev/shm`; do not trust a file you did not create in this worker generation. |
+| A `/dev/shm` bind or `tmpfs:` mount of your own | Whatever you configured. The platform neither inspects nor changes it, and makes no promise about it. |
+
+This is not a general IPC guarantee either way: POSIX and SysV IPC, `/proc`
+metadata, world-readable image files and any host directory you share with
+another container are outside even the Landlock layer. See
+[residual exposure](threat-model.md#residual-exposure). Do not add
+`CAP_SYS_ADMIN`, a mount namespace, `privileged: true` or a `--shm-size` mount
+to work around it: none of them changes this, and all of them widen the
+container for one mitigation (D49).
 
 ### Registry-image installs (no build)
 

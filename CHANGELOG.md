@@ -5,6 +5,14 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Without Landlock, `/dev/shm` remains one shared, writable directory for
+  every app (D52). The platform does not rewrite its mode: it cannot tell the
+  runtime's own private tmpfs from a host directory shared with another
+  container through the supported runtime contract, and the rewrite would
+  either weaken a shared mount or refuse to start on ordinary Docker. Nothing
+  mounted at `/dev/shm` blocks startup; keep secrets and inter-app signals out
+  of it. See `docs/production.md#devshm-isolation`.
+
 - Scheduled-job sleep is a host setting (D36/D21): `scheduled_jobs_may_sleep`
   on `GET/PATCH /api/v1/host/settings` and the dashboard Host page replaces
   the former operator env gate. Off (the default) keeps a known-scheduled

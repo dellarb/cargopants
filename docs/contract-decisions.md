@@ -1823,7 +1823,9 @@ and process metadata does not justify that complexity for trusted app code.
 A per-worker mount namespace would close the shared `/dev/shm` tmpfs, but
 `mount` needs CAP_SYS_ADMIN in the launcher after bootstrap, where every
 capability has been shed; the platform uses no `/dev/shm` path itself, so
-the exposure is documented instead of paid for with that capability.
+the exposure is documented instead of paid for with that capability (D52
+records why the cheaper alternative of rewriting the mode from the bootstrap
+was rejected).
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
 [production](production.md#isolation-and-upgrades). Those layers were
 inspected directly on a host without Landlock, where they carried isolation
@@ -1918,3 +1920,42 @@ the layer that hides what UID separation cannot.
 - *Rationale*: the app ID is already unique, immutable and a valid label, so
   it is the only name an app needs; a table keyed by hostname gives atomic,
   first-writer-wins ownership without a second source of truth.
+
+### D52 — `/dev/shm` stays shared without Landlock; the bootstrap rewrite was rejected
+
+- **Choice**: the platform does not change `/dev/shm`. It is one directory in
+  the container, mounted by the runtime as a root-owned tmpfs at mode `1777`,
+  and every app identity can create and read entries in it. The exposure is
+  documented as a residual risk ([threat model](threat-model.md#residual-exposure),
+  [production](production.md#devshm-isolation)) and app code must keep
+  secrets and inter-app signals out of it. Landlock, when active, already
+  denies workers `/dev/shm` by omission.
+- **Rejected alternative**: rewriting it to `0700` from the root bootstrap
+  that already initializes `./data`. It was implemented, tested and then
+  withdrawn: the platform cannot establish, from inside the container with
+  the supported runtime contract, that the directory it would rewrite is the
+  runtime's own private one rather than a host directory shared with other
+  containers. Docker's `/dev/shm` is a separate tmpfs mount from `/dev` (a
+  different device number), so "same filesystem as the container's `/dev`" —
+  the only check available through a directory handle — rejects the normal
+  case; and the checks that do accept it (a tmpfs, a mount, "a runtime made
+  it") also accept a `volumes: /dev/shm:/dev/shm` bind, because a bind shares
+  its source's device number and a host tmpfs is a tmpfs as well. Accepting
+  `1777` as-is is equally unavailable: that mode is the exposure, not a
+  protection to preserve. There is therefore no rule that is both verifiable
+  here and correct, and guessing one would either weaken the mount (a
+  chmod on a directory another container can also see) or refuse to start on
+  ordinary Docker entirely.
+- **Cost of not doing it**: without Landlock, predictable names in `/dev/shm`
+  remain a cross-app signalling channel, and a root-owned file left there by
+  another app is world-readable. It is not fixed by adding CAP_SYS_ADMIN, a
+  mount namespace, `privileged`, or a `--shm-size` mount, all of which change
+  the runtime contract for one mitigation (D49). Hosts that need it closed
+  should run `isolation: strict`, or `auto` on a host whose Landlock probe
+  succeeds.
+- **Unchanged**: no `/dev/shm` state blocks startup, and the bootstrap touches
+  only `./data`. The Compose files, the container capability set, the
+  capabilities kept after the drop and the egress policy are untouched.
+- *Rationale*: a fail-closed check that fails on every ordinary host is not a
+  control, it is an outage; documenting an exposure nobody can silently rely
+  on is more honest than shipping either version of the rewrite.
