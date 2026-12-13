@@ -53,7 +53,7 @@ Each must be backed by a test in the phase named.
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. | 5 |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. | 6 |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. | all |
-| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. | 4 |
+| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. | 4 |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). | 4 |
 | I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. | 10 |
 
@@ -167,7 +167,12 @@ prevents two gateways on one data directory.
   kernels and architectures are not claimed. See [Deep inspection without
   Landlock](#deep-inspection-without-landlock).
 - Egress validation covers the tested topology. See D35 for public sibling
-  access and host routing caveats.
+  access and host routing caveats, and D66 for the optional LAN extension:
+  an operator grant deliberately widens what that app's code can reach in
+  the private network (other hosts and sibling containers), while loopback,
+  link-local, cloud metadata and the platform's own container addresses stay
+  refused. Host routing, NAT and forwarding still determine where an allowed
+  connection ultimately goes.
 - Scheduled-job discovery (D36) runs an image-owned hook inside each
   worker's PocketBase; app code in the same VM could alter what it reports,
   which only affects that app's own wakes.
@@ -207,7 +212,8 @@ the LAN gateway, metadata and sibling and management hostnames stayed
 refused by the broker.
 - **API scope held.** An app key used against another app returned
 `404 app_not_found`, host-only routes returned `403 forbidden_scope`, and an
-app attempting to set `PLATFORM_EGRESS` received `403 reserved_variable`.
+app attempting to set `PLATFORM_EGRESS` or `PLATFORM_LAN_EGRESS` received
+`403 reserved_variable`, so no app key can grant itself LAN access.
 No victim secret or record value, and no attacker or victim secret, appeared
 in a peer environment, another UID's `/proc` or the logs.
 - **App-set keys held (D60).** One credential naming several apps, each with
@@ -246,5 +252,6 @@ these controls.
 | Per-app identity, seccomp or bind broker | worker start refused (exit 125, `app_unavailable`); never unrestricted |
 | Landlock ABI ≥ 6 | Auto reports unavailable, standard disables it, strict refuses startup. Once selected any setup failure refuses the worker. The remaining layers carry isolation on their own; what they do not hide is listed under [residual exposure](#residual-exposure) and tested in [deep inspection without Landlock](#deep-inspection-without-landlock). |
 | Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
+| LAN egress (optional reach into a private network) | off by default and subordinate to egress (D66): with ordinary egress off, a LAN grant allows nothing. Enforced by the same broker, at connect time, on the destination the worker resolved. |
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

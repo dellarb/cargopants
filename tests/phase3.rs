@@ -490,7 +490,11 @@ async fn phase_3_settings_validate_apply_and_survive_a_restart() {
         (s, code(&b)),
         (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
     );
-    for name in ["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"] {
+    for name in [
+        "PLATFORM_EGRESS",
+        "PLATFORM_LAN_EGRESS",
+        "PLATFORM_MEMORY_LIMIT",
+    ] {
         let (s, b) = set_var(&h, "notes", name, json!({"value": "1"})).await;
         assert_eq!(
             (s, code(&b)),

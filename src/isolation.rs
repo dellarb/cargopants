@@ -236,7 +236,7 @@ impl Isolation {
                 "abi": self.landlock_probe.abi(),
                 "reason": self.landlock_probe.reason(),
             },
-            "reason": "Each app's worker runs as its own uid/gid with no supplementary groups or capabilities (no_new_privs), under the launcher's seccomp filter. Files: ownership and modes keep an app's pb_data writable only by it, its releases read-only, and other apps, the platform DB and the key file unreadable. Network: bind is brokered by the gateway to the app's own loopback port; connect is refused (egress off) or brokered to public destinations (egress on). Landlock, when active, adds a second file and port policy.",
+            "reason": "Each app's worker runs as its own uid/gid with no supplementary groups or capabilities (no_new_privs), under the launcher's seccomp filter. Files: ownership and modes keep an app's pb_data writable only by it, its releases read-only, and other apps, the platform DB and the key file unreadable. Network: bind is brokered by the gateway to the app's own loopback port; connect is refused (egress off) or brokered to public destinations (egress on), plus private-network destinations only when the app also has LAN egress on. Landlock, when active, adds a second file and port policy.",
         })
     }
 }

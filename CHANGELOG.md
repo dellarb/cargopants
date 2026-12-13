@@ -5,6 +5,19 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Optional LAN egress (D66): a per-app `PLATFORM_LAN_EGRESS` (`off`, default,
+  or `on`; host keys only) lets the existing egress broker also admit RFC 1918
+  and IPv6 unique-local destinations, and only while `PLATFORM_EGRESS` is on
+  too — it never enables networking by itself. Loopback, link-local, cloud
+  metadata, CGNAT, reserved ranges, the DNS-resolver exception's scope and the
+  platform's own container addresses stay refused, and the check is made at
+  connect time on the address the worker resolved (IPv4-mapped forms
+  canonicalised). Changing it restarts a running app once, so established
+  connections drop and every later connect uses the new policy; it is never
+  restored from an import. The app's platform-settings card gains an
+  **Allow LAN egress** control (disabled while *Outbound network* is off) and
+  `GET /host/status` reports `capabilities.lan_egress`.
+
 - Wake monitor (D40) fix: a still-pending tracked due minute now re-arms to the
   discovery's current due when the schedule changes (a first-discovered yearly
   schedule no longer pins `last_wake.due_at` after the job becomes every

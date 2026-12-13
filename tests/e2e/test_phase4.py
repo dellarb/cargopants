@@ -198,7 +198,8 @@ class Mocks:
 
         self.http = ThreadingHTTPServer((RESOLVER, 53), Handler)
         self.stop = threading.Event()
-        threading.Thread(target=self._dns_loop, daemon=True).start()
+        self._dns_thread = threading.Thread(target=self._dns_loop, daemon=True)
+        self._dns_thread.start()
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
     def _dns_loop(self):
@@ -215,7 +216,12 @@ class Mocks:
                 pass
 
     def close(self):
+        # Join the DNS thread before closing its socket: a recvfrom still inside the
+        # kernel keeps the socket (and its bind on port 53) alive until it returns, so
+        # a later Mocks in the same process would fail to bind. Only one test used to
+        # create Mocks per run; D66's test made that sequence real.
         self.stop.set()
+        self._dns_thread.join(timeout=5)
         self.http.shutdown()
         self.http.server_close()
         self.dns.close()
@@ -316,6 +322,120 @@ class Egress(unittest.TestCase):
                 # Management stayed separate throughout: the app host serves only the app.
                 s, _, b = gw.host(host_of("out-on"), path="/api/v1/info")
                 self.assertNotIn("api", b if isinstance(b, dict) else {}, b)
+            finally:
+                mocks.close()
+                gw.stop()
+
+    def test_lan_egress_is_subordinate_and_keeps_protected_destinations_closed(self):
+        """D66: the optional LAN extension, per app and only on top of egress.
+
+        The container runs with `--network none`, so a permitted private
+        destination is one the broker admits and the kernel then answers
+        "network is unreachable"; a refused one never leaves the broker
+        ("permission denied"). That is the same distinction the public cases
+        above already use, and it is what these assertions pin.
+        """
+        PRIVATE = ["http://10.0.0.5/", "http://lan.synthetic.test/",
+                   "http://192.168.1.1/", "http://172.16.0.1/",
+                   "http://[fd00::1]/", "http://v6.synthetic.test/",
+                   "http://[::ffff:10.0.0.5]/"]
+        with Workdir() as root:
+            gw = new_gateway(root)
+            mocks = Mocks(gw.port)
+            try:
+                deploy(gw, "lan-on")
+                deploy(gw, "lan-off")
+                deploy(gw, "peer")
+                peer_port = gw.app_port("peer")
+                self.assertEqual(gw.host(host_of("peer"), path="/api/health")[0], 200)
+                protected = [
+                    f"http://127.0.0.1:{gw.port}/api/v1/info",
+                    f"http://loop.synthetic.test:{gw.port}/api/v1/info",
+                    f"http://127.0.0.1:{peer_port}/api/health",
+                    "http://[::1]:80/", f"http://[::ffff:127.0.0.1]:{gw.port}/",
+                    "http://169.254.169.254/latest/meta-data/", "http://meta.synthetic.test/",
+                    "http://[fd00:ec2::254]/", "http://[fe80::1]/",
+                    "http://100.100.100.200/", "http://192.0.2.1/",
+                    "http://0.0.0.0/", "http://224.0.0.1/",
+                ]
+
+                def fetch(app, url):
+                    s, _, b = gw.host(host_of(app), path="/api/test/fetch?url=" + url, timeout=30)
+                    self.assertEqual(s, 200, b)
+                    return b
+
+                def refused(app, url):
+                    self.assertIn("permission denied", fetch(app, url).get("error", ""), url)
+
+                def permitted(app, url):
+                    self.assertIn("network is unreachable", fetch(app, url).get("error", ""), url)
+
+                named = [u for u in PRIVATE + protected if "synthetic.test" in u]
+                numeric = [u for u in PRIVATE + protected if u not in named]
+
+                # LAN on with ordinary egress still off (default): the grant stores but
+                # allows nothing at all. The launcher's own filter refuses a numeric
+                # destination, and a name cannot even open its DNS socket.
+                b = set_ok(gw, "lan-on", PLATFORM_LAN_EGRESS="on")
+                self.assertIn(b["restart"]["outcome"], ("restarted", "dormant"), b)
+                for url in numeric:
+                    refused("lan-on", url)
+                for url in named:
+                    self.assertIn("operation not permitted", fetch("lan-on", url).get("error", ""), url)
+
+                # Both on: private destinations are permitted (and only private ones).
+                set_ok(gw, "lan-on", PLATFORM_EGRESS="on")
+                for url in PRIVATE:
+                    permitted("lan-on", url)
+                # The resolver exception is unchanged and not broadened.
+                self.assertEqual(fetch("lan-on", "http://dns-host.synthetic.test:53/hello").get("status"), 200)
+                self.assertEqual(fetch("lan-on", f"http://{RESOLVER}:53/hello").get("status"), 200)
+                refused("lan-on", f"http://{RESOLVER}:80/")
+                # Managed API, worker ports, metadata (incl. the unique-local endpoint),
+                # link-local, CGNAT and reserved destinations stay closed.
+                for url in protected:
+                    refused("lan-on", url)
+
+                # A second app with ordinary egress but no LAN grant is unchanged.
+                set_ok(gw, "lan-off", PLATFORM_EGRESS="on")
+                for url in PRIVATE:
+                    refused("lan-off", url)
+                permitted("lan-off", "http://44.0.0.1/")
+
+                # Revoking LAN access restarts the worker once and refuses private
+                # destinations again for every later connection.
+                b = set_ok(gw, "lan-on", PLATFORM_LAN_EGRESS="off")
+                self.assertEqual(b["restart"]["outcome"], "restarted", b)
+                for url in PRIVATE:
+                    refused("lan-on", url)
+                permitted("lan-on", "http://44.0.0.1/")
+
+                # Disabling ordinary egress overrides a stored LAN grant (off/on row).
+                b = set_ok(gw, "lan-on", PLATFORM_LAN_EGRESS="on", PLATFORM_EGRESS="off")
+                self.assertEqual(b["restart"]["outcome"], "restarted", b)
+                stored = {v["name"]: v["value"]
+                          for v in gw.api("GET", "/api/v1/apps/lan-on/variables")[2]["variables"]}
+                self.assertEqual((stored["PLATFORM_EGRESS"], stored["PLATFORM_LAN_EGRESS"]), ("off", "on"))
+                for url in numeric:
+                    refused("lan-on", url)
+                for url in named:
+                    self.assertIn("operation not permitted", fetch("lan-on", url).get("error", ""), url)
+
+                # Both values are platform variables: they survive a platform restart,
+                # and the grant is still in force once egress is on again. No DNS
+                # workaround is involved anywhere in this test.
+                gw.stop()
+                gw = Gateway(gw.data, port=gw.port, mgmt_port=gw.mgmt_port).start()
+                stored = {v["name"]: v["value"]
+                          for v in gw.api("GET", "/api/v1/apps/lan-on/variables")[2]["variables"]}
+                self.assertEqual((stored["PLATFORM_EGRESS"], stored["PLATFORM_LAN_EGRESS"]), ("off", "on"))
+                for url in numeric:
+                    refused("lan-on", url)
+                for url in named:
+                    self.assertIn("operation not permitted", fetch("lan-on", url).get("error", ""), url)
+                set_ok(gw, "lan-on", PLATFORM_EGRESS="on")
+                for url in PRIVATE:
+                    permitted("lan-on", url)
             finally:
                 mocks.close()
                 gw.stop()

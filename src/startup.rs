@@ -284,7 +284,12 @@ pub async fn build(
         below_floor: AtomicBool::new(false),
         notify: crate::notify::NotifyHandle::new(notify_transport),
         backups: crate::backup::Backups::new(&data),
-        resolvers: Arc::new(crate::egress::system_resolvers()),
+        // D35/D66: read once at startup: the resolvers DNS may use, and this container's
+        // own addresses (never a LAN destination: the platform listens on them).
+        net: Arc::new(crate::egress::Net {
+            resolvers: crate::egress::system_resolvers(),
+            local: crate::egress::local_addresses(),
+        }),
         _lock: lock,
     });
     p.startup_recovery().await?;

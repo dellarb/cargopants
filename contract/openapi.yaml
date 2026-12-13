@@ -1055,11 +1055,19 @@ paths:
         IP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥
         1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off`,
         default, or `on`: public internet and the container's DNS resolvers
-        only; D35) and `PLATFORM_MEMORY_LIMIT` (bytes from 64 MiB to 1 TiB
-        or `unlimited`, default; reactive termination plus a kernel
-        backstop, D37). A change to `PLATFORM_EGRESS` or
-        `PLATFORM_MEMORY_LIMIT` restarts a running worker once, like an
-        ordinary variable. An IP/CIDR `PLATFORM_ADMIN_UI`
+        only; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds
+        RFC 1918 and IPv6 unique-local destinations, and only ever while
+        `PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes
+        from 64 MiB to 1 TiB or `unlimited`, default; reactive termination
+        plus a kernel backstop, D37). A change to `PLATFORM_EGRESS`,
+        `PLATFORM_LAN_EGRESS` or `PLATFORM_MEMORY_LIMIT` restarts a running
+        worker once, like an ordinary variable. LAN egress is subordinate to
+        egress: `PLATFORM_LAN_EGRESS=on` with `PLATFORM_EGRESS=off` stores the
+        grant but allows no connection, and revoking `PLATFORM_EGRESS`
+        overrides it. Both settings are per app and host-key only, so an app
+        key can never grant itself LAN access (`403 reserved_variable`).
+        Revoking LAN access restarts the worker, which drops its established
+        connections, and every later connect is decided by the new policy. An IP/CIDR `PLATFORM_ADMIN_UI`
         sees the client address as D28 defines it: without a trusted
         proxy that is the proxy's own address, so it cannot tell clients
         apart. The worker itself is told the same resolved address through
@@ -1210,7 +1218,8 @@ paths:
         `details.conflicts` listing every offender, and nothing is imported.
         Names are checked before provisioning and again at publication.
         Publishes an undeployed app
-        with the preserved mode, egress and native admin access off, and no
+        with the preserved mode, egress, LAN egress and native admin access
+        off (D66: safety settings are never restored from an archive), and no
         keys or derived schedules. The destination floor and the imported
         storage allowance are enforced before publication. If the archive has
         no native superuser and none is supplied, a fresh private managed
@@ -2557,7 +2566,7 @@ components:
               note: {type: string}
         capabilities:
           type: object
-          description: The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the host setting `scheduled_jobs_may_sleep` on) and resource_limits (`reactive`), each with `mode` and `reason`, plus the effective worker isolation (D49).
+          description: The capability matrix (D38) for egress (`public-only`), lan_egress (`opt-in-per-app`, D66), cron_wake (`kept-awake` by default, `best-effort` only with the host setting `scheduled_jobs_may_sleep` on) and resource_limits (`reactive`), each with `mode` and `reason`, plus the effective worker isolation (D49).
           required: [isolation]
           properties:
             isolation:

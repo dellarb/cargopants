@@ -611,11 +611,19 @@ fn import_settings(
     for (name, value) in settings {
         // Validate the source setting and replace safety settings below.
         let change = reserved_change(&name, &json!({"value": value}))?;
-        if !matches!(name.as_str(), "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS") {
+        // D18/D66: safety settings are never restored from an archive.
+        if !matches!(
+            name.as_str(),
+            "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS"
+        ) {
             changes.push(change);
         }
     }
-    for name in ["PLATFORM_ADMIN_UI", "PLATFORM_EGRESS"] {
+    for name in [
+        "PLATFORM_ADMIN_UI",
+        "PLATFORM_EGRESS",
+        "PLATFORM_LAN_EGRESS",
+    ] {
         changes.push(reserved_change(name, &serde_json::Value::Null)?);
     }
     let mut names = HashSet::new();

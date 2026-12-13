@@ -200,8 +200,9 @@ GET    /api/v1/apps/{id}/logs
     settings, which only host admins can write. Only ordinary variables reach
     the worker environment.
   - There is no inheritance engine and no external secrets provider.
-  - Platform settings cover hostname, mode, idle/execution timeouts, egress,
-    native dashboard access, the notification toggle and resource limits.
+  - Platform settings cover hostname, mode, idle/execution timeouts, egress
+    (including the optional LAN extension, D66), native dashboard access, the
+    notification toggle and resource limits.
     Host-wide limits always win.
 - **Hostnames (D51):** the app ID is the routing name; each app routes
   `<app-id>.<app base>` (the management hostname is the base when no app base
@@ -322,6 +323,13 @@ GET    /api/v1/apps/{id}/logs
     within the existing start deadline. With outbound on, a later broker exit fails subsequent
     outbound connects closed and serves in-memory `degraded` health. Inbound
     keeps running until the next ordinary stop/start (D39).
+  - **LAN egress (D66, optional refinement):** a second per-app, host-only
+    opt-in (`PLATFORM_LAN_EGRESS`, default off) extends the same broker to RFC
+    1918 and IPv6 unique-local destinations, and only while ordinary egress
+    is on. Loopback, link-local, cloud metadata and the platform's own
+    endpoints stay refused; there is no destination allowlist, port filter,
+    custom DNS or service discovery. Revoking it restarts the worker, so
+    established connections drop and later connects use the new policy.
   - Host-level notification connectivity is separate from app egress.
 - **Scheduled jobs (D36):** PocketBase runs the jobs; the platform only
   discovers supported schedules from a running worker. Whether an on-demand

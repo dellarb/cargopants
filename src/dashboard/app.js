@@ -1769,7 +1769,8 @@
     PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout (s)", kind: "number", min: 1, max: 600, hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
     PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "text", hint: "off, on, or an IP/CIDR allow-list.", more: "off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart.", reset: "off" },
     PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "Bytes or unlimited; hard for uploads, reactive for app writes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
-    PLATFORM_EGRESS: { label: "Outbound network", kind: "select", options: ["off", "on"], hint: "on: public TCP + DNS via container resolvers; LAN/metadata refused.", more: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused.", reset: "off" },
+    PLATFORM_EGRESS: { label: "Outbound network", kind: "select", options: ["off", "on"], hint: "on: public TCP + DNS via container resolvers; LAN/metadata refused.", more: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
+    PLATFORM_LAN_EGRESS: { label: "Allow LAN egress", kind: "select", options: ["off", "on"], dependsOn: "PLATFORM_EGRESS", warn: "Increases this application's trust level.", hint: "Allows this application to connect to private network services. Enable only for trusted applications.", more: "Adds RFC 1918 and IPv6 unique-local destinations to the outbound network permission of this app; loopback, link-local, cloud metadata and the platform's own endpoints stay refused. Only effective while Outbound network is on. Enabling LAN access increases this application's trust level: its code can then reach hosts, services and sibling containers on your private network. Changing it restarts a running app once, dropping its open connections.", reset: "off" },
     PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "Bytes or unlimited; reactive, not a hard quota.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
     PLATFORM_NOTIFY: { label: "Event notifications", kind: "select", options: ["on", "off"], hint: "off suppresses this app's events; host-wide events still apply.", more: "on (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
   };
@@ -1940,7 +1941,7 @@
     /* --- Platform settings (host only; dashboard is host-only) --- */
     var platformCard = el("div", { class: "card" });
     platformCard.appendChild(el("h2", null, "Platform settings"));
-    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank/reset restores the documented default. No app restart, except egress and memory-limit changes on a running worker."));
+    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank/reset restores the documented default. No app restart, except egress, LAN-egress and memory-limit changes on a running worker."));
     var editors = {};
     var settingList = el("div", { class: "setting-list" });
     platformCard.appendChild(settingList);
@@ -1966,11 +1967,30 @@
       var label = el("label", { class: "field setting-label" }, nameSpan, control);
       var currentHint = el("span", { class: "small muted setting-current" }, shownCurrent || "(default)");
       var rowBlock = el("div", { class: "setting", title: spec.more || spec.hint },
-        label, currentHint, resetBtn,
-        el("span", { class: "hint" }, spec.hint));
+        label, currentHint, resetBtn);
+      var hint = el("span", { class: "hint" }, spec.hint);
+      if (spec.warn) hint.appendChild(el("span", { class: "trust-note" }, " " + spec.warn));
+      rowBlock.appendChild(hint);
       settingList.appendChild(rowBlock);
-      editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable };
+      editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable, rowBlock: rowBlock, hint: hint };
     });
+    // D66: a dependent setting is disabled and says why, so LAN egress cannot even be staged
+    // while ordinary egress is off. Clearing the parent leaves the stored value alone.
+    function syncDependencies() {
+      Object.keys(editors).forEach(function (name) {
+        var ed = editors[name];
+        if (!ed.spec.dependsOn) return;
+        var parent = editors[ed.spec.dependsOn];
+        var enabled = !parent || String(parent.control.value) === "on";
+        ed.control.disabled = !enabled;
+        ed.rowBlock.classList.toggle("is-disabled", !enabled);
+        ed.hint.textContent = enabled ? ed.spec.hint : "Enable " + (parent ? parent.spec.label : "the permission it depends on") + " first: LAN egress only widens an existing outbound-network permission.";
+      });
+    }
+    Object.keys(editors).forEach(function (name) {
+      editors[name].control.addEventListener("change", syncDependencies);
+    });
+    syncDependencies();
     var platformSave = el("button", { type: "button", class: "button primary" }, "Save platform settings");
     platformSave.addEventListener("click", async function () {
       var patch = {};
@@ -1978,6 +1998,8 @@
       Object.keys(editors).forEach(function (name) {
         if (invalid) return;
         var ed = editors[name];
+        // A disabled dependent control (D66) is not part of this patch.
+        if (ed.control.disabled) return;
         var raw = String(ed.control.value === undefined ? "" : ed.control.value).trim();
         var value;
         if (ed.spec.kind === "number") {

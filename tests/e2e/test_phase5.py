@@ -110,6 +110,8 @@ class Portability(unittest.TestCase):
                                        "PLATFORM_IDLE_TIMEOUT": {"value": "2"},
                                        "PLATFORM_MEMORY_LIMIT": {"value": "268435456"},
                                        "PLATFORM_STORAGE_ALLOWANCE": {"value": allow},
+                                       # D66: a grant that must not survive an import.
+                                       "PLATFORM_LAN_EGRESS": {"value": "on"},
                                        "PLATFORM_ADMIN_UI": {"value": "on"}})
         self.assertEqual(s, 200, b)
         s, _, b = gw.activate("notes", "1.0.0")
@@ -266,6 +268,7 @@ class Portability(unittest.TestCase):
                 meta = json.loads(z.read("export.json"))
                 self.assertEqual(meta["manifest"]["version"], "1.0.0")
                 self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
+                self.assertEqual(meta["platform_settings"]["PLATFORM_LAN_EGRESS"], "on")
                 self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
                                  {"export.json", *meta["files"]})
                 self.assertTrue(z.read("variables.age").startswith(b"age-encryption.org/v1\n"))
@@ -296,6 +299,7 @@ class Portability(unittest.TestCase):
             self.assertNotIn(SECRET, json.dumps(variables))
             vars_by_name = {v["name"]: v for v in variables["variables"]}
             for k, v in {"PLATFORM_ADMIN_UI": "off", "PLATFORM_EGRESS": "off",
+                         "PLATFORM_LAN_EGRESS": "off",
                          "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
                          "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():
                 self.assertEqual(vars_by_name[k]["value"], v)

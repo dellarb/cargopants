@@ -2590,11 +2590,18 @@ const SETTINGS_NOW: &[&str] = &[
     "PLATFORM_ADMIN_UI",
     "PLATFORM_STORAGE_ALLOWANCE",
     "PLATFORM_EGRESS",
+    "PLATFORM_LAN_EGRESS",
     "PLATFORM_MEMORY_LIMIT",
     "PLATFORM_NOTIFY",
 ];
-/// D11/D35/D37: settings that change how a worker is started, so a running worker restarts.
-const RUNTIME_SETTINGS: &[&str] = &["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"];
+/// D11/D35/D37/D66: settings that change how a worker is started, so a running worker
+/// restarts. LAN egress restarts too: established connections are dropped and the next
+/// connect is decided by the new policy, both for a grant and for a revocation.
+const RUNTIME_SETTINGS: &[&str] = &[
+    "PLATFORM_EGRESS",
+    "PLATFORM_LAN_EGRESS",
+    "PLATFORM_MEMORY_LIMIT",
+];
 const MIN_ALLOWANCE: u64 = 1024 * 1024;
 /// D37: 64 MiB (PocketBase idles at ~30 MiB RSS) to 1 TiB, or `unlimited`.
 const MIN_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
@@ -2625,7 +2632,7 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                     "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
                     "PLATFORM_ADMIN_UI" => "off".into(),
                     "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".into(),
-                    "PLATFORM_EGRESS" => "off".into(),
+                    "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => "off".into(),
                     "PLATFORM_NOTIFY" => "on".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
@@ -2704,7 +2711,7 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
         // Deleting a platform setting resets it to its default.
         return Ok(match name {
             "PLATFORM_MODE" => set("on-demand".into()),
-            "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => set("off".into()),
+            "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => set("off".into()),
             "PLATFORM_NOTIFY" => set("on".into()),
             _ => db::VarChange {
                 name: name.into(),
@@ -2770,6 +2777,15 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             unprocessable,
             "validation_failed",
             "PLATFORM_EGRESS must be off or on",
+        )),
+        // D66: LAN egress is a separate, per-app opt-in on top of egress. It is accepted
+        // while egress is off (the pair simply allows nothing); the dashboard hides it
+        // then, and the broker never consults it without egress.
+        "PLATFORM_LAN_EGRESS" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
+            name,
+            unprocessable,
+            "validation_failed",
+            "PLATFORM_LAN_EGRESS must be off or on",
         )),
         "PLATFORM_NOTIFY" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
             name,
@@ -3005,7 +3021,9 @@ async fn apply_app_variables(
             Some(match name {
                 "PLATFORM_MODE" => "on-demand".to_string(),
                 "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
-                "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => "off".to_string(),
+                "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => {
+                    "off".to_string()
+                }
                 "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".to_string(),
                 "PLATFORM_NOTIFY" => "on".to_string(),
                 "PLATFORM_IDLE_TIMEOUT" => DEFAULT_IDLE_SECONDS.to_string(),

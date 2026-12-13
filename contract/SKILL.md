@@ -449,7 +449,19 @@ operation on the same app is running: wait and re-read state.
   through the container's resolvers. Loopback (the management API, other
   apps' workers), private/LAN, CGNAT, link-local and cloud-metadata
   addresses are refused (`connect: permission denied`, logged as
-  `app.egress_blocked`). With egress on, a start also requires the broker to
+  `app.egress_blocked`).
+- **LAN egress is a separate, per-app opt-in** (`PLATFORM_LAN_EGRESS=on`,
+  host key only, default off, D66). It never enables networking on its own:
+  it only adds RFC 1918 and IPv6 unique-local destinations **while
+  `PLATFORM_EGRESS` is also on**. Loopback, link-local, cloud metadata
+  (including the unique-local `fd00:ec2::/64`), CGNAT, reserved ranges and
+  the platform's own container addresses stay refused, and the decision is
+  made at connect time on the address your code resolved. Turning the
+  permission off restarts the worker once, which drops its open connections
+  and applies the new policy to every later connect. There is no destination
+  allowlist, port filter or custom DNS: ask the host operator for the
+  specific permission you need.
+- With egress on, a start also requires the broker to
   signal ready within the 20 s deadline. If the broker exits afterwards the
   app shows `health: degraded`, outbound fails closed and the worker is not
   restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through

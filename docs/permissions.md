@@ -90,7 +90,7 @@ required key switch. App-key discovery is independent of switches.
 
 | Rule | Who |
 | --- | --- |
-| Write `PLATFORM_*` (mode, timeouts, egress, native dashboard, notify, limits) | host |
+| Write `PLATFORM_*` (mode, timeouts, egress and LAN egress, native dashboard, notify, limits) | host |
 | Choose which client addresses may access native administration and batches carrying superuser or unclassifiable credentials on an app hostname (D29) | host, via `PLATFORM_ADMIN_UI` |
 | Read and clear one app's logs | host, app with Deploy (own app only, D24) |
 | Restart, start or stop an app | host, app with Deploy (own app only, D64) |

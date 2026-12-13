@@ -427,8 +427,9 @@ pub struct Platform {
     pub notify: Arc<crate::notify::NotifyHandle>,
     /// D59: the local backup directory (`<data>/backups`) and skip bookkeeping.
     pub backups: crate::backup::Backups,
-    /// D35: the container's DNS resolvers (the only non-public egress destinations).
-    pub resolvers: Arc<Vec<std::net::IpAddr>>,
+    /// D35/D66: the container's DNS resolvers and its own interface addresses, the network
+    /// context every worker's socket broker decides on.
+    pub net: Arc<crate::egress::Net>,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,

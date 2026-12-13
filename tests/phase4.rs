@@ -251,12 +251,19 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
     let h = Harness::new().await;
     h.create_app_with_base("notes").await;
     assert_eq!(variable(&h, "notes", "PLATFORM_EGRESS").await, "off");
+    // D66: LAN egress is a separate opt-in and defaults off, so an app without explicit
+    // configuration keeps exactly the public-only behaviour it had.
+    assert_eq!(variable(&h, "notes", "PLATFORM_LAN_EGRESS").await, "off");
     assert_eq!(
         variable(&h, "notes", "PLATFORM_MEMORY_LIMIT").await,
         "unlimited"
     );
     let akey = h.app_key("notes").await;
-    for name in ["PLATFORM_EGRESS", "PLATFORM_MEMORY_LIMIT"] {
+    for name in [
+        "PLATFORM_EGRESS",
+        "PLATFORM_LAN_EGRESS",
+        "PLATFORM_MEMORY_LIMIT",
+    ] {
         let (s, b) = set_var(&h, &akey, "notes", name, json!({"value": "on"})).await;
         assert_eq!(
             (s, code(&b)),
@@ -268,6 +275,9 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
         ("PLATFORM_EGRESS", "yes"),
         ("PLATFORM_EGRESS", "ON"),
         ("PLATFORM_EGRESS", ""),
+        ("PLATFORM_LAN_EGRESS", "yes"),
+        ("PLATFORM_LAN_EGRESS", "ON"),
+        ("PLATFORM_LAN_EGRESS", ""),
         ("PLATFORM_MEMORY_LIMIT", "67108863"),
         ("PLATFORM_MEMORY_LIMIT", "+67108864"),
         ("PLATFORM_MEMORY_LIMIT", "1099511627777"),
@@ -294,6 +304,7 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
     );
     for (name, good) in [
         ("PLATFORM_EGRESS", "on"),
+        ("PLATFORM_LAN_EGRESS", "on"),
         ("PLATFORM_MEMORY_LIMIT", "67108864"),
     ] {
         let (s, b) = set_var(&h, BOOTSTRAP, "notes", name, json!({"value": good})).await;
@@ -309,6 +320,7 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
     // Deleting resets to the default.
     for (name, default) in [
         ("PLATFORM_EGRESS", "off"),
+        ("PLATFORM_LAN_EGRESS", "off"),
         ("PLATFORM_MEMORY_LIMIT", "unlimited"),
     ] {
         let (s, _) = set_var(&h, BOOTSTRAP, "notes", name, Value::Null).await;
@@ -324,10 +336,96 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
         )
         .await;
     assert_eq!(b["capabilities"]["egress"]["mode"], "public-only");
+    // D66: the LAN extension is reported separately and honestly.
+    assert_eq!(
+        b["capabilities"]["lan_egress"]["mode"], "opt-in-per-app",
+        "{b}"
+    );
     // Default: scheduled sleep is off in the host settings, so the capability
     // is the kept-awake policy, not a wake plan (D36).
     assert_eq!(b["capabilities"]["cron_wake"]["mode"], "kept-awake");
     assert_eq!(b["capabilities"]["resource_limits"]["mode"], "reactive");
+}
+
+/// D66: LAN egress is an independent per-app opt-in that only widens an existing
+/// egress permission. This harness has no sandboxed worker, so the destination
+/// matrix is proven by the broker's own tests (`src/egress.rs`) and the phase4 e2e
+/// group; here the settings surface is pinned: per app, host only, subordinate.
+#[tokio::test]
+async fn lan_egress_is_per_app_opt_in_and_never_enables_egress_itself() {
+    let h = Harness::new().await;
+    h.create_app_with_base("lan").await;
+    h.create_app_with_base("plain").await;
+    assert_eq!(variable(&h, "lan", "PLATFORM_LAN_EGRESS").await, "off");
+    // Granting LAN access to one app changes nothing for the other.
+    let (s, b) = set_var(
+        &h,
+        BOOTSTRAP,
+        "lan",
+        "PLATFORM_LAN_EGRESS",
+        json!({"value": "on"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["restart"]["outcome"], "dormant", "{b}");
+    assert_eq!(variable(&h, "lan", "PLATFORM_LAN_EGRESS").await, "on");
+    assert_eq!(variable(&h, "plain", "PLATFORM_LAN_EGRESS").await, "off");
+    // The grant does not turn egress on: the pair still allows nothing.
+    assert_eq!(variable(&h, "lan", "PLATFORM_EGRESS").await, "off");
+    // An app key cannot grant itself LAN access (the setting is host-only).
+    let akey = h.app_key("lan").await;
+    for name in ["PLATFORM_LAN_EGRESS", "PLATFORM_EGRESS"] {
+        let (s, b) = set_var(&h, &akey, "lan", name, json!({"value": "on"})).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "reserved_variable"),
+            "{name}"
+        );
+    }
+    // It is a worker setting: granting or revoking it next to a running worker restarts
+    // it once, which drops established connections before the new policy applies.
+    let (s, b) = set_var(
+        &h,
+        BOOTSTRAP,
+        "lan",
+        "PLATFORM_EGRESS",
+        json!({"value": "on"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["restart"]["outcome"], "dormant", "{b}");
+    let (s, b) = set_var(
+        &h,
+        BOOTSTRAP,
+        "lan",
+        "PLATFORM_LAN_EGRESS",
+        json!({"value": "off"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(variable(&h, "lan", "PLATFORM_LAN_EGRESS").await, "off");
+    // Revoking ordinary egress alone overrides a stored LAN grant (the matrix row
+    // `off`/`on` -> no egress): the broker never consults LAN without egress.
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "lan",
+        "PLATFORM_LAN_EGRESS",
+        json!({"value": "on"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "lan",
+        "PLATFORM_EGRESS",
+        json!({"value": "off"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(variable(&h, "lan", "PLATFORM_LAN_EGRESS").await, "on");
+    assert_eq!(variable(&h, "lan", "PLATFORM_EGRESS").await, "off");
 }
 
 /// The opt-in branch, enabled through the host setting `scheduled_jobs_may_sleep`
@@ -1099,9 +1197,13 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
         platform_gateway::egress::Policy {
             port: 20000,
             egress: true,
+            lan: false,
             identity: None,
         },
-        Arc::new(Vec::new()),
+        Arc::new(platform_gateway::egress::Net {
+            resolvers: Vec::new(),
+            local: Vec::new(),
+        }),
         Box::new(|_, _| {}),
     )
     .unwrap();
@@ -1126,9 +1228,13 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
         platform_gateway::egress::Policy {
             port: 20000,
             egress: true,
+            lan: false,
             identity: None,
         },
-        Arc::new(Vec::new()),
+        Arc::new(platform_gateway::egress::Net {
+            resolvers: Vec::new(),
+            local: Vec::new(),
+        }),
         Box::new(|_, _| {}),
     )
     .unwrap();

@@ -223,7 +223,7 @@ impl Platform {
             "max_active_workers": (max_workers != 0).then_some(max_workers),
             "apps": apps,
             "limits": limits_json(max_workers != 0),
-            "capabilities": capabilities_json(self.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),
+            "capabilities": capabilities_json(self.net.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),
         })
     }
 
@@ -403,7 +403,12 @@ pub fn capabilities_json(
     json!({
         "egress": {
             "mode": "public-only",
-            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by the worker's seccomp filter, and by Landlock too when that layer is active). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
+            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by the worker's seccomp filter, and by Landlock too when that layer is active). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused unless PLATFORM_LAN_EGRESS is on too. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
+        },
+        // D38/D66: the opt-in LAN extension, honest about what it does and does not reach.
+        "lan_egress": {
+            "mode": "opt-in-per-app",
+            "reason": "per app, PLATFORM_LAN_EGRESS (default off), and only effective while PLATFORM_EGRESS is on: it is a destination extension, never a way to enable networking. On: the same connector broker also allows TCP to RFC 1918 (10/8, 172.16/12, 192.168/16) and IPv6 unique-local (fc00::/7) addresses, IPv4-mapped forms included, on any port. Still refused: loopback (the management API and sibling workers), link-local, cloud metadata (including the unique-local fd00:ec2::/64), CGNAT, documentation and other reserved ranges, and this container's own interface addresses (the platform's listeners live there). No destination allowlist, port filter, custom DNS or service discovery. The decision is made on the address the worker connects to, at connect time, so a rebinding name cannot reach a refused destination. Changing it restarts a running worker once, which drops established connections; revoking it takes effect for every later connect.",
         },
         "isolation": isolation.status_json(),
         "cron_wake": cron_wake,

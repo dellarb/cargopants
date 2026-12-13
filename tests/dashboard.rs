@@ -131,6 +131,7 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "?confirm=",
         "platform_admin_ui",
         "platform_egress",
+        "platform_lan_egress",
         "platform_storage_allowance",
         "platform_memory_limit",
         "platform_notify",
@@ -159,6 +160,22 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         lower.contains("/api/v1/host/notifications/test"),
         "test endpoint wired"
     );
+    // D66: the LAN egress toggle is labelled, states the trust increase, and is
+    // disabled while its parent setting (ordinary egress) is off.
+    for needle in [
+        "Allow LAN egress",
+        "Allows this application to connect to private network services. Enable only for trusted applications.",
+        "Increases this application's trust level.",
+        "warn: \"Increases this application's trust level.\"",
+        "PLATFORM_LAN_EGRESS",
+        "dependsOn: \"PLATFORM_EGRESS\"",
+        "ed.control.disabled = !enabled",
+    ] {
+        assert!(
+            js.contains(needle),
+            "LAN egress control is missing: {needle}"
+        );
+    }
     // Credentials: no persistent browser storage APIs, no key in a URL.
     for forbidden in [
         "localstorage",

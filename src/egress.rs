@@ -15,9 +15,14 @@
 //! app's port, on another address, or on a UDP port.
 //!
 //! Allowed: TCP to public unicast addresses (IPv4 and IPv6), and TCP or UDP to the resolvers
-//! of the container's `/etc/resolv.conf` on port 53. Everything else is refused: loopback
-//! (including the management API and sibling workers), RFC 1918/ULA, CGNAT, link-local
-//! (including cloud metadata), multicast, documentation and other reserved ranges.
+//! of the container's `/etc/resolv.conf` on port 53. With `PLATFORM_EGRESS=on` **and**
+//! `PLATFORM_LAN_EGRESS=on` (D66), TCP to RFC 1918 and IPv6 unique-local addresses is
+//! allowed as well, except this container's own interface addresses (the proxy, the
+//! management API and every worker port listen inside it) and cloud metadata. Everything
+//! else is refused: loopback (including the management API and sibling workers), CGNAT,
+//! link-local (including cloud metadata), multicast, documentation and other reserved
+//! ranges. LAN egress never enables egress on its own: it only widens the destinations an
+//! already-egress-enabled worker may reach.
 
 use std::{
     ffi::CString,
@@ -40,6 +45,18 @@ pub const DNS_PORT: u16 = 53;
 /// A worker that connects with a blocking socket waits at most this long (PocketBase's Go
 /// runtime always uses non-blocking sockets, so this path is for completeness).
 const BLOCKING_CONNECT: Duration = Duration::from_secs(10);
+
+/// What the broker knows about this container's network (D66): the resolvers DNS may use and
+/// the addresses that belong to the platform itself.
+pub struct Net {
+    /// D35: the container's DNS resolvers, the one non-public destination DNS may use.
+    pub resolvers: Vec<IpAddr>,
+    /// D66: this container's own interface addresses. The proxy, the management API and every
+    /// worker port listen inside this container, so none of its own addresses is a legitimate
+    /// LAN destination; a worker may reach other hosts and sibling containers, never the
+    /// platform's own endpoints by address.
+    pub local: Vec<IpAddr>,
+}
 
 /// Whether a destination is on the public internet. Anything special-purpose is refused.
 pub fn is_public(ip: IpAddr) -> bool {
@@ -82,6 +99,70 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     !BLOCKED.iter().any(|(net, bits)| in_v4(ip, *net, *bits))
 }
 
+/// D66: RFC 1918 (IPv4) and unique-local `fc00::/7` (IPv6) destinations — what a private
+/// network uses. Nothing here is reachable without `PLATFORM_LAN_EGRESS=on` as well.
+pub fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => private_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => private_v4(v4),
+            None => v6.segments()[0] & 0xfe00 == 0xfc00,
+        },
+    }
+}
+
+fn private_v4(ip: Ipv4Addr) -> bool {
+    in_v4(ip, [10, 0, 0, 0], 8) || in_v4(ip, [172, 16, 0, 0], 12) || in_v4(ip, [192, 168, 0, 0], 16)
+}
+
+/// Cloud metadata services that sit on an otherwise-permitted private address. The IPv4
+/// implementations are link-local (`169.254.169.254`, `169.254.170.2`) and already refused;
+/// AWS's IPv6 endpoint is unique-local (`fd00:ec2::254`) and must stay refused under D66.
+fn is_metadata(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd00 && s[1] == 0x0ec2
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
+/// D66: this container's own interface addresses, read once at platform startup, before any
+/// worker can connect. Docker assigns the container's address before the gateway starts and
+/// does not change it while the gateway runs.
+pub fn local_addresses() -> Vec<IpAddr> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        let addr = unsafe { (*cur).ifa_addr };
+        if !addr.is_null() {
+            match unsafe { (*addr).sa_family } as i32 {
+                libc::AF_INET => {
+                    let sin = unsafe { &*(addr as *const libc::sockaddr_in) };
+                    out.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                        sin.sin_addr.s_addr,
+                    ))));
+                }
+                libc::AF_INET6 => {
+                    let sin6 = unsafe { &*(addr as *const libc::sockaddr_in6) };
+                    out.push(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)));
+                }
+                _ => {}
+            }
+        }
+        cur = unsafe { (*cur).ifa_next };
+    }
+    unsafe { libc::freeifaddrs(list) };
+    out.sort_by_key(|ip| (ip.is_ipv6(), *ip));
+    out.dedup();
+    out
+}
+
 fn public_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     // Only global unicast 2000::/3 is public; that excludes ::1, ::, ULA fc00::/7,
@@ -110,6 +191,9 @@ pub struct Policy {
     pub port: u16,
     /// Connects are brokered (on) or refused by the launcher's filter (off).
     pub egress: bool,
+    /// D66: RFC 1918/ULA destinations are allowed too. Only ever consulted for a brokered
+    /// connect, so LAN egress is subordinate to `egress` and never enables networking itself.
+    pub lan: bool,
     /// D49: the worker's identity, taken as the broker thread's file-system identity.
     /// `None` only where the gateway cannot assign identities (in-process tests).
     pub identity: Option<u32>,
@@ -120,13 +204,23 @@ pub fn bind_allowed(proto: Proto, addr: SocketAddr, port: u16) -> bool {
     proto == Proto::Tcp && addr == SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
 
-/// The broker's connect policy decision.
-pub fn allowed(proto: Proto, dest: SocketAddr, resolvers: &[IpAddr]) -> bool {
+/// The broker's connect policy decision, made on the address the worker asked for — the
+/// result of its own resolution, so a rebinding name cannot reach a destination the check
+/// refused.
+pub fn allowed(proto: Proto, dest: SocketAddr, net: &Net, lan: bool) -> bool {
     let ip = canonical(dest.ip());
-    if dest.port() == DNS_PORT && resolvers.iter().any(|r| canonical(*r) == ip) {
+    if dest.port() == DNS_PORT && net.resolvers.iter().any(|r| canonical(*r) == ip) {
         return true;
     }
-    proto == Proto::Tcp && is_public(ip)
+    if proto != Proto::Tcp {
+        return false;
+    }
+    if is_public(ip) {
+        return true;
+    }
+    lan && is_private(ip)
+        && !is_metadata(ip)
+        && !net.local.iter().any(|local| canonical(*local) == ip)
 }
 
 fn canonical(ip: IpAddr) -> IpAddr {
@@ -363,7 +457,7 @@ pub fn spawn_broker(
     app: String,
     listener: OwnedFd,
     policy: Policy,
-    resolvers: Arc<Vec<IpAddr>>,
+    net: Arc<Net>,
     on_block: OnBlock,
 ) -> io::Result<BrokerHandle> {
     let shared = Arc::new(BrokerShared::new());
@@ -379,7 +473,7 @@ pub fn spawn_broker(
                 thread_shared.set(BrokerState::Failed, Some(e.to_string()));
                 return;
             }
-            broker_loop(listener, thread_shared, policy, &resolvers, &on_block)
+            broker_loop(listener, thread_shared, policy, &net, &on_block)
         })?;
     Ok(BrokerHandle { shared })
 }
@@ -394,7 +488,7 @@ fn broker_loop(
     listener: OwnedFd,
     shared: Arc<BrokerShared>,
     policy: Policy,
-    resolvers: &[IpAddr],
+    net: &Net,
     on_block: &OnBlock,
 ) {
     // Positive readiness: this thread is alive and about to poll the listener (D39).
@@ -429,7 +523,7 @@ fn broker_loop(
                     None => continue,
                 }
             }
-            handle(fd, &req, policy, resolvers, on_block);
+            handle(fd, &req, policy, net, on_block);
             continue;
         }
         if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
@@ -516,7 +610,7 @@ fn socket_proto(pid: u32, fd: i32) -> Option<Proto> {
     }
 }
 
-fn handle(listener: RawFd, req: &Notif, policy: Policy, resolvers: &[IpAddr], on_block: &OnBlock) {
+fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &OnBlock) {
     let nr = req.data.nr as libc::c_long;
     let is_bind = nr == libc::SYS_bind;
     if !is_bind && (nr != libc::SYS_connect || !policy.egress) {
@@ -548,7 +642,7 @@ fn handle(listener: RawFd, req: &Notif, policy: Policy, resolvers: &[IpAddr], on
         respond(listener, req.id, libc::EACCES);
         return;
     };
-    if !allowed(proto, dest, resolvers) {
+    if !allowed(proto, dest, net, policy.lan) {
         on_block(proto, Some(dest));
         respond(listener, req.id, libc::EACCES);
         return;
@@ -751,8 +845,16 @@ mod tests {
     const POLICY: Policy = Policy {
         port: 20000,
         egress: true,
+        lan: false,
         identity: None,
     };
+
+    fn net(resolvers: &[&str], local: &[&str]) -> Net {
+        Net {
+            resolvers: resolvers.iter().map(|r| ip(r)).collect(),
+            local: local.iter().map(|l| ip(l)).collect(),
+        }
+    }
 
     #[test]
     fn binds_are_allowed_only_on_the_workers_own_loopback_port() {
@@ -845,17 +947,115 @@ mod tests {
             "# docker\nsearch example.test\nnameserver 127.0.0.11\nnameserver fe80::1%eth0\noptions ndots:0\n",
         );
         assert_eq!(resolvers, vec![ip("127.0.0.11"), ip("fe80::1")]);
+        // D66: the resolver exception is unchanged and independent of LAN egress.
+        let ctx = Net {
+            resolvers,
+            local: Vec::new(),
+        };
         let at = |s: &str, p| SocketAddr::new(ip(s), p);
-        assert!(allowed(Proto::Udp, at("127.0.0.11", 53), &resolvers));
-        assert!(allowed(Proto::Tcp, at("127.0.0.11", 53), &resolvers));
-        assert!(allowed(Proto::Udp, at("::ffff:127.0.0.11", 53), &resolvers));
-        assert!(!allowed(Proto::Tcp, at("127.0.0.11", 80), &resolvers));
-        assert!(!allowed(Proto::Udp, at("127.0.0.1", 53), &resolvers));
+        assert!(allowed(Proto::Udp, at("127.0.0.11", 53), &ctx, false));
+        assert!(allowed(Proto::Tcp, at("127.0.0.11", 53), &ctx, false));
+        assert!(allowed(
+            Proto::Udp,
+            at("::ffff:127.0.0.11", 53),
+            &ctx,
+            false
+        ));
+        assert!(!allowed(Proto::Tcp, at("127.0.0.11", 80), &ctx, false));
+        assert!(!allowed(Proto::Udp, at("127.0.0.1", 53), &ctx, false));
         // UDP is DNS only, even to a public address; TCP may reach any public port.
-        assert!(!allowed(Proto::Udp, at("1.1.1.1", 443), &resolvers));
-        assert!(allowed(Proto::Tcp, at("1.1.1.1", 443), &resolvers));
-        assert!(allowed(Proto::Tcp, at("2606:4700::1111", 25), &resolvers));
-        assert!(!allowed(Proto::Tcp, at("10.0.0.1", 443), &[]));
+        assert!(!allowed(Proto::Udp, at("1.1.1.1", 443), &ctx, false));
+        assert!(allowed(Proto::Tcp, at("1.1.1.1", 443), &ctx, false));
+        assert!(allowed(Proto::Tcp, at("2606:4700::1111", 25), &ctx, false));
+        let empty = net(&[], &[]);
+        assert!(!allowed(Proto::Tcp, at("10.0.0.1", 443), &empty, false));
+    }
+
+    #[test]
+    fn lan_egress_only_widens_egress_to_private_destinations() {
+        let net = net(&[], &["172.17.0.2", "fe80::1", "fd00:ec2::254"]);
+        let at = |s: &str, p| SocketAddr::new(ip(s), p);
+        // Off (or egress off): private destinations stay refused, exactly as before D66.
+        for off in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "fd00::1",
+            "::ffff:10.0.0.5",
+            "::ffff:192.168.0.10",
+        ] {
+            assert!(!allowed(Proto::Tcp, at(off, 443), &net, false), "{off}");
+        }
+        // On (egress on, LAN on): RFC 1918 and ULA are allowed on any TCP port, IPv4-mapped
+        // forms included.
+        for on in [
+            "10.1.2.3",
+            "10.255.255.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "fd00::1",
+            "fc00:1234::5",
+            "::ffff:10.0.0.5",
+            "::ffff:192.168.0.10",
+        ] {
+            assert!(allowed(Proto::Tcp, at(on, 443), &net, true), "{on}");
+            assert!(allowed(Proto::Tcp, at(on, 22), &net, true), "{on} port 22");
+        }
+        // LAN egress adds no socket types: UDP stays DNS only.
+        assert!(!allowed(Proto::Udp, at("10.0.0.5", 443), &net, true));
+        assert!(!allowed(Proto::Udp, at("192.168.0.1", 53), &net, true));
+        // Neither does it widen what counts as private: loopback, CGNAT, link-local, the
+        // metadata service, documentation, multicast and reserved ranges stay refused.
+        for refused in [
+            "127.0.0.1",
+            "127.0.0.11",
+            "::1",
+            "::ffff:127.0.0.1",
+            "100.64.0.1",
+            "100.100.100.200",
+            "169.254.169.254",
+            "169.254.170.2",
+            "fe80::1",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "192.0.0.192",
+            "192.0.2.1",
+            "198.18.0.1",
+            "203.0.113.9",
+            "224.0.0.1",
+            "240.0.0.1",
+            "0.0.0.0",
+            "::",
+            "ff02::1",
+        ] {
+            assert!(
+                !allowed(Proto::Tcp, at(refused, 443), &net, true),
+                "{refused}"
+            );
+        }
+        // This container's own addresses are never LAN destinations: the platform's
+        // listeners live there (management API, proxy, worker ports).
+        for own in ["172.17.0.2", "fd00:ec2::254"] {
+            assert!(!allowed(Proto::Tcp, at(own, 8081), &net, true), "{own}");
+        }
+        // Its public addresses keep the existing D35 behaviour.
+        assert!(allowed(Proto::Tcp, at("44.0.0.1", 443), &net, true));
+    }
+
+    #[test]
+    fn the_containers_own_addresses_are_collected_and_include_loopback() {
+        let local = local_addresses();
+        assert!(
+            !local.is_empty(),
+            "a container always has at least loopback"
+        );
+        assert!(local.contains(&ip("127.0.0.1")) || local.contains(&ip("::1")));
+        let mut sorted = local.clone();
+        sorted.sort_by_key(|a| (a.is_ipv6(), *a));
+        sorted.dedup();
+        assert_eq!(sorted, local, "sorted and de-duplicated");
     }
 
     #[test]
@@ -899,6 +1099,21 @@ mod tests {
         assert_eq!(NOTIF_ADDFD, ioc(1, 3, 24));
     }
 
+    #[test]
+    fn the_brokers_own_socket_completes_a_real_connect() {
+        // The injected socket is the broker's own: prove the machinery really connects, so a
+        // permitted destination (public, DNS or, with LAN egress, private) is reachable.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sock, error) = connect_own(Proto::Tcp, addr, false).unwrap();
+        assert_eq!(error, 0);
+        assert!(
+            listener.accept().is_ok(),
+            "the broker's socket really connected"
+        );
+        assert!(sock.as_raw_fd() >= 0);
+    }
+
     fn wait_failure(handle: &BrokerHandle) -> String {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -919,7 +1134,10 @@ mod tests {
             "synthetic".into(),
             listener.into(),
             POLICY,
-            Arc::new(Vec::new()),
+            Arc::new(Net {
+                resolvers: Vec::new(),
+                local: Vec::new(),
+            }),
             Box::new(|_, _| {}),
         )
         .unwrap();
@@ -953,7 +1171,10 @@ mod tests {
             "synthetic".into(),
             std::fs::File::open("/dev/null").unwrap().into(),
             POLICY,
-            Arc::new(Vec::new()),
+            Arc::new(Net {
+                resolvers: Vec::new(),
+                local: Vec::new(),
+            }),
             Box::new(|_, _| {}),
         )
         .unwrap();

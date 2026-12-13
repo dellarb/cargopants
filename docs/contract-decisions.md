@@ -2606,3 +2606,90 @@ the layer that hides what UID separation cannot.
   states the old token stops working immediately and that the new token is
   shown once. The new token is displayed in a dialog to be copied; nothing is
   written to browser storage, as for creation.
+
+### D66 — Optional LAN egress: a per-app extension of the same broker
+
+- **Problem.** D35's public-only egress cannot reach anything on a private
+  network: RFC 1918, CGNAT and IPv6 unique-local destinations are refused, so
+  an app that must call an internal API, a self-hosted service or a service
+  behind a private reverse proxy cannot be hosted without putting that service
+  on the public internet.
+- **Choice: one more per-app toggle, not another networking mechanism.**
+  `PLATFORM_LAN_EGRESS` (`off`, default, or `on`; host keys only, D5) is read
+  when a worker starts and handed to the same seccomp connect broker as
+  `PLATFORM_EGRESS` (D35). No new daemon, sidecar, proxy, capability or socket
+  type is introduced: the launcher, the notification filter, the injected
+  socket and the `/proc` inspection are unchanged. It is set independently per
+  app and never at host level.
+- **Subordinate to egress.** With `PLATFORM_EGRESS=off` the launcher refuses
+  `connect(2)` in its own filter, so a LAN grant allows nothing; the broker
+  additionally consults the LAN flag only for a brokered TCP connect. The
+  matrix is therefore: off/off and off/on — no egress; on/off — public and the
+  DNS resolvers; on/on — public, the DNS resolvers and permitted private
+  destinations. Storing `on` while egress is `off` is accepted and reports as
+  it is (the dashboard disables the control in that state); it grants nothing
+  until egress is turned on.
+- **What LAN adds.** TCP to RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) and
+  IPv6 unique-local (`fc00::/7`) addresses, any port, IPv4-mapped forms
+  canonicalised first. The broker checks `is_private` on the same canonical
+  destination address the worker asked for; nothing else changes.
+- **What stays refused with both on.**
+  - Loopback (`127/8`, `::1`, `::ffff:127/8`): the management API, the proxy's
+    loopback listener and every other app's worker port.
+  - Link-local (`169.254/16`, `fe80::/10`), including the IPv4 cloud metadata
+    services `169.254.169.254` and `169.254.170.2`, and multicast.
+  - Cloud metadata on a private address: AWS's IPv6 endpoint `fd00:ec2::/64`
+    is unique-local, so it is refused by name rather than by range.
+  - CGNAT `100.64/10` (Alibaba's `100.100.100.200` metadata included),
+    `192.0.0/24`, documentation and benchmarking ranges, `240/4`, and every
+    non-`2000::/3` or special-purpose IPv6 form D35 already lists.
+  - **This container's own interface addresses.** The proxy, the management
+    API and every worker port listen inside this one container, so its own
+    addresses are collected once at startup (`getifaddrs`) and refused as LAN
+    destinations on any port. A worker can therefore reach other hosts and
+    sibling containers on the private network, but can never reach the
+    platform's own endpoints by address. This is a destination rule, not a
+    port allowlist: no destination list, port filter, custom DNS, service
+    discovery or network group exists (and none may be added to this
+    decision).
+  - The DNS exception is unchanged and not broadened: only the resolvers in
+    `/etc/resolv.conf`, only port 53, TCP or UDP, whether or not LAN is on.
+- **Decided at connect time, on the resolved address.** Because the broker
+  decides on the `sockaddr` the worker's own resolution produced, a name that
+  rebinds after the check cannot reach a refused destination: the check is on
+  the address actually being connected to, and the worker's call never
+  executes. An IPv4-mapped IPv6 destination is canonicalised before every
+  check, exactly as D35 does.
+- **Revocation is immediate for later connects and safe for existing ones.**
+  A change to `PLATFORM_LAN_EGRESS` is a runtime setting (D11) like egress: a
+  running worker restarts once through the activation path, so established
+  connections are dropped, the broker thread is replaced with the new policy
+  and every later connect is judged by it. A dormant app stays dormant and
+  picks the value up at its next start. The value is a platform variable in
+  the platform DB, so it survives worker and platform restarts.
+- **Authorisation.** Host keys and the host-only dashboard may write it; an
+  app key or app-set key writing any `PLATFORM_*` name is `403
+  reserved_variable` (D5), so an app can never grant itself LAN access.
+  Changing it is audited like every variable change (D56 `app updated` with
+  the changed names) and refused destinations keep the existing
+  `app.egress_blocked` log entry, whose message now names the private-network
+  allowance when it is on.
+- **Export / import.** `PLATFORM_LAN_EGRESS` is a safety setting like
+  `PLATFORM_EGRESS` (D18): it is exported with the app's settings but an
+  import always resets it to `off`, so an archive cannot carry a network
+  grant into another host.
+- **Dashboard.** The app's platform-settings card gains **Allow LAN egress**
+  beside *Outbound network*, with the helper text "Allows this application to
+  connect to private network services. Enable only for trusted
+  applications.", a hover note that enabling it raises the app's trust level,
+  and a disabled control (with the reason) while *Outbound network* is off.
+- **Capability matrix.** `GET /host/status` reports `capabilities.lan_egress`
+  as `opt-in-per-app` with the same destination detail, instead of folding it
+  into the `egress` entry (D38 keeps each capability honest).
+- **Validation scope.** The e2e sandbox runs with `--network none`, so it can
+  prove the *policy boundary* for private destinations (allowed: the kernel
+  answers "network is unreachable"; refused: `EACCES`) but cannot open a real
+  connection to a private host. The broker's own connect path is proven by the
+  existing mock-resolver success case and by the unit test that completes a
+  real connect on a broker socket. Native validation on a real private network
+  remains to be recorded by the operator.

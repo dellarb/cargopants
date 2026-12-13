@@ -77,6 +77,8 @@ pub fn runtime_compatibility(required: &str, bundled: &str) -> Compatibility {
 pub struct WorkerOptions {
     pub hooks: PathBuf,
     pub egress: bool,
+    /// D66: LAN egress. Only widens the destinations a brokered connect may reach.
+    pub lan: bool,
     pub memory_limit: Option<u64>,
     /// False when the reporting hook could not be added (a release file uses its name).
     pub discovery: bool,
@@ -962,10 +964,11 @@ impl Platform {
                         crate::egress::Policy {
                             port: rt.port,
                             egress: opts.egress,
+                            lan: opts.lan,
                             identity: self.isolation.identities.then_some(uid),
                         },
-                        self.resolvers.clone(),
-                        self.egress_logger(rt),
+                        self.net.clone(),
+                        self.egress_logger(rt, opts.egress && opts.lan),
                     ) {
                         Ok(handle) => broker = Some(handle),
                         Err(e) => {
@@ -1496,11 +1499,12 @@ impl Platform {
         version: &str,
     ) -> Result<WorkerOptions> {
         let idc = id.to_string();
-        let (egress, memory) = self
+        let (egress, lan, memory) = self
             .db
             .run(move |c| {
                 Ok::<_, rusqlite::Error>((
                     db::get_variable(c, &idc, "PLATFORM_EGRESS")?,
+                    db::get_variable(c, &idc, "PLATFORM_LAN_EGRESS")?,
                     db::get_variable(c, &idc, "PLATFORM_MEMORY_LIMIT")?,
                 ))
             })
@@ -1527,13 +1531,17 @@ impl Platform {
         Ok(WorkerOptions {
             hooks,
             egress: egress.as_deref() == Some("on"),
+            // D66: LAN egress is subordinate to egress: an egress-off worker never reaches it
+            // (the launcher refuses connect itself), and the broker's policy checks both.
+            lan: lan.as_deref() == Some("on"),
             memory_limit: memory.and_then(|m| m.parse().ok()),
             discovery,
         })
     }
 
     /// D35: refused connections, at most one log entry a minute per app (with a count).
-    fn egress_logger(&self, rt: &AppRuntime) -> crate::egress::OnBlock {
+    /// `lan` only changes the wording: it says which destinations the policy allowed.
+    fn egress_logger(&self, rt: &AppRuntime, lan: bool) -> crate::egress::OnBlock {
         let (logs, app, state) = (self.logs.clone(), rt.id.clone(), rt.egress_log.clone());
         Box::new(move |proto, dest| {
             let mut s = state.lock().expect("egress log");
@@ -1556,7 +1564,10 @@ impl Platform {
             logs.lifecycle(
                 &app,
                 Level::Warn,
-                format!("outbound {proto} connection to {dest} refused: only public addresses and the DNS resolvers are reachable ({count} refused since the last entry)"),
+                format!(
+                    "outbound {proto} connection to {dest} refused: only {} addresses and the DNS resolvers are reachable ({count} refused since the last entry)",
+                    if lan { "public and private-network" } else { "public" }
+                ),
                 json!({"event": Event::EgressBlocked.as_str(), "protocol": proto, "destination": dest, "count": count}),
             );
         })
