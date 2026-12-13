@@ -454,8 +454,10 @@ async function main() {
 
     await stop.click();
     await page.getByRole("button", { name: "Stop app", exact: true }).click();
-    await row.getByText("disabled", { exact: true }).waitFor();
+    // D53: stopping the worker preserves the configured mode.
     await row.getByText("stopped", { exact: true }).waitFor();
+    await row.getByText("on-demand", { exact: true }).waitFor();
+    assert.equal(await start.isEnabled(), true);
     assert.equal(await row.locator('[data-label="CPU"]').innerText(), "—");
     assert.equal(await row.locator('[data-label="Memory"]').innerText(), "—");
     await row.getByRole("link", { name: "Manage notes" }).click();
@@ -464,16 +466,6 @@ async function main() {
     await page.waitForTimeout(5200);
     page.off("request", countPoll);
     assert.equal(pollCount, before, "another dashboard route sends no app polls");
-    const restored = await page.evaluate(async (csrfHeader) => {
-      const info = await (await fetch("/api/v1/info")).json();
-      const response = await fetch("/api/v1/apps/notes/variables", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", [csrfHeader]: info.caller.csrf_token },
-        body: JSON.stringify({ variables: { PLATFORM_MODE: { value: "on-demand" } } }),
-      });
-      return response.status;
-    }, csrfHeader);
-    assert.equal(restored, 200);
   });
 
   await step("delegated settings work through the management origin", async () => {
@@ -545,11 +537,36 @@ async function main() {
     assert.match(text, /Log entries|entries shown|No log entries/);
   });
 
+  await step("create app and key, retrying only the failed key request", async () => {
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("button", { name: "+ New key" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("select").nth(1).selectOption("");
+    await dialog.getByLabel(/App name/).fill("popupnotes");
+    assert.equal(await dialog.getByLabel("Key name").inputValue(), "popupnotes agent");
+    await page.route("**/api/v1/keys", route => route.fulfill({
+      status: 403, json: { error: { code: "forbidden_scope", message: "Test rejection" } },
+    }), { times: 1 });
+    allowHttpErrors = true;
+    try {
+      await dialog.getByRole("button", { name: "Create app & key" }).click();
+      await dialog.getByText(/App popupnotes was created/).waitFor();
+    } finally {
+      allowHttpErrors = false;
+    }
+    assert.equal(await dialog.locator("select").nth(1).inputValue(), "popupnotes");
+    await dialog.getByRole("button", { name: "Create key" }).click();
+    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByRole("button", { name: /Dismiss/ }).click();
+    await page.locator("tr", { hasText: "popupnotes agent" }).getByText("app: popupnotes").waitFor();
+  });
+
   await step("create an app key: token shown once, gone after dismiss + reload", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    const form = page.locator("form").last();
-    await form.getByLabel("Name", { exact: true }).fill("browser agent");
+    await page.getByRole("button", { name: "+ New key" }).click();
+    const form = page.locator("dialog form");
+    await form.getByLabel("Key name", { exact: true }).fill("browser agent");
     await form.getByLabel("Scope").selectOption("app");
     // Second select in the form is the app picker (its label's accessible
     // name absorbs the option text, so address it structurally).
@@ -741,8 +758,9 @@ async function main() {
   await step("revoking a host key ends its browser session at once", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
-    const form = page.locator("form").last();
-    await form.getByLabel("Name", { exact: true }).fill("second operator");
+    await page.getByRole("button", { name: "+ New key" }).click();
+    const form = page.locator("dialog form");
+    await form.getByLabel("Key name", { exact: true }).fill("second operator");
     await form.getByLabel("Scope").selectOption("host");
     await form.getByRole("button", { name: "Create key" }).click();
     const tokenInput = page.getByLabel(/New key token/);

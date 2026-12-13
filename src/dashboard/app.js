@@ -22,10 +22,6 @@
     caller: null,
   };
 
-  // A just-created key token awaiting its one-time display. Kept in tab memory
-  // only so a list refresh cannot lose it before the operator dismisses it;
-  // clearing the panel clears this too. It is never re-fetched from the API.
-  var pendingCreatedToken = null;
 
   var mainEl = document.getElementById("app");
   var topbarEl = document.getElementById("topbar");
@@ -2335,7 +2331,9 @@
   async function renderKeys() {
     markNav("keys");
     var page = el("div", null);
-    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored."));
+    var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
+    newKey.disabled = true;
+    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored.", [newKey]));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -2421,20 +2419,39 @@
     }
     wrap.appendChild(listCard);
 
-    var createCard = el("div", { class: "card" });
-    createCard.appendChild(el("h2", null, "Create a key"));
-    var tokenSlot = el("div", null);
-    createCard.appendChild(tokenSlot);
+    newKey.addEventListener("click", function () { openKeyDialog(appOptions); });
+    newKey.disabled = false;
+  }
+
+  function openKeyDialog(appOptions) {
+    closeModal();
+    var dialog = el("dialog", { class: "modal", "aria-label": "New key" });
+    var alertSlot = el("div", null);
     var nameInput = textInput({ placeholder: "e.g. notes agent", maxlength: 64, required: true });
-    var appSelect = selectInput(appOptions.length ? appOptions : [{ value: "", label: "(no apps)" }], appOptions.length ? appOptions[0].value : "");
+    var appInput = textInput({ placeholder: "notes" });
+    var appNameField = field("App name", appInput, "Creates an empty, on-demand app. Deploy a release to serve it.");
+    var appSelect = selectInput(appOptions.concat([{ value: "", label: "+ Create new app" }]),
+      appOptions.length ? appOptions[0].value : "", updateFields);
     var appFieldWrap = el("div", null, field("App", appSelect));
-    appFieldWrap.hidden = true;
     var scopeSelect = selectInput([
       { value: "host", label: "Host key (full access)" },
       { value: "app", label: "App key (one app only)" },
-    ], "host", function () {
-      appFieldWrap.hidden = scopeSelect.value !== "app";
-    });
+    ], "app", updateFields);
+    var customName = false;
+    nameInput.addEventListener("input", function () { customName = !!nameInput.value; });
+    appInput.addEventListener("input", updateFields);
+    function updateFields() {
+      var isApp = scopeSelect.value === "app";
+      var creating = isApp && !appSelect.value;
+      appFieldWrap.hidden = !isApp;
+      appNameField.hidden = !creating;
+      appInput.required = creating;
+      createBtn.textContent = creating ? "Create app & key" : "Create key";
+      if (!customName) {
+        var id = creating && appInput.value.trim();
+        nameInput.value = id ? id + " agent" : "";
+      }
+    }
     var expirySelect = selectInput([
       { value: "never", label: "Never expires" },
       { value: "at", label: "Expires at…" },
@@ -2445,13 +2462,28 @@
     var expiryWrap = el("div", null, field("Expiry date/time", expiryInput, "Must be in the future and at most 10 years out (the API validates)."));
     expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
-    var form = el("form", null, el("div", { class: "form-grid" }, field("Name", nameInput), field("Scope", scopeSelect), appFieldWrap, field("Expiry", expirySelect), expiryWrap), el("div", { class: "form-actions" }, createBtn));
+    var cancel = el("button", { type: "button", class: "button" }, "Cancel");
+    var fields = el("div", { class: "stack" }, field("Scope", scopeSelect), appFieldWrap,
+      appNameField, field("Key name", nameInput), field("Expiry", expirySelect), expiryWrap);
+    var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
+    updateFields();
+    cancel.addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("cancel", function (event) {
+      if (createBtn.disabled || !form.isConnected) event.preventDefault();
+    });
+    dialog.addEventListener("close", function () { dialog.remove(); });
+    dialog.append(el("h2", null, "New key"), form);
+    modalRoot.appendChild(dialog);
+    dialog.showModal();
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
-      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+      if (createBtn.disabled) return;
+      alertSlot.replaceChildren();
       var scope = scopeSelect.value === "app" ? { type: "app", app: appSelect.value } : { type: "host" };
-      if (scope.type === "app" && !scope.app) {
-        alertSlot.appendChild(alertBox("error", null, "Create an app first, or choose a host key."));
+      var creating = scope.type === "app" && !scope.app;
+      var id = appInput.value.trim();
+      if (creating && !id) {
+        alertSlot.appendChild(alertBox("error", null, "Give the app a name."));
         return;
       }
       var payload = { name: nameInput.value.trim(), scope: scope, expires_at: null };
@@ -2467,23 +2499,38 @@
         payload.expires_at = new Date(expiryInput.value).toISOString();
       }
       setBusy(createBtn, true, "Creating…");
+      fields.inert = true;
+      cancel.disabled = true;
       try {
+        if (creating) {
+          var app = await transport.request("/api/v1/apps", { method: "POST", body: { id: id, mode: "on-demand" } });
+          if (!dialog.isConnected) return;
+          // Keep the new app selected even if issuing its key fails.
+          scope.app = app.id;
+          appOptions.push({ value: app.id, label: app.id });
+          appSelect.add(new Option(app.id, app.id, false, true), appSelect.options.length - 1);
+          customName = true;
+          appNameField.hidden = true;
+          appInput.required = false;
+        }
         var created = await transport.request("/api/v1/keys", { method: "POST", body: payload });
-        pendingCreatedToken = created && created.token ? created.token : null;
-        renderKeys(); // the refreshed page re-shows the one-time token panel
+        if (!dialog.isConnected) return;
+        showTokenOnce(created.token);
+        renderKeys();
       } catch (err) {
+        if (creating && scope.app) {
+          alertSlot.appendChild(alertBox("info", null, "App " + scope.app + " was created. Retry to create its key."));
+        }
         alertSlot.appendChild(errorAlert(err));
       } finally {
         setBusy(createBtn, false);
+        fields.inert = false;
+        cancel.disabled = false;
+        updateFields();
       }
     });
-    createCard.appendChild(form);
-    wrap.appendChild(createCard);
 
-    var currentToken = null;
-    function showTokenOnce(created) {
-      currentToken = created && created.token ? created.token : "";
-      while (tokenSlot.firstChild) tokenSlot.removeChild(tokenSlot.firstChild);
+    function showTokenOnce(currentToken) {
       var box = el("div", { class: "token-box" });
       box.appendChild(el("strong", null, "New key token — shown once"));
       box.appendChild(el("p", { class: "small" }, "Copy it into your credential store now. It cannot be retrieved again (only its hash is stored)."));
@@ -2508,18 +2555,15 @@
       var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
       dismissBtn.addEventListener("click", function () {
         currentToken = null;
-        pendingCreatedToken = null;
-        while (tokenSlot.firstChild) tokenSlot.removeChild(tokenSlot.firstChild);
         tokenInput.value = "";
+        dialog.close();
       });
       box.appendChild(tokenInput);
       box.appendChild(el("div", { class: "row" }, copyBtn, dismissBtn));
-      tokenSlot.appendChild(box);
+      dialog.replaceChildren(box);
+      tokenInput.focus();
       tokenInput.select();
     }
-    // If a just-created token is pending its one-time display (the create
-    // handler refreshed this page), show the panel again from tab memory.
-    if (pendingCreatedToken) showTokenOnce({ token: pendingCreatedToken });
   }
 
   /* ---------- Router & boot ---------- */
