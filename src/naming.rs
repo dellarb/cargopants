@@ -13,6 +13,9 @@ pub const IMAGE_NAME: &str = "esky";
 pub const KEY_TOKEN_PREFIX: &str = "esky";
 pub const SESSION_COOKIE_SECURE: &str = "__Host-esky_session";
 pub const SESSION_COOKIE_INSECURE: &str = "esky_session";
+/// D71: the console origin's own session cookie. A distinct host, so a distinct cookie jar entry.
+pub const CONSOLE_COOKIE_SECURE: &str = "__Host-esky_console";
+pub const CONSOLE_COOKIE_INSECURE: &str = "esky_console";
 pub const SKILL_NAME: &str = "pocketbase-hosting";
 
 // Names fixed by the spec (not product-derived).
@@ -59,6 +62,8 @@ pub fn render_names() -> String {
         ("KEY_TOKEN_PREFIX", KEY_TOKEN_PREFIX),
         ("SESSION_COOKIE_SECURE", SESSION_COOKIE_SECURE),
         ("SESSION_COOKIE_INSECURE", SESSION_COOKIE_INSECURE),
+        ("CONSOLE_COOKIE_SECURE", CONSOLE_COOKIE_SECURE),
+        ("CONSOLE_COOKIE_INSECURE", CONSOLE_COOKIE_INSECURE),
         ("CSRF_HEADER", CSRF_HEADER),
         ("NOTES_HEADER", NOTES_HEADER),
         ("PLATFORM_DB_FILE", PLATFORM_DB_FILE),

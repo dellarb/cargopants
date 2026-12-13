@@ -7,6 +7,7 @@ pub mod api;
 pub mod backup;
 pub mod bootstrap;
 pub mod config;
+pub mod console;
 pub mod cron;
 pub mod crypto;
 pub mod dashboard;

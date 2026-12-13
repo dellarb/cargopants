@@ -828,6 +828,27 @@ pub fn session_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<Se
     }))
 }
 
+/// D71: the dashboard session a console session was opened from, by its stored id.
+pub fn session_by_id(c: &Connection, id: &str) -> rusqlite::Result<Option<SessionRow>> {
+    let Some((key_id, created_at, expires_at, last_seen_at)) = c
+        .query_row(
+            "SELECT key_id,created_at,expires_at,last_seen_at FROM sessions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    Ok(key_by_id(c, &key_id)?.map(|key| SessionRow {
+        id: id.to_string(),
+        key,
+        created_at,
+        expires_at,
+        last_seen_at,
+    }))
+}
+
 pub fn touch_session(c: &Connection, id: &str, at: &str) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",

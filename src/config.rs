@@ -22,6 +22,9 @@ pub struct Config {
     /// `None` = shared mode: the management host is served on the main listener.
     pub management_listen: Option<SocketAddr>,
     pub management_host: String,
+    /// D71: the optional host-only console origin. Unset = the console is off. A distinct
+    /// hostname, never an app's, served only where the management host is served.
+    pub console_host: Option<String>,
     pub bootstrap_key: Option<String>,
     /// D45: a standalone host key taken from the environment on every start, not a
     /// one-time seed. Replaces only the key row it owns; other keys are untouched.
@@ -43,6 +46,7 @@ const KNOWN: &[&str] = &[
     "LISTEN",
     "MANAGEMENT_LISTEN",
     "MANAGEMENT_HOST",
+    "CONSOLE_HOST",
     "BOOTSTRAP_KEY",
     "MANAGEMENT_KEY",
     "ISOLATION",
@@ -120,6 +124,20 @@ impl Config {
         };
         let management_host = validate::normalise_fqdn(&management_host)
             .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("MANAGEMENT_HOST")))?;
+        let console_host = match get("CONSOLE_HOST").filter(|v| !v.is_empty()) {
+            None => None,
+            Some(v) => {
+                let host = validate::normalise_fqdn(&v)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", env_name("CONSOLE_HOST")))?;
+                ensure!(
+                    host != management_host,
+                    "{} must differ from {}: the console is a separate origin",
+                    env_name("CONSOLE_HOST"),
+                    env_name("MANAGEMENT_HOST")
+                );
+                Some(host)
+            }
+        };
         let bootstrap_key = match get("BOOTSTRAP_KEY").filter(|v| !v.is_empty()) {
             None => None,
             Some(k) => {
@@ -174,6 +192,7 @@ impl Config {
             listen,
             management_listen,
             management_host,
+            console_host,
             bootstrap_key,
             management_key,
             encryption_key,

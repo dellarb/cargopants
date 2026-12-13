@@ -222,6 +222,22 @@ pub async fn build(
             h.hostname
         );
     }
+    // D71: the console origin never serves an app. A stored app hostname equal to it would
+    // be unreachable, which is a configuration error to surface, not to route around.
+    if let Some(console) = &cfg.console_host
+        && let Some((a, h)) = apps.iter().find_map(|a| {
+            a.hostnames
+                .iter()
+                .find(|h| &h.hostname == console)
+                .map(|h| (a, h))
+        })
+    {
+        bail!(
+            "app {:?} routes the console hostname {:?}; remove that hostname from the app or change the console hostname",
+            a.id,
+            h.hostname
+        );
+    }
     let host = db.with(|c| db::host_settings(c))?;
     // D49 layout: before any worker can start (none runs yet: this gateway just started and
     // holds the singleton lock; workers of a previous gateway died with it, PDEATHSIG).
@@ -290,6 +306,7 @@ pub async fn build(
             resolvers: crate::egress::system_resolvers(),
             local: crate::egress::local_addresses(),
         }),
+        console: Default::default(),
         _lock: lock,
     });
     p.startup_recovery().await?;

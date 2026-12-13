@@ -123,6 +123,11 @@ mod tests {
         assert!(INDEX_HTML.contains("/assets/config.js"), "config wired");
         assert!(API_JS.contains("/api/v1/sessions"), "session seam present");
         assert!(APP_JS.contains("danger"), "danger zone present");
+        // D71: both console buttons go through the ticket endpoint, never a direct URL.
+        assert!(
+            APP_JS.contains("/console") && APP_JS.contains("data-console"),
+            "console buttons present"
+        );
         assert!(
             APP_JS.contains("confirm="),
             "exact-ID deletion confirmation"

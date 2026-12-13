@@ -45,6 +45,13 @@ points at it — no trusted-proxy value is set out of the box.
 
 - The **management hostname** (`<ENV>_MANAGEMENT_HOST`, for example
   `manage.example.com`) serves the API and dashboard.
+- The optional **console hostname** (`<ENV>_CONSOLE_HOST`, for example
+  `console.example.com`, D71) is a second name for the same gateway listener that
+  serves the management host. Give it its own DNS record and certificate, and **not**
+  an app's name or an app-base wildcard (`*.example.com` would let an app claim it
+  as a hostname; startup refuses an app that already routes it). It exists so the
+  stock PocketBase dashboard runs on an origin no app-served page shares; keep it
+  off any registrable domain whose subdomains untrusted apps use if you can.
 - Each app is served on its own **generated hostname**,
   `<app-id>.<app base>` (D51). The app ID is the name: there is no second name
   field. The app base is the host setting `base_domain`

@@ -106,6 +106,8 @@ async fn serve(cfg: Config) -> Result<()> {
     let notify_consumer = p.start_notifications();
     // D59: opt-in scheduled backups, beside the reconciler and the wake monitor.
     let backup_scheduler = tokio::spawn(p.clone().backup_loop());
+    // D71: closes console sessions whose host sign-in ended, ending their streams too.
+    let console_sweeper = tokio::spawn(platform_gateway::console::sweep_loop(p.clone()));
     let signal_p = p.clone();
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -139,6 +141,7 @@ async fn serve(cfg: Config) -> Result<()> {
     reconcile.abort();
     cron_monitor.abort();
     backup_scheduler.abort();
+    console_sweeper.abort();
     if let Some(task) = notify_consumer {
         task.abort();
     }

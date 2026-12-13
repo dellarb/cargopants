@@ -165,6 +165,7 @@ scripts/cargo.sh clippy --locked --all-targets -- -D warnings
 scripts/cargo.sh test --locked
 scripts/e2e.sh
 python3 scripts/contract_checks.py render   # after editing openapi.yaml
+scripts/console-browser-test.sh       # real-Chromium check of the optional host-only PocketBase console (D71); re-run on every PocketBase upgrade (needs node + Docker; screenshots to build/browser-evidence/console/)
 scripts/browser-test.sh               # real-Chromium dashboard run (plain-HTTP, stock HTTPS-proxy and trusted-proxy client-IP lanes) vs local gateway containers (needs node + Docker; screenshots to build/browser-evidence/)
 scripts/evidence/phase10-compose-uat.sh   # disposable release Compose UAT (direct plain HTTP, no proxy); saves build/evidence/compose-uat-<sha>.txt
 scripts/evidence/compose-first-boot-uat.sh # disposable first-boot UAT: image-only and Compose cold boot with absent ./data, restart/data preservation, runtime uid/capability state, fail-closed cases

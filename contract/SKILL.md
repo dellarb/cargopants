@@ -115,6 +115,10 @@ deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
 route (`403 forbidden_scope`). Read this before relying on a route; do not
 probe by trying.
 
+The host-only PocketBase console (`POST /api/v1/apps/{id}/console`, D71) is a browser
+feature of the dashboard: it needs a dashboard session, so no key of any scope, Full
+Admin included, can open it, and an agent never needs it.
+
 **If you do not hold a host key, your bundle must provide its own login.** Native
 admin (`/_/`) and the superuser API are blocked (section 7), creating a
 superuser is host-key-only, and a deploy-only app key cannot manage users or
