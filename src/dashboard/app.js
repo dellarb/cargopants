@@ -2751,6 +2751,17 @@
     ["administer_app", "admin"],
   ];
 
+  /* D69: the wizard's columns, one per switch. Admin is the full grant for one app and its
+     label says so, including the native superuser accounts. */
+  var KEY_PERMISSION_COLUMNS = [
+    { key: "deploy", name: "Deploy", head: "Deploy" },
+    { key: "read_records", name: "Read", head: "Read" },
+    { key: "edit_records", name: "Edit", head: "Edit" },
+    { key: "manage_users", name: "Users", head: "Users" },
+    { key: "administer_app", name: "Admin", head: "Admin (full app access)",
+      help: "full access to this app: everything else here, app settings, custom accounts and its PocketBase superuser accounts" },
+  ];
+
   function permissionSummary(permissions) {
     permissions = permissions || {};
     var on = KEY_PERMISSION_LABELS.filter(function (p) { return permissions[p[0]]; })
@@ -3087,25 +3098,58 @@
       var include = el("input", { type: "checkbox" });
       include.setAttribute("aria-label", "Include " + opt.value);
       var permissions = {};
-      var boxes = KEY_PERMISSION_LABELS.map(function (p) {
+      var cells = KEY_PERMISSION_COLUMNS.map(function (col) {
         var box = el("input", { type: "checkbox" });
-        box.setAttribute("aria-label", p[1] + " on " + opt.value);
+        box.setAttribute("aria-label", col.name + " on " + opt.value + (col.help ? " (" + col.help + ")" : ""));
         box.disabled = !checked;
-        box.checked = p[0] === "deploy";
-        permissions[p[0]] = box;
-        return el("label", { class: "checkbox-line small" }, box, document.createTextNode(" " + p[1]));
+        box.checked = col.key === "deploy";
+        permissions[col.key] = box;
+        return el("label", { class: "perm-cell" }, box, el("span", { class: "perm-text" }, col.name));
+      });
+      // Interface-only linking: Admin selects the four ordinary grants, clearing any ordinary
+      // grant clears Admin, Edit needs Read and clearing Read clears Edit. Selecting all four
+      // by hand never selects Admin; the API stores exactly what is sent.
+      function link(changed) {
+        var p = permissions;
+        if (changed === "administer_app") {
+          if (p.administer_app.checked) {
+            ["deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { p[k].checked = true; });
+          }
+          return;
+        }
+        if (changed === "edit_records" && p.edit_records.checked) p.read_records.checked = true;
+        if (changed === "read_records" && !p.read_records.checked) p.edit_records.checked = false;
+        // Clearing any ordinary grant means the row is no longer full Admin.
+        if (!p[changed].checked) p.administer_app.checked = false;
+      }
+      Object.keys(permissions).forEach(function (key) {
+        permissions[key].addEventListener("change", function () { link(key); });
+      });
+      include.addEventListener("change", function () {
+        Object.keys(permissions).forEach(function (key) { permissions[key].disabled = !include.checked; });
       });
       include.checked = !!checked;
-      include.addEventListener("change", function () {
-        boxes.forEach(function (wrapper) { wrapper.firstChild.disabled = !include.checked; });
-      });
-      var row = el("div", { class: "stack" },
-        el("label", { class: "checkbox-line" }, include, document.createTextNode(" " + opt.value)),
-        el("div", { class: "row" }, boxes));
-      return { app: opt.value, include: include, permissions: permissions, row: row };
+      // Load a stored grant set. Full Admin holds every ordinary grant, so it shows them
+      // checked; saving then states the same effective grants.
+      function setPermissions(perms) {
+        perms = perms || {};
+        Object.keys(permissions).forEach(function (key) { permissions[key].checked = !!perms[key]; });
+        if (perms.administer_app) {
+          ["deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { permissions[k].checked = true; });
+        }
+      }
+      var row = el("div", { class: "perm-row" },
+        el("label", { class: "checkbox-line perm-app" }, include, el("span", { class: "mono" }, opt.value)),
+        cells);
+      return { app: opt.value, include: include, permissions: permissions, row: row, setPermissions: setPermissions };
     }
     var appScopeRows = appOptions.map(function (opt) { return makeAppRow(opt, false); });
-    var appRowsStack = el("div", { class: "stack" }, appScopeRows.map(function (r) { return r.row; }));
+    var permHead = el("div", { class: "perm-row perm-head", "aria-hidden": "true" },
+      el("span", null, "App"),
+      KEY_PERMISSION_COLUMNS.map(function (col) {
+        return el("span", { class: "perm-col", title: col.help || "" }, col.head);
+      }));
+    var appRowsStack = el("div", { class: "perm-grid" }, [permHead].concat(appScopeRows.map(function (r) { return r.row; })));
     // D64 step 1: the optional duties. Both default off; Create needs a maximum or Unlimited.
     var createAppsBox = el("input", { type: "checkbox" });
     var deleteAppsBox = el("input", { type: "checkbox" });
@@ -3142,6 +3186,7 @@
       el("strong", null, "Step 2 of 2 — which existing apps may this scoped app key reach?"),
       appRowsStack,
       el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included unless this key creates them."),
+      el("span", { class: "hint" }, "Admin is full access to that one app: it includes the other four, the app's settings and custom accounts, and creating, changing and removing its native PocketBase superusers, which stay after the key is revoked. It never includes host access, keys, or creating or deleting apps."),
       el("div", { class: "stack" },
         field("Or create a new app now", el("div", { class: "row" }, inlineInput, inlineBtn),
           "Creates a real, empty app on this host immediately and adds it here with Deploy only. It stays on the host even if you cancel this wizard or never issue the key; cancelling does not delete it.")));
@@ -3167,11 +3212,8 @@
           appRowsStack.appendChild(row.row);
         }
         row.include.checked = true;
-        var perms = entry.permissions || {};
-        KEY_PERMISSION_LABELS.forEach(function (p) {
-          row.permissions[p[0]].checked = !!perms[p[0]];
-          row.permissions[p[0]].disabled = false;
-        });
+        row.setPermissions(entry.permissions);
+        Object.keys(row.permissions).forEach(function (key) { row.permissions[key].disabled = false; });
       });
     }
     var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one below, or go back to step 1 and allow this key to create apps itself.");
@@ -3294,8 +3336,8 @@
         }
         var chosen = appScopeRows.filter(function (r) { return r.include.checked; }).map(function (r) {
           var permissions = {};
-          KEY_PERMISSION_LABELS.forEach(function (p) {
-            permissions[p[0]] = r.permissions[p[0]].checked;
+          KEY_PERMISSION_COLUMNS.forEach(function (col) {
+            permissions[col.key] = r.permissions[col.key].checked;
           });
           return { app: r.app, permissions: permissions };
         });

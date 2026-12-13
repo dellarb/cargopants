@@ -22,6 +22,13 @@ Callers:
   `403 forbidden_scope`. Duties never add up across apps. Any `host`-only route
   gets `403 forbidden_scope` (D5).
 
+**Administer this app** (`administer_app`, D69) is the full grant for the one app it
+names: Deploy, Read, Edit and Users, the app settings and custom accounts (D42, D46)
+and the app's native PocketBase superusers. It never reaches host access, key
+management, app creation or deletion, or another app. The four ordinary switches never
+imply it, and a key's stored switches stay as issued: the server expands Administer
+when it decides, and `GET /api/v1/info` reports the expansion.
+
 `✓` allowed, `–` refused. Phase = implementing phase. The app permission column names the independent
 required key switch. App-key discovery is independent of switches.
 
@@ -84,6 +91,11 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
 | PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
+| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69 | administer_app |
+| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69 | administer_app |
+| GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
+| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
+| DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 | PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 

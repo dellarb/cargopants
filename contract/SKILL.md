@@ -104,7 +104,12 @@ The created app is yours with Deploy only.
 
 An app key reports what it can do in `caller.effective_permissions` (D61): five
 booleans (`deploy`, `read_records`, `edit_records`, `manage_users`,
-`administer_app`). A key issued without `scope.permissions` holds the **legacy
+`administer_app`); an app-set key gets the same per app in `caller.effective_apps`.
+`administer_app` (D69) is the full grant on that one app: it holds the other four,
+the settings and accounts routes, and the app's native superusers
+(`/pocketbase/superusers`: list, create, read, update, delete; `email` and
+write-only `password`; the managed identity is hidden). It never reaches the host,
+keys, or creating and deleting apps. Superusers you create outlive the key. A key issued without `scope.permissions` holds the **legacy
 Deploy bundle**, which is exactly `deploy: true` and the rest `false`: it can
 deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
 route (`403 forbidden_scope`). Read this before relying on a route; do not

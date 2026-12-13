@@ -79,10 +79,11 @@ impl Caller {
                 app: bound,
                 permissions,
                 ..
-            } if bound == app => Some(*permissions),
-            Caller::Apps { scopes, .. } => {
-                scopes.iter().find(|s| s.app == app).map(|s| s.permissions)
-            }
+            } if bound == app => Some(AppPermissions::effective_bits(*permissions)),
+            Caller::Apps { scopes, .. } => scopes
+                .iter()
+                .find(|s| s.app == app)
+                .map(|s| AppPermissions::effective_bits(s.permissions)),
             _ => None,
         }
     }
@@ -547,6 +548,41 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         ),
         (
             "GET",
+            "/api/v1/apps/{id}/pocketbase/superusers",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Superusers,
+        ),
+        (
+            "POST",
+            "/api/v1/apps/{id}/pocketbase/superusers",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::POST,
+            delegated::Target::Superusers,
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/superusers/{record}",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Superusers,
+        ),
+        (
+            "PATCH",
+            "/api/v1/apps/{id}/pocketbase/superusers/{record}",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::PATCH,
+            delegated::Target::Superusers,
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/{id}/pocketbase/superusers/{record}",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::DELETE,
+            delegated::Target::Superusers,
+        ),
+        (
+            "GET",
             "/api/v1/apps/{id}/pocketbase/settings",
             AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
@@ -971,8 +1007,9 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             v["caller"] = json!({"key_id": key_id, "scope": app_key_scope(&app, permissions), "expires_at": expires_at, "via": "bearer"});
             // D61: what this key may actually do, so a legacy key (which stores no
             // `scope.permissions`) can pre-flight without probing for 403s.
-            v["caller"]["effective_permissions"] =
-                permissions_json(permissions & !AppPermissions::GRANULAR);
+            v["caller"]["effective_permissions"] = permissions_json(
+                AppPermissions::effective_bits(permissions) & !AppPermissions::GRANULAR,
+            );
         }
         Caller::Apps {
             key_id,
@@ -981,6 +1018,14 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             expires_at,
         } => {
             v["caller"] = json!({"key_id": key_id, "scope": apps_key_scope(&scopes, &management), "expires_at": expires_at, "via": "bearer"});
+            // D69: each app's grants after Administer is expanded; `scope.apps` keeps the
+            // stored switches exactly as issued.
+            v["caller"]["effective_apps"] = json!(
+                scopes
+                    .iter()
+                    .map(|s| json!({"app": s.app, "permissions": permissions_json(AppPermissions::effective_bits(s.permissions))}))
+                    .collect::<Vec<_>>()
+            );
         }
     }
     ok(v)

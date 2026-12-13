@@ -116,6 +116,22 @@ impl AppPermissions {
             | u8::from(self.administer_app) << 4
     }
 
+    /// D69: Administer this app is the full per-app grant. It holds every ordinary grant on
+    /// the app, so enforcement and discovery both read this expansion; the stored bits stay
+    /// exactly what the issuer chose, and the other four switches never imply Administer.
+    pub fn effective_bits(bits: u8) -> u8 {
+        const ALL: u8 = AppPermission::Deploy as u8
+            | AppPermission::ReadRecords as u8
+            | AppPermission::EditRecords as u8
+            | AppPermission::ManageUsers as u8
+            | AppPermission::AdministerApp as u8;
+        if bits & AppPermission::AdministerApp as u8 != 0 {
+            bits | ALL
+        } else {
+            bits
+        }
+    }
+
     pub fn from_bits(bits: u8) -> Self {
         use AppPermission::*;
         Self {

@@ -58,18 +58,28 @@ class DelegatedAdministration(unittest.TestCase):
         for key in (legacy, read, edit, users, admin, deploy, empty):
             self.request(source, "PUT", "/policy", 403, policy, key=key)
             self.request(source, "POST", "/identity/rotate", 403, key=key)
-        for key in (legacy, edit, users, admin, deploy, empty):
+        # D69: Administer is the full grant for this app, so it also reads, edits, manages
+        # users and deploys; the policy and identity routes stay host-only.
+        for key in (legacy, edit, users, deploy, empty):
             self.request(source, "GET", route, 403, key=key)
-        for key in (legacy, read, users, admin, deploy, empty):
+        for key in (legacy, read, users, deploy, empty):
             self.request(source, "PATCH", f"{route}/{rid}", 403, {"title": "denied"}, key=key)
-        for key in (legacy, read, edit, admin, deploy, empty):
+        for key in (legacy, read, edit, deploy, empty):
             self.request(source, "GET", "/users", 403, key=key)
+        self.request(source, "GET", "/users", 200, key=admin)
+        self.request(source, "GET", route, 200, key=admin)
         for key in (legacy, read, edit, users, deploy, empty):
             self.request(source, "GET", "/settings", 403, key=key)
-        for key in (read, edit, users, admin, empty):
+        for key in (read, edit, users, empty):
             self.assertEqual(source.api("GET", "/api/v1/apps/notes/releases", key=key)[0], 403)
-        for key in (deploy, legacy):
+        for key in (deploy, legacy, admin):
             self.assertEqual(source.api("GET", "/api/v1/apps/notes/releases", key=key)[0], 200)
+        # The four ordinary grants together never reach settings, accounts or superusers.
+        ordinary = self.key(source, "ordinary", deploy=True, read_records=True, edit_records=True,
+                            manage_users=True)["token"]
+        self.request(source, "GET", "/settings", 403, key=ordinary)
+        self.request(source, "GET", "/superusers", 403, key=ordinary)
+        self.request(source, "POST", "/superusers", 403, {"email": "x@example.test", "password": "synthetic-superuser-pw-1"}, key=ordinary)
         self.request(source, "GET", route, 404, key=read, app="sibling")
         self.request(source, "GET", "/records/pbc_3142635823", 403, key=read)
         self.request(source, "GET", route + "?page=1&expand=attachment", 400, key=read)
@@ -271,6 +281,97 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual([item["title"] for item in page["items"]], ["kept"])
             self.request(gw, "GET", account, 200, key=admin, app="roster")
 
+    def test_superuser_administration(self):
+        """D69: full Admin manages human native superusers; the managed identity is untouchable."""
+        with Workdir() as root:
+            gw = self.gateway(root / "source")
+            legacy = self.setup_notes(gw)
+            gw.create_app("sibling", hostname=f"sibling.{BASE}")
+            original = self.native_superusers(gw.port, HOST)
+            self.request(gw, "PUT", "/policy", 204, {"collections": {}})
+            self.assertEqual(gw.host(HOST)[0], 200)
+            managed = self.native_superusers(gw.port, HOST) - original
+            admin = self.key(gw, "admin", administer_app=True)["token"]
+            ordinary = self.key(gw, "ordinary", deploy=True, read_records=True, edit_records=True,
+                                manage_users=True)["token"]
+            password = "synthetic-superuser-pw-1"
+            new = "synthetic-superuser-pw-2"
+
+            def call(method, path, status, body=None, key=admin, app="notes"):
+                return self.request(gw, method, path, status, body, key=key, app=app)
+
+            # Not conferred by any other grant, and only for the app it names.
+            for key in (legacy, ordinary):
+                call("GET", "/superusers", 403, key=key)
+                call("POST", "/superusers", 403, {"email": "h@example.test", "password": password}, key=key)
+            call("GET", "/superusers", 404, app="sibling")
+            call("POST", "/superusers", 404, {"email": "h@example.test", "password": password}, app="sibling")
+
+            # The listing carries the human superuser and never the managed identity.
+            listed = call("GET", "/superusers", 200)
+            self.assertEqual([row["email"] for row in listed["items"]], ["admin@example.test"])
+            self.assertEqual(set(listed["items"][0]), {"id", "email"})
+            managed_id = next(iter(managed)) if managed else None
+            self.assertTrue(managed_id)
+            self.assertNotIn(managed_id, json.dumps(listed))
+            for method, body in (("GET", None), ("PATCH", {"password": new}), ("DELETE", None)):
+                call(method, f"/superusers/{managed_id}", 404, body)
+
+            # Create, read, update and remove a human superuser.
+            call("POST", "/superusers", 422, {"email": "h@example.test"})
+            call("POST", "/superusers", 422, {"email": "h@example.test", "password": password, "verified": True})
+            call("POST", "/superusers", 422, {"email": "h@example.test", "password": "short"})
+            created = call("POST", "/superusers", 201, {"email": "h@example.test", "password": password})
+            self.assertEqual(set(created), {"id", "email"})
+            call("POST", "/superusers", 422, {"email": "h@example.test", "password": password})  # duplicate
+            self.assertEqual(call("GET", f"/superusers/{created['id']}", 200)["email"], "h@example.test")
+            self.assertEqual(self.native_superusers(gw.port, HOST) & {created["id"]}, {created["id"]})
+
+            def login(email, secret):
+                return http(gw.port, "POST", "/api/collections/_superusers/auth-with-password", HOST,
+                            {"identity": email, "password": secret})[0]
+
+            self.assertEqual(login("h@example.test", password), 200)
+            call("PATCH", f"/superusers/{created['id']}", 204, {"password": new})
+            self.assertEqual(login("h@example.test", password), 400)
+            self.assertEqual(login("h@example.test", new), 200)
+            call("PATCH", f"/superusers/{created['id']}", 204, {"email": "h2@example.test"})
+            call("PATCH", f"/superusers/{created['id']}", 422, {"role": "x"})
+            self.assertEqual(login("h2@example.test", new), 200)
+            call("DELETE", f"/superusers/{created['id']}", 204)
+            call("GET", f"/superusers/{created['id']}", 404)
+
+            # Audited with the account and field names, never a secret.
+            status, _, logged = gw.api("GET", "/api/v1/apps/notes/logs?source=lifecycle&limit=1000")
+            self.assertEqual(status, 200)
+            events = [e["fields"] for e in logged["entries"]
+                      if e.get("fields", {}).get("event") == "app.pocketbase_delegation"
+                      and str(e["fields"].get("operation", "")).startswith("superusers.")]
+            self.assertEqual({e["operation"] for e in events},
+                             {"superusers.read", "superusers.create", "superusers.update", "superusers.delete"})
+            created_event = next(e for e in events if e["operation"] == "superusers.create" and e["status"] == 201)
+            self.assertEqual(created_event["superuser"]["email"], "h@example.test")
+            self.assertEqual(created_event["superuser"]["fields"], ["email", "password"])
+            updates = [e["superuser"]["fields"] for e in events
+                       if e["operation"] == "superusers.update" and e["status"] == 204]
+            self.assertEqual(sorted(updates), [["email"], ["password"]])
+            everything = json.dumps(logged) + gw.log_tail(10**6)
+            for secret in (password, new):
+                self.assertNotIn(secret, everything)
+
+            # Host recovery survives: removing every human superuser leaves the managed identity
+            # (the app still serves) and the host-key route can add one again.
+            for row in call("GET", "/superusers", 200)["items"]:
+                call("DELETE", f"/superusers/{row['id']}", 204)
+            self.assertEqual(call("GET", "/superusers", 200)["items"], [])
+            self.assertEqual(gw.host(HOST)[0], 200)
+            status, _, result = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                       {"email": "recovery@example.test", "password": password})
+            self.assertEqual(status, 201, result)
+            self.assertEqual(gw.host(HOST)[0], 200)  # the provisioning stopped the worker; wake it
+            self.assertEqual([row["email"] for row in call("GET", "/superusers", 200)["items"]],
+                             ["recovery@example.test"])
+
     def test_revoked_expired_and_disabled_dispatch(self):
         with Workdir() as root:
             source = self.gateway(root / "source")
@@ -280,6 +381,7 @@ class DelegatedAdministration(unittest.TestCase):
             admin = self.key(source, "admin", administer_app=True)
             self.assertEqual(source.api("DELETE", f"/api/v1/keys/{admin['id']}")[0], 200)
             self.request(source, "GET", "/settings", 401, key=admin["token"])
+            self.request(source, "GET", "/superusers", 401, key=admin["token"])
             from datetime import datetime, timedelta, timezone
             expires = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
             status, _, key = source.api("POST", "/api/v1/keys", {
@@ -292,6 +394,7 @@ class DelegatedAdministration(unittest.TestCase):
                 "GET", "/api/v1/apps/notes/pocketbase/settings", key=key["token"])[0] == 401,
                 10, "delegated key expiry")
             self.request(source, "GET", "/settings", 401, key=key["token"])
+            self.request(source, "GET", "/superusers", 401, key=key["token"])
             self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
             self.request(source, "GET", "/settings", 503)
 

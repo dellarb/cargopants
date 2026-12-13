@@ -2853,3 +2853,53 @@ class) and the live e2e lane (`test_lan_egress_is_subordinate_and_keeps_protecte
 and the egress and launcher fail-closed cases). Host-key authorisation, the
 dashboard CSRF rule for every write operation in the contract, and a
 route-by-route multi-app key matrix have their own tests.
+
+### D69 — Administer this app is the full app grant, with native superuser management
+
+**Choice.** `administer_app`, the fifth per-app switch (D42), now means *everything
+on this one app*: Deploy, Read, Edit and Users, the app settings and custom accounts
+(D42, D46), and management of the app's native PocketBase superusers. It stays an
+explicit, per-app, host-issued switch; nothing implies it, and it grants nothing on
+any other app. It does **not** grant host access, key management, app creation or
+deletion (D64 duties remain separate), hostnames, import or export.
+
+- **Same name, new meaning, no carry-over.** There is no second field. Because the
+  old bit was narrower, the migration (schema 12) clears it from every stored key and
+  scope entry and leaves every other switch untouched. A key that held it keeps its
+  other grants and loses app-settings and account access until a host edits or
+  re-issues it (D67); nothing is upgraded silently. A client that still *sends*
+  `administer_app: true` now asks for the full grant, which only a host key can issue.
+- **Enforced on the effective set.** Stored bits stay as issued; the server expands
+  `administer_app` to the five ordinary switches when it decides, per addressed app,
+  never across apps. `GET /api/v1/info` reports it: `caller.effective_permissions`
+  for a single-app key (D61, now expanded) and `caller.effective_apps` for an app-set
+  key. `scope` and the key list keep the stored switches. The four ordinary switches
+  held together never imply Administer.
+- **Superusers.** Five operations under `/api/v1/apps/{id}/pocketbase/superusers`
+  (list, create, read, update, delete) manage the app's *human* native superusers
+  through the managed identity (D42): `{email, password}` on create, `email` and/or
+  `password` on update, `id` and `email` only in responses, 25 per page. No credential,
+  hash or token is ever returned or logged; the password is write-only. Creating
+  answers `201`, updating and deleting `204`.
+- **The managed identity is protected.** It is excluded from the list and answers
+  `404 not_found` on read, update and delete, and no human account may be created or
+  renamed to its email (`422`). Host recovery is unchanged: `POST
+  /api/v1/apps/{id}/superusers` (host key) and the app's native CLI still work, and
+  deleting every human superuser is allowed because the managed identity remains.
+- **Audit.** Each call writes the D42 delegation event with
+  `operation: superusers.read|create|update|delete`, the status and, under
+  `superuser`, the target record ID, its email and the *names* of the fields sent.
+  Never a value, password, hash or token.
+- **Native accounts persist independently of the key.** A superuser created here is
+  an ordinary native account of the app: revoking, expiring or editing the key does
+  not remove it, and a holder can create one that outlives its key. That is the
+  accepted cost of the grant; revoke accounts through the same routes or the host.
+- **Out of scope.** One-click dashboard sign-in as a native superuser.
+- **Dashboard.** The key wizard shows one row per app (Deploy, Read, Edit, Users,
+  Admin) with the superuser access spelled out in Admin's label. Checking Admin checks
+  the four ordinary boxes; clearing an ordinary box clears Admin; checking all four
+  by hand never checks Admin. Checking Edit checks Read and clearing Read clears Edit
+  (interface-only; the API stores exactly what it is sent). An edit that does not touch
+  a row keeps its stored grants.
+
+*Supersedes D46's statement that no switch implies another, for Administer only.*

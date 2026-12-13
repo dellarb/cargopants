@@ -253,19 +253,31 @@ fn route(p: &Platform, app: &db::AppRow) -> Result<Arc<AppRoute>, ApiError> {
     Ok(route)
 }
 
-fn audit(p: &Platform, id: &str, caller: &Caller, operation: &str, status: StatusCode) {
+fn audit(
+    p: &Platform,
+    id: &str,
+    caller: &Caller,
+    operation: &str,
+    status: StatusCode,
+    detail: Option<Value>,
+) {
     if crate::validate::app_id(id).is_err() || p.existing_runtime(id).is_none() {
         return;
     }
     let Some(actor) = caller.key_id() else {
         return;
     };
+    let mut fields = json!({"event":"app.pocketbase_delegation","actor_key_id":actor,
+        "operation":operation,"status":status.as_u16()});
+    // D69: superuser changes name the target and the fields touched, never a value.
+    if let Some(detail) = detail {
+        fields["superuser"] = detail;
+    }
     p.logs.lifecycle(
         id,
         Level::Info,
         "PocketBase delegation request".into(),
-        json!({"event":"app.pocketbase_delegation","actor_key_id":actor,
-            "operation":operation,"status":status.as_u16()}),
+        fields,
     );
 }
 
@@ -322,6 +334,7 @@ async fn host_change(
                 .as_ref()
                 .err()
                 .map_or(StatusCode::NO_CONTENT, |e| e.status),
+            None,
         );
         result.map(|()| StatusCode::NO_CONTENT)
     })
@@ -417,6 +430,8 @@ pub enum Target {
     /// Any non-system auth collection, with native validation (administer_app only).
     Accounts,
     Settings,
+    /// D69: the app's native PocketBase superusers (Administer this app only).
+    Superusers,
 }
 
 pub async fn handle(
@@ -437,8 +452,13 @@ pub async fn handle(
         (Target::Accounts, _) => "accounts.write",
         (Target::Settings, &Method::GET) => "settings.read",
         (Target::Settings, _) => "settings.write",
+        (Target::Superusers, &Method::GET) => "superusers.read",
+        (Target::Superusers, &Method::POST) => "superusers.create",
+        (Target::Superusers, &Method::DELETE) => "superusers.delete",
+        (Target::Superusers, _) => "superusers.update",
     };
-    let result = execute(&p, id, &caller, target, &params, req).await;
+    let mut detail = None;
+    let result = execute(&p, id, &caller, target, &params, req, &mut detail).await;
     audit(
         &p,
         id,
@@ -448,6 +468,7 @@ pub async fn handle(
             Ok(response) => response.status(),
             Err(error) => error.status,
         },
+        detail,
     );
     result
 }
@@ -473,6 +494,7 @@ async fn execute(
     target: Target,
     params: &HashMap<String, String>,
     req: Request,
+    detail: &mut Option<Value>,
 ) -> Result<Response, ApiError> {
     let method = req.method().clone();
     if method == Method::HEAD {
@@ -535,7 +557,7 @@ async fn execute(
                 .as_str(),
             None,
         )),
-        Target::Settings => None,
+        Target::Settings | Target::Superusers => None,
     };
     // The worker lock is held only to bind this operation to one live generation of the
     // current release. The app operation lock (`_op`, held to the end) keeps activation,
@@ -578,6 +600,19 @@ async fn execute(
             .to_owned(),
     );
     drop(auth);
+    if matches!(target, Target::Superusers) {
+        return superusers(
+            &native,
+            &token,
+            identity,
+            &method,
+            record.map(String::as_str),
+            input,
+            page,
+            detail,
+        )
+        .await;
+    }
     if let Some((collection, fields)) = collection {
         let schema = native
             .call(
@@ -632,6 +667,136 @@ async fn execute(
         .call(method, "/api/settings", Some(&token), input)
         .await?;
     Ok(Json(project_settings(&settings)).into_response())
+}
+
+const SUPERUSERS: &str = "_superusers";
+
+fn superuser_not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "the PocketBase resource was not found",
+    )
+}
+
+fn superuser_fields(record: &Value) -> Value {
+    json!({"id": record["id"], "email": record["email"]})
+}
+
+/// D69. Human PocketBase superusers of one app, administered through the app's managed
+/// identity. The managed identity is the platform's own credential: it is never listed,
+/// read, changed or removed here, and no human account may take its email, so a caller can
+/// neither see it nor lock the platform out of the app. Values are never audited; only
+/// the record, its email and the names of the fields that were sent.
+#[allow(clippy::too_many_arguments)]
+async fn superusers(
+    native: &Native<'_>,
+    token: &str,
+    managed: &Identity,
+    method: &Method,
+    record: Option<&str>,
+    input: Option<Map<String, Value>>,
+    page: u32,
+    detail: &mut Option<Value>,
+) -> Result<Response, ApiError> {
+    let base = format!("/api/collections/{SUPERUSERS}/records");
+    if record == Some(managed.id.as_str()) {
+        return Err(superuser_not_found());
+    }
+    let is_managed_email = |email: Option<&Value>| {
+        email
+            .and_then(Value::as_str)
+            .is_some_and(|email| email.eq_ignore_ascii_case(&managed.email))
+    };
+    let names = |input: &Option<Map<String, Value>>| -> Vec<String> {
+        input.iter().flat_map(|m| m.keys().cloned()).collect()
+    };
+    match (method, record) {
+        (&Method::GET, None) => {
+            // The managed record is filtered out by native filter so a page is never short.
+            let path = format!(
+                "{base}?page={page}&perPage=25&skipTotal=1&filter=id%21%3D%27{}%27",
+                managed.id
+            );
+            let value = native.call(Method::GET, &path, Some(token), None).await?;
+            let items = value["items"]
+                .as_array()
+                .filter(|items| items.len() <= 25)
+                .ok_or_else(failed)?;
+            Ok(Json(json!({
+                "page": page,
+                "items": items.iter()
+                    .filter(|item| item["id"] != managed.id)
+                    .map(superuser_fields)
+                    .collect::<Vec<_>>(),
+            }))
+            .into_response())
+        }
+        (&Method::GET, Some(record)) => {
+            let value = native
+                .call(Method::GET, &format!("{base}/{record}"), Some(token), None)
+                .await?;
+            Ok(Json(superuser_fields(&value)).into_response())
+        }
+        (&Method::POST, None) => {
+            let mut input = input.ok_or_else(failed)?;
+            *detail = Some(json!({"fields": names(&Some(input.clone()))}));
+            let fields = BTreeSet::from(["email".to_owned()]);
+            validate_record(&mut input, &fields, true, false, true)?;
+            if input.len() != 3 || is_managed_email(input.get("email")) {
+                return Err(ApiError::validation(
+                    "a superuser needs only an email and a password, and may not use the managed email",
+                ));
+            }
+            let value = native
+                .call(Method::POST, &base, Some(token), Some(Value::Object(input)))
+                .await?;
+            if value["id"].as_str().is_none() || value["id"] == managed.id {
+                return Err(failed());
+            }
+            *detail = Some(json!({
+                "record_id": value["id"], "email": value["email"],
+                "fields": ["email", "password"],
+            }));
+            Ok((StatusCode::CREATED, Json(superuser_fields(&value))).into_response())
+        }
+        (&Method::PATCH | &Method::DELETE, Some(record)) => {
+            // Read first: the audit names the account, and a missing or managed record
+            // answers 404 before anything changes.
+            let existing = native
+                .call(Method::GET, &format!("{base}/{record}"), Some(token), None)
+                .await?;
+            let mut changed = Vec::new();
+            let mut input = input;
+            if let Some(input) = &mut input {
+                changed = names(&Some(input.clone()));
+                let fields = BTreeSet::from(["email".to_owned()]);
+                validate_record(input, &fields, true, false, false)?;
+                if is_managed_email(input.get("email")) {
+                    return Err(ApiError::validation(
+                        "a superuser may not use the managed email",
+                    ));
+                }
+            }
+            *detail = Some(json!({
+                "record_id": record, "email": existing["email"], "fields": changed,
+            }));
+            native
+                .call(
+                    method.clone(),
+                    &format!("{base}/{record}"),
+                    Some(token),
+                    input.map(Value::Object),
+                )
+                .await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        _ => Err(ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "method is unavailable for this operation",
+        )),
+    }
 }
 
 struct Native<'a> {

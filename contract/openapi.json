@@ -72,7 +72,7 @@
         ],
         "operationId": "getInfo",
         "summary": "Discovery and caller identity.",
-        "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry). An\napp key also gets `caller.effective_permissions` (D61): the five switches it\nactually holds, including the legacy Deploy bundle that `scope.permissions`\nomits.\n",
+        "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry). An\napp key also gets `caller.effective_permissions` (D61): the five switches it\nactually holds, including the legacy Deploy bundle that `scope.permissions`\nomits, and with Administer this app expanded to every ordinary grant (D69). An\napp-set key gets `caller.effective_apps`, the same expansion for each of its apps.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -3413,6 +3413,327 @@
         }
       }
     },
+    "/api/v1/apps/{id}/pocketbase/superusers": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "operationId": "listPocketbaseSuperusers",
+        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response (id and email only; the managed identity is omitted).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuperuserPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPocketbaseSuperuser",
+        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuperuserCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created. The password is never echoed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PbSuperuser"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/pocketbase/superusers/{record}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "name": "record",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{15}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getPocketbaseSuperuser",
+        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response (id and email only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PbSuperuser"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editPocketbaseSuperuser",
+        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuperuserUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePocketbaseSuperuser",
+        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/pocketbase/settings": {
       "parameters": [
         {
@@ -4672,7 +4993,7 @@
         }
       },
       "AppKeyPermissions": {
-        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `deploy` on and the other four switches off (D61).",
+        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `deploy` on and the other four switches off (D61). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -4768,6 +5089,73 @@
           },
           "verified": {
             "type": "boolean"
+          }
+        }
+      },
+      "PbSuperuser": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "email"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{15}$"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "SuperuserPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 25,
+            "items": {
+              "$ref": "#/components/schemas/PbSuperuser"
+            }
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "SuperuserCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      },
+      "SuperuserUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true
           }
         }
       },
@@ -5104,8 +5492,15 @@
                 "$ref": "#/components/schemas/KeyScope"
               },
               "effective_permissions": {
-                "description": "Only for a single-app key (D61): its resolved switches. A key issued without `permissions` (the legacy Deploy bundle) reports `deploy: true` and the rest false; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field.",
+                "description": "Only for a single-app key (D61): its resolved switches, with Administer this app expanded to every ordinary grant (D69). A key issued without `permissions` (the legacy Deploy bundle) reports `deploy: true` and the rest false; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field.",
                 "$ref": "#/components/schemas/AppKeyPermissions"
+              },
+              "effective_apps": {
+                "description": "Only for an app-set key (D69): one entry per app in its set, with the switches it holds there after Administer this app is expanded to every ordinary grant. `scope.apps` keeps the switches exactly as issued.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/KeyAppScope"
+                }
               },
               "expires_at": {
                 "type": [

@@ -208,6 +208,14 @@ const MIGRATIONS: &[&str] = &[
         CHECK (can_create = 1 OR max_apps IS NULL)
     ) STRICT;
     ",
+    // 12: D69. Administer this app now means the full app grant (every ordinary grant plus
+    // native superuser management), so the old narrow bit must not be carried over: it would
+    // silently become far more powerful. Clearing it keeps every other grant on the key and
+    // upgrades nothing; a holder re-issues or edits the key to choose full Admin on purpose.
+    "
+    UPDATE keys SET app_permissions = app_permissions & ~16 WHERE app_permissions & 16 != 0;
+    UPDATE key_app_scopes SET permissions = permissions & ~16 WHERE permissions & 16 != 0;
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -3085,6 +3093,58 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn the_old_narrow_administer_grant_is_stripped_not_upgraded() {
+        // D69: bit 4 changed meaning to the full app grant, so upgrading must clear it from
+        // every stored key and scope entry and leave every other bit exactly as it was.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..11].iter().enumerate() {
+            old.execute_batch(sql).unwrap();
+            old.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        for (id, port) in [("alpha", 20001), ("bravo", 20002)] {
+            old.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES(?1,?2,?3,'undeployed','t')",
+                params![id, format!("{id}.example.test"), port],
+            )
+            .unwrap();
+        }
+        let key = |id: &str, scope: &str, app: Option<&str>, bits: u8| {
+            old.execute(
+                "INSERT INTO keys(id,name,token_hash,scope_type,app_id,created_at,app_permissions) VALUES(?1,?1,?1,?2,?3,'t',?4)",
+                params![id, scope, app, bits],
+            )
+            .unwrap();
+        };
+        // granular(32) + deploy(1) + users(8) + old administer(16); a key without it; legacy.
+        key("k_single00000000a", "app", Some("alpha"), 32 | 1 | 8 | 16);
+        key("k_single00000000b", "app", Some("bravo"), 32 | 2 | 4);
+        key("k_legacy00000000c", "app", Some("alpha"), 1);
+        key("k_apps000000000dd", "apps", None, 0);
+        for (app, bits) in [("alpha", 16u8 | 2), ("bravo", 16u8)] {
+            old.execute(
+                "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES('k_apps000000000dd',?1,?2)",
+                params![app, bits],
+            )
+            .unwrap();
+        }
+        migrate(&mut old).unwrap();
+        let bits = |id: &str| key_by_id(&old, id).unwrap().unwrap().app_permissions;
+        assert_eq!(bits("k_single00000000a"), 32 | 1 | 8);
+        assert_eq!(bits("k_single00000000b"), 32 | 2 | 4);
+        assert_eq!(bits("k_legacy00000000c"), 1);
+        let scoped = |app: &str| -> u8 {
+            old.query_row(
+                "SELECT permissions FROM key_app_scopes WHERE key_id='k_apps000000000dd' AND app_id=?1",
+                [app],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!((scoped("alpha"), scoped("bravo")), (2, 0));
     }
 
     #[test]

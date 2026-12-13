@@ -1030,6 +1030,79 @@ async function main() {
     }
   });
 
+  await step("the key wizard's Admin column links grants and names superuser access (D69)", async () => {
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("heading", { name: "API keys" }).waitFor();
+    await page.getByRole("button", { name: "+ New key" }).click();
+    const dialog = page.locator("dialog");
+    await dialog.getByLabel("Key name", { exact: true }).fill("full admin key");
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.getByText("Admin (full app access)").waitFor();
+    await dialog.getByText(/native PocketBase superusers/).waitFor();
+    await dialog.getByLabel("Include wizardapp").check();
+    const box = (name) => dialog.getByLabel(name + " on wizardapp");
+    const state = async () => ({
+      deploy: await box("Deploy").isChecked(), read: await box("Read").isChecked(),
+      edit: await box("Edit").isChecked(), users: await box("Users").isChecked(),
+      admin: await box("Admin").isChecked(),
+    });
+    // The aria name of Admin says what it includes.
+    assert.match(await dialog.locator('input[aria-label^="Admin on wizardapp"]').getAttribute("aria-label"), /superuser/);
+    // Selecting every ordinary grant by hand never selects Admin.
+    for (const name of ["Read", "Edit", "Users"]) await box(name).check();
+    assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: true, admin: false });
+    // Admin selects all ordinary grants; clearing one clears Admin and nothing else.
+    await box("Users").uncheck();
+    await box("Admin").check();
+    assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: true, admin: true });
+    await box("Users").uncheck();
+    assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: false, admin: false });
+    // Edit needs Read; clearing Read clears Edit.
+    await box("Read").uncheck();
+    assert.deepEqual(await state(), { deploy: true, read: false, edit: false, users: false, admin: false });
+    await box("Edit").check();
+    assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: false, admin: false });
+    await box("Read").uncheck();
+    assert.equal(await box("Edit").isChecked(), false);
+    // One compact row per app on desktop: the app and all five boxes share a line.
+    await dialog.getByLabel("Include notes").check();
+    const ys = [];
+    for (const label of ["Include wizardapp", "Deploy on wizardapp", "Read on wizardapp", "Edit on wizardapp", "Users on wizardapp", "Admin on wizardapp"]) {
+      ys.push(Math.round((await dialog.getByLabel(label).boundingBox()).y));
+    }
+    assert.ok(Math.max(...ys) - Math.min(...ys) <= 3, "one line per app: " + ys.join(","));
+    const notesY = (await dialog.getByLabel("Include notes").boundingBox()).y;
+    assert.ok(Math.abs(notesY - ys[0]) > 10, "the other app is on its own row");
+    await dialog.getByLabel("Include notes").uncheck();
+    await box("Admin").check();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(evidenceDir, "key-wizard-admin-desktop.png") });
+    const wide = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(evidenceDir, "key-wizard-admin-mobile.png") });
+    await page.setViewportSize(wide);
+    await dialog.getByRole("button", { name: "Finish and create key" }).click();
+    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByRole("button", { name: /Dismiss/ }).click();
+    const grants = async () => page.evaluate(async () => {
+      const res = await fetch("/api/v1/keys", { credentials: "same-origin" });
+      const key = (await res.json()).keys.find((k) => k.name.startsWith("full admin key"));
+      return key.scope.apps[0].permissions;
+    });
+    const full = { deploy: true, read_records: true, edit_records: true, manage_users: true, administer_app: true };
+    assert.deepEqual(await grants(), full);
+    // An unrelated edit (the name) keeps the stored grants and shows Admin on.
+    await page.locator("tr", { hasText: "full admin key" }).getByRole("button", { name: "Edit" }).click();
+    const edit = page.locator("dialog");
+    await edit.getByLabel("Key name", { exact: true }).fill("full admin key 2");
+    await edit.getByRole("button", { name: "Next" }).click();
+    assert.equal(await edit.getByLabel(/^Admin on wizardapp/).isChecked(), true);
+    await edit.getByRole("button", { name: "Finish and save" }).click();
+    await page.getByText(/Key settings saved\./).first().waitFor();
+    assert.deepEqual(await grants(), full);
+  });
+
   await step("revoking a host key ends its browser session at once", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();

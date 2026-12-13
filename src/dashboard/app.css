@@ -463,6 +463,20 @@ body:has(.keys-page) .topbar-inner { max-width: 120rem; }
 .keys-page :is(th, td):nth-child(n+4):nth-child(-n+6) { white-space: nowrap; }
 .keys-page td:last-child { white-space: nowrap; text-align: right; }
 .keys-page th:last-child { text-align: right; }
+/* Key wizard (D69): one row per app, one column per switch, so a set of apps scans as a grid. */
+.perm-grid { display: grid; gap: 0.35rem; min-width: 0; }
+.perm-row { display: grid; grid-template-columns: minmax(4.5rem, 1fr) repeat(4, 3rem) 5.5rem; gap: 0.25rem 0.4rem; align-items: center; min-width: 0; }
+.perm-head { font-size: 0.75rem; color: var(--muted); align-items: end; line-height: 1.2; }
+.perm-cell { display: flex; align-items: center; gap: 0.35rem; font-size: 0.8125rem; }
+.perm-cell input { margin: 0; width: 1rem; height: 1rem; flex: none; }
+.perm-cell .perm-text { display: none; }
+.perm-app { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .perm-head { display: none; }
+  .perm-row { grid-template-columns: repeat(5, auto); justify-content: start; padding-bottom: 0.4rem; border-bottom: 1px solid var(--line); }
+  .perm-app { grid-column: 1 / -1; }
+  .perm-cell .perm-text { display: inline; }
+}
 .scope-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.45rem; min-width: 0; }
 .scope-note { color: var(--muted); font-size: 0.8125rem; }
 .scope-apps { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }

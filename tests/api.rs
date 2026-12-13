@@ -3358,13 +3358,14 @@ async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
     };
     let mut app_routes = 0;
     for (needed, _) in names {
-        // alpha: exactly the needed duty. bravo: every duty but it. charlie: none at all.
-        // delta: not in the set.
+        // alpha: exactly the needed duty. bravo: every ordinary duty but it, never Administer
+        // (D69: Administer holds them all, so it cannot be "everything but" anything).
+        // charlie: none at all. delta: not in the set.
         let (token, _) = issue_ok(
             &h,
             json!({"type": "apps", "apps": [
                 {"app": "alpha", "permissions": perms(&|p| p == needed)},
-                {"app": "bravo", "permissions": perms(&|p| p != needed)},
+                {"app": "bravo", "permissions": perms(&|p| p != needed && p != AppPermission::AdministerApp)},
                 {"app": "charlie", "permissions": perms(&|_| false)},
             ]}),
         )
@@ -3390,8 +3391,8 @@ async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
             // was not given) is shut to all three.
             let want_open = |app: &str| match (app, route_duty) {
                 (_, None) => false,
-                ("alpha", Some(p)) => p == needed,
-                ("bravo", Some(p)) => p != needed,
+                ("alpha", Some(p)) => p == needed || needed == AppPermission::AdministerApp,
+                ("bravo", Some(p)) => p != needed && p != AppPermission::AdministerApp,
                 _ => false,
             };
             for app in ["alpha", "bravo", "charlie"] {
@@ -4029,4 +4030,191 @@ async fn key_settings_edit_in_place_without_changing_the_token() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}
+
+// ---------------------------------------------------------------- D69: Administer this app
+
+const SUPERUSERS_ROUTE: &str = "/api/v1/apps/{id}/pocketbase/superusers";
+const SUPERUSER_ROUTE: &str = "/api/v1/apps/{id}/pocketbase/superusers/{record}";
+
+/// D69: Administer holds every ordinary grant on its own app, and nothing beyond it. The
+/// four ordinary grants together never reach the superuser, account or settings routes;
+/// Administer on one app says nothing about another; discovery reports the expansion while
+/// the stored switches stay as issued; and a revoked or expired Administer key is refused.
+#[tokio::test]
+async fn administer_app_is_the_full_grant_for_its_own_app_only() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    for id in ["alpha", "bravo"] {
+        h.create_app(id).await;
+    }
+    let all = |on: bool| {
+        json!({"deploy": on, "read_records": on, "edit_records": on, "manage_users": on,
+               "administer_app": false})
+    };
+    let (full, created) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": {"administer_app": true}},
+            {"app": "bravo", "permissions": all(true)},
+        ]}),
+    )
+    .await;
+    // The issuance echo is the stored switches, never the expansion.
+    assert_eq!(
+        created["scope"]["apps"][0]["permissions"],
+        json!({"deploy": false, "read_records": false, "edit_records": false,
+               "manage_users": false, "administer_app": true})
+    );
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&full)).await;
+    assert_eq!(
+        info["caller"]["effective_apps"],
+        json!([
+            {"app": "alpha", "permissions": {"deploy": true, "read_records": true,
+                "edit_records": true, "manage_users": true, "administer_app": true}},
+            {"app": "bravo", "permissions": all(true)},
+        ])
+    );
+    assert_eq!(
+        info["caller"]["scope"]["apps"][0]["permissions"]["deploy"], false,
+        "the stored switches stay as issued"
+    );
+    // Deploy comes with Administer on alpha: a Deploy route is open there.
+    let (s, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(&full))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let denied = (StatusCode::FORBIDDEN, "forbidden_scope");
+    for (method, template, path) in [
+        (
+            "GET",
+            SUPERUSERS_ROUTE,
+            "/api/v1/apps/{app}/pocketbase/superusers",
+        ),
+        (
+            "POST",
+            SUPERUSERS_ROUTE,
+            "/api/v1/apps/{app}/pocketbase/superusers",
+        ),
+        (
+            "GET",
+            SUPERUSER_ROUTE,
+            "/api/v1/apps/{app}/pocketbase/superusers/abcdefghijklmno",
+        ),
+        (
+            "PATCH",
+            SUPERUSER_ROUTE,
+            "/api/v1/apps/{app}/pocketbase/superusers/abcdefghijklmno",
+        ),
+        (
+            "DELETE",
+            SUPERUSER_ROUTE,
+            "/api/v1/apps/{app}/pocketbase/superusers/abcdefghijklmno",
+        ),
+    ] {
+        let at = |app: &str| path.replace("{app}", app);
+        // alpha holds Administer: the grant is accepted (the app is not deployed here, so the
+        // native call itself is unavailable). bravo holds all four ordinary grants: refused.
+        let (s, _, b) = h
+            .api(method, template, &at("alpha"), Some(&full), Some(json!({})))
+            .await;
+        assert!(
+            s != StatusCode::FORBIDDEN && s != StatusCode::NOT_FOUND,
+            "{method} {path} alpha: {s} {b}"
+        );
+        let (s, _, b) = h
+            .api(method, template, &at("bravo"), Some(&full), Some(json!({})))
+            .await;
+        assert_eq!((s, code(&b)), denied, "{method} {path} bravo");
+    }
+    // A single-app key: the four ordinary grants never open superusers; Administer does.
+    let key_for = |permissions: Value| {
+        let h = &h;
+        async move {
+            let (s, b) = h
+                .send(
+                    "POST",
+                    "/api/v1/keys",
+                    "/api/v1/keys",
+                    BOOTSTRAP,
+                    json!({"name": "single", "scope": {"type": "app", "app": "alpha", "permissions": permissions}}),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{b}");
+            (
+                b["token"].as_str().unwrap().to_string(),
+                b["id"].as_str().unwrap().to_string(),
+            )
+        }
+    };
+    let (ordinary, _) = key_for(all(true)).await;
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&ordinary)).await;
+    assert_eq!(info["caller"]["effective_permissions"], all(true));
+    for template in [
+        SUPERUSERS_ROUTE,
+        "/api/v1/apps/{id}/pocketbase/settings",
+        "/api/v1/apps/{id}/pocketbase/accounts/{collection}",
+    ] {
+        let path = template
+            .replace("{id}", "alpha")
+            .replace("{collection}", "pbc_123");
+        let (s, b) = h.get(template, &path, Some(&ordinary)).await;
+        assert_eq!((s, code(&b)), denied, "{template}");
+    }
+    let (single, _) = key_for(json!({"administer_app": true})).await;
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&single)).await;
+    assert_eq!(
+        info["caller"]["effective_permissions"],
+        json!({"deploy": true, "read_records": true, "edit_records": true,
+               "manage_users": true, "administer_app": true})
+    );
+    let (s, b) = h
+        .get(
+            SUPERUSERS_ROUTE,
+            "/api/v1/apps/bravo/pocketbase/superusers",
+            Some(&single),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    // Revocation and expiry end the grant at once.
+    let (revoked, id) = key_for(json!({"administer_app": true})).await;
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _) = h
+        .get(
+            SUPERUSERS_ROUTE,
+            "/api/v1/apps/alpha/pocketbase/superusers",
+            Some(&revoked),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "stale", "scope": {"type": "app", "app": "alpha", "permissions": {"administer_app": true}},
+                   "expires_at": "2000-01-01T00:00:00Z"}),
+        )
+        .await;
+    let expired = b["token"].as_str().map(str::to_owned);
+    if s == StatusCode::CREATED {
+        let (s, b) = h
+            .get(
+                SUPERUSERS_ROUTE,
+                "/api/v1/apps/alpha/pocketbase/superusers",
+                expired.as_deref(),
+            )
+            .await;
+        assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_expired"));
+    }
 }

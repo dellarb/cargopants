@@ -25,7 +25,7 @@ sandbox allows and never claims more.
 | --- | --- | --- |
 | Anonymous internet client | reach app hostnames; discovery on the management host | reach management operations, app inventory or config |
 | App end user | use the app via native PocketBase auth | reach `/_/` or the superuser APIs unless the app's policy allows their address (D29) |
-| App key holder (agent) | manage releases, activation, ordinary variables, logs of the apps its key names (one app, or an explicit set with per-app permissions, D60) | touch an app outside its scope, `PLATFORM_*`, keys, hostnames, export; delete or create apps unless an app-set key was issued that duty (D64) |
+| App key holder (agent) | manage releases, activation, ordinary variables, logs of the apps its key names (one app, or an explicit set with per-app permissions, D60) | touch an app outside its scope, `PLATFORM_*`, keys, hostnames, export; delete or create apps unless an app-set key was issued that duty (D64). With Administer this app (D69) it also manages that app's native superusers, which outlive the key (see D69) |
 | Host key holder (operator, admin agent) | everything through the API | read secret values or other keys' tokens |
 | App code (hooks, migrations) in a worker | its own `pb_data`, tmp, read its release | other apps' files, `platform.db`, the key file, management API, other workers' signals |
 | Someone with the whole `./data` mount | everything | — (out of scope, documented) |

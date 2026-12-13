@@ -5,6 +5,16 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Administer this app is the full app grant (D69): `administer_app` now holds
+  Deploy, Read, Edit and Users, app settings and custom accounts, and manages the
+  app's native PocketBase superusers through `/pocketbase/superusers` (list, create,
+  read, update, delete; managed identity hidden and protected; audited without
+  values). It is per app and never grants host access, keys, or app creation or
+  deletion. Breaking: the old narrow bit is cleared by migration 12 on every stored
+  key; re-issue or edit keys that need it. `GET /api/v1/info` reports the effective
+  grants. The key wizard is one compact row per app with an Admin box that selects
+  the ordinary grants.
+
 - Penetration-test remediation, 2026-12-13 (D68): absolute-form, CONNECT and
   upgrade requests are refused before the `Host` header is read; a ZIP comment
   can no longer carry a second end record past archive validation (the end
