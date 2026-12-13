@@ -262,6 +262,9 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.equal(api.isHostCaller(appInfo()), false);
   assert.equal(api.isAppCaller(appInfo()), true);
   assert.match(api.formatDateTime("2999-01-01T00:00:00Z"), /2999/);
+  // No zone suffix: every reading on a page shares the browser's zone, so the
+  // repeated "GMT+N"/"UTC" tag is noise in a column of dates.
+  assert.doesNotMatch(api.formatDateTime("2999-01-01T00:00:00Z"), /GMT|UTC|[A-Z]{2,5}[-+]\d/);
   assert.equal(api.formatDateTime(null), "—");
 });
 

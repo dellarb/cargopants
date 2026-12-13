@@ -588,7 +588,7 @@ async function main() {
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     const popupRow = page.locator("tr", { hasText: "popupnotes agent" });
-    await popupRow.getByText("apps: 1").waitFor();
+    await popupRow.getByText("1 app", { exact: true }).first().waitFor();
     await popupRow.locator("span.mono", { hasText: "popupnotes" }).waitFor();
   });
 
@@ -653,8 +653,11 @@ async function main() {
     await stubPanel.locator("summary").filter({ hasText: "Revoked and expired keys" }).waitFor();
     await page.locator("details#revoked-keys").evaluate((d) => { d.open = true; });
     await stubPanel.locator("tr", { hasText: "browser agent" }).filter({ hasText: "revoked" }).waitFor();
+    // The live keys are split into a host table and an app table; this key was
+    // scoped, so its row must leave the app table, not merely the page.
+    const appKeyTable = page.locator(".card", { hasText: "App keys" }).locator("table");
     assert.equal(
-      await page.locator(".card", { hasText: "Existing keys" }).locator("tr", { hasText: "browser agent" }).count(),
+      await appKeyTable.locator("tr", { hasText: "browser agent" }).count(),
       0,
       "a revoked key must not stay in the working table"
     );
@@ -926,7 +929,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Finish and create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
-    await page.locator("tr", { hasText: "empty operator" }).getByText(/can create apps \(unlimited\)/).waitFor();
+    await page.locator("tr", { hasText: "empty operator" }).getByText("creates apps · unlimited", { exact: true }).waitFor();
 
     // D64: the scoped app key is the default and the only app-key flow here; no app is
     // preselected, and Create/Delete stay off unless chosen. With both off and no app
@@ -964,7 +967,7 @@ async function main() {
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     // One key, several apps (the multi-app case).
     const setRow = page.locator("tr", { hasText: "nothing agent" });
-    await setRow.getByText("apps: 2").waitFor();
+    await setRow.getByText("2 apps", { exact: true }).first().waitFor();
     await setRow.locator("span.mono", { hasText: "wizardapp" }).waitFor();
     await setRow.locator("span.mono", { hasText: "notes" }).waitFor();
 
@@ -976,7 +979,16 @@ async function main() {
     await dialog.getByRole("button", { name: "Create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
-    await page.locator("tr", { hasText: "explicit host" }).getByText(/host/).first().waitFor();
+    // The host key lands in the host table, not among the app keys.
+    const hostTable = page.locator(".card", { hasText: "Host keys" }).locator("table");
+    const hostRow = hostTable.locator("tr", { hasText: "explicit host" });
+    await hostRow.getByText("host", { exact: true }).waitFor();
+    await hostRow.getByText(/every app and every host operation/).waitFor();
+    assert.equal(
+      await page.locator(".card", { hasText: "App keys" }).locator("tr", { hasText: "explicit host" }).count(),
+      0,
+      "a host key must not be listed among the app keys"
+    );
   });
 
   await step("Edit a key's settings in place through the same wizard; its token is unchanged (D67)", async () => {
@@ -1005,9 +1017,9 @@ async function main() {
     assert.equal(await page.getByLabel(/New key token/).count(), 0, "an edit must not issue a token");
     await page.getByText(/Key settings saved\./).first().waitFor();
     const after = page.locator("tr", { hasText: "nothing agent" });
-    await after.getByText("apps: 1").waitFor();
-    await after.getByText(/can create apps \(max 3\)/).waitFor();
-    await after.getByText(/can delete its apps/).waitFor();
+    await after.getByText("1 app", { exact: true }).first().waitFor();
+    await after.getByText("creates apps · max 3", { exact: true }).waitFor();
+    await after.getByText("deletes its apps", { exact: true }).waitFor();
     await after.locator("span.mono", { hasText: "notes" }).count().then(n => assert.equal(n, 0, "the dropped app is gone"));
     // Nothing else changed: the row is the same key and it can still edit.
     assert.equal(await after.getByRole("button", { name: "Edit" }).count(), 1);

@@ -2767,32 +2767,65 @@
     return isFinite(at) && at <= Date.now();
   }
 
-  /* One table renderer for both lists: `stubs` adds the deletion action and the
-     dead-key wording, so the two tables cannot drift apart. */
+  /* One table renderer for every list: `stubs` adds the deletion action and the
+     dead-key wording, so the tables cannot drift apart.
+     D63: host-scope keys and app-scope keys are the two things an operator looks
+     for here, so they get separate tables. Both are built by buildKeysTable and
+     share KEY_COLS, so the two read as one grid split by purpose. */
+  function isHostKey(key) {
+    return !!(key.scope && key.scope.type === "host");
+  }
+
+  // Column widths, declared once and applied to every keys table (host, app and
+  // stubs) so the three line up. Name is left to take the slack; a percentage on
+  // the action column clipped "Revoke", so that one sizes to its buttons.
+  var KEY_COLS = ["", "13%", "24%", "10%", "10%", "10%", "1%"];
+
   function buildKeysTable(rows, stubs, canRotate, appOptions) {
     appOptions = appOptions || [];
     var table = el("table", null);
+    var cols = el("colgroup", null);
+    KEY_COLS.forEach(function (width) {
+      var col = el("col");
+      if (width) col.style.width = width;
+      cols.appendChild(col);
+    });
+    table.appendChild(cols);
+    // No hidden text in the action heading: the buttons name their own action, and
+    // an absolutely-positioned visually-hidden span escapes the table's overflow and
+    // widens the page on a phone.
     table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
     rows.forEach(function (key) {
       var scope = key.scope || {};
       var scopeCell = el("td", null);
-      if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
-      else if (scope.type === "apps") {
+      if (scope.type === "host") {
+        // D4/D5: a host key reaches the whole platform. Say so, in words, rather
+        // than leaving the widest credential on the page as a bare one-word pill.
+        scopeCell.appendChild(el("div", { class: "scope-line" },
+          badge("host", "info"),
+          el("span", { class: "scope-note" }, "every app and every host operation")));
+      } else if (scope.type === "apps") {
         // D60: the whole credential is this explicit list; show every app beside
         // the permissions chosen for it so a review needs no second request.
-        scopeCell.appendChild(badge("apps: " + (scope.apps || []).length, "info"));
+        var appCount = (scope.apps || []).length;
+        var badges = el("div", { class: "scope-line" },
+          badge(appCount === 1 ? "1 app" : appCount + " apps", "info"));
         // D64: the optional duties, stated plainly so a review needs no second request.
         var duties = scope.app_management;
         if (duties && duties.create_apps) {
-          scopeCell.appendChild(badge("can create apps (" + (duties.unlimited ? "unlimited" : "max " + duties.max_apps) + ")", "warn"));
+          badges.appendChild(badge("creates apps · " + (duties.unlimited ? "unlimited" : "max " + duties.max_apps), "warn"));
         }
-        if (duties && duties.delete_apps) scopeCell.appendChild(badge("can delete its apps", "warn"));
+        if (duties && duties.delete_apps) badges.appendChild(badge("deletes its apps", "warn"));
+        scopeCell.appendChild(badges);
+        // One chip per app, app id then its permissions, so a key with several apps
+        // stays a short scannable wrap instead of a growing stack of lines.
         (scope.apps || []).forEach(function (entry) {
-          scopeCell.appendChild(el("div", { class: "small" },
-            el("span", { class: "mono" }, entry.app),
-            el("span", { class: "muted" }, " — " + permissionSummary(entry.permissions))));
+          scopeCell.appendChild(el("div", { class: "scope-apps" },
+            el("span", { class: "scope-app" },
+              el("span", { class: "mono" }, entry.app),
+              el("span", { class: "muted" }, permissionSummary(entry.permissions)))));
         });
-      } else scopeCell.appendChild(badge("app: " + (scope.app || "?")));
+      } else scopeCell.appendChild(el("div", { class: "scope-line" }, badge("app: " + (scope.app || "?"))));
       var actionCell = el("td", { "data-label": "" });
       if (stubs) {
         actionCell.appendChild(key.revoked_at ? badge("revoked", "bad") : badge("expired", "warn"));
@@ -2925,7 +2958,7 @@
 
   async function renderKeys() {
     markNav("keys");
-    var page = el("div", null);
+    var page = el("div", { class: "keys-page" });
     var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newKey.disabled = true;
     page.appendChild(pageHeader("API keys", "Host keys manage everything. Scoped app keys reach an explicit set of apps — one, several, or (with Create apps) none yet — with permissions chosen per app: deploy, start/stop/restart, ordinary variables, status and logs, never keys, PocketBase records, import/export or host settings. Only the create response and a rotation show a token, once. Only hashes are stored.", [newKey]));
@@ -2960,22 +2993,49 @@
     // also where a stub can be permanently deleted.
     var liveKeys = keys.filter(function (k) { return !isDeadKey(k); });
     var deadKeys = keys.filter(isDeadKey);
+    var liveHostKeys = liveKeys.filter(isHostKey);
+    var liveAppKeys = liveKeys.filter(function (k) { return !isHostKey(k); });
     // D65: rotation is host authority; an app-set or single-app key never sees the
     // control, so the page offers nothing the API would answer 403 to.
     var canRotate = !!(state.caller && state.caller.scope && state.caller.scope.type === "host");
+    // D64: whether the caller holds the Create apps duty, which decides the hint
+    // the empty App keys card shows.
+    var canCreateApps = !!(state.caller && state.caller.scope && state.caller.scope.app_management && state.caller.scope.app_management.create_apps);
     var listCard = el("div", { class: "card" });
-    listCard.appendChild(el("h2", null, "Existing keys"));
-    listCard.appendChild(el("p", { class: "muted small" }, liveKeys.length
-      ? liveKeys.length + (liveKeys.length === 1 ? " key can still authenticate." : " keys can still authenticate.")
-      : "No key can authenticate right now."));
-    if (liveKeys.length === 0) {
-      listCard.appendChild(el("p", { class: "muted" }, "No active keys."));
+    listCard.appendChild(el("h2", null, "Host keys"));
+    listCard.appendChild(el("p", { class: "muted small" }, liveHostKeys.length
+      ? liveHostKeys.length + (liveHostKeys.length === 1 ? " key reaches the whole platform." : " keys reach the whole platform.")
+      : "No host key can authenticate right now."));
+    if (liveHostKeys.length === 0) {
+      listCard.appendChild(el("p", { class: "muted" }, "No active host keys."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
-      tableWrap.appendChild(buildKeysTable(liveKeys, false, canRotate, appOptions));
+      tableWrap.appendChild(buildKeysTable(liveHostKeys, false, canRotate, appOptions));
       listCard.appendChild(tableWrap);
     }
     wrap.appendChild(listCard);
+
+    // Only shown when the key list can contain them: a page of host keys alone
+    // should not carry an empty "App keys" card explaining a credential it does
+    // not have. An app-set key that can create apps gets an affordance to make
+    // its first one here, since the card would otherwise be a dead end.
+    if (liveAppKeys.length || (keys.length && !liveHostKeys.length) || canCreateApps) {
+      var appCard = el("div", { class: "card" });
+      appCard.appendChild(el("h2", null, "App keys"));
+      appCard.appendChild(el("p", { class: "muted small" }, liveAppKeys.length
+        ? liveAppKeys.length + (liveAppKeys.length === 1 ? " key reaches only the apps listed." : " keys reach only the apps listed.")
+        : "No app key can authenticate right now."));
+      if (liveAppKeys.length === 0) {
+        appCard.appendChild(el("p", { class: "muted" }, canCreateApps
+          ? "A key with Create apps can make its first app with the API; see the agent guide at /SKILL.md."
+          : "No active app keys."));
+      } else {
+        var appTableWrap = el("div", { class: "table-wrap" });
+        appTableWrap.appendChild(buildKeysTable(liveAppKeys, false, canRotate, appOptions));
+        appCard.appendChild(appTableWrap);
+      }
+      wrap.appendChild(appCard);
+    }
 
     if (deadKeys.length) {
       var deadCard = el("details", { class: "card", id: "revoked-keys" });

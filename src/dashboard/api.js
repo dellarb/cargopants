@@ -408,15 +408,15 @@
     if (!iso) return "—";
     var d = new Date(iso);
     if (isNaN(d.getTime())) return String(iso);
-    // Local time with its zone named, so a single reading is unambiguous.
+    // Local time, no zone suffix: every reading on a page shares one zone, so
+    // repeating "GMT+8" beside each one is noise rather than information.
     try {
       return d.toLocaleString(undefined, {
         year: "numeric", month: "short", day: "numeric",
         hour: "2-digit", minute: "2-digit", second: "2-digit",
-        timeZoneName: "short",
       });
     } catch (e) {
-      return d.toISOString().slice(0, 19).replace("T", " ") + "Z";
+      return d.toISOString().slice(0, 19).replace("T", " ");
     }
   }
 

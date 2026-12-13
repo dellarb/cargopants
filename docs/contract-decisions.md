@@ -2523,11 +2523,15 @@ the layer that hides what UID separation cannot.
   giving that up. Notifications already emitted for `key.created` /
   `key.revoked` are unaffected, and `key.revoked` is not re-emitted. Deleting an
   app still removes its keys (D4) without needing this parameter.
-- **The dashboard splits the list.** `GET /api/v1/keys` still returns every row
-  (D4), unchanged; the keys page renders the live rows as before and puts
-  revoked and expired rows in a collapsed "Revoked and expired keys" panel at
-  the bottom, with a Delete action per row. Only the presentation moved, so the
-  API's audit view is still complete for any client that asks for it.
+- **The dashboard splits the list by purpose and by life.**
+  `GET /api/v1/keys` still returns every row (D4), unchanged. The keys page
+  draws the live rows in two tables — **Host keys** (`scope.type` of `host`)
+  and **App keys** (every other scope) — with identical columns and widths, so
+  the two read as one grid split by what a key can reach. Revoked and expired
+  rows go in the collapsed "Revoked and expired keys" panel at the bottom,
+  with a Delete action per row. Only the presentation moves: the API's audit
+  view is still complete for any client that asks for it, and neither table
+  changes what a row may do.
 
 ### D64 — App-set keys may be issued app-management duties
 

@@ -445,6 +445,38 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .apps-page .toolbar { flex-wrap: wrap; }
 .apps-page .toolbar [role="status"]:empty { display: none; }
 
+/* A keys table carries seven columns of wide, unbreakable values (ids, dates,
+   action buttons), so it earns the full viewport like the apps list does.
+   Two selectors, not one list: `.page:has(.keys-page)` also matches <body>, and
+   a viewport-unit `clamp()` declared on <body> sizes its descendants wrongly, so
+   the padding lives on .keys-page alone. */
+.page:has(.keys-page) { max-width: 120rem; }
+body:has(.keys-page) .topbar-inner { max-width: 120rem; }
+.keys-page { padding-inline: clamp(1.25rem, 2vw, 2.5rem); }
+/* With the page this wide, a 68ch lede next to the action button reads as a
+   stray narrow column: the head's own measure is already the limit. */
+.keys-page .page-head .lede { max-width: 96ch; }
+.keys-page .table-wrap { overflow-x: auto; }
+.keys-page table { table-layout: auto; }
+.keys-page :is(th, td):nth-child(2) { white-space: nowrap; }
+.keys-page td:first-child { min-width: 8.5rem; }
+.keys-page :is(th, td):nth-child(n+4):nth-child(-n+6) { white-space: nowrap; }
+.keys-page td:last-child { white-space: nowrap; text-align: right; }
+.keys-page th:last-child { text-align: right; }
+.scope-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.45rem; min-width: 0; }
+.scope-note { color: var(--muted); font-size: 0.8125rem; }
+.scope-apps { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
+.scope-app {
+  display: inline-flex; align-items: baseline; gap: 0.4rem;
+  padding: 0.1rem 0.5rem; border-radius: var(--radius-sm);
+  background: var(--sunken); border: 1px solid var(--line);
+  font-size: 0.75rem; line-height: 1.4;
+  max-width: 100%; min-width: 0; overflow: hidden;
+}
+/* An app id is one token: a chip that splits "testpilot-cold" across two lines is
+   unreadable, so the chip clips its own overflow instead. */
+.scope-app .mono { white-space: nowrap; }
+
 .app-list {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -734,6 +766,8 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 /* --- Mobile --- */
 @media (max-width: 640px) {
   body { font-size: 1rem; }
+  /* The keys page's wide-layout rules are for tabular rows; the stacked record
+     layout below inherits the labels and needs neither nowrap nor the padding. */
   :root { --control-h: 2.75rem; }
   .topbar-inner {
     display: grid; grid-template-columns: 1fr auto; gap: 0 0.5rem;
@@ -769,6 +803,8 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   .toolbar .count { display: none; }
   .page:has(.apps-page) { padding-inline: 0.875rem; }
   body:has(.apps-page) .topbar-inner { padding-inline: 0.75rem; }
+  .page:has(.keys-page) { padding-inline: 0.875rem; }
+  body:has(.keys-page) .topbar-inner { padding-inline: 0.75rem; }
   .apps-page .toolbar [role="status"] { width: 100%; }
 
   .tabs { margin: 1rem -0.875rem 1.25rem; padding: 0 0.875rem; }
@@ -779,7 +815,9 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   /* Tables become stacked records: each cell carries its column label. */
   .table-wrap { overflow: visible; margin: 0; padding: 0; }
   .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
-  .table-wrap tr:first-child:has(th) { display: none; }
+  /* The header row is not always the table's first child: a keys table carries a
+     <colgroup> ahead of it. */
+  .table-wrap thead, .table-wrap tr:has(th) { display: none; }
   .table-wrap tr { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
   .table-wrap tr:last-child { border-bottom: 0; }
   .table-wrap td {
@@ -793,6 +831,11 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   .table-wrap td[data-label=""]::before, .table-wrap td:first-child::before { display: none; }
   .table-wrap td:first-child { font-size: 0.9375rem; }
   .table-wrap td[data-label=""]:last-child { padding-top: 0.6rem; }
+  /* Keys keeps the wide-page padding, but the rows stack here. */
+  .keys-page :is(th, td) { white-space: normal; }
+  /* Stacked records carry no fixed columns, so the scope line's own wrapping is
+     enough here; the nowrap rules are for the tabular width above. */
+  .keys-page .scope-app { white-space: normal; }
   td input[type="text"], td input[type="password"] { min-width: 0; }
 
   .modal-backdrop { align-items: flex-end; padding: 0; }
