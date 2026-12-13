@@ -823,6 +823,8 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   .page:has(.keys-page) { padding-inline: 0.875rem; }
   body:has(.keys-page) .topbar-inner { padding-inline: 0.75rem; }
   .apps-page .toolbar [role="status"] { width: 100%; }
+  /* The count is hidden here, so keep New app at the row's right edge when it wraps. */
+  .apps-page .toolbar .button.primary { margin-left: auto; }
 
   .tabs { margin: 1rem -0.875rem 1.25rem; padding: 0 0.875rem; }
   .tabs a { padding: 0.65rem 0.7rem; }

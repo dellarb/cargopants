@@ -491,7 +491,7 @@
     markNav("apps");
     var page = el("div", { class: "apps-page" });
     var newAppBtn = el("button", { type: "button", class: "button primary" }, "New app");
-    page.appendChild(pageHeader("Apps", null, [newAppBtn]));
+    page.appendChild(pageHeader("Apps", null));
     var statusSlot = el("div", null);
     var alertSlot = el("div", null);
     page.appendChild(alertSlot);
@@ -502,7 +502,7 @@
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
     var countEl = el("span", { class: "small muted count" });
     var liveNote = el("span", { class: "small muted", role: "status" });
-    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl));
+    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, newAppBtn));
 
     var columns = ["App", "Status", "Mode", "Release", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
