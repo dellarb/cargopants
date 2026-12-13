@@ -196,7 +196,13 @@ h3 {
 }
 .muted { color: var(--muted); }
 .small { font-size: 0.8125rem; line-height: 1.5; }
-.card p.small.muted, .card p.muted.small { max-width: 80ch; }
+.card p.small.muted, .card p.muted.small { max-width: 96ch; }
+/* An explanatory line belongs under the heading it explains, not a paragraph
+ * further down: keep it tight and read it on the card's measure. */
+.card > p.card-lede { margin: 0 0 0.875rem; max-width: 96ch; }
+/* A compact card is a working form, not a titled section: less air, no dead space. */
+.card.card-compact { padding: 0.9rem 1.125rem 1rem; }
+.card.card-compact > p.card-lede { margin: 0.2rem 0 0.7rem; }
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em; overflow-wrap: anywhere;
@@ -272,16 +278,20 @@ input[type="checkbox"] { accent-color: var(--accent); }
   display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;
   margin-top: 0.25rem;
 }
+/* The chosen-file label sits with the picker, not below the submit button. */
+.form-actions .file-info .hint { margin-left: 0.25rem; }
+.form-actions .file-info .hint:not(:empty)::before { content: "· "; }
 
 /* D58: the optional release note. A plain textarea with a live remaining-count so
  * the 1000-character bound is visible while typing, not only after a refusal. */
-label.notes-field { gap: 0.4375rem; }
-label.notes-field textarea { min-height: 4.25rem; font-weight: 400; }
+label.notes-field { gap: 0.375rem; }
+label.notes-field textarea { min-height: 3.5rem; font-weight: 400; }
 .hint-row {
   display: flex; gap: 0.75rem; align-items: baseline; justify-content: space-between;
   font-weight: 400; font-size: 0.8125rem; line-height: 1.45;
 }
 .hint-row .hint { flex: 1 1 auto; }
+.hint-row .hint.inline { display: inline; }
 .notes-count {
   flex: none; color: var(--muted); font-variant-numeric: tabular-nums;
   font-size: 0.75rem; letter-spacing: 0.02em;
@@ -389,7 +399,7 @@ label.notes-field textarea { min-height: 4.25rem; font-weight: 400; }
 .badge.dot.ok::before { background: var(--ok-dot); opacity: 1; }
 .badge.dot.warn::before { background: var(--warn-dot); opacity: 1; }
 .badge.dot.bad::before { background: var(--bad-dot); opacity: 1; }
-.badges { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; }
+.badges { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; margin-top: 0.35rem; }
 
 /* --- Host summary strip --- */
 .stats {
@@ -546,9 +556,9 @@ details.card > div > p:first-child { margin-top: 0; }
 /* --- App header & tabs --- */
 .app-head { margin-bottom: 0.25rem; }
 .app-head .title-line { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; justify-content: space-between; }
-.app-head .host { margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.875rem; }
+.app-head .host { margin: 0.2rem 0 0.6rem; color: var(--muted); font-size: 0.875rem; }
 .tabs {
-  display: flex; gap: 0.25rem; margin: 1.25rem 0 1.5rem;
+  display: flex; gap: 0.25rem; margin: 1rem 0 1.125rem;
   border-bottom: 1px solid var(--line);
   overflow-x: auto; scrollbar-width: none;
 }

@@ -396,7 +396,7 @@ async function main() {
     await page.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
     // D58: the optional note travels as a header; markup must stay inert text.
     const note = "Browser note: paging fix <b>not bold</b> & done";
-    const noteField = page.getByLabel("Release note");
+    const noteField = page.getByLabel("Release note (optional)");
     await noteField.fill(note);
     assert.match(await page.locator(".notes-count").innerText(), /^\d+$/);
     assert.match(await page.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);

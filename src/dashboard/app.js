@@ -214,7 +214,7 @@
   }
 
   // D58: release notes are plain text, written once with the upload.
-  var NOTES_HINT = "Optional, up to 1000 characters. Plain text, shown beside the version; it cannot be edited after upload.";
+  var NOTES_HINT = "Plain text, shown beside the version; it cannot be edited after upload.";
   var NOTES_PREVIEW = 160;
 
   function textInput(opts) {
@@ -1418,15 +1418,15 @@
     slot.appendChild(wrap);
 
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
-    var fileInfo = el("span", { class: "small muted" }, "No file chosen (max 64 MiB ZIP).");
+    var fileInfo = el("span", { class: "hint" }, "");
     fileInput.addEventListener("change", function () {
       var file = fileInput.files && fileInput.files[0];
-      fileInfo.textContent = file ? file.name + " · " + api.formatBytes(file.size) : "No file chosen (max 64 MiB ZIP).";
+      fileInfo.textContent = file ? file.name + " · " + api.formatBytes(file.size) : "";
     });
     var uploadBtn = el("button", { type: "submit", class: "button primary" }, "Upload release ZIP");
-    var uploadForm = el("div", { class: "card" });
-    uploadForm.appendChild(el("h2", null, "Upload a release"));
-    uploadForm.appendChild(el("p", { class: "muted small" }, "Releases are immutable ZIPs containing manifest.json plus pb_hooks/, pb_migrations/ and pb_public/ (no pb_data). Uploading never activates. Packaging help is in the agent guide (/SKILL.md)."));
+    var uploadForm = el("div", { class: "card card-compact" });
+    // One line under the heading, not a wrapped paragraph: the details are in the agent guide.
+    uploadForm.appendChild(el("p", { class: "muted small card-lede" }, "An immutable ZIP of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."));
     // D58: an optional, write-once plain-text note shown next to the version in the list.
     var NOTES_MAX = 1000;
     var notesHint = el("span", { class: "hint" }, NOTES_HINT);
@@ -1447,9 +1447,10 @@
       notesCountText.nodeValue = left > 0 ? String(left) : "0";
       notesCount.classList.toggle("full", left <= 0);
     });
-    var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note", notesInput);
+    var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note (optional)", notesInput);
     notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
-    var form = el("form", null, field("Release ZIP", fileInput), notesField, el("div", { class: "form-actions" }, uploadBtn, fileInfo));
+    var zipField = field("Release ZIP (max 64 MiB)", fileInput);
+    var form = el("form", null, zipField, notesField, el("div", { class: "form-actions" }, uploadBtn, el("span", { class: "file-info" }, fileInfo)));
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (uploadAlert.firstChild) uploadAlert.removeChild(uploadAlert.firstChild);
@@ -1475,7 +1476,7 @@
         var rel = uploaded && uploaded.release;
         toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
         fileInput.value = "";
-        fileInfo.textContent = "No file chosen (max 64 MiB ZIP).";
+        fileInfo.textContent = "";
         notesInput.value = "";
         notesCountText.nodeValue = String(NOTES_MAX);
         notesCount.classList.remove("full");
