@@ -236,6 +236,7 @@ async function main() {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("heading", { name: "Apps" }).waitFor();
     await page.locator("#caller-summary").filter({ hasText: "host key" }).waitFor();
+    await page.getByText(/Running workers/).waitFor();
     assert.match(await page.locator("body").innerText(), /workers/);
     await assertNoPersistentCredentials();
     await page.screenshot({ path: path.join(evidenceDir, "apps-desktop.png") });
@@ -535,6 +536,59 @@ async function main() {
     }
     await row.getByRole("link", { name: "Manage notes" }).click();
     await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+  });
+
+  await step("detail top bar starts/stops, and the PocketBase Admin shortcut follows PLATFORM_ADMIN_UI", async () => {
+    // Arrived here from the always-on row step: running, native admin off.
+    const startApp = page.getByRole("button", { name: "Start app", exact: true });
+    const stopApp = page.getByRole("button", { name: "Stop app", exact: true });
+    assert.equal(await startApp.isDisabled(), true, "Start is disabled while running");
+    assert.equal(await stopApp.isEnabled(), true);
+    await page.getByText(/Native admin \(\/_\/\) is off/).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0);
+
+    await stopApp.click();
+    await page.locator(".modal").getByRole("button", { name: "Stop app", exact: true }).click();
+    await page.waitForFunction(() => {
+      const btn = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
+      return btn("Start app") && !btn("Start app").disabled && btn("Stop app").disabled;
+    }, null, { timeout: 30000 });
+    await startApp.click();
+    await page.locator(".modal").getByRole("button", { name: "Start app", exact: true }).click();
+    await page.waitForFunction(() => {
+      const btn = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
+      return btn("Stop app") && !btn("Stop app").disabled && btn("Start app").disabled;
+    }, null, { timeout: 30000 });
+
+    const setAdminUi = async (value) => {
+      await page.locator('.tabs a[href*="tab=variables"]').click();
+      await page.getByLabel(/PLATFORM_ADMIN_UI/).waitFor();
+      await page.getByLabel(/PLATFORM_ADMIN_UI/).fill(value);
+      await page.getByRole("button", { name: "Save platform settings" }).click();
+      await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
+    };
+    await setAdminUi("on");
+    await page.locator('.tabs a[href*="tab=overview"]').click();
+    const admin = page.getByRole("link", { name: "Open PocketBase Admin", exact: true });
+    await admin.waitFor();
+    const expected = new URL(page.url()).protocol + "//notes.manage.example.test/_/";
+    assert.equal(await admin.getAttribute("href"), expected);
+    assert.equal(await admin.getAttribute("target"), "_blank");
+
+    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
+    const rowAdmin = row.getByRole("link", { name: "Open PocketBase Admin for notes" });
+    await rowAdmin.waitFor();
+    assert.equal(await rowAdmin.getAttribute("href"), expected);
+    const rowStop = row.getByRole("button", { name: "Stop notes", exact: true });
+    assert.equal(await rowStop.innerText(), "", "the row Start/Stop control is icon-only");
+    assert.equal(await rowStop.getAttribute("title"), "Stop notes");
+
+    await row.getByRole("link", { name: "Manage notes" }).click();
+    await setAdminUi("off");
+    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.getByText(/Native admin \(\/_\/\) is off/).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0);
   });
 
   if (process.env.CLIENT_IP_PROBE) {

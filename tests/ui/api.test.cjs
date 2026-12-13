@@ -318,6 +318,76 @@ test("app-set wizard scope: zero apps only for a creating key; the cap counts th
 /* D72: creating a human PocketBase superuser is a host action. The dashboard hides the
  * action for every other caller, and the server refuses them on the same route, so the
  * two can never disagree about who is offered it. */
+/* The Open PocketBase Admin shortcut is a plain link, not an auth boundary: it is
+ * offered only to a host caller and only when the effective PLATFORM_ADMIN_UI
+ * policy permits it. An allow-list still offers it (restricted); off and an
+ * unreadable policy never do. */
+test("PocketBase Admin link: host-only, and only when PLATFORM_ADMIN_UI permits", () => {
+  const vars = (value) => [{ name: "PLATFORM_ADMIN_UI", value }];
+  assert.equal(api.adminUiPolicyKind(vars("on")), "on");
+  assert.equal(api.adminUiPolicyKind(vars("  on  ")), "on");
+  assert.equal(api.adminUiPolicyKind(vars("off")), "off");
+  assert.equal(api.adminUiPolicyKind(vars("")), "off");
+  assert.equal(api.adminUiPolicyKind(vars(null)), "off");
+  assert.equal(api.adminUiPolicyKind([]), "off", "absent is the off default");
+  assert.equal(api.adminUiPolicyKind(undefined), "off");
+  assert.equal(api.adminUiPolicyKind(vars("203.0.113.0/24")), "allow-list");
+
+  const host = hostInfo();
+  const appSet = { caller: { key_id: "k_cccccccccccccccc", scope: { type: "apps", apps: [{ app: "notes" }] }, via: "session" } };
+  assert.deepEqual(api.pocketBaseAdminLink(host, "on"), { visible: true, restricted: false, reason: null });
+  assert.deepEqual(api.pocketBaseAdminLink(host, "allow-list"), { visible: true, restricted: true, reason: null });
+  assert.equal(api.pocketBaseAdminLink(host, "off").visible, false);
+  assert.equal(api.pocketBaseAdminLink(host, null).visible, false, "unreadable policy is not offered");
+  assert.equal(api.pocketBaseAdminLink(host, undefined).visible, false);
+  for (const info of [appInfo(), appSet, null, {}, { caller: {} }]) {
+    assert.equal(api.pocketBaseAdminLink(info, "on").visible, false, "non-host callers never get the shortcut");
+    assert.equal(api.pocketBaseAdminLink(info, "on").reason, "not-host");
+  }
+});
+
+/* One lifecycle rule behind the apps-table toggle and the detail top bar's
+ * Start/Stop pair: a transition in flight, an undeployed or disabled-mode app
+ * disables everything with the reason the row tooltip has always carried. */
+test("lifecycle actions: toggle follows runtime; base rule disables with its reason", () => {
+  const deployed = { lifecycle: "deployed", mode: "on-demand", health: "ok", active_version: "1" };
+  const stopped = api.lifecycleActions({ ...deployed, runtime: "stopped" });
+  assert.deepEqual(stopped.toggle, { action: "start", label: "Start", disabled: false, reason: null });
+  assert.equal(stopped.start.disabled, false);
+  assert.equal(stopped.stop.disabled, true);
+  assert.match(stopped.stop.reason, /not running/);
+
+  const running = api.lifecycleActions({ ...deployed, runtime: "running" });
+  assert.deepEqual(running.toggle, { action: "stop", label: "Stop", disabled: false, reason: null });
+  assert.equal(running.start.disabled, true);
+  assert.match(running.start.reason, /already running/);
+  assert.equal(running.stop.disabled, false);
+
+  for (const runtime of ["starting", "stopping"]) {
+    const busy = api.lifecycleActions({ ...deployed, runtime });
+    assert.equal(busy.toggle.disabled, true, runtime);
+    assert.equal(busy.toggle.reason, "App operation in progress.");
+    assert.equal(busy.start.disabled, true, runtime);
+    assert.equal(busy.stop.disabled, true, runtime);
+  }
+
+  const undeployed = api.lifecycleActions({ lifecycle: "undeployed", mode: "on-demand", runtime: "stopped", active_version: null });
+  assert.equal(undeployed.toggle.disabled, true);
+  assert.equal(undeployed.toggle.reason, "Activate a release to start this app.");
+  assert.equal(undeployed.start.disabled, true);
+  assert.equal(undeployed.stop.disabled, true);
+
+  const disabledMode = api.lifecycleActions({ ...deployed, mode: "disabled", runtime: "stopped" });
+  assert.equal(disabledMode.toggle.disabled, true);
+  assert.match(disabledMode.toggle.reason, /mode to on-demand or always-on/);
+
+  const noRelease = api.lifecycleActions({ ...deployed, runtime: "stopped", active_version: null });
+  assert.equal(noRelease.toggle.disabled, true);
+  // A missing state still yields a disabled toggle, never an enabled action.
+  assert.equal(api.lifecycleActions(null).toggle.disabled, true);
+  assert.equal(api.lifecycleActions(undefined).start.disabled, true);
+});
+
 test("only a host caller is offered human login creation (D72)", () => {
   assert.equal(api.isHostCaller(hostInfo()), true);
   assert.equal(api.isHostCaller(appInfo()), false);

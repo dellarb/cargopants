@@ -399,14 +399,30 @@
   async function adminUiPolicy(appId) {
     try {
       var data = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + "/variables");
-      var row = ((data && data.variables) || []).filter(function (v) { return v.name === "PLATFORM_ADMIN_UI"; })[0];
-      var value = row && row.value !== null && row.value !== undefined ? String(row.value).trim() : "";
-      if (!value || value === "off") return "off";
-      if (value === "on") return "on";
-      return "allow-list";
+      return api.adminUiPolicyKind(data && data.variables);
     } catch (err) {
       return null;
     }
+  }
+
+  /* Start/Stop behind its confirmation, shared by the apps-table toggle and
+   * the detail top bar: same bodies, same busy/error handling in the dialog.
+   * `onSuccess(result)` runs only after the API call succeeds. */
+  function confirmLifecycleAction(appId, action, onSuccess) {
+    var stopping = action === "stop";
+    var label = stopping ? "Stop" : "Start";
+    return confirmDialog({
+      title: label + " " + appId + "?",
+      body: stopping
+        ? "Stops the worker without changing its mode. Start or the next app request wakes it. An always-on app also starts when the platform restarts. Scheduled jobs can be missed while stopped."
+        : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
+      confirmLabel: label + " app",
+      danger: stopping,
+      action: async function () {
+        var result = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + (stopping ? "/stop" : "/start"), { method: "POST", body: {} });
+        onSuccess(result);
+      },
+    });
   }
 
   function markNav(view) {
@@ -557,6 +573,9 @@
     replaceMain(page);
 
     var rows = new Map();
+    /* Each app's PLATFORM_ADMIN_UI policy is fetched once per visit to this
+     * list (not on every poll); a failed read is retried on a later poll. */
+    var adminPoliciesRequested = new Set();
     var loaded = false;
     var summaryRequested = false;
     var workersStat;
@@ -595,8 +614,22 @@
       });
       rows = next;
       loaded = true;
+      ensureAdminPolicies(apps);
       applyFilter();
       updateSummaryCounts();
+    }
+
+    function ensureAdminPolicies(apps) {
+      if (!isHostCaller()) return;
+      apps.forEach(function (app) {
+        if (adminPoliciesRequested.has(app.id)) return;
+        adminPoliciesRequested.add(app.id);
+        adminUiPolicy(app.id).then(function (policy) {
+          if (policy === null) adminPoliciesRequested.delete(app.id);
+          var row = rows.get(app.id);
+          if (row && row.node.isConnected) row.setAdminPolicy(policy);
+        });
+      });
     }
 
     function updateSummaryCounts() {
@@ -719,14 +752,30 @@
     if (node.textContent !== value) node.textContent = value;
   }
 
-  function gearIcon() {
+  function svgIcon(pathData) {
     var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     var path = document.createElementNS(svg.namespaceURI, "path");
-    path.setAttribute("d", "M10.3 3h3.4l.6 2.2 1.5.9 2.2-.6 1.7 2.9-1.6 1.6v1.8l1.6 1.6-1.7 2.9-2.2-.6-1.5.9-.6 2.4h-3.4l-.6-2.4-1.5-.9-2.2.6-1.7-2.9 1.6-1.6V10L4.3 8.4 6 5.5l2.2.6 1.5-.9Z M12 8.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z");
+    path.setAttribute("d", pathData);
     svg.appendChild(path);
     return svg;
+  }
+
+  function gearIcon() {
+    return svgIcon("M10.3 3h3.4l.6 2.2 1.5.9 2.2-.6 1.7 2.9-1.6 1.6v1.8l1.6 1.6-1.7 2.9-2.2-.6-1.5.9-.6 2.4h-3.4l-.6-2.4-1.5-.9-2.2.6-1.7-2.9 1.6-1.6V10L4.3 8.4 6 5.5l2.2.6 1.5-.9Z M12 8.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z");
+  }
+
+  function playIcon() {
+    return svgIcon("M8 5v14l11-7z");
+  }
+
+  function stopIcon() {
+    return svgIcon("M6 6h12v12H6z");
+  }
+
+  function externalLinkIcon() {
+    return svgIcon("M14 4h6v6M20 4L11 13M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5");
   }
 
   function buildAppRow(id, refresh) {
@@ -739,7 +788,12 @@
     var cpu = el("span", null);
     var memory = el("span", null);
     var data = el("span", null);
-    var toggle = el("button", { class: "button small", type: "button" });
+    var toggle = el("button", { class: "button small app-toggle", type: "button" });
+    /* PocketBase Admin shortcut: hidden until this app's effective policy is
+     * known to permit it for a host caller (see setAdminPolicy). */
+    var adminLink = el("a", {
+      class: "button small app-admin", target: "_blank", rel: "noopener noreferrer", hidden: true,
+    }, externalLinkIcon());
     var manage = el("a", {
       class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
     }, gearIcon());
@@ -751,11 +805,23 @@
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
       cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
       cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
-      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, manage))) };
+      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage))) };
 
-    function buttonLabel(st) {
-      return st.runtime === "running" || st.runtime === "starting" ? "Stop" : "Start";
+    function applyAdminLink() {
+      var vis = api.pocketBaseAdminLink({ caller: state.caller }, row.adminPolicy);
+      adminLink.hidden = !vis.visible;
+      if (!vis.visible) return;
+      var target = (row.app && row.app.hostname) || host.textContent;
+      adminLink.href = adminUrl({ hostname: target });
+      adminLink.setAttribute("aria-label", "Open PocketBase Admin for " + id);
+      adminLink.title = "Open PocketBase Admin for " + id
+        + (vis.restricted ? " — restricted to an IP allow-list" : "");
     }
+
+    row.setAdminPolicy = function (policy) {
+      row.adminPolicy = policy;
+      applyAdminLink();
+    };
 
     row.update = function (app, fresh) {
       row.app = app;
@@ -776,38 +842,26 @@
       var storage = app.resources && app.resources.storage_bytes;
       updateText(data, storage ? api.formatBytes(storage.data) : "—");
 
-      var label = buttonLabel(st);
-      updateText(toggle, label);
-      toggle.setAttribute("aria-label", label + " " + id);
-      toggle.disabled = st.lifecycle !== "deployed" || !st.active_version
-        || st.runtime === "starting" || st.runtime === "stopping" || st.mode === "disabled";
-      toggle.title = toggle.disabled
-        ? (st.lifecycle === "undeployed" ? "Activate a release to start this app."
-          : st.mode === "disabled" ? "This app is disabled; set its mode to on-demand or always-on to run it."
-          : "App operation in progress.")
-        : label + " " + id;
+      var info = api.lifecycleActions(st).toggle;
+      if (toggle.dataset.action !== info.action) {
+        toggle.dataset.action = info.action;
+        while (toggle.firstChild) toggle.removeChild(toggle.firstChild);
+        toggle.appendChild(info.action === "stop" ? stopIcon() : playIcon());
+      }
+      toggle.setAttribute("aria-label", info.label + " " + id);
+      toggle.disabled = info.disabled;
+      toggle.title = info.disabled ? info.reason : info.label + " " + id;
+      applyAdminLink();
     };
 
     toggle.addEventListener("click", function () {
-      var st = row.app.state;
-      var label = buttonLabel(st);
-      var stopping = label === "Stop";
-      confirmDialog({
-        title: label + " " + id + "?",
-        body: stopping
-          ? "Stops the worker without changing its mode. Start or the next app request wakes it. An always-on app also starts when the platform restarts. Scheduled jobs can be missed while stopped."
-          : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
-        confirmLabel: label + " app",
-        danger: stopping,
-        action: async function () {
-          var path = stopping ? "/stop" : "/start";
-          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + path, { method: "POST", body: {} });
-          if (row.node.isConnected) {
-            row.update(Object.assign({}, row.app, { state: result }), false);
-            toast("success", label + " finished. Runtime: " + (result && result.runtime) + ".");
-            refresh();
-          }
-        },
+      var info = api.lifecycleActions(row.app.state).toggle;
+      confirmLifecycleAction(id, info.action, function (result) {
+        if (row.node.isConnected) {
+          row.update(Object.assign({}, row.app, { state: result }), false);
+          toast("success", info.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          refresh();
+        }
       }).then(function () {
         if (toggle.isConnected) (toggle.disabled ? manage : toggle).focus();
       });
@@ -1111,6 +1165,24 @@
     if (app.state && app.state.active_version) badgeRow.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
     else badgeRow.appendChild(badge("no active release", "warn"));
 
+    /* Start/Stop share the apps-table toggle's rule and confirmation; the
+     * inapplicable one is disabled with its reason as the tooltip. */
+    var acts = api.lifecycleActions(app.state);
+    function topBarLifecycle(entry, labelText) {
+      var btn = el("button", { type: "button", class: "button" }, labelText);
+      btn.disabled = entry.disabled;
+      if (entry.reason) btn.title = entry.reason;
+      btn.addEventListener("click", function () {
+        confirmLifecycleAction(app.id, entry.action, function (result) {
+          toast("success", entry.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          renderApp(app.id, requestedTab);
+        });
+      });
+      return btn;
+    }
+    var startBtn = topBarLifecycle(acts.start, "Start app");
+    var stopBtn = topBarLifecycle(acts.stop, "Stop app");
+
     var restartBtn = el("button", { type: "button", class: "button" }, "Restart app");
     restartBtn.addEventListener("click", function () {
       confirmDialog({
@@ -1125,7 +1197,27 @@
         if (done) renderApp(app.id, requestedTab);
       });
     });
-    titleRow.appendChild(el("div", { class: "actions row" }, restartBtn));
+    var adminSlot = el("span", null);
+    titleRow.appendChild(el("div", { class: "actions row" }, startBtn, stopBtn, restartBtn, adminSlot));
+    /* Open PocketBase Admin, next to Restart: a plain shortcut link, offered
+     * only to a host caller and only when the effective PLATFORM_ADMIN_UI
+     * policy permits it. Off (or unreadable) says so here instead of linking. */
+    if (isHostCaller()) {
+      adminUiPolicy(app.id).then(function (policy) {
+        if (!page.isConnected) return;
+        var vis = api.pocketBaseAdminLink({ caller: state.caller }, policy);
+        if (vis.visible) {
+          adminSlot.appendChild(el("a", {
+            href: adminUrl(app), target: "_blank", rel: "noopener noreferrer", class: "button",
+            title: vis.restricted ? "Restricted to an IP allow-list (PLATFORM_ADMIN_UI)" : null,
+          }, "Open PocketBase Admin"));
+        } else if (policy === "off") {
+          adminSlot.appendChild(el("span", { class: "small muted" }, "Native admin (/_/) is off for this app (PLATFORM_ADMIN_UI)."));
+        } else {
+          adminSlot.appendChild(el("span", { class: "small muted" }, "The native-admin policy could not be read; check PLATFORM_ADMIN_UI."));
+        }
+      });
+    }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
     APP_TABS.forEach(function (tab) {

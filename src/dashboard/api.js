@@ -65,6 +65,58 @@
     return type === "app" || type === "apps";
   }
 
+  /* Effective PLATFORM_ADMIN_UI policy, classified from one app's variables:
+   * "off" (the default, incl. absent/empty), "on", or "allow-list" (any other
+   * stored value is an IP/CIDR list — the server validates entries on write). */
+  function adminUiPolicyKind(variables) {
+    var row = (variables || []).filter(function (v) { return v && v.name === "PLATFORM_ADMIN_UI"; })[0];
+    var value = row && row.value !== null && row.value !== undefined ? String(row.value).trim() : "";
+    if (!value || value === "off") return "off";
+    if (value === "on") return "on";
+    return "allow-list";
+  }
+
+  /* Whether the dashboard may offer the plain "Open PocketBase Admin" shortcut
+   * (a link to the app's own /_/; never an auth boundary — PocketBase and the
+   * gateway's PLATFORM_ADMIN_UI gate still decide). Offered only to a host
+   * caller, and only when the effective policy permits it: "on" freely, an
+   * allow-list as a restricted shortcut. "off" and an unreadable policy
+   * (null) are never offered. */
+  function pocketBaseAdminLink(info, policy) {
+    if (!isHostCaller(info)) return { visible: false, restricted: false, reason: "not-host" };
+    if (policy === "on") return { visible: true, restricted: false, reason: null };
+    if (policy === "allow-list") return { visible: true, restricted: true, reason: null };
+    if (policy === "off") return { visible: false, restricted: false, reason: "off" };
+    return { visible: false, restricted: false, reason: "unknown" };
+  }
+
+  /* Start/Stop availability from one app's state — the single rule behind the
+   * apps-table toggle and the detail top bar's Start/Stop pair. `toggle` is
+   * the context-sensitive row button (Stop while running/starting, else
+   * Start); `start`/`stop` spell both actions out for the top bar. A button
+   * disabled by the base rule (not deployed, no active release, mode
+   * disabled, or a transition already in flight) carries that reason; the
+   * inapplicable member of the pair carries its own. */
+  function lifecycleActions(state) {
+    var st = state || {};
+    var transitioning = st.runtime === "starting" || st.runtime === "stopping";
+    var baseReason = st.lifecycle === "undeployed"
+      ? "Activate a release to start this app."
+      : st.mode === "disabled"
+        ? "This app is disabled; set its mode to on-demand or always-on to run it."
+        : "App operation in progress.";
+    var baseDisabled = st.lifecycle !== "deployed" || !st.active_version || transitioning || st.mode === "disabled";
+    var running = st.runtime === "running" || st.runtime === "starting";
+    function entry(action, label, disabled, reason) {
+      return { action: action, label: label, disabled: disabled, reason: disabled ? reason : null };
+    }
+    return {
+      toggle: entry(running ? "stop" : "start", running ? "Stop" : "Start", baseDisabled, baseReason),
+      start: entry("start", "Start", baseDisabled || running, baseDisabled ? baseReason : "App is already running."),
+      stop: entry("stop", "Stop", baseDisabled || !running, baseDisabled ? baseReason : "App is not running."),
+    };
+  }
+
   /* Parse a fetch Response into JSON, or throw ApiError. responseType "blob"
    * returns {blob, filename} for downloads (export). */
   async function readResponse(res, options) {
@@ -514,6 +566,9 @@
     createTransport: createTransport,
     isHostCaller: isHostCaller,
     isAppCaller: isAppCaller,
+    adminUiPolicyKind: adminUiPolicyKind,
+    pocketBaseAdminLink: pocketBaseAdminLink,
+    lifecycleActions: lifecycleActions,
     messageOf: messageOf,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,

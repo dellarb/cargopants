@@ -555,9 +555,10 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
   justify-content: flex-end;
   gap: 0.4rem;
 }
-.app-actions button { min-width: 3.75rem; }
-.app-actions .app-manage { padding-inline: 0; width: 2rem; }
-.app-manage svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.app-actions .app-toggle, .app-actions .app-admin, .app-actions .app-manage { padding-inline: 0; width: 2rem; min-width: 2rem; }
+.app-actions .app-toggle svg, .app-actions .app-admin svg, .app-actions .app-manage svg { width: 1rem; height: 1rem; }
+.app-toggle svg { fill: currentColor; }
+.app-admin svg, .app-manage svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .app-list-empty { padding-block: 0.75rem; }
 
 @media (max-width: 860px) {
@@ -589,7 +590,7 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
     font-weight: 550;
     margin-bottom: 0.125rem;
   }
-  .app-actions .app-manage { width: 2.75rem; min-height: 2.75rem; }
+  .app-actions .app-toggle, .app-actions .app-admin, .app-actions .app-manage { width: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; }
   .app-actions button { min-height: 2.75rem; }
 }
 
