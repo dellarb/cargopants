@@ -454,10 +454,10 @@ paths:
 
         `name` is validated like a create; `expires_at` must be in the future and at most ten
         years out, or `null` to clear it. An absent field is left unchanged, so an empty body
-        is `422`. A scope may freely move between `host`, `app` and `apps`; the D3 lockout
-        rule is unaffected because editing never creates or revives a key.
-
-        Refused: the configured management key (`409 supplied_key`, D45), and a revoked or
+        is `422`. A scope may freely move between `host`, `app` and `apps`, but an edit cannot
+        do what revocation refuses: demoting or expiring the last live non-expiring host key
+        is `409 last_host_key` (D3, D67), so editing cannot lock the host out. Refused: the
+        configured management key (`409 supplied_key`, D45), and a revoked or
         expired row (`409 key_not_revoked`), because giving a dead credential a scope would
         create access nobody asked for. Creating an app is not part of an edit: the dashboard
         creates the app first, then adds it to the set in the same save.

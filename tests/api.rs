@@ -8,6 +8,7 @@ use common::*;
 use platform_gateway::{api, keys::AppPermission, naming};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
 fn code(b: &Value) -> &str {
     b["error"]["code"]
@@ -4051,6 +4052,223 @@ async fn key_settings_edit_in_place_without_changing_the_token() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}
+
+/// D3/D67: an edit is refused when it would do what revocation refuses — leave no live
+/// non-expiring host key — with the same code, while a permitted edit of that key still
+/// works and a refusal changes nothing.
+#[tokio::test]
+async fn editing_the_last_non_expiring_host_key_is_refused() {
+    let h = Harness::new().await;
+    h.create_app("alpha").await;
+    let boot_id = h.p.db.with(|c| {
+        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    });
+    async fn patch(h: &Harness, key: &str, id: &str, body: Value) -> (StatusCode, Value) {
+        h.send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            key,
+            body,
+        )
+        .await
+    }
+
+    // A permitted edit: rename, and re-assert host scope with no expiry.
+    let (s, b) = patch(
+        &h,
+        BOOTSTRAP,
+        &boot_id,
+        json!({"name": "primary", "scope": {"type": "host"}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["expires_at"], Value::Null);
+
+    // Demoting it to an app key would be the lockout revocation refuses.
+    let (s, b) = patch(
+        &h,
+        BOOTSTRAP,
+        &boot_id,
+        json!({"scope": {"type": "apps", "apps": [{"app": "alpha"}]}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "last_host_key"),
+        "{b}"
+    );
+    // So would giving it an expiry.
+    let (s, b) = patch(&h, BOOTSTRAP, &boot_id, json!({"expires_at": in_days(30)})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "last_host_key"),
+        "{b}"
+    );
+
+    // Both refusals changed nothing, and the token still holds host authority.
+    let (_, listed) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    let row = listed["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == json!(boot_id))
+        .expect("the row is still listed");
+    assert_eq!(
+        (row["name"].as_str(), row["expires_at"].clone()),
+        (Some("primary"), Value::Null)
+    );
+    assert_eq!(row["scope"]["type"], json!("host"));
+    let (s, _) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // A second non-expiring host key lifts the block in both directions.
+    let (_, perm) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "perm", "scope": {"type": "host"}}),
+        )
+        .await;
+    let (s, b) = patch(
+        &h,
+        BOOTSTRAP,
+        &boot_id,
+        json!({"scope": {"type": "apps", "apps": [{"app": "alpha"}]}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["scope"]["type"], json!("apps"));
+    // The survivor is now the last one, so its demotion is refused.
+    let perm_id = perm["id"].as_str().unwrap().to_string();
+    let perm_token = perm["token"].as_str().unwrap().to_string();
+    let (s, b) = patch(
+        &h,
+        &perm_token,
+        &perm_id,
+        json!({"scope": {"type": "apps", "apps": [{"app": "alpha"}]}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "last_host_key"),
+        "{b}"
+    );
+}
+
+/// D70: a lazy identity whose sealed row was stored and whose native step then failed is
+/// repaired by a retry with the same credentials, and a pending rotation is left to the
+/// rotation that owns it.
+#[tokio::test]
+async fn lazy_identity_retry_reuses_the_stored_credentials() {
+    let h = Harness::new().await;
+    h.create_app("alpha").await;
+    let template = "/api/v1/apps/{id}/superusers";
+    let route = "/api/v1/apps/alpha/superusers";
+    let superuser = json!({"email": "recover@example.test", "password": "correct-horse-battery"});
+    // The sealed identity as stored, decrypted the way the platform stores it.
+    fn identity(h: &Harness) -> (Value, Vec<u8>) {
+        let sealed = h.p.db.with(|c| {
+            c.query_row(
+                "SELECT identity FROM delegated_admin WHERE app_id = 'alpha'",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .unwrap()
+        });
+        let plain =
+            h.p.crypto
+                .open(
+                    &sealed,
+                    &platform_gateway::crypto::aad("alpha", "delegated.identity"),
+                )
+                .unwrap();
+        (serde_json::from_slice(&plain).unwrap(), sealed)
+    }
+    fn managed(h: &Harness) -> Vec<(String, String, String, String)> {
+        h.prov.managed.lock().unwrap().clone()
+    }
+
+    // An app from before D70: no identity row at all.
+    h.p.db
+        .with(|c| c.execute("DELETE FROM delegated_admin WHERE app_id = 'alpha'", []))
+        .unwrap();
+    let before = managed(&h).len();
+    // First attempt: the sealed row is written, then the native step fails.
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    let (s, b) = h
+        .send("POST", template, route, BOOTSTRAP, superuser.clone())
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "managed_identity_conflict"),
+        "{b}"
+    );
+    let (stored, sealed) = identity(&h);
+    assert_eq!(managed(&h).len(), before + 1);
+
+    // The retry re-runs the idempotent native `ensure` with the stored credential. The
+    // harness has no PocketBase launcher, so the human superuser step after it is the one
+    // that fails (500): the identity itself is no longer the failure (that was the 409).
+    let (s, b) = h
+        .send("POST", template, route, BOOTSTRAP, superuser.clone())
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed"),
+        "{b}"
+    );
+    let calls = managed(&h);
+    assert_eq!(calls.len(), before + 2, "{calls:?}");
+    assert_eq!(calls[before].1, "ensure", "{calls:?}");
+    assert_eq!(
+        calls[before],
+        calls[before + 1],
+        "the same identity is retried: {calls:?}"
+    );
+    // ...and never rewrites the row, so the credential that works is the stored one.
+    let (again, sealed_again) = identity(&h);
+    assert_eq!(again, stored);
+    assert_eq!(sealed_again, sealed);
+
+    // A rotation interrupted after its candidate was stored leaves `next` pending. The lazy
+    // ensure must not advance it: swapping the native password belongs to the rotation.
+    let mut pending = again;
+    pending["next"] = json!("candidate-password-for-retry");
+    let sealed_pending = h.p.crypto.seal(
+        &serde_json::to_vec(&pending).unwrap(),
+        &platform_gateway::crypto::aad("alpha", "delegated.identity"),
+    );
+    h.p.db
+        .with(|c| {
+            c.execute(
+                "UPDATE delegated_admin SET identity = ?1 WHERE app_id = 'alpha'",
+                [&sealed_pending],
+            )
+        })
+        .unwrap();
+    let attempted = managed(&h).len();
+    let (s, b) = h.send("POST", template, route, BOOTSTRAP, superuser).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed"),
+        "{b}"
+    );
+    assert_eq!(
+        managed(&h).len(),
+        attempted,
+        "a pending rotation is not advanced by a lazy ensure"
+    );
+    assert_eq!(identity(&h).1, sealed_pending);
+    assert!(identity(&h).0["next"].is_string());
 }
 
 // ---------------------------------------------------------------- D69: Administer this app

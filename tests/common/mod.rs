@@ -13,7 +13,10 @@ use platform_gateway::{api, config::Config, naming, platform::*, server, startup
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tower::ServiceExt;
 
@@ -25,6 +28,10 @@ pub const OPENAPI: &str = include_str!("../../contract/openapi.json");
 #[derive(Default)]
 pub struct FakeProvisioner {
     pub calls: Mutex<Vec<(String, String)>>,
+    /// Managed steps performed, without credential material: `(app, operation, id, email)`.
+    pub managed: Mutex<Vec<(String, String, String, String)>>,
+    /// Upcoming managed steps to fail, so a retry can be observed.
+    pub fail_managed: AtomicUsize,
 }
 impl Provision for FakeProvisioner {
     fn provision_managed<'a>(
@@ -33,11 +40,21 @@ impl Provision for FakeProvisioner {
         id: &'a str,
         _uid: u32,
         _path: &'a Path,
-        _payload: Value,
+        payload: Value,
         _settings_key: &'a str,
     ) -> BoxFuture<'a, Result<(), ProvisionError>> {
         // Apps named `nomanaged…` cannot get their managed identity.
         Box::pin(async move {
+            self.managed.lock().unwrap().push((
+                id.to_string(),
+                payload["managed"].as_str().unwrap_or_default().to_string(),
+                payload["id"].as_str().unwrap_or_default().to_string(),
+                payload["email"].as_str().unwrap_or_default().to_string(),
+            ));
+            if self.fail_managed.load(Ordering::SeqCst) > 0 {
+                self.fail_managed.fetch_sub(1, Ordering::SeqCst);
+                return Err(ProvisionError::Failed("managed step failed".into()));
+            }
             if id.starts_with("nomanaged") {
                 return Err(ProvisionError::Failed("managed step failed".into()));
             }

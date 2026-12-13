@@ -5,6 +5,15 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Two fixes from the independent authorization review. An in-place key edit can no
+  longer demote or expire the last live non-expiring host key: it is refused with the
+  same `409 last_host_key` revocation gives (D3, D67), checked in the update's own
+  transaction, while every permitted edit and host recovery is unchanged. A managed
+  identity whose sealed row was stored but whose native step then failed is repaired
+  by the next lazy provisioning, which re-runs PocketBase's idempotent `ensure` with
+  the stored credentials instead of skipping it; a pending rotation is left alone
+  (D70).
+
 - Host settings read as a plain table: one row per variable, its value (with its
   unit) and one sentence of detail. "App base" is now "Base domain", "Max active
   workers" "Max apps running", "Storage floor" "Min host storage free", "Per-app

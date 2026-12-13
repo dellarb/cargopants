@@ -77,9 +77,10 @@ an atomic swap avoids a half-moved host.
 - If the table was never bootstrapped and no variable is set, the management
   API answers `503 not_bootstrapped` except for discovery.
 - **Lockout rule**: the platform refuses to revoke the last active host key
-  that has no expiry (`409 last_host_key`). Creating a host key with an
-  expiry never satisfies this rule. The bootstrap key is non-expiring, so the
-  rule holds from the first start.
+  that has no expiry (`409 last_host_key`), or to edit that key into anything
+  else — a demotion or an expiry — with the same code (D67). Creating a host
+  key with an expiry never satisfies this rule. The bootstrap key is
+  non-expiring, so the rule holds from the first start.
 - **Lost keys** (all secrets lost, not revoked): not solved by an API. The
   operator-held credentials are the recovery path: the configured management
   key (D45) for authentication and the private encryption-key backup (D12).
@@ -2730,16 +2731,19 @@ the layer that hides what UID separation cannot.
   accidentally keep a duty they meant to drop. An absent top-level field is
   left unchanged; an empty body is `422`, because it can only be a mistake.
 - **Scope may change type.** A key can move between `host`, `app` and `apps`,
-  including to and from host. Editing never creates or revives a key, so the
-  D3 last-host-key rule is unaffected; the only thing that could remove host
-  authority here is making the last live host key an app key, which is the same
-  deliberate act as rotating that key's scope and is reported to the caller.
+  including to and from host. Editing never creates or revives a key, and it
+  cannot do what revocation refuses: an edit that would leave no live
+  non-expiring host key — demoting that key to `app`/`apps`, or giving it an
+  expiry — is `409 last_host_key`, counted inside the same transaction as the
+  update. Any edit that keeps the key a non-expiring host key is unaffected, so
+  permitted edits and host recovery are exactly as before (D3).
 - **Refusals.** The configured management key is `409 supplied_key` (D45: the
   variable re-applies its value at every start, so an edit would revert). A
   revoked or expired row is `409 key_not_revoked` (D63's code and spirit):
-  giving a dead credential a scope would create access nobody asked for. A
-  named app that does not exist or is mid-deletion is `404 app_not_found`, as
-  on create.
+  giving a dead credential a scope would create access nobody asked for. An
+  edit that would leave no live non-expiring host key is `409 last_host_key`,
+  the same code revocation gives (D3). A named app that does not exist or is
+  mid-deletion is `404 app_not_found`, as on create.
 - **Cap.** The D64 cap still counts every app the key reaches, so a set larger
   than `max_apps` is `422` — editing cannot be used to exceed the limit the
   key was given, and lowering the cap below the current set is refused rather
@@ -2921,4 +2925,8 @@ delegated routes still answer `403` until a host enrolls the app (D42).
   identity gets one, once, on the first authorized operation that already stops its
   worker for it: host superuser recovery, enrollment, or rotation. An existing
   identity is never replaced. A failed native step keeps the sealed row, so a retry
-  reuses the same credentials.
+  reuses the same credentials and re-runs the native `ensure`, which is idempotent
+  (it creates the managed superuser only when it is missing and otherwise just
+  verifies the stored credential). A pending rotation is the exception: while a
+  rotation has stored its candidate password, the lazy ensure leaves the native
+  password alone so the rotation itself finishes the swap.

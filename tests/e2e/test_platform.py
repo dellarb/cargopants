@@ -193,6 +193,18 @@ class PlatformFlows(unittest.TestCase):
             gw.create_app("two")
             ka = gw.api("POST", "/api/v1/keys", {"name": "a", "scope": {"type": "app", "app": "one"}})[2]["token"]
             kb = gw.api("POST", "/api/v1/keys", {"name": "b", "scope": {"type": "app", "app": "two"}})[2]["token"]
+            # D67: the D3 lockout invariant holds for an in-place edit too, so an edit can
+            # never do what revoking that key is refused for.
+            future = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+            for body in ({"expires_at": future},
+                         {"scope": {"type": "apps", "apps": [{"app": "one"}]}}):
+                s, _, b = gw.api("PATCH", f"/api/v1/keys/{boot['id']}", body)
+                self.assertEqual((s, code(b)), (409, "last_host_key"), b)
+            s, _, b = gw.api("PATCH", f"/api/v1/keys/{boot['id']}",
+                             {"name": "bootstrap", "scope": {"type": "host"}})
+            self.assertEqual(s, 200, b)
+            self.assertIsNone(b["expires_at"])
+            self.assertEqual(gw.api("GET", "/api/v1/apps")[0], 200)
             self.assertEqual([a["id"] for a in gw.api("GET", "/api/v1/apps", key=ka)[2]["apps"]], ["one"])
             self.assertEqual([a["id"] for a in gw.api("GET", "/api/v1/apps", key=kb)[2]["apps"]], ["two"])
             for key, other in ((ka, "two"), (kb, "one")):

@@ -2164,6 +2164,14 @@ async fn update_key(
                 ),
             ));
         }
+        // D3/D67: the same refusal revocation gives, so an edit cannot lock the host out.
+        db::UpdateOutcome::LastHostKey => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "last_host_key",
+                "this is the last active host key without an expiry; create another non-expiring host key first",
+            ));
+        }
     }
     // The saved row, read back: what the dashboard shows is what was stored.
     let idc = existing.id.clone();

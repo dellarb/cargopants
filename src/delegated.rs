@@ -166,33 +166,44 @@ pub(crate) fn insert_new_identity(
 
 /// Identity existence is separate from policy. An app that predates default provisioning
 /// gets its identity (no policy, no access) the first time an authorized operation that
-/// already stops its worker needs it; an existing identity is never touched. The sealed
-/// row is stored first so a failed native step is retried with the same credentials.
+/// already stops its worker needs it; an existing identity is never replaced. The sealed
+/// row is stored first and the native `ensure` is idempotent, so a run that stored the row
+/// and then failed (or was killed) before PocketBase had the managed superuser is repaired
+/// by simply retrying with the same credentials.
 pub(crate) async fn ensure_identity(
     p: &Platform,
     app: &str,
     uid: u32,
 ) -> Result<Zeroizing<String>, ApiError> {
-    if let Some(existing) = enrollment(p, app).await? {
-        return Ok(Zeroizing::new(existing.identity.settings_key.clone()));
-    }
-    let created = Enrollment {
-        identity: Identity::new(),
-        policy: None,
+    let current = match enrollment(p, app).await? {
+        Some(existing) => existing,
+        None => {
+            let created = Enrollment {
+                identity: Identity::new(),
+                policy: None,
+            };
+            // Store the sealed row first so a retry reuses these credentials.
+            store(p, app, &created).await?;
+            created
+        }
     };
-    store(p, app, &created).await?;
-    p.provisioner
-        .provision_managed(
-            p,
-            app,
-            uid,
-            &p.app_dir(app),
-            created.identity.request("ensure"),
-            &created.identity.settings_key,
-        )
-        .await
-        .map_err(|_| conflict())?;
-    Ok(Zeroizing::new(created.identity.settings_key.clone()))
+    // A pending rotation owns the native password until it finishes: completing it from
+    // here would leave the stored password out of sync with PocketBase. The rotation is
+    // resumed by its own operation instead.
+    if current.identity.next.is_none() {
+        p.provisioner
+            .provision_managed(
+                p,
+                app,
+                uid,
+                &p.app_dir(app),
+                current.identity.request("ensure"),
+                &current.identity.settings_key,
+            )
+            .await
+            .map_err(|_| conflict())?;
+    }
+    Ok(Zeroizing::new(current.identity.settings_key.clone()))
 }
 
 async fn store(p: &Platform, app: &str, enrolled: &Enrollment) -> Result<(), ApiError> {

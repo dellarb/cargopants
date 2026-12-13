@@ -751,7 +751,8 @@ First start (operator, once): run the container with
 ignored on every later start and never re-enabled by revoking all keys) or
 `<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to
-revoke the last non-expiring host key (`409 last_host_key`), so create a
+revoke the last non-expiring host key (`409 last_host_key`) and refuses to edit
+it into an app key or give it an expiry (`409 last_host_key`), so create a
 second one before retiring the first; an ordinary host key can also be rotated
 in place with `POST /api/v1/keys/{key_id}/rotate` instead (D65). A revoked or expired row can be deleted outright
 with `?purge=true` on that same URL; a live key cannot.

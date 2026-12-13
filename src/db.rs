@@ -914,6 +914,9 @@ pub enum UpdateOutcome {
     /// D4/D63: a revoked or expired row cannot authenticate, so giving it a scope would
     /// create access nobody asked for through a dead credential.
     Dead,
+    /// D3/D67: the edit would leave no live non-expiring host key, exactly the state
+    /// revocation refuses, so the host could lock itself out.
+    LastHostKey,
 }
 
 /// D67: rewrite one live key's name, expiry and scope in a single transaction, so the
@@ -943,6 +946,21 @@ pub fn update_key_scope(
         .is_some_and(|at| at <= now_string().as_str());
     if current.revoked_at.is_some() || expired {
         return Ok(UpdateOutcome::Dead);
+    }
+    // D3/D67: an edit must not do what revocation refuses. Demoting or expiring the last
+    // live non-expiring host key is the same lockout, so the same count applies, inside
+    // this transaction. Only an edit that leaves the key a non-expiring host key keeps
+    // satisfying the rule, so a permitted edit is never blocked by it.
+    let keeps_rule = key.scope_type == "host" && key.expires_at.is_none();
+    if current.scope_type == "host" && current.expires_at.is_none() && !keeps_rule {
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND expires_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        if live <= 1 {
+            return Ok(UpdateOutcome::LastHostKey);
+        }
     }
     tx.execute(
         "UPDATE keys SET name = ?2, expires_at = ?3, scope_type = ?4, app_id = ?5, app_permissions = ?6 WHERE id = ?1",
@@ -3298,6 +3316,72 @@ mod tests {
         assert!(matches!(
             revoke_key(&mut c, "k_dddddddddddddddd").unwrap(),
             RevokeOutcome::NotFound
+        ));
+    }
+
+    #[test]
+    fn edit_rule_keeps_one_live_non_expiring_host_key() {
+        let mut c = mem();
+        insert_key(&mut c, &host_key("k_aaaaaaaaaaaaaaaa", "h1", None)).unwrap();
+        let none = KeyAppManagement::default();
+        // D67 cannot do what D3 refuses: demote the only live non-expiring host key.
+        let mut demoted = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
+        demoted.scope_type = "apps".into();
+        assert!(matches!(
+            update_key_scope(&mut c, &demoted.id, &demoted, &[], &none).unwrap(),
+            UpdateOutcome::LastHostKey
+        ));
+        // Expiring it is the same lockout, whatever the date.
+        let expiring = host_key("k_aaaaaaaaaaaaaaaa", "h1", Some("2999-01-01T00:00:00Z"));
+        assert!(matches!(
+            update_key_scope(&mut c, &expiring.id, &expiring, &[], &none).unwrap(),
+            UpdateOutcome::LastHostKey
+        ));
+        // A refused edit changes nothing at all.
+        let row = key_by_id(&c, "k_aaaaaaaaaaaaaaaa").unwrap().unwrap();
+        assert_eq!(
+            (
+                row.scope_type.as_str(),
+                row.expires_at.as_deref(),
+                row.name.as_str()
+            ),
+            ("host", None, "n")
+        );
+        // A permitted edit is not blocked: renaming and re-asserting host/no-expiry.
+        let mut renamed = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
+        renamed.name = "renamed".into();
+        assert!(matches!(
+            update_key_scope(&mut c, &renamed.id, &renamed, &[], &none).unwrap(),
+            UpdateOutcome::Updated
+        ));
+        assert_eq!(
+            key_by_id(&c, "k_aaaaaaaaaaaaaaaa").unwrap().unwrap().name,
+            "renamed"
+        );
+        // A second non-expiring host key lifts the block, exactly as for revocation.
+        insert_key(&mut c, &host_key("k_bbbbbbbbbbbbbbbb", "h2", None)).unwrap();
+        assert!(matches!(
+            update_key_scope(&mut c, &demoted.id, &demoted, &[], &none).unwrap(),
+            UpdateOutcome::Updated
+        ));
+        // Now the survivor is the last one, so its own demotion and expiry are refused.
+        let survivor = host_key("k_bbbbbbbbbbbbbbbb", "h2", None);
+        let mut survivor_demoted = survivor.clone();
+        survivor_demoted.scope_type = "apps".into();
+        assert!(matches!(
+            update_key_scope(&mut c, &survivor_demoted.id, &survivor_demoted, &[], &none).unwrap(),
+            UpdateOutcome::LastHostKey
+        ));
+        assert!(matches!(
+            update_key_scope(
+                &mut c,
+                &survivor.id,
+                &host_key("k_bbbbbbbbbbbbbbbb", "h2", Some("2999-01-01T00:00:00Z")),
+                &[],
+                &none
+            )
+            .unwrap(),
+            UpdateOutcome::LastHostKey
         ));
     }
 
