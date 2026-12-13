@@ -94,7 +94,7 @@ the token is returned once and only its SHA-256 is stored. There are three
 scopes:
 
 - `{"type":"host"}` — everything. Keep the number of these small.
-- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle
+- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle (`deploy` on, the other four switches off, D61)
   unless `permissions` is given.
 - `{"type":"apps","apps":[...]}` — one explicit set of app IDs, each with its
   own permissions object from the same five app permissions:

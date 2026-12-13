@@ -86,6 +86,21 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(b["product"], naming::PRODUCT_NAME);
     assert_eq!(b["pocketbase_version"], "0.43.1");
+    // D62: the references are derived from the pin and name the canonical upstream.
+    let r = &b["pocketbase_reference"];
+    assert_eq!(
+        r["upstream"],
+        "https://ganigeorgiev.com/pocketbase/pocketbase"
+    );
+    assert_eq!(
+        r["release"],
+        "https://ganigeorgiev.com/pocketbase/pocketbase/releases/tag/v0.43.1"
+    );
+    assert_eq!(
+        (r["docs"].as_str(), r["docs_scope"].as_str()),
+        (Some("https://pocketbase.io/docs/"), Some("general"))
+    );
+    assert!(!b.to_string().contains("github.com"));
     assert!(b.get("caller").is_none());
     let text = b.to_string();
     assert!(
@@ -100,6 +115,11 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     let key = h.app_key("alpha").await;
     let (_, b) = h.get("/api/v1/info", "/api/v1/info", Some(&key)).await;
     assert_eq!(b["caller"]["scope"], json!({"type": "app", "app": "alpha"}));
+    // D61: a legacy key stores no `scope.permissions`, but discovery still says what it can do.
+    assert_eq!(
+        b["caller"]["effective_permissions"],
+        json!({"deploy": true, "read_records": false, "edit_records": false, "manage_users": false, "administer_app": false})
+    );
     // A bad credential on a route that accepts anonymous callers is still rejected.
     let (s, b) = h.get("/api/v1/info", "/api/v1/info", Some("invalid")).await;
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));

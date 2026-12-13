@@ -99,7 +99,10 @@ paths:
       description: |
         Anonymous callers get only product, versions and links: never
         operator config, secrets or app inventory. An authenticated caller
-        additionally gets `caller` (its own key ID, scope, app and expiry).
+        additionally gets `caller` (its own key ID, scope, app and expiry). An
+        app key also gets `caller.effective_permissions` (D61): the five switches it
+        actually holds, including the legacy Deploy bundle that `scope.permissions`
+        omits.
       x-status: implemented
       x-phase: 1
       x-scopes: [anonymous, host, app]
@@ -2248,7 +2251,7 @@ components:
         app: {$ref: "#/components/schemas/AppId"}
         permissions: {$ref: "#/components/schemas/AppKeyPermissions"}
     AppKeyPermissions:
-      description: Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle.
+      description: "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `deploy` on and the other four switches off (D61)."
       type: object
       additionalProperties: false
       properties:
@@ -2370,7 +2373,17 @@ components:
         product: {type: string, description: The PRODUCT_NAME constant.}
         api_version: {type: string, const: "1"}
         platform_version: {type: string}
-        pocketbase_version: {type: string}
+        pocketbase_version: {type: string, description: "The bundled stock PocketBase version, from the platform's runtime pin."}
+        pocketbase_reference:
+          description: "Official upstream references for exactly `pocketbase_version`, derived from the same pin (D62). Upstream publishes no version-specific docs: `docs` is the general official documentation (`docs_scope: general`), not a mirror, and may describe a newer release than the one bundled; check `release` and `changelog` for what differs."
+          type: object
+          required: [upstream, release, changelog, docs, docs_scope]
+          properties:
+            upstream: {type: string, const: "https://ganigeorgiev.com/pocketbase/pocketbase", description: "Canonical upstream repository (not the archived GitHub mirror)."}
+            release: {type: string, description: "The exact release tag page for `pocketbase_version` (`<upstream>/releases/tag/v<version>`)."}
+            changelog: {type: string, description: "Upstream changelog, for differences between versions."}
+            docs: {type: string, const: "https://pocketbase.io/docs/"}
+            docs_scope: {type: string, const: general}
         links:
           type: object
           properties:
@@ -2382,6 +2395,9 @@ components:
           properties:
             key_id: {type: string}
             scope: {$ref: "#/components/schemas/KeyScope"}
+            effective_permissions:
+              description: "Only for a single-app key (D61): its resolved switches. A key issued without `permissions` (the legacy Deploy bundle) reports `deploy: true` and the rest false; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field."
+              $ref: "#/components/schemas/AppKeyPermissions"
             expires_at: {type: [string, "null"], format: date-time}
             via: {type: string, enum: [bearer, session]}
             csrf_token: {type: string, description: "Only for `via: session`: the CSRF token to send as `X-CSRF-Token` on writes. It lets a reloaded dashboard resume; the HttpOnly cookie still has to accompany it (D10)."}

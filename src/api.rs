@@ -870,6 +870,14 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         "api_version": "1",
         "platform_version": env!("CARGO_PKG_VERSION"),
         "pocketbase_version": POCKETBASE_VERSION,
+        // D62: derived from the same pin, so it cannot go stale.
+        "pocketbase_reference": {
+            "upstream": POCKETBASE_UPSTREAM,
+            "release": format!("{POCKETBASE_UPSTREAM}/releases/tag/v{POCKETBASE_VERSION}"),
+            "changelog": format!("{POCKETBASE_UPSTREAM}/files/CHANGELOG.md"),
+            "docs": POCKETBASE_DOCS,
+            "docs_scope": "general",
+        },
         "links": {"openapi": OPENAPI_PATH, "skill": SKILL_PATH},
     });
     let _ = &p;
@@ -896,6 +904,10 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             expires_at,
         } => {
             v["caller"] = json!({"key_id": key_id, "scope": app_key_scope(&app, permissions), "expires_at": expires_at, "via": "bearer"});
+            // D61: what this key may actually do, so a legacy key (which stores no
+            // `scope.permissions`) can pre-flight without probing for 403s.
+            v["caller"]["effective_permissions"] =
+                permissions_json(permissions & !AppPermissions::GRANULAR);
         }
         Caller::Apps {
             key_id,

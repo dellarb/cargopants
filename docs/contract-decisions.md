@@ -2447,3 +2447,43 @@ the layer that hides what UID separation cannot.
   each app with a checkbox and choose that app's permissions beside it; the
   list shows the set and its per-app bits, and revocation stays the existing
   control.
+
+### D61 — Discovery reports a single-app key's effective permissions
+
+- **Choice: `GET /api/v1/info` adds `caller.effective_permissions` for a
+  single-app key.** It is the five D42 switches the key really holds. A key
+  issued without `permissions` (the legacy Deploy bundle, stored as `deploy`
+  only) reports `deploy: true` and `read_records`, `edit_records`,
+  `manage_users` and `administer_app` all `false`; a key issued with an
+  explicit object reports that object. Before this, such a key's `scope` omitted
+  `permissions`, so the only way to learn whether `/pocketbase/*` would work
+  was to try it and read a `403 forbidden_scope`.
+- **`scope` is unchanged.** It still echoes the issuance request exactly, and
+  `GET /api/v1/keys` and the create response keep their shape (an omitted
+  `permissions` stays omitted), so existing clients and the "omitted keeps the
+  legacy bundle" rule are untouched. The new field is additive and read-only.
+- **No new power, no new leak.** It is derived from the caller's own stored
+  bits and is returned only to that caller. Host keys hold every duty and
+  app-set keys (D60) already list each app's switches in `scope.apps`, so
+  neither carries the field.
+- **The legacy bundle is now defined in one place:** `deploy` on, everything
+  else off (D42). The agent guide and the `AppKeyPermissions` schema say so.
+
+### D62 — Discovery names the bundled PocketBase and where to read about it
+
+- **Choice: `GET /api/v1/info` adds `pocketbase_reference`, next to the existing
+  `pocketbase_version`.** It carries `upstream` (the canonical
+  `https://ganigeorgiev.com/pocketbase/pocketbase`, not the archived GitHub
+  mirror), `release` (the exact tag page for the bundled version),
+  `changelog`, and `docs` with `docs_scope: "general"`. It is anonymous, like
+  the rest of discovery, and holds no operator data.
+- **Derived, not maintained.** Every value is built from the one runtime pin
+  (`POCKETBASE_VERSION`), so a version bump changes the links with it and
+  nothing can go stale. There is no docs mirror and no template system.
+- **Honest about what upstream offers.** Upstream publishes one set of
+  documentation (`https://pocketbase.io/docs/`) and no per-version docs, so
+  the docs link is labelled general: it can describe a newer release than the
+  one bundled. The version-specific references are `release` and `changelog`.
+  Upstream's site is a single-page app that answers any path with `200`, so
+  the tag URL follows upstream's own `releases` and download URL layout and is
+  not something a server-side check can prove.

@@ -11,6 +11,25 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
+## Start here
+
+An agent deploys with three calls. Everything else in this guide is detail.
+
+```sh
+# 1. Upload a release ZIP (section 2 says what goes in it).
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
+  --data-binary @release.zip "$API/api/v1/apps/$APP/releases"
+# 2. Activate that version.
+curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
+# 3. Read what happened (newest first; add &level=error&source=app for your own errors).
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
+```
+
+`curl` works against the management host when generic web-fetch tools do not:
+management hostnames often resolve to private addresses, which such tools
+refuse. The served name of this guide is `pocketbase-hosting`.
+
 ## 0. What works today (Phase 7 first slice)
 
 The platform provisions apps, manages keys, host settings and variables,
@@ -18,20 +37,9 @@ stores immutable release ZIPs, activates them (with one code-only revert on
 failure) and deletes apps. A new app answers `503 app_undeployed` on its
 hostname until its first successful activation, and no PocketBase worker
 runs for it. Read what happened with `GET /api/v1/apps/$APP/logs`
-(section 7), and watch `resources` on `GET /api/v1/apps/$APP`.
-
-First start (operator, once): run the container with
-`<ENV>_MANAGEMENT_HOST` (the management hostname) and either
-`<ENV>_BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
-ignored on every later start and never re-enabled by revoking all keys) or
-`<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
-so changing it later replaces only that one key). The platform refuses to
-revoke the last non-expiring host key (`409 last_host_key`), so create a
-second one before rotating.
-Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
-directory. If you supply it, it must encode a 32-byte key in base64url. An
-invalid value prevents startup, as does a key that does not match the
-existing encrypted data.
+(section 7), and watch `resources` on `GET /api/v1/apps/$APP`. `null` there
+(`rss_bytes`, `uptime_seconds`, `last_activity_at`) means no worker is running,
+which is normal for a sleeping `on-demand` app, not a failed deploy.
 
 ```sh
 API=https://manage.example.com KEY=<bootstrap or management key>
@@ -89,6 +97,20 @@ set ordinary variables and secrets, and read/clear logs for the apps they
 name. They cannot create apps, issue keys, change `PLATFORM_*` settings,
 restart, start or stop an app, export or delete.
 
+An app key reports what it can do in `caller.effective_permissions` (D61): five
+booleans (`deploy`, `read_records`, `edit_records`, `manage_users`,
+`administer_app`). A key issued without `scope.permissions` holds the **legacy
+Deploy bundle**, which is exactly `deploy: true` and the rest `false`: it can
+deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
+route (`403 forbidden_scope`). Read this before relying on a route; do not
+probe by trying.
+
+**If you do not hold a host key, your bundle must provide its own login.** Native
+admin (`/_/`) and the superuser API are blocked (section 7), creating a
+superuser is host-key-only, and a deploy-only app key cannot manage users or
+records. So an app you ship that needs sign-in includes an auth collection
+with an open `createRule` and data rules such as `@request.auth.id != ''`.
+
 An app-set key (D60) is one token for several apps, each with its own subset
 of the five app permissions. Issue one with a host key:
 
@@ -134,7 +156,48 @@ pb_public/       # built static frontend
 - `required_variables` lists ordinary variable names your code needs.
   Activation refuses with `422 missing_variables` (`details.missing`) until
   each is set; upload does not check them.
-- Develop and test locally with the same PocketBase version.
+- Exclude OS junk when zipping: a top-level `.DS_Store` or `__MACOSX/` (from
+  macOS `zip -r`) is refused as `422 archive_invalid`.
+- **Get the same PocketBase locally.** The platform bundles an upstream stock
+  PocketBase, not a fork. `GET /api/v1/info` gives `pocketbase_version` and
+  `pocketbase_reference` (D62): `upstream` is the canonical
+  `https://ganigeorgiev.com/pocketbase/pocketbase` (not the archived GitHub
+  mirror, whose latest release can be older), `release` and `changelog` are
+  specific to the bundled version, and `docs` is the general official
+  documentation (`docs_scope: general`: upstream has no per-version docs, so
+  it can describe a newer release). Download that exact release from
+  `upstream`. Run it with
+  `./pocketbase serve --dir ./pb_data --hooksDir ./pb_hooks --migrationsDir ./pb_migrations --publicDir ./pb_public`.
+  While it runs it writes `pb_data/types.d.ts`, the typed JSVM API for that
+  exact version: point your editor at it to catch a wrong call before activation.
+
+## 2a. What to expect from your bundle at runtime
+
+Deploying an existing stock PocketBase app needs no platform-specific code.
+The runtime is the pinned stock build, so these are the behaviours that cost
+first-time deployers a cycle:
+
+- `pb_migrations/*.js` run once, on the first activation that ships them, and
+  are never undone.
+- **Base collections get no `created`/`updated` fields; only auth collections
+  do.** Declare your own (`{type: "autodate", name: "created_at", onCreate: true}`)
+  and sort by it. `?sort=-created` on a base collection answers a generic
+  `400 Something went wrong`; the cause is only in the app log.
+- **Each hook handler runs in its
+  own scope**: a top-level function in the same file is not visible inside it
+  (a `ReferenceError`, answered as a generic `400`). Put shared code in a module
+  and `require(\`${__hooks}/lib.js\`)` it inside the handler.
+- A single-page app with deep links needs the hook in section 5 (stock layout).
+- **Your app's errors are PocketBase's, not the platform's.** Routes in your
+  bundle answer `{"data":{},"message":"…","status":400}`. A bare
+  `400 Something went wrong` from your own route means an uncaught exception:
+  read `GET /api/v1/apps/$APP/logs?source=app&level=error`. Only management API
+  errors have the `{"error": {...}}` shape (section 6).
+- **Reach your app without DNS or TLS.** The gateway routes by `Host`. If you
+  can reach its listener (ask the operator for the address), run
+  `curl -H "Host: <app hostname>" http://<gateway>/api/health` to confirm the
+  app is up before blaming routing. The app's hostnames are in
+  `GET /api/v1/apps/$APP`.
 
 ## 3. Upload, then activate
 
@@ -146,7 +209,7 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
 ```
 
-- Four concurrent ZIP uploads share the host. Retry `503 capacity` later.
+- Retry `503 capacity` later (the host serves four concurrent ZIP uploads).
   Uploads reserve space alongside other archive writes. A storage measurement
   error with an allowance configured gives `500 internal`.
 - Re-uploading identical content is safe (`200`, `created: false`). Same
@@ -204,7 +267,11 @@ when you activate it and stays disabled; only a host key can change
 
 **Code is reverted, data is not.** Migrations that ran are never undone
 (`data_may_have_changed: true`). Write migrations that the previous version
-can tolerate, or that are safe to re-run.
+can tolerate, or that are safe to re-run. `data_may_have_changed: true` means
+the data can only be rolled back by hand or not at all. Only a host key can
+take a snapshot first (`pre_activation` backups, below): an app key cannot, so
+ask the host to enable it before shipping a second release that changes schema
+on anything you care about.
 
 ## 4a. Starting and stopping an app for a moment (D53)
 
@@ -340,7 +407,8 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 
 ## 6. Errors
 
-Every error is `{"error": {"code", "message", "details", "state"}}`. Branch
+Every **management API** error is `{"error": {"code", "message", "details", "state"}}`.
+(Your own app's routes use PocketBase's shape: see section 2a.) Branch
 on `code`, not `message`. `state` shows the app's current state when the
 operation may have changed it. `409 operation_in_progress` means another
 operation on the same app is running: wait and re-read state.
@@ -377,7 +445,8 @@ operation on the same app is running: wait and re-read state.
   record routes.
 - **Logs** (`GET /api/v1/apps/$APP/logs`, key of that app or host key):
   worker stdout/stderr and lifecycle events, newest first, filtered by
-  `since`, `until`, `level` (at least), `source` and paged with `cursor`;
+  `since`, `until`, `level` (at least), `source`, sized with `limit` (1-1000,
+  default 200) and paged with `cursor`;
   `DELETE` returns 204 after a confirmed clear. A 500 can mean a partial
   clear. Retention is bounded (default 20 MiB / 14 days);
   installer tokens, key tokens and your secret values are redacted when
@@ -617,3 +686,18 @@ fails `503` if the worker stops, is replaced or the key is revoked midway; it
 never starts a stopped app, so send an ordinary request first. A slow
 delegated call does not hold up the app's ordinary traffic. Different apps do
 not serialize against each other.
+
+## Operator appendix: first start
+
+First start (operator, once): run the container with
+`<ENV>_MANAGEMENT_HOST` (the management hostname) and either
+`<ENV>_BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
+ignored on every later start and never re-enabled by revoking all keys) or
+`<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
+so changing it later replaces only that one key). The platform refuses to
+revoke the last non-expiring host key (`409 last_host_key`), so create a
+second one before rotating.
+Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
+directory. If you supply it, it must encode a 32-byte key in base64url. An
+invalid value prevents startup, as does a key that does not match the
+existing encrypted data.

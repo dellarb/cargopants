@@ -27,6 +27,9 @@ use tokio::{
 };
 
 pub const POCKETBASE_VERSION: &str = "0.43.1";
+/// D62: canonical upstream (not the archived GitHub mirror) and the general official docs.
+pub const POCKETBASE_UPSTREAM: &str = "https://ganigeorgiev.com/pocketbase/pocketbase";
+pub const POCKETBASE_DOCS: &str = "https://pocketbase.io/docs/";
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
 /// D30: ordinary response deadline, `PLATFORM_EXEC_TIMEOUT`.
 pub const DEFAULT_EXEC_SECONDS: u64 = 30;

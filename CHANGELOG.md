@@ -5,6 +5,21 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Agent onboarding (D61, D62): `GET /api/v1/info` now returns
+  `caller.effective_permissions` for a single-app key, so a legacy key (no
+  `scope.permissions`) can see it holds `deploy` only before it tries the
+  PocketBase administration routes, and `pocketbase_reference`, official
+  upstream links for exactly the bundled PocketBase derived from the runtime
+  pin (canonical upstream, exact release tag, changelog and the general docs,
+  labelled as such). The agent guide is reordered to open with the three calls
+  an agent makes (operator bootstrap moved to an appendix) and gains: the
+  auth-bootstrap rule, the legacy Deploy bundle defined, how to obtain the
+  pinned PocketBase and its `types.d.ts`, what runtime behaviour to expect
+  when deploying an existing stock app (no built-in `created` on base
+  collections, handler scope), where an app's own errors appear, how to reach an
+  app for UAT without public DNS, the log `limit` parameter and a note that
+  `data_may_have_changed` cannot be undone by an app key.
+
 - Multi-app keys (D60): one credential can now be scoped to an explicit set of
   app identities, each with its own subset of the existing five app permissions
   (`POST /api/v1/keys` with `{"scope":{"type":"apps","apps":[...]}}`), so an
