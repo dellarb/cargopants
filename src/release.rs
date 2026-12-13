@@ -151,6 +151,30 @@ pub fn parse_manifest(bytes: &[u8], bundled: &str) -> Result<Manifest, ArchiveEr
     Ok(m)
 }
 
+/// D58: a release note is bounded plain text, ≤ 1000 characters after trimming, and is
+/// stored and returned verbatim apart from that trimming. Control characters are refused
+/// so no caller can inject terminal escapes or a line break into the version history; a
+/// note is data, never markup, and is never interpreted by the platform.
+pub const MAX_NOTES_CHARS: usize = 1000;
+
+/// `Ok(Some(note))` for a usable note, `Ok(None)` for an absent/blank one, `Err` for a note
+/// the platform refuses. The caller-visible message is stable so the contract can cite it.
+pub fn clean_notes(raw: Option<&str>) -> Result<Option<String>, String> {
+    const REJECTED: &str =
+        "release notes must be 1–1000 characters of single-line text with no control characters";
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().count() > MAX_NOTES_CHARS || text.chars().any(char::is_control) {
+        return Err(REJECTED.into());
+    }
+    Ok(Some(text.to_string()))
+}
+
 /// One regular file of the normalised tree.
 #[derive(Debug, Clone)]
 pub(crate) struct Entry {
@@ -715,6 +739,38 @@ pub mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     pub const PB: &str = "0.43.1";
+
+    #[test]
+    fn release_notes_are_trimmed_bounded_single_line_text() {
+        // Absent and blank are the same thing: no note.
+        assert_eq!(clean_notes(None), Ok(None));
+        assert_eq!(clean_notes(Some("")), Ok(None));
+        assert_eq!(clean_notes(Some(" \t\r\n ")), Ok(None));
+        // Stored trimmed, otherwise verbatim: no markup handling, no case folding.
+        assert_eq!(
+            clean_notes(Some("  Fix <b>bold</b> paging  ")),
+            Ok(Some("Fix <b>bold</b> paging".into()))
+        );
+        assert_eq!(
+            clean_notes(Some("$(rm -rf /) `id` ; echo hi")),
+            Ok(Some("$(rm -rf /) `id` ; echo hi".into())),
+            "a note is data, never a command"
+        );
+        // Characters, not bytes, and exact at the bound.
+        let longest = "é".repeat(MAX_NOTES_CHARS);
+        assert_eq!(clean_notes(Some(&longest)), Ok(Some(longest.clone())));
+        assert!(clean_notes(Some(&"é".repeat(MAX_NOTES_CHARS + 1))).is_err());
+        // A control character (a line break included) is refused, not stripped.
+        for bad in [
+            "two\nlines",
+            "tab\there",
+            "esc\u{1b}[31m",
+            "nul\0",
+            "bel\u{7}",
+        ] {
+            assert!(clean_notes(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 
     pub fn manifest(version: &str) -> String {
         format!(r#"{{"version":"{version}","pocketbase":"{PB}"}}"#)

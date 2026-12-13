@@ -394,9 +394,19 @@ async function main() {
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.locator('input[type="file"]').waitFor();
     await page.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
+    // D58: the optional note travels as a header; markup must stay inert text.
+    const note = "Browser note: paging fix <b>not bold</b> & done";
+    const noteField = page.getByLabel("Release note");
+    await noteField.fill(note);
+    assert.match(await page.locator(".notes-count").innerText(), /^\d+$/);
+    assert.match(await page.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
     await page.getByRole("button", { name: "Upload release ZIP" }).click();
     await page.getByText("v1.0.0", { exact: true }).waitFor();
-    assert.match(await page.locator("body").innerText(), /not activated yet|Browser fixture/);
+    const body = await page.locator("body").innerText();
+    assert.match(body, /not activated yet|Browser fixture/);
+    assert.equal(body.includes(note), true, "the stored note is shown beside the version");
+    assert.equal(await page.locator(".release-note-text b").count(), 0, "the note is never rendered as markup");
+    assert.equal(await noteField.inputValue(), "", "the note field resets after a successful upload");
   });
 
   await step("activate the release through the UI", async () => {

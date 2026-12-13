@@ -296,7 +296,7 @@ async fn app_keys_are_scoped_and_revalidated_for_release_operations() {
         release_zip("1", r#", "name":"Changed""#, &[]),
     ] {
         let e =
-            h.p.upload_release(app.clone(), Some(id.clone()), zip.into())
+            h.p.upload_release(app.clone(), Some(id.clone()), zip.into(), None)
                 .await
                 .unwrap_err();
         assert_eq!(e.code, "key_revoked");
@@ -321,7 +321,7 @@ async fn an_upload_for_a_deleted_app_cannot_use_its_replacement() {
     assert_eq!(status, StatusCode::OK);
     h.create_app("notes").await;
     let e =
-        h.p.upload_release(old, None, release_zip("1", "", &[]).into())
+        h.p.upload_release(old, None, release_zip("1", "", &[]).into(), None)
             .await
             .unwrap_err();
     assert_eq!(e.code, "app_not_found");
@@ -1091,4 +1091,232 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         !e.contains("requires PocketBase"),
         "past the runtime gate: {e}"
     );
+}
+
+// ---------------------------------------------------------------- D58 release notes
+
+const NOTES: &str = "release_notes";
+
+fn notes_of(release: &Value) -> Option<&str> {
+    release[NOTES]
+        .as_str()
+        .inspect(|_| assert_ne!(release[NOTES], Value::Null))
+}
+
+#[tokio::test]
+async fn release_notes_ride_an_optional_header_and_stay_immutable() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let header = platform_gateway::naming::NOTES_HEADER;
+    let zip = release_zip("1.0.0", r#","name":"Notes""#, &[]);
+
+    // Absent header: the field is present and null, and nothing else changes.
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["release"][NOTES], Value::Null);
+    // Identical retry without a note is still the ordinary idempotent read.
+    let (s, b) = h.upload("notes", BOOTSTRAP, zip.clone()).await;
+    assert_eq!((s, &b["created"]), (StatusCode::OK, &json!(false)), "{b}");
+    assert_eq!(b["release"][NOTES], Value::Null);
+
+    // A note is stored trimmed and returned verbatim on the upload and on every read.
+    let note = "Fix the note list paging - 42 tickets closed";
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("2.0.0", "", &[]),
+            &[(header, &format!("  {note}  "))],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(notes_of(&b["release"]), Some(note));
+    let (_, list) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/notes/releases",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    let listed: Vec<(Option<&str>, &str)> = list["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (notes_of(r), r["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(listed, [(Some(note), "2.0.0"), (None, "1.0.0")]);
+    // A reload (a second gateway start over the same data dir) reads the note back.
+    let reopened = h.p.db.with(|c| db::list_releases(c, "notes").unwrap());
+    assert_eq!(
+        reopened
+            .iter()
+            .map(|r| r.notes.as_deref())
+            .collect::<Vec<_>>(),
+        [Some(note), None]
+    );
+
+    // An identical retry carrying a different note is still `200 created: false` and the
+    // stored note is never rewritten — retries cannot silently edit history.
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            zip.clone(),
+            &[(header, "retried with other text")],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!((s, &b["created"]), (StatusCode::OK, &json!(false)), "{b}");
+    // The original upload of version 1.0.0 carried no note, and a retry cannot add one.
+    assert_eq!(b["release"][NOTES], Value::Null);
+    let (s, b) = h
+        .upload_with("notes", BOOTSTRAP, zip, &[(header, &"x".repeat(1000))])
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (s.as_u16(), b["created"].as_bool(), &b["release"][NOTES]),
+        (200, Some(false), &Value::Null)
+    );
+
+    // Conflicting content under a used version keeps its own error and the stored note.
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("2.0.0", "", &[("pb_public/a.txt", b"changed")]),
+            &[(header, "conflicting upload")],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "version_conflict"));
+    let stored =
+        h.p.db
+            .with(|c| db::get_release(c, "notes", "2.0.0").unwrap().unwrap());
+    assert_eq!(stored.notes.as_deref(), Some(note));
+    assert!(entries(&h.p.app_dir("notes").join("tmp")).is_empty());
+}
+
+#[tokio::test]
+async fn release_notes_are_bounded_single_line_text() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let header = platform_gateway::naming::NOTES_HEADER;
+    // A value that no HTTP client can put on the wire (a newline, a CR) never reaches the
+    // gateway; the API-level refusal for control characters is unit-tested on the rule
+    // below, and the over-long note exercises the same pre-body rejection here.
+    assert!(
+        h.upload_with(
+            "notes",
+            BOOTSTRAP,
+            b"not a zip".to_vec(),
+            &[(header, "line one\nline two")]
+        )
+        .await
+        .is_none()
+    );
+    // Over the bound (1001 characters), also before the archive is read.
+    // (The bound counts characters: Latin-1 header bytes carry it, so a note is not
+    // limited to ASCII; a multi-byte UTF-8 note must arrive as valid header bytes.)
+    let over = "\u{e9}".repeat(1001);
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            b"not a zip".to_vec(),
+            &[(header, &over)],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::BAD_REQUEST, "release_notes_invalid")
+    );
+    // Blank or whitespace-only is no note at all, not an error.
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[]),
+            &[(header, "   ")],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (s, b["release"][NOTES].as_str()),
+        (StatusCode::CREATED, None),
+        "{b}"
+    );
+    // Exactly 1000 characters fills the bound (one more is refused above).
+    let longest = "x".repeat(1000);
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("2", "", &[]),
+            &[(header, &longest)],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (s, notes_of(&b["release"])),
+        (StatusCode::CREATED, Some(longest.as_str())),
+        "{b}"
+    );
+    // The stored note is never markup: it is returned unchanged, angle brackets included.
+    let markup = "<img src=x onerror=alert(1)> & <b>bold</b>";
+    let (s, b) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("3", "", &[]),
+            &[(header, markup)],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (s, notes_of(&b["release"])),
+        (StatusCode::CREATED, Some(markup))
+    );
+}
+
+#[tokio::test]
+async fn release_notes_are_not_part_of_the_content_identity() {
+    // D8: the content hash covers the release tree only, so a note never changes which
+    // uploads are considered identical (and never needs the ZIP rebuilt).
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let header = platform_gateway::naming::NOTES_HEADER;
+    let (s, first) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[]),
+            &[(header, "first note")],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, second) = h
+        .upload_with(
+            "notes",
+            BOOTSTRAP,
+            release_zip("1", "", &[]),
+            &[(header, "second note")],
+        )
+        .await
+        .expect("a sendable note header");
+    assert_eq!(
+        (
+            s,
+            second["created"].as_bool(),
+            second["release"]["content_hash"].as_str()
+        ),
+        (
+            StatusCode::OK,
+            Some(false),
+            first["release"]["content_hash"].as_str()
+        )
+    );
+    assert_eq!(notes_of(&second["release"]), Some("first note"));
 }

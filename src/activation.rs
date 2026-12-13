@@ -62,6 +62,8 @@ pub fn release_json(r: &db::ReleaseRow, active: bool) -> Value {
         "size_bytes": r.size_bytes,
         "uploaded_at": r.uploaded_at,
         "active": active,
+        // D58: always present; null for a release uploaded with no note.
+        "release_notes": r.notes,
         "manifest": serde_json::from_str::<Value>(&r.manifest).unwrap_or(Value::Null),
     })
 }
@@ -324,6 +326,7 @@ impl Platform {
         app: db::AppRow,
         app_key: Option<String>,
         body: axum::body::Bytes,
+        notes: Option<String>,
     ) -> Result<(bool, Value), ApiError> {
         let id = app.id.as_str();
         let deadline = Instant::now() + EXTRACT_TIMEOUT;
@@ -379,6 +382,7 @@ impl Platform {
             size_bytes: extracted.size_bytes as i64,
             manifest: serde_json::to_string(&manifest).expect("manifest JSON"),
             uploaded_at: db::now_string(),
+            notes,
         };
         let (idc, created_at, key, candidate) = (
             id.to_string(),

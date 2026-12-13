@@ -783,12 +783,17 @@ paths:
         revalidate the app instance and any app key. Startup removes
         unpublished staging and release directories after interruptions or
         storage failures.
+        The optional `X-Release-Notes` header (D58) attaches a plain-text note
+        to the newly created release; it is validated (`400
+        release_notes_invalid`) before the body is read and never rewrites the
+        note of an existing version.
       x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
       x-app-permission: deploy
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ReleaseNotes"
       requestBody:
         required: true
         content:
@@ -1699,9 +1704,21 @@ components:
       required: false
       description: Required for cookie-authenticated non-GET requests; ignored with bearer auth.
       schema: {type: string, maxLength: 128}
+    ReleaseNotes:
+      name: X-Release-Notes
+      in: header
+      required: false
+      description: |
+        D58. Optional plain-text release note, 1–1000 characters after
+        trimming, no control characters (so a single line). Refused with `400
+        release_notes_invalid` otherwise and ignored (never applied) when the
+        version already exists. Treated as data only: the platform stores and
+        displays it verbatim and never renders, evaluates or executes it. A
+        non-ASCII note must be sent as header bytes the HTTP stack accepts.
+      schema: {type: string, maxLength: 1000}
   responses:
     BadRequest:
-      description: Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`).
+      description: Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`, `release_notes_invalid`).
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unauthorized:
       description: "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `session_expired`."
@@ -1964,13 +1981,26 @@ components:
     Release:
       type: object
       additionalProperties: false
-      required: [version, content_hash, size_bytes, uploaded_at, active, manifest]
+      required: [version, content_hash, size_bytes, uploaded_at, active, release_notes, manifest]
       properties:
         version: {$ref: "#/components/schemas/Version"}
         content_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$", description: D8.}
         size_bytes: {type: integer, description: Uncompressed bytes on disk.}
         uploaded_at: {type: string, format: date-time}
         active: {type: boolean}
+        release_notes:
+          type: [string, "null"]
+          maxLength: 1000
+          description: |
+            D58. The optional plain-text note supplied once at upload (request
+            header `X-Release-Notes`), trimmed and stored with the release.
+            `null` when the upload carried no note, including every release
+            published before notes existed. Always present. The platform never
+            edits it afterwards: an identical re-upload, a conflicting upload
+            and every later read return the stored value unchanged. It is
+            opaque text for display — never Markdown, HTML, a shell command or
+            any other interpreted input — and it is not part of the D8 content
+            hash, so a note never changes which uploads are identical.
         manifest: {$ref: "#/components/schemas/Manifest"}
     ReleaseUploaded:
       type: object

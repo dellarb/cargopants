@@ -213,6 +213,10 @@
     return extra + " Currently " + api.formatBytes(bytes) + ", i.e. " + toMibString(bytes) + " MiB" + exact + " — saving as a whole MiB rounds to the nearest one.";
   }
 
+  // D58: release notes are plain text, written once with the upload.
+  var NOTES_HINT = "Optional, up to 1000 characters. Plain text, shown beside the version; it cannot be edited after upload.";
+  var NOTES_PREVIEW = 160;
+
   function textInput(opts) {
     opts = opts || {};
     var input = el("input", {
@@ -1233,7 +1237,29 @@
     var uploadForm = el("div", { class: "card" });
     uploadForm.appendChild(el("h2", null, "Upload a release"));
     uploadForm.appendChild(el("p", { class: "muted small" }, "Releases are immutable ZIPs containing manifest.json plus pb_hooks/, pb_migrations/ and pb_public/ (no pb_data). Uploading never activates. Packaging help is in the agent guide (/SKILL.md)."));
-    var form = el("form", null, field("Release ZIP", fileInput), el("div", { class: "form-actions" }, uploadBtn, fileInfo));
+    // D58: an optional, write-once plain-text note shown next to the version in the list.
+    var NOTES_MAX = 1000;
+    var notesHint = el("span", { class: "hint" }, NOTES_HINT);
+    var notesCount = el("span", { class: "notes-count", "aria-hidden": "true" }, String(NOTES_MAX));
+    var notesInput = el("textarea", {
+      id: "release-notes",
+      rows: "2",
+      maxlength: String(NOTES_MAX),
+      placeholder: "Optional: what changed in this release",
+      spellcheck: "true",
+      "aria-describedby": "release-notes-hint release-notes-count",
+    });
+    notesHint.id = "release-notes-hint";
+    notesCount.id = "release-notes-count";
+    var notesCountText = notesCount.firstChild;
+    notesInput.addEventListener("input", function () {
+      var left = NOTES_MAX - notesInput.value.length;
+      notesCountText.nodeValue = left > 0 ? String(left) : "0";
+      notesCount.classList.toggle("full", left <= 0);
+    });
+    var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note", notesInput);
+    notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
+    var form = el("form", null, field("Release ZIP", fileInput), notesField, el("div", { class: "form-actions" }, uploadBtn, fileInfo));
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (uploadAlert.firstChild) uploadAlert.removeChild(uploadAlert.firstChild);
@@ -1242,17 +1268,27 @@
         uploadAlert.appendChild(alertBox("error", null, "Choose a release ZIP first."));
         return;
       }
+      var note = notesInput.value.trim();
+      if (note.length > NOTES_MAX) {
+        uploadAlert.appendChild(alertBox("error", null, "The release note is longer than " + NOTES_MAX + " characters."));
+        notesInput.focus();
+        return;
+      }
       setBusy(uploadBtn, true, "Uploading…");
       try {
         var uploaded = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases", {
           method: "POST",
           rawBody: file,
           contentType: "application/zip",
+          headers: note ? { "X-Release-Notes": note } : {},
         });
         var rel = uploaded && uploaded.release;
-        toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")." : ".") : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
+        toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
         fileInput.value = "";
         fileInfo.textContent = "No file chosen (max 64 MiB ZIP).";
+        notesInput.value = "";
+        notesCountText.nodeValue = String(NOTES_MAX);
+        notesCount.classList.remove("full");
         await loadReleases();
       } catch (err) {
         uploadAlert.appendChild(errorAlert(err));
@@ -1292,11 +1328,46 @@
     loadReleases();
   }
 
+  /* A note is rendered as text only — never as markup. Long notes collapse to
+   * NOTES_PREVIEW characters with an inline, keyboard-operable expander. */
+  function releaseNote(note) {
+    var text = String(note);
+    var wrap = el("div", { class: "release-note" });
+    wrap.appendChild(el("span", { class: "release-note-label" }, "Release note"));
+    if (text.length <= NOTES_PREVIEW) {
+      wrap.appendChild(el("p", { class: "release-note-text" }, text));
+      return wrap;
+    }
+    var short = text.slice(0, NOTES_PREVIEW).trimEnd() + "…";
+    var body = el("p", { class: "release-note-text" }, short);
+    var expanded = false;
+    var toggle = el(
+      "button",
+      {
+        type: "button",
+        class: "release-note-toggle",
+        "aria-expanded": "false",
+        onclick: function () {
+          expanded = !expanded;
+          toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+          toggle.textContent = expanded ? "Show less" : "Show full note";
+          body.classList.toggle("expanded", expanded);
+          body.textContent = expanded ? text : short;
+        },
+      },
+      "Show full note"
+    );
+    wrap.appendChild(body);
+    wrap.appendChild(toggle);
+    return wrap;
+  }
+
   function buildReleaseRow(app, rel, alertSlot, reload) {
     var versionCell = el("td", { class: "hash-cell" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
     if (rel.active) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
+    if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
     versionCell.appendChild(el("div", { class: "mono small muted" }, rel.content_hash));
     var manifest = rel.manifest || {};
     var manifestCell = el("td", null);

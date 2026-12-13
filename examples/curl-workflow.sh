@@ -13,6 +13,7 @@
 #   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
 #   EXAMPLE_SECRET      secret variable value (only sent if set)
 #   RELEASE_ZIP         release ZIP to upload    (default: examples/release.zip)
+#   RELEASE_NOTES       optional plain-text note shown beside the version (D58)
 # Prerequisites: curl, python3 (for packaging and JSON summaries).
 #
 # The same result is available in the browser: open $API and sign in with
@@ -62,8 +63,17 @@ print(json.dumps({"variables": variables}))')
 api PATCH "/api/v1/apps/$APP_ID/variables" "$VARS" | python3 -m json.tool
 
 echo "== upload the release ZIP (stored, not activated) =="
-curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
-  --data-binary "@$RELEASE_ZIP" "$API/api/v1/apps/$APP_ID/releases" | python3 -m json.tool
+# Optional release note (D58): plain text, 1-1000 characters, shown beside the
+# version. Omit the header for no note; it is never editable afterwards.
+RELEASE_NOTES="${RELEASE_NOTES:-}"
+if [ -n "$RELEASE_NOTES" ]; then
+  curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
+    -H "X-Release-Notes: $RELEASE_NOTES" \
+    --data-binary "@$RELEASE_ZIP" "$API/api/v1/apps/$APP_ID/releases" | python3 -m json.tool
+else
+  curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
+    --data-binary "@$RELEASE_ZIP" "$API/api/v1/apps/$APP_ID/releases" | python3 -m json.tool
+fi
 
 echo "== activate version 1.0.0 (can take up to ~58 s) =="
 # On a 504 activation_timeout, poll GET /api/v1/apps/$APP_ID/active and match

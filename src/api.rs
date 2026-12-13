@@ -6,7 +6,10 @@ use crate::{
     crypto, db,
     error::ApiError,
     keys::{self, AppPermission, AppPermissions},
-    naming::{CSRF_HEADER, INFO_PATH, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX, SKILL_PATH},
+    naming::{
+        CSRF_HEADER, INFO_PATH, NOTES_HEADER, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX,
+        SKILL_PATH,
+    },
     platform::*,
     sessions, validate,
 };
@@ -2568,6 +2571,17 @@ async fn list_releases(
 /// D23: the upload body is read within 120 s and is at most the archive limit.
 const UPLOAD_READ: Duration = Duration::from_secs(120);
 
+/// D58: the optional plain-text release note rides in a header, so the raw ZIP body and
+/// every existing upload caller stay exactly as they were. The value is opaque data:
+/// it is never rendered, interpreted or evaluated, only stored and shown as text.
+fn notes_invalid() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "release_notes_invalid",
+        "release notes must be 1–1000 characters of single-line text with no control characters",
+    )
+}
+
 async fn upload_release(
     State(p): State<Arc<Platform>>,
     Path(id): Path<String>,
@@ -2596,6 +2610,13 @@ async fn upload_release(
         )
         .details(json!({"archive_bytes": limit}))
     };
+    // D58: refused before the body is read, so an over-long or malformed note costs nothing.
+    let note = req
+        .headers()
+        .get(NOTES_HEADER)
+        .map(|v| v.to_str().map_err(|_| notes_invalid()))
+        .transpose()?;
+    let note = crate::release::clean_notes(note).map_err(|_| notes_invalid())?;
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -2634,7 +2655,7 @@ async fn upload_release(
     // Detached: a dropped connection never leaves a half-published release.
     let (created, v) = tokio::spawn(async move {
         let _permit = permit;
-        p.upload_release(app, key, body).await
+        p.upload_release(app, key, body, note).await
     })
     .await
     .map_err(|e| ApiError::internal("upload task", e))??;

@@ -333,6 +333,9 @@ async fn export_app(
             .map_err(crate::activation::archive_error)?,
         pocketbase: POCKETBASE_VERSION.into(),
         files: BTreeMap::new(),
+        // D58: carried in `export.json` so a restore keeps the active release's note; an
+        // archive without the field imports with no note.
+        release_notes: release.notes.clone(),
     };
     let app_uid = app
         .uid
@@ -737,7 +740,8 @@ async fn import_app(
             (plain_len + change.name.len() + 128) as u64
         })
         .sum::<u64>()
-        + release.manifest.len() as u64;
+        + release.manifest.len() as u64
+        + release.notes.as_ref().map_or(0, |n| n.len() as u64);
     let commit_headroom = 64 * 1024 + 3 * row_bytes;
     let _serial = p.create_lock.lock().await;
     let mode_for_notify = mode.clone();

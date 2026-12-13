@@ -309,17 +309,44 @@ impl Harness {
 
     /// `POST /apps/{id}/releases` with a raw ZIP body, contract-checked.
     pub async fn upload(&self, app: &str, key: &str, zip: Vec<u8>) -> (StatusCode, Value) {
-        let (s, _, b) = raw(
-            &self.shared,
-            "POST",
-            MGMT,
-            &format!("/api/v1/apps/{app}/releases"),
-            Some(key),
-            Some(("application/zip", zip)),
-        )
-        .await;
-        self.check_contract("POST", "/api/v1/apps/{id}/releases", s, &b);
-        (s, b)
+        self.upload_with(app, key, zip, &[])
+            .await
+            .expect("an upload without extra headers")
+    }
+
+    /// D58: an upload with extra request headers (currently the optional release note).
+    /// `None` when the HTTP stack refuses a header value before it can be sent.
+    pub async fn upload_with(
+        &self,
+        app: &str,
+        key: &str,
+        zip: Vec<u8>,
+        headers: &[(&str, &str)],
+    ) -> Option<(StatusCode, Value)> {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/apps/{app}/releases"))
+            .header("host", MGMT)
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/zip");
+        for (name, value) in headers {
+            b = b.header(
+                *name,
+                axum::http::HeaderValue::from_bytes(value.as_bytes()).ok()?,
+            );
+        }
+        let resp = self
+            .shared
+            .clone()
+            .oneshot(b.body(Body::from(zip)).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = resp.into_parts();
+        let bytes = to_bytes(body, 8 * 1024 * 1024).await.unwrap();
+        let b = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        self.check_contract("POST", "/api/v1/apps/{id}/releases", parts.status, &b);
+        Some((parts.status, b))
     }
 
     pub async fn activate(&self, app: &str, key: &str, version: &str) -> (StatusCode, Value) {

@@ -21,6 +21,7 @@ DEST_BASE = "restore.example.test"
 DEST = f"notes.{DEST_BASE}"
 DEST_KEY = "destination-host-key-for-tests-987654321"
 PASSPHRASE = "portable-synthetic-test-credential"
+NOTE = "Portable restore: migration + hook, note paging fixed"
 SECRET = "ordinary-synthetic-secret-e00f6a"
 USER_PASSWORD = "synthetic-native-user-12345"
 USER = "user@example.test"
@@ -177,7 +178,11 @@ class Portability(unittest.TestCase):
             status, _, created = src.api("POST", "/api/v1/apps", {"id": "notes"})
             self.assertEqual(status, 201, created)
             self.assertNotIn("superuser", created)
-            self.assertEqual(src.upload("notes", zip_release("notes-v1"))[0], 201)
+            # D58: the active release carries a plain-text note into the portable archive.
+            status, _, uploaded = http(src.port, "POST", "/api/v1/apps/notes/releases", MGMT_HOST,
+                                       zip_release("notes-v1"), BOOTSTRAP,
+                                       {"Content-Type": "application/zip", "X-Release-Notes": NOTE})
+            self.assertEqual((status, uploaded["release"]["release_notes"]), (201, NOTE), uploaded)
             self.assertEqual(src.set_vars("notes", {"NOTES_GREETING": {"value": "hello"}})[0], 200)
             status, _, body = src.activate("notes", "1.0.0")
             self.assertEqual(status, 200, body)
@@ -186,6 +191,7 @@ class Portability(unittest.TestCase):
             status, _, blob = export(src)
             self.assertEqual(status, 200, (blob[:300], src.log_tail(30000)))
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                self.assertEqual(json.loads(z.read("export.json"))["release_notes"], NOTE)
                 database = root / "exported.db"
                 database.write_bytes(z.read("pb_data/data.db"))
             with sqlite3.connect(database) as db:
@@ -193,6 +199,25 @@ class Portability(unittest.TestCase):
             dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
             status, _, imported = import_app(dst, blob)
             self.assertEqual(status, 201, imported)
+            status, _, releases = dst.api("GET", "/api/v1/apps/notes/releases", key=DEST_KEY)
+            self.assertEqual([(r["version"], r["release_notes"]) for r in releases["releases"]],
+                             [("1.0.0", NOTE)], releases)
+            # Backward compatibility: an archive written before D58 (no `release_notes`
+            # key at all) imports exactly as it always did, with no note invented.
+            legacy = rebuild_zip(blob)
+            with zipfile.ZipFile(io.BytesIO(legacy)) as z:
+                meta = json.loads(z.read("export.json"))
+            meta.pop("release_notes")
+            legacy_zip = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(blob)) as old, zipfile.ZipFile(legacy_zip, "w") as new:
+                for name in old.namelist():
+                    data = json.dumps(meta).encode() if name == "export.json" else old.read(name)
+                    new.writestr(name, data)
+            status, _, legacy_app = import_app(dst, legacy_zip.getvalue(), id="legacynote")
+            self.assertEqual(status, 201, legacy_app)
+            status, _, legacy_releases = dst.api("GET", "/api/v1/apps/legacynote/releases", key=DEST_KEY)
+            self.assertEqual([(r["version"], r["release_notes"]) for r in legacy_releases["releases"]],
+                             [("1.0.0", None)], legacy_releases)
             with dst.db() as db:
                 destination_identity = db.execute("SELECT identity FROM delegated_admin WHERE app_id='notes'").fetchone()[0]
             self.assertNotEqual(source_identity, destination_identity)

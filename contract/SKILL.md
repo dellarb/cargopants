@@ -137,8 +137,17 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 - Refusals: `422 archive_invalid` (`details.path` names the entry),
   `422 manifest_invalid`, `422 incompatible_runtime`
   (`details.required`/`available`), `413 payload_too_large` (limits in
-  `details`), `507 insufficient_storage`.
+  `details`), `507 insufficient_storage`, and `400 release_notes_invalid`
+  for a note outside the rule above (decided before the ZIP is read).
+- Optional `release_notes` (D58): send `-H "X-Release-Notes: <plain text>"`
+  with the upload to attach a note of 1-1000 characters (no control
+  characters; blank means no note) that is shown beside the version. It is
+  plain text and is never rendered or executed. It cannot be changed later: a
+  repeat upload of the same version keeps the note stored the first time. It
+  is outside the content hash, so it never causes `409 version_conflict`.
 - `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active`.
+  Each entry carries `release_notes` (string, or `null` for no note and for
+  every release uploaded before notes existed).
   `DELETE /api/v1/apps/$APP/releases/<version>` removes an inactive one
   (`409 release_active` for the active one).
 - Activation drains ordinary requests for up to 5 s (new requests get

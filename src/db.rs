@@ -63,6 +63,7 @@ const MIGRATIONS: &[&str] = &[
         size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
         manifest TEXT NOT NULL,
         uploaded_at TEXT NOT NULL,
+        notes TEXT CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 1000),
         PRIMARY KEY (app_id, version)
     ) STRICT;
     ALTER TABLE apps ADD COLUMN activation_intent TEXT;
@@ -136,6 +137,12 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+/// D58: the optional release note, present once the release table exists. Migration 2
+/// creates the column for a fresh database and every later migration adds it when it is
+/// missing, so a database from any earlier build (including one whose release test reset
+/// `user_version` to 7) reaches the same release schema instead of failing.
+const RELEASES_HAVE_NOTES: &str = "ALTER TABLE releases ADD COLUMN notes TEXT CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 1000);";
+
 pub fn open(path: &Path) -> Result<Connection> {
     let mut c = Connection::open(path)?;
     c.pragma_update(None, "journal_mode", "WAL")?;
@@ -158,10 +165,27 @@ pub fn migrate(c: &mut Connection) -> Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(sql)?;
+        // D58: the release table carries the optional note once the release schema exists
+        // (migration 2). Idempotent by inspection, so an intermediate build's database
+        // migrates cleanly instead of failing on a duplicate column.
+        if i >= 1 && !has_column(&tx, "releases", "notes")? {
+            tx.execute_batch(RELEASES_HAVE_NOTES)?;
+        }
         tx.pragma_update(None, "user_version", i + 1)?;
         tx.commit()?;
     }
     Ok(())
+}
+
+fn has_column(c: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Async-friendly handle: one connection behind a mutex, used from `spawn_blocking`.
@@ -1548,9 +1572,11 @@ pub struct ReleaseRow {
     pub size_bytes: i64,
     pub manifest: String,
     pub uploaded_at: String,
+    /// D58: the optional plain-text note supplied once at upload; never edited afterwards.
+    pub notes: Option<String>,
 }
 
-const RELEASE_COLS: &str = "version,content_hash,size_bytes,manifest,uploaded_at";
+const RELEASE_COLS: &str = "version,content_hash,size_bytes,manifest,uploaded_at,notes";
 
 fn release_row(r: &rusqlite::Row) -> rusqlite::Result<ReleaseRow> {
     Ok(ReleaseRow {
@@ -1559,6 +1585,7 @@ fn release_row(r: &rusqlite::Row) -> rusqlite::Result<ReleaseRow> {
         size_bytes: r.get(2)?,
         manifest: r.get(3)?,
         uploaded_at: r.get(4)?,
+        notes: r.get(5)?,
     })
 }
 
@@ -1675,8 +1702,8 @@ pub(crate) fn insert_release_row(
     row: &ReleaseRow,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![app_id, row.version, row.content_hash, row.size_bytes, row.manifest, row.uploaded_at],
+        "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at,notes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![app_id, row.version, row.content_hash, row.size_bytes, row.manifest, row.uploaded_at, row.notes],
     )?;
     Ok(())
 }
@@ -1973,6 +2000,37 @@ mod tests {
         drop(c);
         let err = open(&p).unwrap_err().to_string();
         assert!(err.contains("newer data"), "{err}");
+    }
+
+    #[test]
+    fn release_notes_column_arrives_with_either_migration_path() {
+        // A fresh database: the release table has the D58 column from the start.
+        let c = mem();
+        assert!(has_column(&c, "releases", "notes").unwrap());
+        // A database whose release table predates D58 (schema 8) gets it on migration 9 and
+        // keeps its rows, with no note invented for them.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..8].iter().enumerate() {
+            old.execute_batch(sql).unwrap();
+            old.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        old.execute(
+            "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES('notes','notes.example.test',20001,'undeployed','t')",
+            [],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES('notes','1','sha256:aa',1,'{}','t')",
+            [],
+        )
+        .unwrap();
+        migrate(&mut old).unwrap();
+        assert!(has_column(&old, "releases", "notes").unwrap());
+        let rows = list_releases(&old, "notes").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].notes, None);
+        drop(old);
     }
 
     #[test]

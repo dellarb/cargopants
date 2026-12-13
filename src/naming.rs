@@ -27,6 +27,8 @@ pub const INFO_PATH: &str = "/api/v1/info";
 pub const OPENAPI_PATH: &str = "/openapi.json";
 pub const SKILL_PATH: &str = "/SKILL.md";
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
+/// Optional plain-text release note on `POST /apps/{id}/releases` (D58).
+pub const NOTES_HEADER: &str = "X-Release-Notes";
 /// Dashboard document and its static assets, served on the management host only (Phase 7).
 pub const DASHBOARD_PATH: &str = "/";
 pub const DASHBOARD_CONFIG_SCRIPT_PATH: &str = "/assets/config.js";
@@ -53,6 +55,7 @@ pub fn render_names() -> String {
         ("SESSION_COOKIE_SECURE", SESSION_COOKIE_SECURE),
         ("SESSION_COOKIE_INSECURE", SESSION_COOKIE_INSECURE),
         ("CSRF_HEADER", CSRF_HEADER),
+        ("NOTES_HEADER", NOTES_HEADER),
         ("PLATFORM_DB_FILE", PLATFORM_DB_FILE),
         ("ENCRYPTION_KEY_FILE", ENCRYPTION_KEY_FILE),
         ("LOCK_FILE", LOCK_FILE),

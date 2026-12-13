@@ -47,6 +47,10 @@ pub(super) struct Metadata {
     pub manifest: Manifest,
     pub pocketbase: String,
     pub files: BTreeMap<String, String>,
+    /// D58: the exported release note, written on export and read back on import. Optional
+    /// and defaulted, so a D17 v1 archive without it still imports with no note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
 }
 
 fn path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
@@ -667,6 +671,9 @@ pub(super) fn unpack(
             manifest: serde_json::to_string(&manifest)
                 .map_err(|_| invalid("cannot encode the release manifest"))?,
             uploaded_at: crate::db::now_string(),
+            // Re-validated with the same rule as an upload; an archive cannot import a
+            // note the API would have refused.
+            notes: release::clean_notes(metadata.release_notes.as_deref()).map_err(invalid)?,
         },
         metadata,
         encrypted,

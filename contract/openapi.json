@@ -1303,7 +1303,7 @@
         ],
         "operationId": "uploadRelease",
         "summary": "Upload an immutable release ZIP (D7, D8, D9, D20).",
-        "description": "Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read\nwithin 120 s). Four uploads can buffer and process ZIPs across the host.\nAdditional uploads get `503 capacity` before body buffering.\nIncomplete measurement of a configured allowance returns `500 internal`.\nConcurrent archive transfers reserve free space during writes (D32).\nVersion comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file, total and\ncompression-ratio limits, `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\n",
+        "description": "Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read\nwithin 120 s). Four uploads can buffer and process ZIPs across the host.\nAdditional uploads get `503 capacity` before body buffering.\nIncomplete measurement of a configured allowance returns `500 internal`.\nConcurrent archive transfers reserve free space during writes (D32).\nVersion comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file, total and\ncompression-ratio limits, `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\nThe optional `X-Release-Notes` header (D58) attaches a plain-text note\nto the newly created release; it is validated (`400\nrelease_notes_invalid`) before the body is read and never rewrites the\nnote of an existing version.\n",
         "x-status": "implemented",
         "x-phase": 2,
         "x-scopes": [
@@ -1314,6 +1314,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
+          },
+          {
+            "$ref": "#/components/parameters/ReleaseNotes"
           }
         ],
         "requestBody": {
@@ -3258,11 +3261,21 @@
           "type": "string",
           "maxLength": 128
         }
+      },
+      "ReleaseNotes": {
+        "name": "X-Release-Notes",
+        "in": "header",
+        "required": false,
+        "description": "D58. Optional plain-text release note, 1–1000 characters after\ntrimming, no control characters (so a single line). Refused with `400\nrelease_notes_invalid` otherwise and ignored (never applied) when the\nversion already exists. Treated as data only: the platform stores and\ndisplays it verbatim and never renders, evaluates or executes it. A\nnon-ASCII note must be sent as header bytes the HTTP stack accepts.\n",
+        "schema": {
+          "type": "string",
+          "maxLength": 1000
+        }
       }
     },
     "responses": {
       "BadRequest": {
-        "description": "Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`).",
+        "description": "Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`, `release_notes_invalid`).",
         "content": {
           "application/json": {
             "schema": {
@@ -3906,6 +3919,7 @@
           "size_bytes",
           "uploaded_at",
           "active",
+          "release_notes",
           "manifest"
         ],
         "properties": {
@@ -3927,6 +3941,14 @@
           },
           "active": {
             "type": "boolean"
+          },
+          "release_notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "D58. The optional plain-text note supplied once at upload (request\nheader `X-Release-Notes`), trimmed and stored with the release.\n`null` when the upload carried no note, including every release\npublished before notes existed. Always present. The platform never\nedits it afterwards: an identical re-upload, a conflicting upload\nand every later read return the stored value unchanged. It is\nopaque text for display — never Markdown, HTML, a shell command or\nany other interpreted input — and it is not part of the D8 content\nhash, so a note never changes which uploads are identical.\n"
           },
           "manifest": {
             "$ref": "#/components/schemas/Manifest"

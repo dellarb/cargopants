@@ -151,9 +151,10 @@ class Hostnames(unittest.TestCase):
         gw.stop()
         with gw.db() as c:
             # Put the schema back as the previous version had it: one `apps.hostname`, the old
-            # setting row, no routing table. Everything else is untouched.
+            # setting row, no routing table, no later release column. Everything else is untouched.
             c.execute("UPDATE apps SET hostname = ? WHERE id = 'notes'", (CUSTOM,))
             c.execute("DROP TABLE app_hostnames")
+            c.execute("ALTER TABLE releases DROP COLUMN notes")
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
         gw.start()

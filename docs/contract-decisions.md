@@ -2221,3 +2221,53 @@ the layer that hides what UID separation cannot.
   discriminator, the operator test endpoint still bypasses selections (one
   synthetic message on the saved channel), and credentials remain write-only
   and masked as `null` on read with no embedded secret in any response.
+
+### D58 — Release notes are optional, write-once plain text in a request header
+
+- **Choice**: a release may carry a short, human-readable **note** — "what
+  changed" — separate from the manifest's app `description`. It is optional,
+  plain text and stored with the release row. It is *not* a changelog, a
+  rendered document, a per-app notes list or an edit endpoint.
+- **Transport: a request header, not a multipart body.** The note travels in
+  `X-Release-Notes` on the existing `POST /api/v1/apps/{id}/releases`. The
+  body stays the raw ZIP with `Content-Type: application/zip`, so every
+  existing caller keeps working untouched and nobody has to rebuild a ZIP to
+  attach a note. Auth, scopes, app-key checks, D7 validation, D20 idempotency
+  and D32 space reservation are unchanged; a multipart endpoint, a second
+  upload route or a note in `manifest.json` would each have broken one of
+  those (the manifest is inside the D8 content hash, so a note there would
+  turn every note change into a `409 version_conflict`).
+- **Rule**: after trimming, 1–1000 characters of single-line text with no
+  control characters. Blank or whitespace-only is *no note*, not an error. A
+  rejected value is `400 release_notes_invalid`, decided from the header
+  alone before the body is read. HTTP header values are bytes: a non-ASCII
+  note must be sent as bytes the HTTP stack accepts, and the dashboard sends
+  what the browser can encode. The characters/bytes distinction is
+  documented rather than hidden.
+- **Immutability.** A note is written once, together with the new release
+  row, in the same transaction that publishes the release. An identical
+  re-upload is still `200 created: false` and returns the **stored** note,
+  never the retried one: a retry can never silently edit history. A
+  conflicting upload is still `409 version_conflict` and writes nothing.
+  There is deliberately no update endpoint. Because the note is a column of
+  the release row, it survives gateway restarts and code rollbacks (rolling
+  back to an older version shows that version's own note).
+- **Absent field, older releases.** `Release.release_notes` is always present
+  and `null` when there is none. Migration 9 adds a nullable column, so every
+  release published before this decision keeps its exact behaviour with no
+  row rewritten; older clients simply ignore a field they do not know, and an
+  upload without the header is byte-for-byte the pre-D58 request.
+- **Not part of identity.** D8's `content_hash` still covers the release tree
+  only, so the note never changes whether two uploads are identical and never
+  needs the ZIP rebuilt.
+- **Presentation.** The dashboard renders the note as text only — never
+  Markdown, HTML or an interpreted string — beside the version in the release
+  list (active and older), truncating long notes to a 160-character preview
+  with an inline, keyboard-operable expander for the full text. Nothing is
+  evaluated anywhere: the platform stores and returns the bytes.
+- **Export/import.** The note rides in `export.json` as the optional
+  `release_notes` field (D17 v1 is unchanged and still accepted; no new
+  archive entry, no format bump). It is re-validated on import with the same
+  rule and is *not* added to the file hash list. Limitation: an export carries
+  only the **active** release, so notes of inactive versions are not part of
+  a portable archive.

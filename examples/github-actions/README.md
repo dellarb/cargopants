@@ -226,6 +226,7 @@ Both templates run these, in this order, with `set -euo pipefail`.
 | Identity check | `GET $API/api/v1/info` | Prints only `caller.scope.type` and `caller.scope.app`. Must report `app` and the configured app ID, otherwise the job stops before touching anything — a host key or a key for another app never gets used. |
 | Version check | `GET /api/v1/info` → `pocketbase_version` | Compared to the ZIP's `manifest.json` `pocketbase`. A mismatch would be `422 incompatible_runtime` on upload; catching it here gives a clearer message. |
 | Upload | `POST /api/v1/apps/$APP/releases`, `Content-Type: application/zip`, `--data-binary @release.zip` | `201` stored, `200` already present (idempotent), `409 version_conflict` different content under a used version. |
+| Upload (opt-in note) | same request plus `-H "X-Release-Notes: …"` | D58. Optional; without it the request is exactly the one above. |
 | Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. `200` with `outcome` `activated` (done), `unchanged` (already live), `reverted` (new release failed, previous code restarted), `revert_failed` (both failed, app disabled), `failed` or `interrupted`. |
 | 504 handling | `GET /api/v1/apps/$APP/active` | On `504 activation_timeout` the template polls up to 12 times, 5 s apart (≈ 60 s more), and matches `details.attempt_id` from the 504 against `intent.attempt_id` or `last.attempt_id` — never a blind retry of the PUT. |
 | Verify | `GET /api/v1/apps/$APP/active` | Must show `active_version` equal to the deployed version and `in_progress: false`, with a final `last.outcome`. Anything else fails the job. |
@@ -244,6 +245,55 @@ Every request is made to `$PLATFORM_API_URL`, which the template refuses
 unless it starts with `https://`. There is no other outbound host in the
 workflow except `https://api.github.com` (addresses) and your app's own
 hostname.
+
+### Optional: attach a release note from CI (D58)
+
+A release can carry a short plain-text note shown beside the version in the
+dashboard. It is **opt-in**: leave the header out and the upload is exactly
+the request in the table above. To attach a note, pass one more header to the
+same call — nothing else changes, and the ZIP is never rebuilt for it:
+
+```sh
+# A release note is DATA. Take it from the ref message or commit subject,
+# never from anything you would evaluate as shell.
+subject="$(git log -1 --format=%s "$GITHUB_SHA")"           # one line, already
+tag_message="$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME" 2>/dev/null || true)"
+note="${tag_message:-$subject}"
+
+printf '%s\n' "$note" > "$RUNNER_TEMP/notes.txt"
+note="$(head -c 1000 "$RUNNER_TEMP/notes.txt" | tr -d '[:cntrl:]')"
+
+if [ -n "$note" ]; then
+  status="$(curl -sS --proto '=https' --max-time 180 -o "$out" -w '%{http_code}' \
+    -X POST -H "Authorization: Bearer $key" -H "Content-Type: application/zip" \
+    -H "X-Release-Notes: $note" \
+    --data-binary "@$zip_path" "$api/api/v1/apps/$app/releases" || echo 000)"
+else
+  status="$(curl -sS --proto '=https' --max-time 180 -o "$out" -w '%{http_code}' \
+    -X POST -H "Authorization: Bearer $key" -H "Content-Type: application/zip" \
+    --data-binary "@$zip_path" "$api/api/v1/apps/$app/releases" || echo 000)"
+fi
+```
+
+Rules that keep it safe, and that this snippet follows:
+
+- **The note is data.** It is stored and displayed verbatim; the platform
+  never renders it as Markdown/HTML and never evaluates it. Treat the
+  variable the same way: quote it, never `eval` it, never build a command
+  line out of it. `-H "X-Release-Notes: $note"` is the only place it goes.
+- **One line, bounded.** Trim to at most 1000 characters and strip control
+  characters (a newline in a header value would be refused by any HTTP
+  stack). `400 release_notes_invalid` is the platform's answer to anything
+  outside the rule; blank means no note.
+- **Never on a retry of a stored version.** Notes are write-once: an
+  identical re-upload returns `200 created: false` with the note stored the
+  first time, so a re-run can never silently rewrite the history of a version
+  that is already there. If the message changed, publish a new version.
+- **No secrets in notes.** A tag message is public in the repository anyway,
+  but do not splice anything from the environment into it.
+
+The templates here stay as they are: this example is opt-in and is not wired
+into them, so nothing about the pinned acceptance run below changes.
 
 ---
 

@@ -5,6 +5,22 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Optional release notes (D58): a release can carry a short, human-readable
+  note ("what changed") separate from the manifest's app description. Send it
+  as `X-Release-Notes` on the existing ZIP upload — the body, auth, scopes,
+  the D8 content hash and `409 version_conflict` are untouched, so no caller
+  has to reshape a request. The note is 1-1000 characters of plain text, is
+  written once with the release and can never be edited afterwards (an
+  identical re-upload returns the stored note, never the retried one). Each
+  `Release` now always carries `release_notes` (`null` when there is none,
+  including every release published earlier; no existing row is rewritten).
+  The dashboard adds an optional note field to the upload form with a live
+  character count, and shows the note as plain text beside the version in the
+  release list, truncating long notes with an inline expander. Nothing is
+  rendered as Markdown or HTML and nothing is evaluated. Exports carry the
+  active release's note in `export.json` (`release_notes`); notes of inactive
+  versions are not part of a portable archive.
+
 - Per-connector event subscriptions (D57): each webhook/ntfy, Telegram and
   SMTP connector now chooses its own subset of the same event kinds and
   delivers only those, so one destination no longer forces another's
