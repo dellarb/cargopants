@@ -3036,3 +3036,51 @@ unaffected.
   claimed; other channels are unchanged.
 - **No contract surface changes.** The API, settings shape, event kinds and
   bounds are untouched; this is presentation of the Telegram payload only.
+
+### D74 — PocketBase's own log is readable, host-only and read-only
+
+The platform log (D31) is the worker's stdout/stderr plus lifecycle entries. It is
+*not* PocketBase's own log, which PocketBase writes to the `_logs` table of the
+app's `pb_data/auxiliary.db` (`id`, `level` INTEGER, `message`, `data` JSON,
+`created`). Request logs, hook and cron errors, and `$app.logger()` output that
+never reaches stdout live only there, so until now they were invisible to the
+operator and to an agent.
+
+- **Read-only, from the file.** PocketBase owns the table, its `logs.maxDays`
+  (default 5) and `logs.minLevel` settings and its cleanup job; the platform
+  never inserts, updates, deletes, checkpoints, vacuums or prunes it, and adds no
+  setting for it. The query opens `auxiliary.db` with `mode=ro`, so it cannot
+  write, cannot recover or checkpoint a crashed worker's WAL, and cannot hold a
+  write lock that would delay a worker. Verified on the pinned 0.43.1: read-only
+  reads during live traffic (13 170 reads, no error, no stale view) and over a
+  crashed worker's hot WAL (the rows the WAL held were returned).
+- **No lifecycle side effects.** A read never starts, wakes, stops or restarts a
+  worker. A dormant, disabled, stopped or crashed app's retained log is readable;
+  the platform's Clear (`DELETE /logs`) never touches `_logs`, and this endpoint
+  has no clear operation.
+- **Host only.** `x-scopes: [host]`: the payload carries request metadata (URLs,
+  remote IPs, user agents) and error details, which is broader than the platform
+  log. App keys and app-set keys are refused (`403 forbidden_scope`); the
+  dashboard is host-session-only anyway.
+- **Redacted on the way out.** Message and every string in `data` are scrubbed
+  with the same case-insensitive literal matching as D31's ingest (app secret
+  values) plus the installer/key-token redaction, and each is cut at 8 KiB
+  (`… [truncated]`). This is read-time redaction only: it matches a whole
+  secret value, not a partial, re-encoded or split one, exactly as D31 documents.
+- **Shape.** `GET /api/v1/apps/{id}/pocketbase-logs` newest first with `since`
+  (inclusive), `until` (exclusive), `level` (at least that severity), `limit`
+  (1–1000, default 200) and an opaque `cursor`. PocketBase's integer level maps
+  to the existing `debug|info|warn|error`; an unexpected value is reported as
+  unknown (`level: null`) rather than guessed. `data` is always a JSON object
+  (a non-object payload is wrapped as `{"value": …}`). The response also carries
+  a read-only `retention` hint (`max_days` from PocketBase's settings, the
+  oldest retained timestamp) so the UI can state PocketBase's own bound instead
+  of implying the platform's 20 MB / 14-day settings apply.
+- **Not counted or bounded by the platform.** These bytes stay inside
+  `pb_data` and count as PocketBase's data (D32 `storage_bytes.data`), not as
+  `storage_bytes.logs`; nothing here changes retention, storage accounting or
+  the free-space floor, and no platform log entry is written for a read.
+- **Failure.** A locked or unreadable database gives `503 app_unavailable`
+  (narrow with `since`/`until`); a missing `auxiliary.db` or `_logs` table (an app
+  that never started) is an empty page, not an error; the query is bounded at
+  5 s like D23.

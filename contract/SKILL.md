@@ -521,8 +521,17 @@ operation on the same app is running: wait and re-read state.
   clear. Retention is bounded (default 20 MiB / 14 days);
   installer tokens, key tokens and your secret values are redacted when
   written (a secret you add later is not removed from earlier lines). A
-  very chatty app has lines dropped (`app.output_dropped`). PocketBase's own
-  request-log database is separate.
+  very chatty app has lines dropped (`app.output_dropped`).
+- **PocketBase's own log** (`GET /api/v1/apps/$APP/pocketbase-logs`, **host
+  key/session only**, D74): PocketBase's native `_logs` table — request logs,
+  hook and cron errors, `$app.logger()` output. Same filters (`since`, `until`,
+  `level`, `limit`, `cursor`) minus `source`, plus a read-only `retention` hint
+  (`max_days` from PocketBase's own setting, `oldest`). It is **read-only**:
+  PocketBase owns and prunes the table, `DELETE /logs` does not clear it, and
+  there is no clear here. Reading never starts or wakes the app, so a dormant or
+  crashed app's retained log is readable. Message and `data` values are redacted
+  of your secrets and cut at 8 KiB. These bytes count as app data, not as the
+  platform's log storage.
 - **Isolation** (D49, host only) is reported by `GET /api/v1/host/status` in `capabilities.isolation`. Check `mechanisms` and `landlock.state` for active protections. The operator selects auto, standard or strict at gateway startup.
 - **Storage and limits** (`resources` on the app, `GET /api/v1/host/status`):
   `PLATFORM_STORAGE_ALLOWANCE` makes uploads fail with `507

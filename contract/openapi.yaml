@@ -1217,6 +1217,46 @@ paths:
         "500": {$ref: "#/components/responses/Internal"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/apps/{id}/pocketbase-logs:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    get:
+      tags: [logs]
+      operationId: getPocketbaseLogs
+      summary: Query PocketBase's own log (host only, read-only, newest first, D74).
+      description: |
+        Reads PocketBase's native log — the `_logs` table of the app's
+        `pb_data/auxiliary.db` — which holds request logs, hook and cron errors
+        and `$app.logger()` output that never reaches the worker's stdout. The
+        platform never writes, checkpoints or prunes this table: PocketBase owns
+        it and its `logs.maxDays`/`logs.minLevel` settings. The read is
+        read-only and starts, wakes or stops no worker, so a dormant, disabled or
+        crashed app's retained log is readable. `DELETE /logs` does not touch it
+        and there is no clear operation here. Host scope only: the payload
+        carries request metadata (URLs, remote IPs, user agents) and error
+        details. `message` and every string in `data` are redacted of the app's
+        secret values and cut at 8 KiB. These bytes count as PocketBase data,
+        not as the platform's `storage_bytes.logs`.
+      x-status: implemented
+      x-phase: 3
+      x-scopes: [host]
+      parameters:
+        - {name: since, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: until, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: level, in: query, required: false, schema: {$ref: "#/components/schemas/LogLevel"}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
+        - {name: cursor, in: query, required: false, schema: {type: string, maxLength: 512}}
+      responses:
+        "200":
+          description: One page of PocketBase log entries.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PocketbaseLogPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /api/v1/apps/{id}/export:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -2843,6 +2883,43 @@ components:
           type: array
           items: {$ref: "#/components/schemas/LogEntry"}
         next_cursor: {type: [string, "null"]}
+    PocketbaseLogEntry:
+      type: object
+      required: [time, level, message, data]
+      description: One row of PocketBase's native `_logs` table, redacted on read (D74).
+      properties:
+        time: {type: string, format: date-time}
+        level:
+          description: PocketBase's integer level mapped to the platform's names; an unexpected value is unknown.
+          oneOf:
+            - {$ref: "#/components/schemas/LogLevel"}
+            - {type: "null"}
+        message: {type: string, maxLength: 8200}
+        data:
+          type: object
+          description: PocketBase's `data` payload (request metadata, error details), redacted and cut.
+          additionalProperties: true
+    PocketbaseLogRetention:
+      type: object
+      required: [max_days, oldest]
+      description: A read-only hint of PocketBase's own retention, so a client never implies the platform's settings apply (D74).
+      properties:
+        max_days:
+          type: [integer, "null"]
+          description: PocketBase's `logs.maxDays` setting.
+        oldest:
+          type: [string, "null"]
+          format: date-time
+          description: Timestamp of the oldest row still retained.
+    PocketbaseLogPage:
+      type: object
+      required: [entries, next_cursor, retention]
+      properties:
+        entries:
+          type: array
+          items: {$ref: "#/components/schemas/PocketbaseLogEntry"}
+        next_cursor: {type: [string, "null"]}
+        retention: {$ref: "#/components/schemas/PocketbaseLogRetention"}
     ExportRequest:
       type: object
       additionalProperties: false

@@ -1113,11 +1113,31 @@
     { id: "logs", label: "Logs" },
   ];
 
-  function tabHref(id, tab) {
-    return "#/apps/" + encodeURIComponent(id) + "?tab=" + tab;
+  function tabHref(id, tab, view) {
+    return "#/apps/" + encodeURIComponent(id) + "?tab=" + tab + (view ? "&view=" + encodeURIComponent(view) : "");
   }
 
-  async function renderApp(id, requestedTab) {
+  /* D74: the Logs tab has two sub-tabs. "Platform logs" is the retained worker output and
+     lifecycle entries (D31); "PocketBase logs" is PocketBase's own `_logs` table, host-only and
+     read-only. The platform sub-tab is the default so existing `?tab=logs` links are unchanged. */
+  var LOG_VIEWS = ["platform", "pocketbase"];
+
+  function renderLogSubTabs(app, active, slot) {
+    var nav = el("nav", { class: "tabs subtabs", "aria-label": "Log sources" });
+    LOG_VIEWS.forEach(function (id) {
+      var current = id === active;
+      // The product's working title is a single constant (naming.md): it reaches the
+      // dashboard only through /info, so the platform sub-tab is branded from there.
+      var label = id === "pocketbase" ? "PocketBase logs" : (state.productName || "Platform") + " logs";
+      var link = el("a", { href: tabHref(app.id, "logs", id) }, label);
+      if (current) link.setAttribute("aria-current", "page");
+      nav.appendChild(link);
+    });
+    slot.appendChild(nav);
+    return nav;
+  }
+
+  async function renderApp(id, requestedTab, requestedView) {
     markNav("app");
     var page = el("div", null);
     page.appendChild(el("a", { href: "#/apps", class: "back-link" }, "All apps"));
@@ -1190,7 +1210,7 @@
           toast("success", "Restart finished. Runtime: " + (result && result.runtime) + ", health: " + (result && result.health) + ".");
         },
       }).then(function (done) {
-        if (done) renderApp(app.id, requestedTab);
+        if (done) renderApp(app.id, requestedTab, requestedView);
       });
     });
     var adminSlot = el("span", null);
@@ -1228,7 +1248,7 @@
     var tab = APP_TABS.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
     if (tab === "releases") renderReleasesTab(app, tabSlot, alertSlot);
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
-    else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot);
+    else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
     else renderOverviewTab(app, activeView, tabSlot, alertSlot);
   }
 
@@ -2301,11 +2321,22 @@
 
   /* ---------- Logs tab ---------- */
 
-  function renderLogsTab(app, slot, alertSlot) {
+  function renderLogsTab(app, slot, alertSlot, requestedView) {
+    var view = requestedView === "pocketbase" ? "pocketbase" : "platform";
+    var wrap = el("div", { class: "stack" });
+    slot.appendChild(wrap);
+    renderLogSubTabs(app, view, wrap);
+    var body = el("div");
+    wrap.appendChild(body);
+    if (view === "pocketbase") renderPocketbaseLogs(app, body, alertSlot);
+    else renderPlatformLogs(app, body, alertSlot);
+  }
+
+  function renderPlatformLogs(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Logs"));
-    card.appendChild(el("p", { class: "muted small" }, "Worker output and lifecycle entries, newest first, redacted at ingest and bounded by the host retention settings. PocketBase's own request-log database is separate and is not shown here. Level means “at least this severity”; entries with unknown level appear only without a level filter."));
+    card.appendChild(el("h2", null, "Platform logs"));
+    card.appendChild(el("p", { class: "muted small" }, "Worker output and lifecycle entries, newest first, redacted at ingest and bounded by the host retention settings. Level means “at least this severity”; entries with unknown level appear only without a level filter. PocketBase's own log is on the “PocketBase logs” tab."));
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
     var levelSelect = selectInput([
@@ -2447,6 +2478,141 @@
       }).then(function (done) {
         if (done) fetchLogs(false);
       });
+    });
+    fetchLogs(false);
+  }
+
+  /* D74: PocketBase's own log. Host-only and read-only: PocketBase owns the `_logs` table and
+     its retention settings, so there is deliberately no Clear here and nothing is written. The
+     header note states PocketBase's own bound from the response, never the platform's. */
+  function renderPocketbaseLogs(app, slot, alertSlot) {
+    var wrap = el("div", { class: "stack" });
+    var card = el("div", { class: "card" });
+    card.appendChild(el("h2", null, "PocketBase logs"));
+    var retentionNote = el("p", { class: "muted small" }, "Reading PocketBase's own log database (the app's `_logs` table): request logs, hook and cron errors, and anything the app logs through PocketBase. This is read-only — PocketBase owns the table and prunes it itself, and clearing the platform log does not clear it. Loading this page never starts the app, so a stopped or crashed app's retained log shows too.");
+    card.appendChild(retentionNote);
+    card.appendChild(el("p", { class: "muted small" }, "Level means “at least this severity”; entries with unknown level appear only without a level filter. Values are redacted of the app's secrets when read."));
+    var sinceInput = textInput({ type: "datetime-local" });
+    var untilInput = textInput({ type: "datetime-local" });
+    var levelSelect = selectInput([
+      { value: "", label: "any level" },
+      { value: "debug", label: "debug and above" },
+      { value: "info", label: "info and above" },
+      { value: "warn", label: "warn and above" },
+      { value: "error", label: "error only" },
+    ], "");
+    var limitInput = textInput({ type: "number", value: "200" });
+    var fetchBtn = el("button", { type: "button", class: "button primary" }, "Fetch PocketBase logs");
+    card.appendChild(
+      el("div", { class: "grid two" },
+        field("Since", sinceInput),
+        field("Until (exclusive)", untilInput),
+        field("Minimum level", levelSelect),
+        field("Page size (1–1000)", limitInput))
+    );
+    card.appendChild(el("div", { class: "form-actions" }, fetchBtn));
+    wrap.appendChild(card);
+    var results = el("div", null);
+    wrap.appendChild(results);
+    slot.appendChild(wrap);
+
+    var nextCursor = null;
+    var shownCount = 0;
+    function entryLevelKind(level) {
+      if (level === "error") return "bad";
+      if (level === "warn") return "warn";
+      if (level === "info") return "info";
+      return "";
+    }
+    /* The same row grid as the platform table so the two sub-tabs read alike. There is no
+       Source column (everything here is PocketBase) and no Clear button: the table belongs
+       to PocketBase (D74). */
+    function drawEntry(entry) {
+      var levelCell = el("td", { class: "logs-level" });
+      if (entry.level) levelCell.appendChild(badge(entry.level, entryLevelKind(entry.level)));
+      else levelCell.appendChild(el("span", { class: "muted", title: "PocketBase recorded a level this API does not map" }, "—"));
+      var dataCell = el("td", { class: "logs-fields" });
+      if (entry.data && Object.keys(entry.data).length) {
+        dataCell.appendChild(el("details", null,
+          el("summary", { class: "small" }, "data"), detailsPre(entry.data)));
+      }
+      return el("tr", { class: "logs-row pb-logs-row" },
+        el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
+        levelCell,
+        dataCell,
+        el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message)));
+    }
+    function noteRetention(retention) {
+      if (!retention) return;
+      var parts = [];
+      if (retention.max_days !== null && retention.max_days !== undefined) {
+        parts.push("PocketBase keeps " + retention.max_days + " day(s) of this log (its own setting, not the platform's log retention)");
+      }
+      if (retention.oldest) parts.push("oldest retained entry: " + api.formatDateTime(retention.oldest));
+      if (parts.length) retentionNote.textContent = retentionNote.textContent.replace(/\s*$/, "") + " " + parts.join("; ") + ".";
+    }
+    async function fetchLogs(append) {
+      var params = [];
+      if (!append) {
+        nextCursor = null;
+        shownCount = 0;
+        while (results.firstChild) results.removeChild(results.firstChild);
+      }
+      if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
+      if (untilInput.value) params.push("until=" + encodeURIComponent(new Date(untilInput.value).toISOString()));
+      if (levelSelect.value) params.push("level=" + encodeURIComponent(levelSelect.value));
+      var limit = Math.max(1, Math.min(1000, parseInt(limitInput.value || "200", 10) || 200));
+      params.push("limit=" + limit);
+      if (append && nextCursor) params.push("cursor=" + encodeURIComponent(nextCursor));
+      setBusy(fetchBtn, true, "Loading…");
+      try {
+        var page = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/pocketbase-logs?" + params.join("&"));
+        var entries = (page && page.entries) || [];
+        nextCursor = (page && page.next_cursor) || null;
+        if (!append) noteRetention(page && page.retention);
+        if (!append && entries.length === 0) {
+          results.appendChild(alertBox("warning", null, "No PocketBase log entries match these filters. An app that has never started has no PocketBase log yet."));
+        }
+        var body = results.querySelector(".pb-logs-table tbody");
+        if (!body) {
+          var table = el("table", { class: "logs-table pb-logs-table", "aria-label": "PocketBase log entries, newest first" },
+            el("colgroup", null,
+              el("col", { class: "logs-col-time" }),
+              el("col", { class: "logs-col-level" }),
+              el("col", { class: "logs-col-fields" }),
+              el("col", { class: "logs-col-message" })),
+            el("thead", null, el("tr", null,
+              el("th", { scope: "col" }, "Time"),
+              el("th", { scope: "col" }, "Level"),
+              el("th", { scope: "col" }, "Data"),
+              el("th", { scope: "col" }, "Message"))),
+            el("tbody"));
+          body = table.querySelector("tbody");
+          results.appendChild(el("div", { class: "table-wrap" }, table));
+        }
+        entries.forEach(function (entry) {
+          body.appendChild(drawEntry(entry));
+          shownCount++;
+        });
+        var moreSlot = results.querySelector(".logs-more");
+        if (moreSlot) moreSlot.remove();
+        if (nextCursor) {
+          var moreBtn = el("button", { type: "button", class: "button" }, "Load older entries");
+          moreBtn.addEventListener("click", function () {
+            fetchLogs(true);
+          });
+          results.appendChild(el("div", { class: "logs-more row" }, moreBtn, el("span", { class: "small muted" }, shownCount + " shown")));
+        } else if (shownCount) {
+          results.appendChild(el("p", { class: "small muted logs-more" }, shownCount + " entries shown — end of PocketBase's retained log for these filters."));
+        }
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+      } finally {
+        setBusy(fetchBtn, false);
+      }
+    }
+    fetchBtn.addEventListener("click", function () {
+      fetchLogs(false);
     });
     fetchLogs(false);
   }
@@ -3737,7 +3903,7 @@
     var route = api.parseRoute(location.hash);
     if (route.view === "host") renderHost();
     else if (route.view === "keys") renderKeys();
-    else if (route.view === "app" && route.id) renderApp(route.id, route.tab || "overview");
+    else if (route.view === "app" && route.id) renderApp(route.id, route.tab || "overview", route.query && route.query.view);
     else renderApps();
   }
 

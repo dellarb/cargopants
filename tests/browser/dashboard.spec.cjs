@@ -668,6 +668,41 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "logs-table.png"), fullPage: false });
   });
 
+  await step("logs tab has two sub-tabs and PocketBase's own log is read-only", async () => {
+    // D74: the Logs tab splits into the platform log and PocketBase's native `_logs`.
+    const sub = page.locator("nav.subtabs");
+    // The platform sub-tab is branded from /info, never from a literal in the UI code
+    // (naming.md), so it is matched by its suffix rather than its product name.
+    const subLabels = await sub.locator("a").allInnerTexts();
+    assert.equal(subLabels.length, 2, "the Logs tab has exactly two sub-tabs");
+    assert.match(subLabels[0], /^\S.* logs$/, subLabels[0]);
+    assert.equal(subLabels[1], "PocketBase logs");
+    assert.equal(await page.locator("table.logs-table:not(.pb-logs-table)").count(), 1,
+      "the platform sub-tab is the default view");
+    await page.locator('.subtabs a[href*="view=pocketbase"]').click();
+    await page.getByRole("button", { name: "Fetch PocketBase logs" }).waitFor();
+    await page.waitForTimeout(1500);
+    const text = await page.locator("body").innerText();
+    assert.match(text, /entries shown|No PocketBase log entries/);
+    assert.match(text, /read-only/i, "the sub-tab states that PocketBase's log is read-only");
+    // No Clear control here: the table belongs to PocketBase and is never modified.
+    assert.equal(await page.getByRole("button", { name: "Clear logs" }).count(), 0,
+      "the PocketBase log has no clear control");
+    const pb = page.locator("table.pb-logs-table");
+    assert.equal((await pb.locator("thead th").allInnerTexts()).join("|"), "Time|Level|Data|Message",
+      "the PocketBase table names its own columns");
+    // A real request the browser just made is PocketBase's own record of it.
+    const rows = await pb.locator("tbody tr.logs-row").count();
+    if (rows > 0) {
+      assert.match(await pb.locator("tbody tr.logs-row").first().innerText(), /\/api\//,
+        "PocketBase's request log carries the request path");
+    }
+    await page.screenshot({ path: path.join(evidenceDir, "pocketbase-logs.png"), fullPage: false });
+    // The deep link is shareable and survives a reload.
+    await page.reload();
+    await page.getByRole("button", { name: "Fetch PocketBase logs" }).waitFor();
+  });
+
   await step("create app and key, retrying only the failed key request", async () => {
     // D64: the scoped-app-key wizard is the default, so creating an app is inline in
     // step 2; a failed key request keeps the app, which is selected for the retry.

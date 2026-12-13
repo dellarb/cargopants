@@ -461,6 +461,14 @@ inspected limits rather than assuming an override landed.
 - **Docker logs:** bounded to `10m × 5` files (`json-file`, 50 MiB
   retained per container). The platform's own per-app log retention
   (host settings) is separate and is what the API/dashboard serves.
+- **Two log sources.** The dashboard's Logs tab shows the platform log
+  (worker output and lifecycle entries, bounded by the host settings) and, on
+  its second sub-tab, PocketBase's own log read from the app's
+  `pb_data/auxiliary.db` (`_logs`). The second is host-only and read-only:
+  PocketBase owns that table and prunes it with its own `logs.maxDays` (5 days
+  by default in the bundled version), so its bound is not the platform's and
+  clearing the platform log does not clear it. Those bytes live in `pb_data`
+  and count as app data against the storage allowance (D74).
 
 ## Verifying
 

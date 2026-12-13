@@ -15,6 +15,11 @@ routerAdd("GET", "/api/test/secret", (e) => {
     console.log("using secret " + $os.getenv("TOP_SECRET") + " and /_/#/pbinstall/abc.def-ghi");
     return e.json(200, { ok: true });
 });
+routerAdd("GET", "/api/test/pb-log", (e) => {
+    // D74: PocketBase's own log (its `_logs` table), which never reaches the worker's stdout.
+    $app.logger().info("pb native log " + e.request.url.query().get("m"));
+    return e.json(200, { ok: true });
+});
 routerAdd("GET", "/api/test/secret-case", (e) => {
     // D31: redaction ignores ASCII case, so an echo in capitals is masked too.
     console.log("shouting " + $os.getenv("TOP_SECRET").toUpperCase());

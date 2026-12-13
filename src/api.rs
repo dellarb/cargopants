@@ -356,6 +356,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         delete(clear_logs).with_state(p.clone()),
     );
+    // D74: PocketBase's own log table, host-only and read-only.
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/pocketbase-logs",
+        &[Host],
+        get(pocketbase_logs).with_state(p.clone()),
+    );
     r.add(
         "GET",
         "/api/v1/apps/{id}/variables",
@@ -1348,6 +1355,125 @@ async fn get_logs(
         })?
         .map_err(|e| ApiError::internal("log query task", e))?;
     Ok(ok(json!({"entries": entries, "next_cursor": next})))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct NativeLogParams {
+    since: Option<String>,
+    until: Option<String>,
+    level: Option<String>,
+    limit: Option<String>,
+    cursor: Option<String>,
+}
+
+/// D74. PocketBase's native log (`_logs` in the app's `pb_data/auxiliary.db`): host-only and
+/// read-only. The platform never writes, checkpoints or prunes it, and this query never wakes,
+/// starts or stops a worker, so a dormant, disabled or crashed app's retained log is still
+/// readable.
+async fn pocketbase_logs(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<NativeLogParams>,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let bad = |m: &str| ApiError::bad_request(m.to_string());
+    // Both bounds are compared lexicographically against PocketBase's stored
+    // `YYYY-MM-DD HH:MM:SS.sssZ`, so they are normalised to exactly that form here.
+    let stamp = |name: &str, v: &Option<String>| -> Result<Option<String>, ApiError> {
+        let Some(s) = v else { return Ok(None) };
+        let micros = crate::logs::rfc3339_to_micros(s)
+            .ok_or_else(|| bad(&format!("{name} must be an RFC 3339 timestamp")))?;
+        Ok(Some(pocketbase_stamp(micros)))
+    };
+    let limit = match &params.limit {
+        None => 200,
+        Some(l) => l
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=crate::native_logs::MAX_LIMIT).contains(n))
+            .ok_or_else(|| bad("limit must be an integer from 1 to 1000"))?,
+    };
+    let query = crate::native_logs::Query {
+        since: stamp("since", &params.since)?,
+        until: stamp("until", &params.until)?,
+        level: match &params.level {
+            None => None,
+            Some(l) => Some(
+                crate::logs::Level::parse(l)
+                    .ok_or_else(|| bad("level must be debug, info, warn or error"))?,
+            ),
+        },
+        limit,
+        before: match &params.cursor {
+            None => None,
+            Some(c) => Some(
+                crate::native_logs::decode_cursor(c)
+                    .ok_or_else(|| bad("cursor is not a cursor this API issued"))?,
+            ),
+        },
+    };
+    // D31/D74: the same decrypted secret values the worker was started with are redacted out of
+    // everything PocketBase stored, so a value a release logged is not served here.
+    let (_, secrets) = p
+        .worker_env(&id)
+        .await
+        .map_err(|e| ApiError::internal("native log secrets", e))?;
+    let dir = p.app_dir(&id).join("pb_data");
+    let meta_dir = dir.clone();
+    let (page, meta) = tokio::task::spawn_blocking(move || {
+        let page = crate::native_logs::query(&dir, &query, &secrets);
+        let meta = (
+            crate::native_logs::max_days(&meta_dir),
+            crate::native_logs::oldest_at(&meta_dir),
+        );
+        (page, meta)
+    })
+    .await
+    .map_err(|e| ApiError::internal("native log task", e))?;
+    let (entries, next) = match page {
+        Ok(page) => page,
+        Err(crate::native_logs::QueryError::Busy) => {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_unavailable",
+                "PocketBase's log database is busy; retry, or narrow the query with since/until",
+            ));
+        }
+        Err(e) => return Err(ApiError::internal("native log query", e)),
+    };
+    let entries: Vec<serde_json::Value> = entries
+        .into_iter()
+        .map(|e| {
+            json!({
+                "time": e.time,
+                "level": e.level.map(|l| l.as_str()),
+                "message": e.message,
+                "data": e.data,
+            })
+        })
+        .collect();
+    Ok(ok(json!({
+        "entries": entries,
+        "next_cursor": next,
+        "retention": {"max_days": meta.0, "oldest": meta.1},
+    })))
+}
+
+/// Microseconds since the epoch as PocketBase stores `created`:
+/// `YYYY-MM-DD HH:MM:SS.sssZ` (three fractional digits, `Z`, a space instead of `T`).
+fn pocketbase_stamp(micros: u64) -> String {
+    let t = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond()
+    )
 }
 
 async fn clear_logs(

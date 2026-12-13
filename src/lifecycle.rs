@@ -187,6 +187,20 @@ fn start_failure(e: &anyhow::Error) -> ApiError {
     )
 }
 
+/// D74: hide the app's secret values in text read back out of PocketBase's own log, with the
+/// same case-insensitive literal matching the ingest path uses (D31).
+pub fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let refs: Vec<&[u8]> = secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.as_bytes())
+        .collect();
+    let out = scrub(text.as_bytes(), &refs, false, false);
+    // The same installer/key tokens the platform log scrubs: a native log line may quote a
+    // request URL that carried one.
+    redact(&out)
+}
+
 /// Redact PocketBase installer tokens and platform key tokens before any worker output is
 /// logged or reported (D6 defence in depth, D31).
 pub fn redact(text: &str) -> String {

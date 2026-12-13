@@ -389,7 +389,9 @@ GET    /api/v1/apps/{id}/logs
     configurable and clearable.
   - No external log system or live streaming.
   - The native PocketBase log DB is separate. State exactly what is counted
-    and retained, and do not touch native internals unnecessarily.
+    and retained, and do not touch native internals unnecessarily. It is
+    readable through a host-only, read-only endpoint (D74) that never writes,
+    prunes or checkpoints it and never starts an app to read it.
 
 ## 6. Portability, notifications and UI
 

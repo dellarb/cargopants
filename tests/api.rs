@@ -4535,3 +4535,101 @@ async fn administer_app_is_the_full_grant_for_its_own_app_only() {
         assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_expired"));
     }
 }
+
+/// D74: PocketBase's own log is host-only, read-only, and readable without a worker.
+#[tokio::test]
+async fn pocketbase_logs_are_host_only_read_only_and_worker_independent() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    let path = "/api/v1/apps/notes/pocketbase-logs";
+    let template = "/api/v1/apps/{id}/pocketbase-logs";
+
+    // An app that never started has no auxiliary.db: an empty page, not an error.
+    let (s, b) = h.get(template, path, Some(BOOTSTRAP)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["entries"], json!([]));
+    assert_eq!(b["next_cursor"], Value::Null);
+
+    // PocketBase's own table, written exactly as PocketBase creates it.
+    let pb_data = h.p.app_dir("notes").join("pb_data");
+    std::fs::create_dir_all(&pb_data).unwrap();
+    let c = rusqlite::Connection::open(pb_data.join("auxiliary.db")).unwrap();
+    c.execute_batch(
+        "CREATE TABLE `_logs` (
+            `id` TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
+            `level` INTEGER DEFAULT 0 NOT NULL,
+            `message` TEXT DEFAULT '' NOT NULL,
+            `data` JSON DEFAULT '{}' NOT NULL,
+            `created` TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL);",
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO _logs (id,level,message,data,created) VALUES (?1,?2,?3,?4,?5)",
+        rusqlite::params![
+            "r0001",
+            0,
+            "GET /api/health",
+            r#"{"type":"request","method":"GET","url":"/api/health","status":200}"#,
+            "2026-12-13 19:00:01.000Z",
+        ],
+    )
+    .unwrap();
+    drop(c);
+
+    let (s, b) = h.get(template, path, Some(BOOTSTRAP)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let entry = &b["entries"][0];
+    assert_eq!(entry["message"], "GET /api/health");
+    assert_eq!(entry["level"], "info", "PocketBase's 0 is info");
+    assert_eq!(entry["data"]["url"], "/api/health");
+    assert!(
+        entry["time"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-12-13T19:00:01")
+    );
+    // The response is a hint of PocketBase's own retention, never a platform setting.
+    assert!(b["retention"].get("max_days").is_some());
+
+    // Host-only: an app key of this very app is refused, as is an app-set key.
+    let key = h.app_key("notes").await;
+    let (s, b) = h.get(template, path, Some(&key)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(code(&b), "forbidden_scope");
+
+    // Filtering and paging work, and a bad cursor is a 400 rather than a filter.
+    let (s, _) = h
+        .get(template, &format!("{path}?level=error"), Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = h
+        .get(
+            template,
+            &format!("{path}?cursor=nonsense"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let (s, b) = h
+        .get(template, &format!("{path}?level=loud"), Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+
+    // Clearing the platform log never touches PocketBase's table.
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, b) = h.get(template, path, Some(BOOTSTRAP)).await;
+    assert_eq!(
+        b["entries"].as_array().unwrap().len(),
+        1,
+        "PocketBase's log survives a platform clear"
+    );
+}

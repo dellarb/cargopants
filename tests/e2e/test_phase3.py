@@ -485,6 +485,85 @@ class LifecycleAndResources(unittest.TestCase):
                 gw.stop()
 
 
+def wait_for_pb_log(gw, app, done, seconds=10):
+    """PocketBase flushes its log in batches, so poll briefly instead of racing the flush."""
+    deadline = time.monotonic() + seconds
+    page = pb_logs(gw, app, limit=200)
+    while not done(page) and time.monotonic() < deadline:
+        time.sleep(0.25)
+        page = pb_logs(gw, app, limit=200)
+    return page
+
+
+def pb_logs(gw, app, **params):
+    q = "&".join(f"{k}={v}" for k, v in params.items())
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/pocketbase-logs" + (f"?{q}" if q else ""))
+    assert s == 200, (s, b)
+    return b
+
+
+class PocketbaseLogTests(unittest.TestCase):
+    """D74: PocketBase's own `_logs` table, read host-only and read-only, with a real worker."""
+
+    def test_real_worker_log_is_readable_host_only_and_never_wakes_the_app(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["notes"], "logs-app")
+            host = f"notes.{BASE}"
+            try:
+                s, _, b = gw.set_vars("notes", {"PB_LOG_SECRET": {"value": SECRET, "secret": True}})
+                self.assertEqual(s, 200, b)
+                # Ordinary native traffic: PocketBase records each request itself.
+                self.assertEqual(gw.host(host, path="/api/health")[0], 200)
+                self.assertEqual(gw.host(host, path="/api/collections/users/records")[0], 200)
+                # A release that logs a secret through PocketBase's own logger.
+                self.assertEqual(gw.host(host, path="/api/test/pb-log?m=" + SECRET)[0], 200)
+                # PocketBase batches its log writes (flushed within about a second), so the
+                # rows appear shortly after the requests rather than with them.
+                page = wait_for_pb_log(gw, "notes", lambda p: any("/api/health" in e["message"] for e in p["entries"]))
+                messages = [e["message"] for e in page["entries"]]
+                self.assertTrue(any("/api/health" in m for m in messages), messages[:10])
+                # PocketBase's own request record: method, url and status in `data`, not in the message.
+                health = next(e for e in page["entries"] if "/api/health" in e["message"])
+                self.assertEqual(health["data"]["method"], "GET")
+                self.assertEqual(health["data"]["status"], 200)
+                self.assertEqual(health["level"], "info")
+                self.assertRegex(health["time"], r"^\d{4}-\d\d-\d\dT")
+                # A secret a release logs through PocketBase is redacted on the way out.
+                self.assertNotIn(SECRET, json.dumps(page))
+                # The retention hint is PocketBase's own, never the platform's.
+                self.assertIn("max_days", page["retention"])
+                # Filters and paging behave like the platform log.
+                self.assertTrue(all(e["level"] in ("warn", "error")
+                                    for e in pb_logs(gw, "notes", level="warn")["entries"]))
+                first = pb_logs(gw, "notes", limit=1)
+                self.assertIsNotNone(first["next_cursor"])
+                older = pb_logs(gw, "notes", limit=1, cursor=first["next_cursor"])
+                # The cursor is (created, id), so rows that share a millisecond still page apart.
+                self.assertNotEqual(older["entries"][0], first["entries"][0])
+                self.assertEqual(older["entries"][0], page["entries"][1])
+
+                # Host-only: this app's own key is refused.
+                k = gw.api("POST", "/api/v1/keys", {"name": "agent", "scope": {"type": "app", "app": "notes"}})[2]
+                s, _, b = gw.api("GET", "/api/v1/apps/notes/pocketbase-logs", key=k["token"])
+                self.assertEqual((s, b["error"]["code"]), (403, "forbidden_scope"))
+
+                # Readable while the app is stopped, and reading starts nothing.
+                s, _, _ = gw.api("POST", "/api/v1/apps/notes/stop", {})
+                self.assertEqual(s, 200)
+                time.sleep(0.5)
+                stopped = pb_logs(gw, "notes", limit=200)
+                self.assertTrue(stopped["entries"], "a stopped app's retained PocketBase log is readable")
+                self.assertEqual(pocketbase_pids(), [], "reading the log must not start a worker")
+
+                # Clearing the platform log leaves PocketBase's table untouched.
+                s, _, _ = gw.api("DELETE", "/api/v1/apps/notes/logs")
+                self.assertEqual(s, 204)
+                self.assertEqual(len(pb_logs(gw, "notes", limit=200)["entries"]),
+                                 len(stopped["entries"]))
+            finally:
+                gw.stop()
+
+
 def pocketbase_pids():
     return pids_by_cmdline([str(POCKETBASE).encode(), b"serve"])
 

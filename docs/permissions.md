@@ -70,6 +70,7 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) | deploy |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
+| GET | /api/v1/apps/{id}/pocketbase-logs | – | ✓ | – | 3 | PocketBase's own `_logs`, read-only (D74), host only | |
 | POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) | |
 | GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | local backup settings, status and history; app keys cannot read them (D59) | |
 | PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers and retention only; nothing runs implicitly (D59) | |
