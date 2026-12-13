@@ -366,7 +366,8 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   (`422 required_variable`); set a new value instead.
 - Only your app's ordinary variables are in the worker environment. Your
   code sees `HOME`/`TMPDIR` (a private temp directory), `TZ=UTC`, the
-  launcher-set directory variables below, and nothing else from the host.
+  launcher-set directory variables below, `<ENV>_PUBLIC_URL_PRIMARY`, and nothing
+  else from the host.
 - Optional compatibility aid for custom hooks (D44): in serve mode the
   launcher sets these read-only variables to the exact paths it passes to
   PocketBase. Ordinary bundles do not need them — prefer standard
@@ -382,6 +383,17 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
 
   You cannot set them (`PLATFORM_` names are refused as reserved).
+- Your public URL (D73): every start sets `<ENV>_PUBLIC_URL_PRIMARY` to
+  `https://<the app's primary hostname>` (lowercase, no port, no trailing slash;
+  custom or generated, whichever is primary). Use it to build absolute links
+  (invites, password resets, OAuth callbacks, `settings.meta.appURL`) instead of a
+  hand-kept variable, and fall back to your own variable when it is unset. It is
+  platform-set only: you cannot set it (`422 reserved_variable`), and a release
+  may not list it in `required_variables`. It is read at start: changing the
+  primary hostname restarts nothing, and the next start of the app (wake,
+  restart, activation) publishes the new name. It is always `https`, the address
+  visitors use through your TLS front, not the internal HTTP hop. Unset only if
+  the platform cannot find a valid primary; handle that case.
 - Stock layout (D47): hooks run from the host's copy of `pb_hooks`, but
   its siblings are your release's `pb_public` and `pb_migrations` and
   your `pb_data`, as under stock PocketBase, so the stock pattern works

@@ -5,6 +5,13 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Every worker start is told its primary public URL in `<ENV>_PUBLIC_URL_PRIMARY`
+  (`https://<primary hostname>`, D73), so an app no longer needs a hand-kept
+  `PB_PUBLIC_URL`-style variable to build absolute links. It is platform-set only (the
+  name is reserved in any spelling), follows the primary at the next start without
+  restarting anything, and is left unset if no valid primary is found. Existing variables
+  are untouched. The launcher takes one more argument for it.
+
 - A host can create a separate human PocketBase superuser for one app from its page
   ("Create PocketBase login"): they choose the email and password, both are discarded
   once submitted, and only PocketBase's own hash keeps it. The platform's private

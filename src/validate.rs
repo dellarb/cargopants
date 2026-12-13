@@ -160,7 +160,10 @@ pub const LAUNCHER_CONTROLLED: &[&str] = &[
 
 /// Names the launcher controls (D11).
 pub fn is_launcher_controlled(n: &str) -> bool {
-    LAUNCHER_CONTROLLED.contains(&n) || n.starts_with("LD_")
+    LAUNCHER_CONTROLLED.contains(&n)
+        || n.starts_with("LD_")
+        // D73: the published primary public URL; its name derives from the naming module.
+        || n.eq_ignore_ascii_case(&crate::naming::public_url_env())
 }
 
 pub const MAX_VALUE_BYTES: usize = 32 * 1024;
@@ -387,6 +390,12 @@ mod tests {
         ] {
             assert!(is_launcher_controlled(n), "{n}");
         }
+        // D73: the derived name, in any spelling, and the launcher is built with it.
+        let url_env = crate::naming::public_url_env();
+        assert!(is_launcher_controlled(&url_env));
+        assert!(is_launcher_controlled(&url_env.to_ascii_lowercase()));
+        assert!(!is_launcher_controlled(&format!("{url_env}_X")));
+        assert!(include_str!("../launcher/launcher.c").contains("strncmp(s, PUBLIC_URL_ENV, len)"));
         assert!(!is_launcher_controlled("LDAP_HOST"));
         assert!(!is_launcher_controlled("PB_INSTANCE_NAME"));
         assert!(is_reserved_prefix("PLATFORM_MODE") && !is_reserved_prefix("MY_PLATFORM_X"));

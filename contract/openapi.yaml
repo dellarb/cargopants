@@ -1058,7 +1058,8 @@ paths:
       summary: App variables and platform settings (secrets redacted).
       description: |
         Always lists the supported platform settings (`reserved: true`) with
-        their current or default value, then the ordinary variables. Secret
+        their current or default value, the read-only platform-set public URL
+        (`read_only: true`, D73), then the ordinary variables. Secret
         values are never returned, to any caller.
       x-status: implemented
       x-phase: 1
@@ -1082,7 +1083,11 @@ paths:
         app's directories `PLATFORM_APP_PUBLIC_DIR`,
         `PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and
         `PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,
-        no variable can set. After commit, if an ordinary variable
+        no variable can set. The worker is also told its primary public
+        URL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D73),
+        read at each start (a primary change restarts nothing); that name is
+        launcher-controlled in any spelling, so setting it is
+        `422 reserved_variable`. After commit, if an ordinary variable
         changed and the app has a running worker, it restarts once with the
         same release through the activation path (maintenance, drain, stop,
         start, readiness): `restart.outcome` is `restarted`. Platform
@@ -2436,12 +2441,13 @@ components:
     Variable:
       type: object
       additionalProperties: false
-      required: [name, secret, value, reserved, updated_at]
+      required: [name, secret, value, reserved, read_only, updated_at]
       properties:
         name: {$ref: "#/components/schemas/VariableName"}
         secret: {type: boolean}
-        value: {type: [string, "null"], description: "`null` when `secret` is true."}
-        reserved: {type: boolean, description: True for `PLATFORM_*` settings.}
+        value: {type: [string, "null"], description: "`null` when `secret` is true, or for the platform-set public URL when the app has no valid primary hostname."}
+        reserved: {type: boolean, description: True for `PLATFORM_*` settings and the platform-set public URL.}
+        read_only: {type: boolean, description: "True for platform-set values no caller can write (D73: `<ENV>_PUBLIC_URL_PRIMARY`, listed with the URL the next start publishes; `updated_at` is the app's creation time). Clients should show it disabled."}
         updated_at: {type: string, format: date-time}
     Variables:
       type: object

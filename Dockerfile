@@ -35,12 +35,12 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     cargo build --release --locked; \
     eval "$(target/release/gateway names | sed 's/^/export /')"; \
     mkdir -p /out/bin /out/libexec /out/test; \
-    gcc -O2 -Wall -Wextra -Werror launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
+    gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
     cp -r launcher/cron /out/libexec/cron; \
     gcc -static -O2 -Wall -Wextra -Werror launcher/native-check.c -o /out/test/native-check; \
-    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
+    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH

@@ -48,9 +48,9 @@ def private_platform_db(path):
     os.chmod(path, 0o600)
 
 
-def serve_cmd(app, port, binary=POCKETBASE, hooks=None, egress="off", memory="0", landlock=None):
+def serve_cmd(app, port, binary=POCKETBASE, hooks=None, egress="off", memory="0", landlock=None, public_url=""):
     return [str(LAUNCHER), "serve", str(binary), str(app / "release"), str(app / "pb_data"), str(app / "tmp"), str(port),
-            str(hooks or app / "release" / "pb_hooks"), egress, memory, landlock or LANDLOCK]
+            str(hooks or app / "release" / "pb_hooks"), egress, memory, landlock or LANDLOCK, public_url]
 
 
 def provision_cmd(app, binary=POCKETBASE, landlock=None):
@@ -215,8 +215,14 @@ class LauncherTests(unittest.TestCase):
             good[:2] + ["relative/release"] + good[3:],           # relative path
             good[:3] + ["pb_data"] + good[4:],
             good[:7] + ["hooks"] + good[8:],
-            good[:-1] + ["maybe"],                                # landlock must be on|off
-            good[:-1] + [""],
+            good[:10] + ["maybe", ""],                            # landlock must be on|off
+            good[:10] + ["", ""],
+            good[:-1],                                            # the public URL argument is required
+            # D73: the public URL is exactly https://<lowercase host>, or empty.
+            *(good[:-1] + [u] for u in (
+                "http://a.example.test", "https://", "https://A.example.test", "https://a.example.test:8443",
+                "https://a.example.test/", "https://u@a.example.test", "https://a.example.test.", "https://-a.test",
+                "https://a..test", "https://a b.test", "a.example.test", "https://" + "a" * 254)),
             prov[:3] + ["data"] + prov[4:],
             prov[:-1] + ["yes"],
             prov[:-1],
@@ -251,6 +257,27 @@ routerAdd("GET","/api/test/env", (e) => e.json(200, {
         self.assertEqual(env, {"value": "from stdin = ok", "multi": "a\nb", "home": str(app / "tmp"), "tz": "UTC", "inherited": ""})
         self.assertNotIn(b"from stdin", Path(f"/proc/{p.pid}/cmdline").read_bytes())
         self.procs.stop(p)
+
+    def test_worker_is_told_its_primary_public_url(self):
+        """D73: the launcher publishes the PUBLIC_URL argument under the derived name, after app variables;
+        the name is refused in the variable block (any spelling), inherited values are cleared, and an
+        empty argument publishes nothing."""
+        name = NAMES["PUBLIC_URL_ENV"]
+        self.assertEqual(name, env_name("PUBLIC_URL_PRIMARY"))
+        app = make_app(self.root, "publicurl", {"pb_hooks/env.pb.js": f"""
+routerAdd("GET","/api/test/url", (e) => e.json(200, {{url: $os.getenv("{name}")}}));
+"""})
+        for block in (f"{name}=https://evil.test\0".encode(), f"{name.lower()}=1\0".encode()):
+            r = subprocess.run(serve_cmd(app, free_port(), public_url="https://a.example.test"), input=block,
+                               capture_output=True, timeout=10, env={"PATH": "/usr/bin:/bin"}, preexec_fn=as_app(uid_of(app)))
+            self.assertEqual(r.returncode, 125, (block, r))
+        for url, expected in (("https://scouts.example.test", "https://scouts.example.test"), ("", "")):
+            port = free_port()
+            p = self.procs.start_with_stdin(serve_cmd(app, port, public_url=url), uid_of(app), port, b"APP_VALUE=x\0",
+                                            {"PATH": "/usr/bin:/bin", name: "https://inherited.test"})
+            wait_health(port, p)
+            self.assertEqual(pb_request(port, "/api/test/url"), {"url": expected})
+            self.procs.stop(p)
 
     def test_worker_is_told_its_own_directories(self):
         """D44: the launcher publishes the exact paths it gives PocketBase, with the default and a

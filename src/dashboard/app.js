@@ -1914,7 +1914,9 @@
     wrap.replaceChildren();
     var all = (data && data.variables) || [];
     var ordinary = all.filter(function (v) { return !v.reserved; });
-    var reserved = all.filter(function (v) { return v.reserved; });
+    var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
+    /* D73: platform-set, read-only values (the primary public URL): shown greyed out, never editable. */
+    var platformSet = all.filter(function (v) { return v.read_only; });
 
     /* --- Ordinary variables (staged, one atomic PATCH) --- */
     var ordinaryCard = el("div", { class: "card" });
@@ -2060,6 +2062,14 @@
         setBusy(saveBtn, false);
       }
     });
+    platformSet.forEach(function (variable) {
+      var input = textInput({ value: variable.value || "", placeholder: "(not set: no valid primary hostname)" });
+      input.disabled = true;
+      var tr = el("tr", { class: "is-disabled", title: "Set by the platform at each start from the app's primary hostname; read-only." },
+        el("td", null, el("span", { class: "mono" }, variable.name), document.createTextNode(" "), badge("platform-set · read-only", "info")),
+        el("td", null, input), el("td", null, ""), el("td", { class: "small muted" }, "next start"), el("td", null, ""));
+      table.appendChild(tr);
+    });
     wrap.appendChild(ordinaryCard);
 
     /* --- Platform settings (host only; dashboard is host-only) --- */
@@ -2069,6 +2079,14 @@
     var editors = {};
     var settingList = el("div", { class: "setting-list" });
     platformCard.appendChild(settingList);
+    platformSet.forEach(function (variable) {
+      var input = textInput({ value: variable.value || "" });
+      input.disabled = true;
+      settingList.appendChild(el("div", { class: "setting is-disabled", title: "Read-only" },
+        el("label", { class: "field setting-label" }, el("span", { class: "var-name" }, "Public URL (primary hostname)", el("span", { class: "mono" }, variable.name)), input),
+        el("span", { class: "small muted setting-current" }, variable.value || "(not set)"),
+        el("span", { class: "hint" }, "Set by the platform from the primary hostname at each start; apps read it, nobody can change it. A primary-hostname change applies at the next start.")));
+    });
     reserved.forEach(function (variable) {
       var spec = PLATFORM_FIELDS[variable.name];
       var current = variable.value === null || variable.value === undefined ? "" : String(variable.value);

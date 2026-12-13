@@ -666,7 +666,7 @@ details.card > div > p:first-child { margin-top: 0; }
 .setting .hint { grid-column: 2 / -1; font-size: 0.78rem; line-height: 1.35; }
 .setting .button.ghost { justify-self: end; white-space: nowrap; }
 .setting .hint .trust-note { color: var(--warn); font-weight: 600; }
-.setting.is-disabled { opacity: 0.6; }
+.setting.is-disabled, tr.is-disabled { opacity: 0.6; }
 .setting.is-disabled select, .setting.is-disabled input { cursor: not-allowed; }
 @media (max-width: 900px) {
   .setting-list .setting { grid-template-columns: minmax(0, 1fr) auto; }

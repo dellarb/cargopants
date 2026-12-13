@@ -29,11 +29,19 @@
  *
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
  *
+ * D73: serve also publishes PUBLIC_URL_ENV (the build-time name, `gateway names`) as the app's primary
+ * public URL, from the PUBLIC_URL argument: "" publishes nothing (fail closed); otherwise it must be
+ * https://<lowercase host>, no port, path or userinfo, or the launcher exits 125. The name is refused
+ * from the variable block (allowed_name), so it can only come from that argument.
+ *
  * D44: serve publishes PLATFORM_APP_PUBLIC_DIR, PLATFORM_APP_RELEASE_DIR, PLATFORM_APP_DATA_DIR and
  * PLATFORM_APP_HOOKS_DIR (the --publicDir, release, --dir and --hooksDir values). Provision runs
  * only the image-owned hook, never app hooks, and publishes none.
  */
 #define _GNU_SOURCE
+#ifndef PUBLIC_URL_ENV
+#error "build with -DPUBLIC_URL_ENV=\"<name>\" (the gateway's `names` output, PUBLIC_URL_ENV)"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/sched.h>
@@ -191,9 +199,26 @@ static int allowed_name(const char *s, size_t len) {
     if (len < 1 || len > 128 || !((s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_')) return 0;
     for (size_t i = 0; i < len; i++)
         if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_')) return 0;
+    if (len == strlen(PUBLIC_URL_ENV) && !strncmp(s, PUBLIC_URL_ENV, len)) return 0;
     if ((len >= 3 && !strncmp(s, "LD_", 3)) || (len >= 9 && !strncmp(s, "PLATFORM_", 9))) return 0;
     for (size_t i = 0; i < sizeof(controlled) / sizeof(controlled[0]); i++)
         if (strlen(controlled[i]) == len && !strncmp(s, controlled[i], len)) return 0;
+    return 1;
+}
+/* D73: "" (publish nothing) or exactly https://<host>: lowercase letters, digits, '.' and '-', labels
+ * that do not start or end with '-', no port, userinfo, path or trailing dot, at most 253 host bytes. */
+static int public_url_ok(const char *u) {
+    if (!*u) return 1;
+    if (strncmp(u, "https://", 8)) return 0;
+    const char *h = u + 8;
+    size_t n = strlen(h);
+    if (n < 1 || n > 253 || h[0] == '.' || h[n - 1] == '.' || h[0] == '-') return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = h[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return 0;
+        if (c == '-' && (h[i + 1] == '.' || h[i + 1] == '\0')) return 0;
+        if (c == '.' && (h[i + 1] == '.' || h[i + 1] == '-')) return 0;
+    }
     return 1;
 }
 static void apply_env(size_t n) {
@@ -355,7 +380,7 @@ int main(int argc, char **argv) {
         printf("%d\n", abi < 0 ? 0 : abi);
         return 0;
     }
-    if (argc == 11 && !strcmp(argv[1], "serve")) {
+    if (argc == 12 && !strcmp(argv[1], "serve")) {
         char *binary = argv[2], *release = argv[3], *data = argv[4], *tmp = argv[5], *portstr = argv[6];
         char *hooks_dir = argv[7];
         for (int i = 2; i <= 5; i++) if (!absolute(argv[i])) { fprintf(stderr, "paths must be absolute\n"); return 125; }
@@ -370,6 +395,8 @@ int main(int argc, char **argv) {
             fprintf(stderr, "invalid memory limit\n"); return 125;
         }
         int landlock = landlock_arg(argv[10]);
+        char *public_url = argv[11];
+        if (!public_url_ok(public_url)) { fprintf(stderr, "invalid public url\n"); return 125; }
         if (landlock) require_landlock();
         char http[64], dataarg[MAX_ARG], migs[MAX_ARG], pub[MAX_ARG];
         char hooksarg[MAX_ARG], migarg[MAX_ARG], pubarg[MAX_ARG];
@@ -386,6 +413,9 @@ int main(int argc, char **argv) {
          * are PLATFORM_*, which allowed_name() refuses, so no app variable can set or override them. */
         if (setenv("PLATFORM_APP_PUBLIC_DIR", pub, 1) || setenv("PLATFORM_APP_RELEASE_DIR", release, 1) ||
             setenv("PLATFORM_APP_DATA_DIR", data, 1) || setenv("PLATFORM_APP_HOOKS_DIR", hooks_dir, 1)) die("environment");
+        /* D73: the primary public URL, after app variables and from argv only: the name is refused in
+         * the variable block, so nothing stored or inherited can have set it; empty publishes nothing. */
+        if (*public_url && setenv(PUBLIC_URL_ENV, public_url, 1)) die("environment");
         if (memory) {
             /* D37: a kernel backstop on writable private memory (not RSS): measured Go/PocketBase
              * overhead is ~57 MiB above RSS at idle and more under load, so the backstop sits 256 MiB above the limit; the
@@ -453,6 +483,6 @@ int main(int argc, char **argv) {
         dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
         return 125;
     }
-    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK\n");
+    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK\n");
     return 125;
 }

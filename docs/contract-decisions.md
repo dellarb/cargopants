@@ -1910,7 +1910,8 @@ the layer that hides what UID separation cannot.
   /apps/{id}/primary-hostname` moves it in one update. The primary is a
   platform label only: nothing is redirected, no worker restarts, and
   PocketBase's Application URL, hooks, OAuth settings and email links are
-  untouched (opting in to managing PocketBase's URL is a separate later slice,
+  untouched (D73 publishes the primary to the next worker start as a read-only
+  variable; it still sets no PocketBase setting) (opting in to managing PocketBase's URL is a separate later slice,
   to be proven on stock PocketBase first). The primary and the generated
   name cannot be removed (`409 hostname_primary` / `hostname_generated`).
 - **Ownership** (one trusted operator, no squatting defence): first saved
@@ -2955,3 +2956,50 @@ managed identity (D70). Verified drift of that identity does not block it.
   dashboard sessions; every app-scoped key, including Administer, answers `403`
   `forbidden_scope`), no proxy or automatic sign-in is added, and the app's
   `PLATFORM_ADMIN_UI` policy is reported by the dashboard but never changed by it.
+
+### D73 — The worker is told its primary public URL
+
+**Choice.** Every serve start publishes one more platform-set variable,
+`<ENV>_PUBLIC_URL_PRIMARY`, whose value is `https://<primary hostname>`: the app's
+primary name (D51), lowercase, no port, path or trailing slash. An app that must build
+an absolute link (an invite, a password-reset or OAuth callback, `settings.meta.appURL`)
+reads it instead of keeping a hand-maintained variable that goes stale when names
+change. Apps that ignore it, and apps that already set their own variable such as
+`PB_PUBLIC_URL`, are unaffected: nothing is removed, migrated or rewritten.
+
+- **Platform-set only, self-protecting.** The gateway reads the primary at each start and
+  hands it to the launcher as its own argument, not in the variable block. The launcher
+  applies it after the cleared environment and the app's variables (beside the D44
+  directories), and refuses the name in the variable block (`allowed_name`, exit 125),
+  so no stored variable, key, release content or inherited value can set, shadow or
+  pre-empt it. The name is launcher-controlled (D11) in any spelling: the variables API
+  answers `422 reserved_variable` for it, a release may not list it in
+  `required_variables`, and a row of any case that an older version or a restored
+  backup might hold is never sent to a worker. Deleting such a stray row stays possible.
+  The name derives from the naming module (`gateway names` prints it as
+  `PUBLIC_URL_ENV`, and the launcher is compiled with it), so no other file spells it.
+- **Follows the primary, no forced restart.** `PUT /apps/{id}/primary-hostname` stays the
+  single-row label change D51 describes: it restarts nothing. The next start of the app
+  (wake, restart, revert, activation or an ordinary-variable restart) reads the then-current
+  primary and publishes it; a worker that is already running keeps the URL it started
+  with. An operator who needs the value changed at once restarts the app (for example by
+  changing an ordinary variable). Only the primary is published, whatever its kind
+  (`generated`, `custom` or `retained`); secondary and retained names never are.
+- **Fail closed.** D51 keeps exactly one primary per app (`apps.hostname`, mirrored in the
+  routed names). If no unique primary is found, or its name is not a plain DNS name, the
+  variable is left **unset**: no name is invented, and the app starts normally. The
+  launcher re-checks the value is `https://` plus a lowercase hostname without port,
+  userinfo or path, and refuses to run (125) on anything else.
+- **Scheme.** Always `https`. The gateway's own listener is plain HTTP on loopback or
+  behind the operator's TLS proxy; a browser-facing link needs the scheme the *visitor*
+  uses, and the supported deployments (reverse-proxy.md) put TLS in front of every public
+  name. The value is therefore a statement of the public address, not a description of
+  the gateway-to-worker hop. A deployment that exposes an app over plain HTTP only has
+  no correct value to publish; its apps keep using their own variable.
+- **Provision, import and export.** Not published there. Provisioning runs only the
+  image-owned hook, never app code (as with D44), so nothing could read it; import and
+  export recovery end in an ordinary serve start, which publishes it.
+- **No new surface.** An environment variable set by the launcher, like D44: no listener,
+  Landlock rule, seccomp rule or network path changes, and no new API shape beyond the
+  name being reserved. D51's sentence that nothing changes in PocketBase's own URL
+  settings stands: the platform publishes a value and touches no setting.

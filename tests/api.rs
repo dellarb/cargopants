@@ -1982,26 +1982,28 @@ async fn variables_secrets_and_reserved_settings() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "PLATFORM_ADMIN_UI",
-            "PLATFORM_EGRESS",
-            "PLATFORM_EXEC_TIMEOUT",
-            "PLATFORM_IDLE_TIMEOUT",
-            "PLATFORM_LAN_EGRESS",
-            "PLATFORM_MEMORY_LIMIT",
-            "PLATFORM_MODE",
-            "PLATFORM_NOTIFY",
-            "PLATFORM_STORAGE_ALLOWANCE"
-        ]
-    );
+    // D73: the platform-set public URL is listed beside the settings, read-only.
+    let url_env = platform_gateway::naming::public_url_env();
+    let mut expected = vec![
+        "PLATFORM_ADMIN_UI",
+        "PLATFORM_EGRESS",
+        "PLATFORM_EXEC_TIMEOUT",
+        "PLATFORM_IDLE_TIMEOUT",
+        "PLATFORM_LAN_EGRESS",
+        "PLATFORM_MEMORY_LIMIT",
+        "PLATFORM_MODE",
+        "PLATFORM_NOTIFY",
+        "PLATFORM_STORAGE_ALLOWANCE",
+        url_env.as_str(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
     assert!(
         b["variables"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|v| v["reserved"] == true)
+            .all(|v| v["reserved"] == true && (v["read_only"] == (v["name"] == url_env.as_str())))
     );
     // An app key sets ordinary variables and a secret.
     let (s, b) = h.send("PATCH", t, url, &akey, json!({"variables": {"SMTP_HOST": {"value": "smtp.example.test"}, "SMTP_PASSWORD": {"value": "s3cret-value-xyz", "secret": true}}})).await;

@@ -2918,15 +2918,23 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                 app.created_at.clone(),
             ),
         };
-        out.push(json!({"name": name, "secret": false, "value": value, "reserved": true, "updated_at": at}));
+        out.push(json!({"name": name, "secret": false, "value": value, "reserved": true, "read_only": false, "updated_at": at}));
     }
+    // D73: the platform-set public URL is shown, never writable (`read_only`). Its value is what
+    // the next start publishes; `null` when no valid primary was found (the variable is unset).
+    let url = crate::lifecycle::primary_public_url(&app.hostnames);
+    out.push(json!({
+        "name": crate::naming::public_url_env(), "secret": false,
+        "value": if url.is_empty() { Value::Null } else { json!(url) },
+        "reserved": true, "read_only": true, "updated_at": app.created_at,
+    }));
     for r in rows
         .iter()
         .filter(|r| !validate::is_reserved_prefix(&r.name))
     {
         out.push(json!({
             "name": r.name, "secret": r.secret, "value": if r.secret { Value::Null } else { json!(r.value) },
-            "reserved": false, "updated_at": r.updated_at,
+            "reserved": false, "read_only": false, "updated_at": r.updated_at,
         }));
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

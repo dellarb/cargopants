@@ -47,6 +47,13 @@ pub fn env_name(suffix: &str) -> String {
     format!("{ENV_PREFIX}_{suffix}")
 }
 
+/// D73: the worker environment variable that publishes the app's primary public URL,
+/// `<ENV_PREFIX>_PUBLIC_URL_PRIMARY`. The launcher is built with this exact name
+/// (`PUBLIC_URL_ENV` in `gateway names`), so C never spells the product.
+pub fn public_url_env() -> String {
+    env_name("PUBLIC_URL_PRIMARY")
+}
+
 /// `KEY=value` lines for packaging scripts and the test harness
 /// (`gateway names`). The only way non-Rust code learns these values.
 pub fn render_names() -> String {
@@ -67,7 +74,12 @@ pub fn render_names() -> String {
         ("BACKUP_METADATA_FILE", BACKUP_METADATA_FILE),
         ("LOCK_FILE", LOCK_FILE),
     ];
-    rows.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+    let public_url_env = public_url_env();
+    rows.iter()
+        .copied()
+        .chain([("PUBLIC_URL_ENV", public_url_env.as_str())])
+        .map(|(k, v)| format!("{k}={v}\n"))
+        .collect()
 }
 
 #[cfg(test)]

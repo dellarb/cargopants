@@ -464,7 +464,7 @@ class Egress(unittest.TestCase):
                     f"{os.getpid()} {port} {sibling / 'marker'} {root / 'platform.db'} "
                     f"{app / 'release' / 'pb_public' / 'index.html'} egress 0 {sibling_uid} {LANDLOCK}")
                 cmd = [str(LAUNCHER), "serve", str(NATIVE), str(app / "release"), str(app / "pb_data"),
-                       str(app / "tmp"), str(free_port()), str(app / "release" / "pb_hooks"), "on", str(64 << 20), LANDLOCK]
+                       str(app / "tmp"), str(free_port()), str(app / "release" / "pb_hooks"), "on", str(64 << 20), LANDLOCK, ""]
                 # Without the broker socket (egress on or off): refused before anything runs.
                 for egress in ("on", "off"):
                     c = list(cmd)
@@ -809,7 +809,7 @@ class MemoryLimit(unittest.TestCase):
             app_layout(app, uid)
             port = free_port()
             cmd = [str(LAUNCHER), "serve", str(POCKETBASE), str(app / "release"), str(app / "pb_data"),
-                   str(app / "tmp"), str(port), str(app / "release" / "pb_hooks"), "off", str(64 << 20), LANDLOCK]
+                   str(app / "tmp"), str(port), str(app / "release" / "pb_hooks"), "off", str(64 << 20), LANDLOCK, ""]
             proc, broker = launch(cmd, uid, port, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 wait_for(lambda: http(port, "GET", "/api/health", "solo.test", timeout=2)[0] == 200, 20, "PocketBase")

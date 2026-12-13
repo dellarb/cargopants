@@ -596,3 +596,104 @@ async fn management_host_change_moves_generated_names_without_dropping_old_ones(
         ]
     );
 }
+
+#[tokio::test]
+async fn the_published_public_url_follows_the_primary_and_cannot_be_set_by_an_app() {
+    // D73: every start publishes `https://<primary>`; a primary change is seen by the next
+    // start, a custom primary is published as is, and no stored variable can stand in for it.
+    let h = Harness::new().await;
+    let name = platform_gateway::naming::public_url_env();
+    let (s, a) = h
+        .create(json!({"id": "scouts", "hostnames": ["Members.Example.Org"]}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{a}");
+    // (a) a new app's primary is its generated name.
+    assert_eq!(
+        h.p.public_url("scouts").await.unwrap(),
+        "https://scouts.manage.example.test"
+    );
+    // (d) a custom primary is published as the custom name (lowercase, no port or slash);
+    // (c) the very next start sees it, nothing restarted by the change itself.
+    let (s, b) = h.primary("scouts", "members.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        h.p.public_url("scouts").await.unwrap(),
+        "https://members.example.org"
+    );
+    // Secondary and generated names are not published; moving back publishes the generated one.
+    let (s, b) = h.primary("scouts", "scouts.manage.example.test").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        h.p.public_url("scouts").await.unwrap(),
+        "https://scouts.manage.example.test"
+    );
+    // (b) the variables API refuses the name (reserved), for app and host keys alike.
+    let url = "/api/v1/apps/scouts/variables";
+    let t = "/api/v1/apps/{id}/variables";
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {name.clone(): {"value": "https://evil.test"}}}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "reserved_variable"),
+        "{b}"
+    );
+    let (s, _) = h
+        .send(
+            "PATCH",
+            t,
+            url,
+            BOOTSTRAP,
+            json!({"variables": {name.to_ascii_lowercase(): {"value": "x"}}}),
+        )
+        .await;
+    assert!(s.is_client_error(), "a lowercase spelling is refused too");
+    // The list shows it, read-only, with the URL the next start publishes; ordinary rows are not.
+    let (_, l) = h.get(t, url, Some(BOOTSTRAP)).await;
+    let row = l["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == name.as_str())
+        .unwrap_or_else(|| panic!("{l}"));
+    assert_eq!(row["value"], "https://scouts.manage.example.test");
+    assert_eq!(
+        (row["read_only"].clone(), row["reserved"].clone()),
+        (json!(true), json!(true))
+    );
+    assert!(
+        l["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["read_only"] == true)
+            .count()
+            == 1
+    );
+    // A row an older version (or a restored backup) might hold never reaches a worker, in any spelling.
+    for spelling in [name.clone(), name.to_ascii_lowercase()] {
+        h.p.db.with(|c| {
+            c.execute(
+                "INSERT INTO app_variables(app_id,name,value,secret,updated_at) \
+                 VALUES('scouts',?1,'https://evil.test',0,'t')",
+                [&spelling],
+            )
+            .unwrap()
+        });
+    }
+    let (env, _) = h.p.worker_env("scouts").await.unwrap();
+    assert!(
+        !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(&name)),
+        "a stored value must not reach the worker: {env:?}"
+    );
+    assert_eq!(
+        h.p.public_url("scouts").await.unwrap(),
+        "https://scouts.manage.example.test"
+    );
+}

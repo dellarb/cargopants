@@ -45,6 +45,31 @@ fn worker_address_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     env
 }
 
+/// D73: the public URL a worker is told: `https://` plus the app's primary hostname (D51),
+/// lowercase, no port, path or trailing slash; empty (publish nothing) when the app has no
+/// primary row or its name is not a plain hostname. The scheme is always https: a browser reaches
+/// the app through the operator's TLS front, never through the gateway's own listener.
+pub fn primary_public_url(hostnames: &[db::HostnameRow]) -> String {
+    let mut primary = hostnames.iter().filter(|h| h.primary);
+    let (Some(h), None) = (primary.next(), primary.next()) else {
+        return String::new();
+    };
+    let name = h.hostname.to_ascii_lowercase();
+    let plain = !name.is_empty()
+        && name.len() <= 253
+        && name
+            .split('.')
+            .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    if plain {
+        format!("https://{name}")
+    } else {
+        String::new()
+    }
+}
+
 const TAIL_BYTES: usize = 8192;
 const HEAD_BYTES: usize = 1024;
 const REPORT_TAIL_BYTES: usize = 768;
@@ -80,6 +105,9 @@ pub struct WorkerOptions {
     /// D66: LAN egress. Only widens the destinations a brokered connect may reach.
     pub lan: bool,
     pub memory_limit: Option<u64>,
+    /// D73: `https://<primary hostname>`, or empty when no valid primary is found (published
+    /// nothing, fail closed). Read from the routed names at this start.
+    pub public_url: String,
     /// False when the reporting hook could not be added (a release file uses its name).
     pub discovery: bool,
 }
@@ -523,6 +551,7 @@ impl Platform {
             // API refuses to set them, but a row written by an older version may still exist,
             // and the launcher would refuse the entry and fail the start. Deleting such a row
             // stays possible through the API.
+            // (D73's published URL name is launcher-controlled in any spelling.)
             if crate::validate::is_reserved_prefix(&r.name)
                 || crate::validate::is_launcher_controlled(&r.name)
             {
@@ -544,6 +573,16 @@ impl Platform {
             env.push((r.name, value));
         }
         Ok((env, secrets))
+    }
+
+    /// D73: the URL a start of this app publishes, read from the routed names now, so a primary
+    /// change is seen by the next start (a running worker keeps the value it started with).
+    pub async fn public_url(&self, id: &str) -> Result<String> {
+        let idc = id.to_string();
+        let app = self.db.run(move |c| db::get_app(c, &idc)).await?;
+        Ok(app
+            .map(|a| primary_public_url(&a.hostnames))
+            .unwrap_or_default())
     }
 
     /// Wake path: start the active release for a routed request or the always-on reconciler.
@@ -955,6 +994,8 @@ impl Platform {
             .arg(if opts.egress { "on" } else { "off" })
             .arg(opts.memory_limit.unwrap_or(0).to_string())
             .arg(if self.isolation.landlock { "on" } else { "off" })
+            // D73: after the variable block in effect (the launcher applies it last, from argv).
+            .arg(&opts.public_url)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1582,6 +1623,7 @@ impl Platform {
             egress,
             lan,
             memory_limit: memory.and_then(|m| m.parse().ok()),
+            public_url: self.public_url(id).await?,
             discovery,
         })
     }
@@ -2694,6 +2736,40 @@ mod tests {
         let plain = "needs PocketBase 0.39.0 and/or http://127.0.0.1:8090/api/health (D9) /tmp";
         assert_eq!(w(plain), plain);
         assert_eq!(w("/a//b"), ".../b");
+    }
+
+    #[test]
+    fn the_public_url_is_https_plus_the_one_primary_and_fails_closed() {
+        // D73: only the primary, lowercase, no port; empty when there is not exactly one
+        // primary or the name is not a plain hostname.
+        let row = |h: &str, primary: bool| db::HostnameRow {
+            hostname: h.into(),
+            kind: "custom".into(),
+            primary,
+        };
+        let url = |v: &[db::HostnameRow]| primary_public_url(v);
+        assert_eq!(
+            url(&[
+                row("a.example.test", false),
+                row("Scouts.Example.Test", true)
+            ]),
+            "https://scouts.example.test"
+        );
+        assert_eq!(url(&[]), "");
+        assert_eq!(url(&[row("a.example.test", false)]), "");
+        assert_eq!(url(&[row("a.test", true), row("b.test", true)]), "");
+        for bad in [
+            "",
+            "a.test:8443",
+            "a.test/",
+            "a b.test",
+            "a..test",
+            "-a.test",
+            "a.test.",
+            "a@b.test",
+        ] {
+            assert_eq!(url(&[row(bad, true)]), "", "{bad:?}");
+        }
     }
 
     #[test]
