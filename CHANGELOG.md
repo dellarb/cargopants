@@ -5,6 +5,17 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Host settings read as a plain table: one row per variable, its value (with its
+  unit) and one sentence of detail. "App base" is now "Base domain", "Max active
+  workers" "Max apps running", "Storage floor" "Min host storage free", "Per-app
+  retained logs" "Log max size per app", and the scheduled-sleep toggle "Sleep
+  apps with scheduled jobs"; the API names (`base_domain`, …) no longer appear in
+  the UI. A stored value that is not a whole MiB still says so before saving.
+  The columns are now sized by CSS instead of inline styles, which the dashboard's
+  CSP refused (the widths never applied and each render logged a console error);
+  the same fix covers the keys tables' column widths and the backup form's number
+  inputs.
+
 - Every app has its own managed PocketBase identity by default (D70): new apps
   (with or without a human superuser, including scoped creation) and every import get
   a fresh one, with no delegated access until a host enrolls the app. Existing apps

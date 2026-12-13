@@ -266,18 +266,24 @@ async function main() {
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Host" }).waitFor();
     // Host settings are one neat table: a row per variable, with its value and
-    // explanation beside its name.
+    // a one-sentence detail beside its name.
     await page.getByRole("columnheader", { name: "Variable" }).waitFor();
-    await page.getByRole("columnheader", { name: "Explanation" }).waitFor();
-    for (const name of ["App base", "Max active workers", "Storage floor", "Per-app retained logs", "Log retention", "Let apps with scheduled jobs sleep"]) {
+    await page.getByRole("columnheader", { name: "Details" }).waitFor();
+    for (const name of ["Base domain", "Max apps running", "Min host storage free", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs"]) {
       await page.locator(".host-settings-table").getByText(name, { exact: true }).waitFor();
+    }
+    // Each detail is one sentence, not a paragraph of caveats.
+    const details = await page.locator(".host-settings-table .host-details").allInnerTexts();
+    assert.equal(details.length, 6, "one detail line per host setting");
+    for (const d of details) {
+      assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }
     const age = page.getByLabel(/Log retention/);
     const before = await age.inputValue();
     await age.fill(before === "13" ? "14" : "13");
     // The scheduled-sleep host setting (D36/D21) is a real toggle on this page,
     // off by default and persisted by the same save.
-    const sleep = page.getByLabel(/Let apps with scheduled jobs sleep/);
+    const sleep = page.getByLabel(/Sleep apps with scheduled jobs/);
     assert.equal(await sleep.isChecked(), false, "scheduled sleep is off by default");
     await sleep.check();
     await page.getByRole("button", { name: "Save host settings" }).click();
@@ -286,8 +292,8 @@ async function main() {
       fetch("/api/v1/host/settings").then((res) => res.json()));
     assert.equal(saved.scheduled_jobs_may_sleep, true, "the toggle persisted the host setting");
     await page.reload();
-    await page.getByLabel(/Let apps with scheduled jobs sleep/).waitFor();
-    assert.equal(await page.getByLabel(/Let apps with scheduled jobs sleep/).isChecked(), true,
+    await page.getByLabel(/Sleep apps with scheduled jobs/).waitFor();
+    assert.equal(await page.getByLabel(/Sleep apps with scheduled jobs/).isChecked(), true,
       "a reload shows the stored value");
     await page.goto(baseUrl + "/#/apps");
     await page.getByRole("heading", { name: "Apps" }).waitFor();

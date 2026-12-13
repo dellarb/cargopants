@@ -198,7 +198,8 @@
   }
 
   // Byte-valued host settings are stored in bytes but entered as whole MiB. The
-  // input shows MiB, the hint shows both, and the patch converts back.
+  // input shows MiB, a note beside it shows the exact stored value, and the patch
+  // converts back.
   var BYTES_PER_MIB = 1024 * 1024;
 
   function toMibString(bytes) {
@@ -207,10 +208,13 @@
     return n % BYTES_PER_MIB === 0 ? String(n / BYTES_PER_MIB) : String(Math.round(n / BYTES_PER_MIB));
   }
 
-  function mibHint(bytes, extra) {
+  // Editing is in whole MiB and saving rounds. A stored value that is not a
+  // whole MiB therefore gets a short note, so the change is visible before the
+  // save rather than silent.
+  function mibNote(bytes) {
     var n = Number(bytes);
-    var exact = isFinite(n) && n % BYTES_PER_MIB === 0 ? "" : " (stored as " + (isFinite(n) ? n : 0) + " bytes)";
-    return extra + " Currently " + api.formatBytes(bytes) + ", i.e. " + toMibString(bytes) + " MiB" + exact + " — saving as a whole MiB rounds to the nearest one.";
+    if (!isFinite(n) || n % BYTES_PER_MIB === 0) return null;
+    return "Stored as " + n + " bytes; saving rounds to the nearest MiB.";
   }
 
   // D58: release notes are plain text, written once with the upload.
@@ -1164,15 +1168,12 @@
       var interval = textInput({ type: "number", value: s.interval_minutes, minlength: 1 });
       interval.min = "1";
       interval.max = "10080";
-      interval.style.maxWidth = "9rem";
       var keepScheduled = textInput({ type: "number", value: s.keep_scheduled });
       keepScheduled.min = "1";
       keepScheduled.max = "100";
-      keepScheduled.style.maxWidth = "7rem";
       var keepPre = textInput({ type: "number", value: s.keep_pre_activation });
       keepPre.min = "1";
       keepPre.max = "100";
-      keepPre.style.maxWidth = "7rem";
       var saveBtn = el("button", { type: "submit", class: "button primary" }, "Save backup settings");
       var form = el(
         "form",
@@ -1180,7 +1181,7 @@
         el("div", { class: "stack" }, scheduled.label, pre.label),
         el(
           "div",
-          { class: "row" },
+          { class: "row backup-limits" },
           field("Interval (minutes, 1–10080)", interval),
           field("Scheduled archives kept", keepScheduled),
           field("Pre-activation archives kept", keepPre)
@@ -2614,7 +2615,7 @@
 
     var settingsCard = el("div", { class: "card" });
     settingsCard.appendChild(el("h2", null, "Host settings"));
-    var baseInput = textInput({ value: settings.base_domain || "", placeholder: "example.com (blank = management hostname)" });
+    var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
@@ -2630,27 +2631,36 @@
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
     };
-    // One row per variable: Variable | Value | Explanation. Each control carries
-    // the row's name as its aria-label, since the name cell is not a <label>.
-    function hostRow(apiName, name, control, explanation) {
+    // One row per variable: Variable | Value | Details. Each control carries the
+    // row's name as its aria-label, since the name cell is not a <label>.
+    function hostRow(name, control, unit, details, note) {
       control.setAttribute("aria-label", name);
+      var value = el("div", { class: "host-value" }, control);
+      if (unit) value.appendChild(el("span", { class: "host-unit" }, unit));
+      if (note) value.appendChild(el("span", { class: "host-note" }, note));
       return el("tr", null,
-        el("td", { class: "host-var" }, el("strong", null, name), el("span", { class: "mono" }, apiName)),
-        el("td", { class: "host-value" }, control),
-        el("td", { class: "small host-explain" }, explanation));
+        el("td", { class: "host-var" }, el("strong", null, name)),
+        el("td", null, value),
+        el("td", { class: "small host-details" }, details));
     }
+    // Column widths are a CSS rule on .host-settings-table, not an inline
+    // `col.style.width`: the dashboard's CSP allows style-src 'self' and no inline
+    // style, so a style attribute is refused (the widths never applied) and logs
+    // a console error.
     var settingsTable = el("table", { class: "host-settings-table" },
-      el("colgroup", null,
-        el("col", { style: "width: 24%" }),
-        el("col", { style: "width: 22%" }),
-        el("col", null)),
-      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Explanation")));
-    settingsTable.appendChild(hostRow("base_domain", "App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept."));
-    settingsTable.appendChild(hostRow("max_active_workers", "Max active workers", workersInput, "1–256; blank = no cap. Blank means no platform-imposed cap: container and host resources still constrain how many workers can run. With a cap set and saturated, a scheduled wake can miss its run (no replay)."));
-    settingsTable.appendChild(hostRow("storage_floor_bytes", "Storage floor", floorInput, mibHint(settings.storage_floor_bytes, "MiB free to preserve; 0 disables. Uploads, activations and portability operations must leave at least this much free space.")));
-    settingsTable.appendChild(hostRow("log_max_bytes", "Per-app retained logs", logBytesInput, mibHint(settings.log_max_bytes, "MiB. Older log data is pruned once an app exceeds this.")));
-    settingsTable.appendChild(hostRow("log_max_age_days", "Log retention", logAgeInput, "Days (1–3650). Log data older than this is pruned."));
-    settingsTable.appendChild(hostRow("scheduled_jobs_may_sleep", "Let apps with scheduled jobs sleep", sleepInput, "Off (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them. On: it sleeps between runs and is woken 30 s before a job is due (UTC) and kept up while it runs. Best effort: schedules the host cannot detect (unknown discovery, a hook-name collision, a changed cron timezone or interval) should use the app's always-on mode. Missed runs are not caught up."));
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
+    settingsTable.appendChild(hostRow("Base domain", baseInput, null,
+      "The domain apps are published under; blank uses the management hostname."));
+    settingsTable.appendChild(hostRow("Max apps running", workersInput, null,
+      "No platform limit; container and host limits still apply."));
+    settingsTable.appendChild(hostRow("Min host storage free", floorInput, "MiB",
+      "Uploads and activations stop below this much free space, and 0 disables it.", mibNote(settings.storage_floor_bytes)));
+    settingsTable.appendChild(hostRow("Log max size per app", logBytesInput, "MiB",
+      "Older log data is pruned past this size.", mibNote(settings.log_max_bytes)));
+    settingsTable.appendChild(hostRow("Log retention", logAgeInput, "days",
+      "Log data older than this is pruned."));
+    settingsTable.appendChild(hostRow("Sleep apps with scheduled jobs", sleepInput, null,
+      "Off keeps a scheduled app awake; on lets it sleep between runs (best effort)."));
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
@@ -2686,7 +2696,7 @@
       setBusy(saveBtn, true, "Saving…");
       try {
         var saved = await transport.request("/api/v1/host/settings", { method: "PATCH", body: patch });
-        toast("success", "Host settings saved. App base: " + (saved.base_domain || "(management hostname)") + ".");
+        toast("success", "Host settings saved. Base domain: " + (saved.base_domain || "(management hostname)") + ".");
         renderHost();
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));
@@ -2780,26 +2790,18 @@
      dead-key wording, so the tables cannot drift apart.
      D63: host-scope keys and app-scope keys are the two things an operator looks
      for here, so they get separate tables. Both are built by buildKeysTable and
-     share KEY_COLS, so the two read as one grid split by purpose. */
+     share the .keys-table column widths, so the two read as one grid split by
+     purpose. */
   function isHostKey(key) {
     return !!(key.scope && key.scope.type === "host");
   }
 
-  // Column widths, declared once and applied to every keys table (host, app and
-  // stubs) so the three line up. Name is left to take the slack; a percentage on
-  // the action column clipped "Revoke", so that one sizes to its buttons.
-  var KEY_COLS = ["", "13%", "24%", "10%", "10%", "10%", "1%"];
-
+  // Column widths live in app.css (.keys-table), not in inline styles: the
+  // dashboard's CSP allows style-src 'self' and no inline style, so `col.style`
+  // was refused and logged a console error.
   function buildKeysTable(rows, stubs, canRotate, appOptions) {
     appOptions = appOptions || [];
-    var table = el("table", null);
-    var cols = el("colgroup", null);
-    KEY_COLS.forEach(function (width) {
-      var col = el("col");
-      if (width) col.style.width = width;
-      cols.appendChild(col);
-    });
-    table.appendChild(cols);
+    var table = el("table", { class: "keys-table" });
     // No hidden text in the action heading: the buttons name their own action, and
     // an absolutely-positioned visually-hidden span escapes the table's overflow and
     // widens the page on a phone.
