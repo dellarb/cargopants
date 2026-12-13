@@ -197,12 +197,6 @@ h3 {
 .muted { color: var(--muted); }
 .small { font-size: 0.8125rem; line-height: 1.5; }
 .card p.small.muted, .card p.muted.small { max-width: 96ch; }
-/* An explanatory line belongs under the heading it explains, not a paragraph
- * further down: keep it tight and read it on the card's measure. */
-.card > p.card-lede { margin: 0 0 0.875rem; max-width: 96ch; }
-/* A compact card is a working form, not a titled section: less air, no dead space. */
-.card.card-compact { padding: 0.9rem 1.125rem 1rem; }
-.card.card-compact > p.card-lede { margin: 0.2rem 0 0.7rem; }
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em; overflow-wrap: anywhere;

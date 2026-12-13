@@ -1626,84 +1626,85 @@
 
   async function renderReleasesTab(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack" });
-    var uploadAlert = el("div", null);
-    var listSlot = el("div", null);
-    wrap.appendChild(uploadAlert);
-    wrap.appendChild(listSlot);
+    var card = el("div", { class: "card" });
+    var uploadBtn = el("button", { type: "button", class: "button primary small" }, "Upload release");
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Releases (newest first)"), el("div", { class: "card-head-actions" }, uploadBtn)));
+    var listSlot = el("div", null, el("p", { class: "muted small" }, "Loading releases…"));
+    card.appendChild(listSlot);
+    wrap.appendChild(card);
     slot.appendChild(wrap);
+    uploadBtn.addEventListener("click", openUploadDialog);
 
-    var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
-    var fileInfo = el("span", { class: "hint" }, "");
-    fileInput.addEventListener("change", function () {
-      var file = fileInput.files && fileInput.files[0];
-      fileInfo.textContent = file ? file.name + " · " + api.formatBytes(file.size) : "";
-    });
-    var uploadBtn = el("button", { type: "submit", class: "button primary" }, "Upload release ZIP");
-    var uploadForm = el("div", { class: "card card-compact" });
-    // One line under the heading, not a wrapped paragraph: the details are in the agent guide.
-    uploadForm.appendChild(el("p", { class: "muted small card-lede" }, "An immutable ZIP of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."));
-    // D58: an optional, write-once plain-text note shown next to the version in the list.
-    var NOTES_MAX = 1000;
-    var notesHint = el("span", { class: "hint" }, NOTES_HINT);
-    var notesCount = el("span", { class: "notes-count", "aria-hidden": "true" }, String(NOTES_MAX));
-    var notesInput = el("textarea", {
-      id: "release-notes",
-      rows: "2",
-      maxlength: String(NOTES_MAX),
-      placeholder: "Optional: what changed in this release",
-      spellcheck: "true",
-      "aria-describedby": "release-notes-hint release-notes-count",
-    });
-    notesHint.id = "release-notes-hint";
-    notesCount.id = "release-notes-count";
-    var notesCountText = notesCount.firstChild;
-    notesInput.addEventListener("input", function () {
-      var left = NOTES_MAX - notesInput.value.length;
-      notesCountText.nodeValue = left > 0 ? String(left) : "0";
-      notesCount.classList.toggle("full", left <= 0);
-    });
-    var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note (optional)", notesInput);
-    notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
-    var zipField = field("Release ZIP (max 64 MiB)", fileInput);
-    var form = el("form", null, zipField, notesField, el("div", { class: "form-actions" }, uploadBtn, el("span", { class: "file-info" }, fileInfo)));
-    form.addEventListener("submit", async function (event) {
-      event.preventDefault();
-      while (uploadAlert.firstChild) uploadAlert.removeChild(uploadAlert.firstChild);
-      var file = fileInput.files && fileInput.files[0];
-      if (!file) {
-        uploadAlert.appendChild(alertBox("error", null, "Choose a release ZIP first."));
-        return;
-      }
-      var note = notesInput.value.trim();
-      if (note.length > NOTES_MAX) {
-        uploadAlert.appendChild(alertBox("error", null, "The release note is longer than " + NOTES_MAX + " characters."));
-        notesInput.focus();
-        return;
-      }
-      setBusy(uploadBtn, true, "Uploading…");
-      try {
-        var uploaded = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases", {
-          method: "POST",
-          rawBody: file,
-          contentType: "application/zip",
-          headers: note ? { "X-Release-Notes": note } : {},
-        });
-        var rel = uploaded && uploaded.release;
-        toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
-        fileInput.value = "";
-        fileInfo.textContent = "";
-        notesInput.value = "";
-        notesCountText.nodeValue = String(NOTES_MAX);
-        notesCount.classList.remove("full");
-        await loadReleases();
-      } catch (err) {
-        uploadAlert.appendChild(errorAlert(err));
-      } finally {
-        setBusy(uploadBtn, false);
-      }
-    });
-    uploadForm.appendChild(form);
-    wrap.insertBefore(uploadForm, listSlot);
+    /* Built fresh on each open: no stale file or note survives a cancel, and
+     * the single release-notes id exists in the DOM only while open. */
+    function openUploadDialog() {
+      var dialogAlert = el("div", null);
+      var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
+      var fileInfo = el("span", { class: "hint" }, "");
+      fileInput.addEventListener("change", function () {
+        var file = fileInput.files && fileInput.files[0];
+        fileInfo.textContent = file ? file.name + " · " + api.formatBytes(file.size) : "";
+      });
+      // D58: an optional, write-once plain-text note shown next to the version in the list.
+      var NOTES_MAX = 1000;
+      var notesHint = el("span", { class: "hint" }, NOTES_HINT);
+      var notesCount = el("span", { class: "notes-count", "aria-hidden": "true" }, String(NOTES_MAX));
+      var notesInput = el("textarea", {
+        id: "release-notes",
+        rows: "2",
+        maxlength: String(NOTES_MAX),
+        placeholder: "Optional: what changed in this release",
+        spellcheck: "true",
+        "aria-describedby": "release-notes-hint release-notes-count",
+      });
+      notesHint.id = "release-notes-hint";
+      notesCount.id = "release-notes-count";
+      var notesCountText = notesCount.firstChild;
+      notesInput.addEventListener("input", function () {
+        var left = NOTES_MAX - notesInput.value.length;
+        notesCountText.nodeValue = left > 0 ? String(left) : "0";
+        notesCount.classList.toggle("full", left <= 0);
+      });
+      var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note (optional)", notesInput);
+      notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
+      var modal = formDialog({
+        title: "Upload release",
+        saveLabel: "Upload release ZIP",
+        busyLabel: "Uploading…",
+        nodes: [
+          el("p", { class: "muted small" }, "An immutable ZIP of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."),
+          dialogAlert,
+          field("Release ZIP (max 64 MiB)", fileInput),
+          fileInfo,
+          notesField,
+        ],
+        action: async function () {
+          var file = fileInput.files && fileInput.files[0];
+          if (!file) {
+            dialogAlert.replaceChildren(alertBox("error", null, "Choose a release ZIP first."));
+            return false;
+          }
+          var note = notesInput.value.trim();
+          if (note.length > NOTES_MAX) {
+            dialogAlert.replaceChildren(alertBox("error", null, "The release note is longer than " + NOTES_MAX + " characters."));
+            notesInput.focus();
+            return false;
+          }
+          var uploaded = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases", {
+            method: "POST",
+            rawBody: file,
+            contentType: "application/zip",
+            headers: note ? { "X-Release-Notes": note } : {},
+          });
+          var rel = uploaded && uploaded.release;
+          toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
+          await loadReleases();
+        },
+      });
+      var first = modal.querySelector("input");
+      if (first) first.focus();
+      return modal;
+    }
 
     async function loadReleases() {
       while (listSlot.firstChild) listSlot.removeChild(listSlot.firstChild);
@@ -1711,11 +1712,9 @@
         var body = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases");
         var releases = (body && body.releases) || [];
         if (releases.length === 0) {
-          listSlot.appendChild(alertBox("warning", null, "No releases uploaded yet. Upload a ZIP above, then activate it."));
+          listSlot.appendChild(alertBox("warning", null, "No releases uploaded yet. Upload a ZIP with the Upload release button, then activate it."));
           return;
         }
-        var card = el("div", { class: "card" });
-        card.appendChild(el("h2", null, "Releases (newest first)"));
         var tableWrap = el("div", { class: "table-wrap" });
         var table = el("table", null);
         table.appendChild(
@@ -1725,8 +1724,7 @@
           table.appendChild(buildReleaseRow(app, rel, alertSlot, loadReleases));
         });
         tableWrap.appendChild(table);
-        card.appendChild(tableWrap);
-        listSlot.appendChild(card);
+        listSlot.appendChild(tableWrap);
       } catch (err) {
         listSlot.appendChild(errorAlert(err));
       }
@@ -1904,7 +1902,9 @@
 
   function buildHostnamesCard(app, refresh) {
     var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Hostnames"));
+    var addBtn = el("button", { type: "button", class: "button primary small" }, "Add hostname");
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Hostnames"), el("div", { class: "card-head-actions" }, addBtn)));
+    addBtn.addEventListener("click", openAddHostnameDialog);
     card.appendChild(el("p", { class: "muted small" }, "Every name below routes to this app at once. Primary is a label only: changing it redirects nothing, restarts no worker and leaves PocketBase's own URL settings alone. DNS and certificates are yours to provide."));
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", { class: "table" });
@@ -1951,27 +1951,40 @@
     table.appendChild(tbody);
     tableWrap.appendChild(table);
     card.appendChild(tableWrap);
-    var addSlot = el("div", null);
-    var input = textInput({ placeholder: "notes.example.org" });
-    var addBtn = el("button", { type: "submit", class: "button primary" }, "Add hostname");
-    var form = el("form", { class: "row" }, input, addBtn);
-    form.addEventListener("submit", async function (event) {
-      event.preventDefault();
-      while (addSlot.firstChild) addSlot.removeChild(addSlot.firstChild);
-      var name = input.value.trim();
-      if (!name) return;
-      setBusy(addBtn, true, "Adding…");
-      try {
-        await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/hostnames", { method: "POST", body: { hostname: name } });
-        toast("success", name + " now routes to " + app.id + ".");
-        refresh();
-      } catch (err) {
-        addSlot.appendChild(errorAlert(err));
-        setBusy(addBtn, false);
-      }
-    });
-    card.appendChild(addSlot);
-    card.appendChild(form);
+    function openAddHostnameDialog() {
+      var dialogAlert = el("div", null);
+      var input = textInput({ placeholder: "notes.example.org" });
+      var modal = formDialog({
+        title: "Add hostname",
+        saveLabel: "Add hostname",
+        busyLabel: "Adding…",
+        nodes: [
+          el("p", { class: "muted small" }, "The name routes to this app as soon as it is added. DNS and certificates are yours to provide."),
+          dialogAlert,
+          field("Hostname", input),
+        ],
+        action: async function () {
+          var name = input.value.trim();
+          if (!name) {
+            dialogAlert.replaceChildren(alertBox("error", null, "Enter a hostname first."));
+            return false;
+          }
+          await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/hostnames", { method: "POST", body: { hostname: name } });
+          toast("success", name + " now routes to " + app.id + ".");
+          refresh();
+        },
+      });
+      var saveBtn = modal.querySelector(".modal-actions .button.primary");
+      input.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (saveBtn && !saveBtn.disabled) saveBtn.click();
+        }
+      });
+      var first = modal.querySelector("input");
+      if (first) first.focus();
+      return modal;
+    }
     return card;
   }
 
@@ -2012,7 +2025,9 @@
 
     /* --- Ordinary variables (staged, one atomic PATCH) --- */
     var ordinaryCard = el("div", { class: "card" });
-    ordinaryCard.appendChild(el("h2", null, "Ordinary variables"));
+    var addVariableBtn = el("button", { type: "button", class: "button primary small" }, "Add variable");
+    ordinaryCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Ordinary variables"), el("div", { class: "card-head-actions" }, addVariableBtn)));
+    addVariableBtn.addEventListener("click", openAddVariableDialog);
     ordinaryCard.appendChild(el("p", { class: "muted small" }, "Read by app code via the environment ($os.getenv). Secret values are write-only: reads always return null, so secrets show masked here and must be re-entered to change. Saving applies atomically; a running app restarts at most once and only if an ordinary value changed."));
     var dirty = new Map();
     var stagedDeletes = new Set();
@@ -2042,7 +2057,7 @@
       refreshCounter();
     }
     if (ordinary.length === 0) {
-      ordinaryCard.appendChild(el("p", { class: "muted" }, "No ordinary variables set yet. Add one below."));
+      ordinaryCard.appendChild(el("p", { class: "muted" }, "No ordinary variables set yet. Add one with the Add variable button."));
     }
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", null);
@@ -2091,45 +2106,52 @@
     ordinaryCard.appendChild(tableWrap);
 
     var addList = el("div", null);
-    var newName = textInput({ placeholder: "SMTP_HOST" });
-    var newValue = textInput({ placeholder: "value" });
-    var newSecret = el("input", { type: "checkbox" });
-    var addBtn = el("button", { type: "button", class: "button" }, "Stage new variable");
-    addBtn.addEventListener("click", function () {
-      var name = newName.value.trim();
-      if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) {
-        toast("error", "Variable names must match [A-Z_][A-Z0-9_]*.");
-        return;
-      }
-      if (rowsByName[name] || adds.some(function (a) { return a.name === name; })) {
-        toast("error", "A variable named " + name + " already exists or is staged.");
-        return;
-      }
-      var entry = { name: name, value: newValue.value, secret: newSecret.checked };
-      adds.push(entry);
-      var line = el("div", { class: "row" }, el("span", { class: "mono" }, name), entry.secret ? badge("secret · write-only", "warn") : el("span", { class: "small" }, entry.value), el("span", { class: "small muted" }, "(staged)"));
-      var removeBtn = el("button", { type: "button", class: "button small" }, "Remove");
-      removeBtn.addEventListener("click", function () {
-        adds = adds.filter(function (a) { return a !== entry; });
-        line.remove();
-        refreshCounter();
-      });
-      line.appendChild(removeBtn);
-      addList.appendChild(line);
-      newName.value = "";
-      newValue.value = "";
-      newSecret.checked = false;
-      refreshCounter();
-    });
-    ordinaryCard.appendChild(el("h3", null, "Add a variable"));
-    ordinaryCard.appendChild(
-      el("div", { class: "row" },
-        el("span", { class: "inline-field" }, el("label", null, "Name"), newName),
-        el("span", { class: "inline-field" }, el("label", null, "Value"), newValue),
-        el("label", { class: "checkbox-line" }, newSecret, document.createTextNode("Secret (write-only)")))
-    );
-    ordinaryCard.appendChild(el("div", { class: "form-actions" }, addBtn));
     ordinaryCard.appendChild(addList);
+
+    /* The dialog only stages: it never calls the API. The Save button below
+     * still applies adds, edits and deletes in one atomic PATCH. */
+    function openAddVariableDialog() {
+      var dialogAlert = el("div", null);
+      var newName = textInput({ placeholder: "SMTP_HOST" });
+      var newValue = textInput({ placeholder: "value" });
+      var newSecret = el("input", { type: "checkbox" });
+      var modal = formDialog({
+        title: "Add a variable",
+        saveLabel: "Stage new variable",
+        nodes: [
+          dialogAlert,
+          field("Name", newName),
+          field("Value", newValue),
+          el("label", { class: "checkbox-line" }, newSecret, document.createTextNode("Secret (write-only)")),
+        ],
+        action: function () {
+          var name = newName.value.trim();
+          if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) {
+            dialogAlert.replaceChildren(alertBox("error", null, "Variable names must match [A-Z_][A-Z0-9_]*."));
+            return false;
+          }
+          if (rowsByName[name] || adds.some(function (a) { return a.name === name; })) {
+            dialogAlert.replaceChildren(alertBox("error", null, "A variable named " + name + " already exists or is staged."));
+            return false;
+          }
+          var entry = { name: name, value: newValue.value, secret: newSecret.checked };
+          adds.push(entry);
+          var line = el("div", { class: "row" }, el("span", { class: "mono" }, name), entry.secret ? badge("secret · write-only", "warn") : el("span", { class: "small" }, entry.value), el("span", { class: "small muted" }, "(staged)"));
+          var removeBtn = el("button", { type: "button", class: "button small" }, "Remove");
+          removeBtn.addEventListener("click", function () {
+            adds = adds.filter(function (a) { return a !== entry; });
+            line.remove();
+            refreshCounter();
+          });
+          line.appendChild(removeBtn);
+          addList.appendChild(line);
+          refreshCounter();
+        },
+      });
+      var first = modal.querySelector("input");
+      if (first) first.focus();
+      return modal;
+    }
     ordinaryCard.appendChild(el("div", { class: "spacer-1" }));
     ordinaryCard.appendChild(el("div", { class: "form-actions" }, saveBtn, changeCounter));
     saveBtn.addEventListener("click", async function () {

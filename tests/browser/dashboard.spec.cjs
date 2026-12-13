@@ -349,8 +349,10 @@ async function main() {
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");
-    await page.getByPlaceholder("notes.example.org").fill("extra.example.test");
     await page.getByRole("button", { name: "Add hostname" }).click();
+    await dialog.getByPlaceholder("notes.example.org").fill("extra.example.test");
+    await dialog.getByRole("button", { name: "Add hostname" }).click();
+    await dialog.waitFor({ state: "detached" });
     for (const row of [alias, original]) {
       await row.getByRole("button", { name: "Make primary" }).click();
       await dialog.getByRole("button", { name: "Make primary" }).click();
@@ -364,14 +366,18 @@ async function main() {
 
   await step("variables: staged save, secret stays masked after reload", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
-    await page.locator('input[placeholder="SMTP_HOST"]').waitFor();
-    await page.locator('input[placeholder="value"]').fill("hello-ui");
-    await page.locator('input[placeholder="SMTP_HOST"]').fill("DASH_GREETING");
-    await page.getByRole("button", { name: "Stage new variable" }).click();
-    await page.locator('input[placeholder="SMTP_HOST"]').fill("DASH_SECRET");
-    await page.locator('input[placeholder="value"]').fill("browser-secret-value-98765");
-    await page.locator('label.checkbox-line', { hasText: "Secret (write-only)" }).locator("input[type=checkbox]").check();
-    await page.getByRole("button", { name: "Stage new variable" }).click();
+    await page.getByRole("button", { name: "Add variable" }).click();
+    const varDialog = page.getByRole("dialog");
+    await varDialog.locator('input[placeholder="value"]').fill("hello-ui");
+    await varDialog.locator('input[placeholder="SMTP_HOST"]').fill("DASH_GREETING");
+    await varDialog.getByRole("button", { name: "Stage new variable" }).click();
+    await varDialog.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Add variable" }).click();
+    await varDialog.locator('input[placeholder="SMTP_HOST"]').fill("DASH_SECRET");
+    await varDialog.locator('input[placeholder="value"]').fill("browser-secret-value-98765");
+    await varDialog.locator('label.checkbox-line', { hasText: "Secret (write-only)" }).locator("input[type=checkbox]").check();
+    await varDialog.getByRole("button", { name: "Stage new variable" }).click();
+    await varDialog.waitFor({ state: "detached" });
     await page.getByRole("button", { name: /Save 2 variable changes/ }).click();
     await page.locator("table").first().waitFor();
     await page.waitForTimeout(500);
@@ -407,21 +413,26 @@ async function main() {
 
   await step("upload a release ZIP through the UI", async () => {
     await page.locator('.tabs a[href*="tab=releases"]').click();
-    await page.locator('input[type="file"]').waitFor();
-    await page.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
+    await page.getByRole("button", { name: "Upload release" }).click();
+    const uploadDialog = page.getByRole("dialog");
+    await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
     // D58: the optional note travels as a header; markup must stay inert text.
     const note = "Browser note: paging fix <b>not bold</b> & done";
-    const noteField = page.getByLabel("Release note (optional)");
+    const noteField = uploadDialog.getByLabel("Release note (optional)");
     await noteField.fill(note);
-    assert.match(await page.locator(".notes-count").innerText(), /^\d+$/);
-    assert.match(await page.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
-    await page.getByRole("button", { name: "Upload release ZIP" }).click();
+    assert.match(await uploadDialog.locator(".notes-count").innerText(), /^\d+$/);
+    assert.match(await uploadDialog.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
+    await uploadDialog.getByRole("button", { name: "Upload release ZIP" }).click();
+    await uploadDialog.waitFor({ state: "detached" });
     await page.getByText("v1.0.0", { exact: true }).waitFor();
     const body = await page.locator("body").innerText();
     assert.match(body, /not activated yet|Browser fixture/);
     assert.equal(body.includes(note), true, "the stored note is shown beside the version");
     assert.equal(await page.locator(".release-note-text b").count(), 0, "the note is never rendered as markup");
-    assert.equal(await noteField.inputValue(), "", "the note field resets after a successful upload");
+    // The dialog is built fresh on each open, so a reopened one starts empty.
+    await page.getByRole("button", { name: "Upload release" }).click();
+    assert.equal(await page.getByRole("dialog").getByLabel("Release note (optional)").inputValue(), "", "a reopened upload dialog starts empty");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   });
 
   await step("activate the release through the UI", async () => {
