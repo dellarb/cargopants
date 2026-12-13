@@ -5,6 +5,20 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Per-connector event subscriptions (D57): each webhook/ntfy, Telegram and
+  SMTP connector now chooses its own subset of the same event kinds and
+  delivers only those, so one destination no longer forces another's
+  selection. The dashboard groups the exact kinds for selection (Problems,
+  Host & capacity, Worker lifecycle, Schedules, Apps & releases, Keys &
+  access) with all/none group shortcuts and an accessible mixed state for a
+  partial choice; groups are UI-only and only the flat list is stored. An
+  explicitly empty selection delivers nothing. Existing setups keep
+  working losslessly: a connector with no list of its own inherits the
+  legacy host-wide selection, which also stays a writable field for
+  existing API clients. Connector types, the per-app opt-out, cooldowns,
+  bounded best-effort delivery, payload schemas, secret masking and the
+  test button are unchanged.
+
 - Granular opt-in notifications (D56): the existing host notification
   selector gains default-off kinds for worker start/stop/restart (with
   the D55 reason), routine scheduled wakes (separate from

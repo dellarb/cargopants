@@ -2,8 +2,9 @@
 //! and bounded, non-blocking delivery to webhook/ntfy, Telegram and SMTP.
 //!
 //! Producers (`Platform::log_event`, the host-floor edge) only ever
-//! `try_send` into a bounded queue. A single consumer task filters by the
-//! subscribed kinds and the per-app `PLATFORM_NOTIFY` toggle, applies a
+//! `try_send` into a bounded queue. A single consumer task filters by each
+//! connector's own subscribed kinds (D57) and the per-app `PLATFORM_NOTIFY`
+//! toggle, applies a
 //! per-(channel, kind, app) cooldown, and delivers under a small semaphore
 //! with bounded retries (D48), no persistent queue, and no
 //! error path that logs through `log_event` (recursion, I16). Failures are
@@ -292,6 +293,11 @@ pub struct WebhookCfg {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body_template: String,
+    /// D57: this connector's own selection. `None` keeps the legacy
+    /// host-wide `events` as a compatibility fallback; `Some([])` is a
+    /// deliberate "deliver nothing".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Category>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -301,6 +307,9 @@ pub struct TelegramCfg {
     pub chat_id: String,
     #[serde(default)]
     pub api_base: String,
+    /// D57: see `WebhookCfg::events`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Category>>,
 }
 
 fn default_smtp_port() -> u16 {
@@ -320,6 +329,9 @@ pub struct SmtpCfg {
     pub to: Vec<String>,
     #[serde(default)]
     pub tls: TlsMode,
+    /// D57: see `WebhookCfg::events`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Category>>,
 }
 impl Default for SmtpCfg {
     fn default() -> SmtpCfg {
@@ -331,12 +343,17 @@ impl Default for SmtpCfg {
             from: String::new(),
             to: Vec::new(),
             tls: TlsMode::default(),
+            events: None,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NotificationConfig {
+    /// The legacy host-wide selection (D41/D56). D57 keeps it as the
+    /// compatibility fallback for a connector that has no selection of its
+    /// own, so an existing setup — and an existing API client that still
+    /// PATCHes this field — keeps working unchanged.
     #[serde(default)]
     pub events: Vec<Category>,
     #[serde(default)]
@@ -345,6 +362,20 @@ pub struct NotificationConfig {
     pub telegram: Option<TelegramCfg>,
     #[serde(default)]
     pub smtp: Option<SmtpCfg>,
+}
+
+impl NotificationConfig {
+    /// D57: the selection one connector actually delivers on. Its own
+    /// selection wins, including a deliberately empty one; with none it
+    /// falls back to the legacy host-wide `events` (never to "everything").
+    pub fn events_for(&self, channel: Channel) -> &[Category] {
+        let own = match channel {
+            Channel::Webhook => self.webhook.as_ref().and_then(|w| w.events.as_deref()),
+            Channel::Telegram => self.telegram.as_ref().and_then(|t| t.events.as_deref()),
+            Channel::Smtp => self.smtp.as_ref().and_then(|s| s.events.as_deref()),
+        };
+        own.unwrap_or(self.events.as_slice())
+    }
 }
 
 /// Decrypt the stored settings (or defaults) for a DB connection.
@@ -364,6 +395,15 @@ pub fn load_config(
     }
 }
 
+/// D57: one connector's selection as the read shape — a kind list when it
+/// has its own, `null` when it falls back to the legacy host-wide one.
+fn events_json(events: Option<&[Category]>) -> Value {
+    match events {
+        Some(list) => json!(list.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+        None => Value::Null,
+    }
+}
+
 /// The masked read shape (D41): credentials become `null` when set, so a
 /// read body patched back unchanged keeps every stored credential.
 pub fn masked_json(cfg: &NotificationConfig) -> Value {
@@ -373,6 +413,10 @@ pub fn masked_json(cfg: &NotificationConfig) -> Value {
             "preset": w.preset.as_str(),
             "headers": if w.headers.is_empty() { json!({}) } else { Value::Null },
             "body_template": w.body_template,
+            // D57: null means "no selection of its own" (legacy fallback),
+            // not an empty selection — patching the read body back is
+            // lossless.
+            "events": events_json(w.events.as_deref()),
         })
     });
     let telegram = cfg.telegram.as_ref().map(|t| {
@@ -380,6 +424,7 @@ pub fn masked_json(cfg: &NotificationConfig) -> Value {
             "bot_token": Value::Null,
             "chat_id": t.chat_id,
             "api_base": t.api_base,
+            "events": events_json(t.events.as_deref()),
         })
     });
     let smtp = cfg.smtp.as_ref().map(|s| {
@@ -394,6 +439,7 @@ pub fn masked_json(cfg: &NotificationConfig) -> Value {
         if !s.password.is_empty() {
             m["password"] = Value::Null;
         }
+        m["events"] = events_json(s.events.as_deref());
         m
     });
     json!({
@@ -751,6 +797,39 @@ fn cred_invalid(field: &str) -> ApiError {
     )
 }
 
+/// D57: parse one connector's `events` value. An array is that connector's
+/// own selection, canonicalised to the D41/D56 kind order, and `[]` is a
+/// deliberate "deliver nothing" (never "inherit everything"); `null`
+/// removes the selection so the connector inherits the legacy host-wide
+/// one again.
+fn merge_events(v: &Value, field: &str) -> Result<Option<Vec<Category>>, ApiError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Array(items) => {
+            if items.len() > Category::ALL.len() {
+                return Err(invalid(field, "too many event kinds"));
+            }
+            let mut wanted: Vec<Category> = Vec::new();
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| bad(&format!("{field} entries must be strings")))?;
+                let cat = Category::parse(s).ok_or_else(|| invalid(field, "unknown event kind"))?;
+                if !wanted.contains(&cat) {
+                    wanted.push(cat);
+                }
+            }
+            Ok(Some(
+                Category::ALL
+                    .into_iter()
+                    .filter(|c| wanted.contains(c))
+                    .collect(),
+            ))
+        }
+        _ => Err(bad(&format!("{field} must be an array"))),
+    }
+}
+
 fn check_known(obj: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), ApiError> {
     if let Some(k) = obj.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(bad(&format!("unknown field {k:?} in {what}")));
@@ -814,8 +893,15 @@ pub fn merge(cur: &mut NotificationConfig, patch: &Value) -> Result<(), ApiError
         match v {
             Value::Null => cur.webhook = None,
             Value::Object(m) => {
-                check_known(m, &["url", "headers", "body_template", "preset"], "webhook")?;
+                check_known(
+                    m,
+                    &["url", "headers", "body_template", "preset", "events"],
+                    "webhook",
+                )?;
                 let mut w = cur.webhook.clone().unwrap_or_default();
+                if let Some(v) = m.get("events") {
+                    w.events = merge_events(v, "webhook.events")?;
+                }
                 if let Some(v) = m.get("url") {
                     w.url = req_string(v, "webhook.url")?;
                 }
@@ -855,8 +941,15 @@ pub fn merge(cur: &mut NotificationConfig, patch: &Value) -> Result<(), ApiError
         match v {
             Value::Null => cur.telegram = None,
             Value::Object(m) => {
-                check_known(m, &["bot_token", "chat_id", "api_base"], "telegram")?;
+                check_known(
+                    m,
+                    &["bot_token", "chat_id", "api_base", "events"],
+                    "telegram",
+                )?;
                 let mut t = cur.telegram.clone().unwrap_or_default();
+                if let Some(v) = m.get("events") {
+                    t.events = merge_events(v, "telegram.events")?;
+                }
                 if let Some(v) = m.get("bot_token") {
                     match v {
                         Value::Null => {}
@@ -886,10 +979,15 @@ pub fn merge(cur: &mut NotificationConfig, patch: &Value) -> Result<(), ApiError
             Value::Object(m) => {
                 check_known(
                     m,
-                    &["host", "port", "username", "password", "from", "to", "tls"],
+                    &[
+                        "host", "port", "username", "password", "from", "to", "tls", "events",
+                    ],
                     "smtp",
                 )?;
                 let mut s = cur.smtp.clone().unwrap_or_default();
+                if let Some(v) = m.get("events") {
+                    s.events = merge_events(v, "smtp.events")?;
+                }
                 if let Some(v) = m.get("host") {
                     s.host = req_string(v, "smtp.host")?;
                 }
@@ -1987,10 +2085,15 @@ impl NotifyService {
         let Some((cfg, allowed)) = self.load_for(&n).await else {
             return;
         };
-        if !allowed || !cfg.events.contains(&n.category) {
+        if !allowed {
             return;
         }
+        // D57: each connector filters on its own effective selection, so a
+        // kind subscribed to by one connector never reaches another.
         for channel in configured_channels(&cfg) {
+            if !cfg.events_for(channel).contains(&n.category) {
+                continue;
+            }
             if self.cooldown_blocks(channel, &n).await {
                 continue;
             }
@@ -2449,6 +2552,57 @@ mod tests {
     }
 
     #[test]
+    fn per_connector_selection_round_trips_and_falls_back() {
+        // Legacy setup: no connector has its own selection, so each falls
+        // back to the host-wide list (never to "everything").
+        let mut cfg = stored();
+        assert!(cfg.webhook.as_ref().unwrap().events.is_none());
+        assert_eq!(cfg.events_for(Channel::Webhook), cfg.events.as_slice());
+        assert_eq!(cfg.events_for(Channel::Smtp), cfg.events.as_slice());
+
+        // Own selection wins, including a deliberately empty one, and a
+        // list canonicalises to the kind order with duplicates removed.
+        merge(
+            &mut cfg,
+            &json!({
+                "webhook": {"events": []},
+                "telegram": {"events": ["key_created", "crash", "crash"]}
+            }),
+        )
+        .unwrap();
+        assert!(cfg.events_for(Channel::Webhook).is_empty());
+        assert_eq!(
+            cfg.events_for(Channel::Telegram),
+            [Category::Crash, Category::KeyCreated].as_slice()
+        );
+        // SMTP keeps the legacy fallback untouched.
+        assert_eq!(cfg.events_for(Channel::Smtp), cfg.events.as_slice());
+
+        // Masked read: an array for an own selection, null for the legacy
+        // fallback, and patching it back is lossless.
+        let masked = masked_json(&cfg);
+        assert_eq!(masked["webhook"]["events"], json!([]));
+        assert_eq!(
+            masked["telegram"]["events"],
+            json!(["crash", "key_created"])
+        );
+        assert_eq!(masked["smtp"]["events"], Value::Null);
+        let mut again = cfg.clone();
+        merge(&mut again, &masked).unwrap();
+        validate(&mut again).unwrap();
+        assert_eq!(again, cfg);
+
+        // Null removes one connector's selection and restores the fallback.
+        merge(&mut cfg, &json!({"telegram": {"events": null}})).unwrap();
+        assert!(cfg.telegram.as_ref().unwrap().events.is_none());
+        assert_eq!(cfg.events_for(Channel::Telegram), cfg.events.as_slice());
+
+        // Unknown kinds and non-arrays are rejected per connector field.
+        assert!(merge(&mut cfg, &json!({"webhook": {"events": ["nope"]}})).is_err());
+        assert!(merge(&mut cfg, &json!({"smtp": {"events": "crash"}})).is_err());
+    }
+
+    #[test]
     fn template_substitution_is_json_safe() {
         let n = Notification::from_event(
             "notes",
@@ -2523,6 +2677,7 @@ mod tests {
             preset: Preset::Custom,
             headers: BTreeMap::from([("Authorization".into(), MARKER_HEADER.into())]),
             body_template: "plain {{category}} for {{app}}: {{message}}".into(),
+            events: None,
         };
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -2548,6 +2703,7 @@ mod tests {
             preset: Preset::Ntfy,
             headers: BTreeMap::new(),
             body_template: String::new(),
+            events: None,
         };
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -2578,6 +2734,7 @@ mod tests {
             preset: Preset::Custom,
             headers: BTreeMap::new(),
             body_template: String::new(),
+            events: None,
         };
         let msg = Notification::synthetic(
             "app.created",
@@ -2695,6 +2852,7 @@ mod tests {
             from: "platform@example.test".into(),
             to: vec!["ops@example.test".into()],
             tls,
+            events: None,
         }
     }
 

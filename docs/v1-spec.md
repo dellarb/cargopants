@@ -412,8 +412,14 @@ GET    /api/v1/apps/{id}/logs
   start/stop/restart with the lifecycle reason, routine scheduled wakes
   (independent of late/missed/failed wakes, and never proof a PocketBase
   job ran), app created/updated/deployed/deleted, and platform-key
-  created/revoked. Event selection is global, with a per-app toggle that
-  defaults to on; granular kinds default off.
+  created/revoked. Each connector (webhook, Telegram, SMTP) chooses its own
+  subset of these kinds and delivers only those; the same flat list is
+  never split into routing rules, and a group is only a selection shortcut
+  in the dashboard (D57). A connector with no list of its own keeps the
+  legacy host-wide selection as a fallback, so existing setups and API
+  clients keep working; an explicitly empty selection means the connector
+  receives nothing. There is a per-app toggle that defaults to on; granular
+  kinds default off.
   - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
     logging.
   - Reliability (D48) uses bounded retries for failed connections and

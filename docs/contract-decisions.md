@@ -2120,10 +2120,11 @@ the layer that hides what UID separation cannot.
   `app_deleted`, `key_created`, `key_revoked`). The five D41 kinds keep
   their names, relative order, mapping and meaning, so a stored sealed
   selection round-trips unchanged and every new kind defaults off by
-  absence. There is still one selection for all channels (no
-  per-destination rules), the same sealed storage, merge/validation,
+  absence. (D57 later gives each connector its own selection; the
+  transport, storage, merge/validation, toggle, bounds and payload rules
+  below are unchanged and still hold.) The same sealed storage, merge/validation,
   per-app `PLATFORM_NOTIFY` toggle, bounded queue, cooldown, retries
-  (D48) and no-recursion paths; no provider, durable queue, log
+  (D48) and no-recursion paths apply; no provider, durable queue, log
   forwarding, job instrumentation or lifecycle behaviour is added.
 - **Stable type and allowlisted payloads.** Structured webhook payloads
   carry `event` (a D34 name or a D56 action type such as `app.created` /
@@ -2176,3 +2177,47 @@ the layer that hides what UID separation cannot.
   events add the key id as a discriminator: creating or revoking a
   different key for the same app is not suppressed by an earlier key.
   Every other kind remains distinct by kind, as before.
+
+### D57 — Each connector selects its own events; the old global list stays as a fallback
+
+- **Choice**: every configured connector (webhook, Telegram, SMTP) carries
+  its own `events` list and delivers only those kinds. Nothing else about
+  D41/D48/D56 changes: the same three connector types and counts, the same
+  sealed storage and merge/validation, the same per-app `PLATFORM_NOTIFY`
+  opt-out, the same bounded best-effort delivery with timeouts, queue,
+  cooldown and D48 retries, and the same allowlisted payload schemas. There
+  is no per-destination routing rule, no new provider, no durable queue, no
+  additional log system and no group object.
+- **Empty is a decision, not inheritance.** A connector's own empty list
+  (`events: []`) means it receives nothing. The only fallback is the legacy
+  top-level `events`: a connector whose list is `null`/absent inherits that
+  list. So a connector can never silently start receiving everything, and
+  the two empty-looking states stay distinguishable on the wire.
+- **Upgrade is lossless and needs no rewrite.** A stored D41/D56
+  configuration has no per-connector lists, so every connector deserialises
+  with `events: null` and keeps delivering exactly the stored global
+  selection to every configured connector — the old behaviour, verbatim.
+  No sealed blob is rewritten, no credential is touched, and clearing a
+  connector's list (`null`) restores that fallback deliberately.
+- **Existing API clients are handled explicitly.** The top-level `events`
+  field remains readable and writable: an existing client that configures
+  channels and PATCHes the global list keeps controlling every connector
+  that has no list of its own, and changes take effect immediately. Reading
+  the settings shows `events: null` per inheriting connector, so the
+  fallback is visible rather than implied. Once a client (or the dashboard)
+  writes a connector's own list, only that connector is pinned; the global
+  list no longer reaches it. A global write never widens or empties a
+  pinned connector.
+- **Dashboard grouping is presentation only.** The selector shows the exact
+  kinds in six labelled groups (Problems; Host & capacity; Worker
+  lifecycle; Schedules; Apps & releases; Keys & access), each with an
+  all/none toggle and an accessible mixed state for a partial choice. Only
+  the resulting flat kind list is persisted; a group, a partial selection
+  and a "select all" shortcut are never stored as a rule, and every kind
+  appears exactly once.
+- **Unchanged semantics that a per-connector filter must not disturb.**
+  `app_deleted` still applies the toggle captured before its row vanished,
+  the cooldown stays per (channel, kind, app) with the D56 key-id
+  discriminator, the operator test endpoint still bypasses selections (one
+  synthetic message on the saved channel), and credentials remain write-only
+  and masked as `null` on read with no embedded secret in any response.

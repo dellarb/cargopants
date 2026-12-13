@@ -1297,3 +1297,287 @@ async fn selector_old_and_new_round_trip() {
     assert_eq!(b4["events"], b3["events"], "masked round-trip is stable");
     assert!(!b4.to_string().contains(MARKER_HEADER));
 }
+
+// -------------------------------------------------- D57 per-connector selections
+
+/// The distinct channels a recording transport has seen so far, sorted.
+fn delivered_channels(rec: &Recording) -> Vec<String> {
+    let mut channels: Vec<String> = sent_snapshot(rec)
+        .into_iter()
+        .map(|row| row.0)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    channels.sort();
+    channels
+}
+
+fn sent_on(rec: &Recording, channel: &str, category: &str) -> Sent {
+    sent_snapshot(rec)
+        .into_iter()
+        .filter(|(c, k, _, _, _)| c == channel && k == category)
+        .collect()
+}
+
+const LEGACY_CHANNELS: &str = r#""webhook": {"url": "https://hooks.example.test/x"},
+        "telegram": {"bot_token": "123456789:AAmarkerTokenForIntegrationTests1", "chat_id": "42"},
+        "smtp": {"host": "mail.example.test", "from": "platform@example.test",
+                 "to": ["ops@example.test"], "tls": "none"}"#;
+
+/// D57: a stored D41/D56 setup has one host-wide selection and no connector
+/// lists. It keeps working as the compatibility fallback; an existing API
+/// client that PATCHes only `events` still controls every such connector,
+/// and switching one connector to its own (even empty) selection is what
+/// stops the fallback for that connector alone.
+#[tokio::test]
+async fn legacy_global_selection_is_the_compatibility_fallback() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("notes").await;
+    let legacy: Value = serde_json::from_str(&format!(
+        r#"{{"events": ["crash", "low_storage"], {LEGACY_CHANNELS}}}"#
+    ))
+    .unwrap();
+    let (s, b) = patch_notif(&h, legacy).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    // The read names the fallback explicitly instead of inventing a list.
+    for channel in ["webhook", "telegram", "smtp"] {
+        assert_eq!(b[channel]["events"], Value::Null, "{channel} inherits");
+    }
+    assert_eq!(b["events"], json!(["crash", "low_storage"]));
+    // Editing the stored setup (masked read patched back) changes nothing.
+    let (s, b2) = patch_notif(&h, b.clone()).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b2}");
+    assert_eq!(b2, b);
+    assert_eq!(b2["telegram"]["bot_token"], Value::Null);
+
+    let rec = Arc::new(Recording::default());
+    h.p.notify.set_transport(rec.clone());
+    let task = h.p.start_notifications().expect("consumer starts");
+
+    // Every configured connector applies the inherited selection.
+    log_crash(&h, "notes");
+    assert!(rec.wait_count(3).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(
+        delivered_channels(&rec),
+        vec!["smtp", "telegram", "webhook"],
+        "legacy setup delivers to all three"
+    );
+    for channel in ["webhook", "telegram", "smtp"] {
+        assert_eq!(sent_on(&rec, channel, "crash").len(), 1, "{channel}");
+    }
+    // A host-wide kind still reaches all three.
+    h.p.notify.enqueue(
+        Notification::host(
+            Event::StorageFloorCrossed,
+            "free space low",
+            json!({"free_bytes": 1}),
+        )
+        .unwrap(),
+    );
+    assert!(rec.wait_count(6).await, "{:?}", sent_snapshot(&rec));
+
+    // An existing client updates only the global list: connectors on the
+    // fallback follow it, and the previously selected kind stops.
+    let (s, b) = patch_notif(&h, json!({"events": ["worker_started"]})).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    log_crash(&h, "notes");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rec.count(), 6, "the global list still filters crash out");
+    h.p.log_event(
+        "notes",
+        Event::WorkerStarted,
+        Level::Info,
+        "worker started on release 1.0.0 (request)".into(),
+        json!({"version": "1.0.0", "generation": 1, "reason": "request"}),
+    );
+    assert!(rec.wait_count(9).await, "{:?}", sent_snapshot(&rec));
+
+    // One connector opts into its own selection, one deliberately into
+    // none; only the still-inheriting connector follows the global list.
+    let (s, b) = patch_notif(
+        &h,
+        json!({
+            "events": ["crash"],
+            "webhook": {"events": ["low_storage"]},
+            "telegram": {"events": []}
+        }),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert_eq!(b["webhook"]["events"], json!(["low_storage"]));
+    assert_eq!(b["telegram"]["events"], json!([]));
+    assert_eq!(b["smtp"]["events"], Value::Null);
+    h.p.log_event(
+        "notes",
+        Event::StorageFloorCrossed,
+        Level::Info,
+        "free space low".into(),
+        json!({"free_bytes": 2}),
+    );
+    // Host events have no app, so the earlier host cooldown still applies
+    // per channel; use a fresh channel-kind pair instead: a crash reaches
+    // only SMTP (which still inherits the global `crash`).
+    log_crash(&h, "notes");
+    assert!(rec.wait_count(10).await, "{:?}", sent_snapshot(&rec));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rec.count(), 10);
+    let crash_rows: Vec<_> = sent_snapshot(&rec)
+        .into_iter()
+        .filter(|(_, k, _, _, _)| k == "crash")
+        .collect();
+    assert_eq!(
+        crash_rows.last().map(|row| row.0.as_str()),
+        Some("smtp"),
+        "only the inheriting connector takes a crash now"
+    );
+    task.abort();
+}
+
+/// D57: three connectors with three different selections, including a
+/// deliberately empty one, receive only their own kinds — no cross-delivery
+/// and no \"empty means everything\". A masked read/write round trip keeps
+/// every list and credential (the dashboard's edit/save/reload path).
+#[tokio::test]
+async fn connector_selections_are_independent_and_empty_means_nothing() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("notes").await;
+    h.create_app("jobs").await;
+    h.create_app("quiet").await;
+    let per_connector: Value = serde_json::from_str(
+        r#"{"events": ["crash"],
+            "webhook": {"url": "https://hooks.example.test/x", "events": ["worker_started"]},
+            "telegram": {"bot_token": "123456789:AAmarkerTokenForIntegrationTests1", "chat_id": "42", "events": ["crash"]},
+            "smtp": {"host": "mail.example.test", "from": "platform@example.test",
+                      "to": ["ops@example.test"], "tls": "none", "events": []}}"#,
+    )
+    .unwrap();
+    let (s, b) = patch_notif(&h, per_connector).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert_eq!(b["webhook"]["events"], json!(["worker_started"]));
+    assert_eq!(b["telegram"]["events"], json!(["crash"]));
+    assert_eq!(b["smtp"]["events"], json!([]));
+
+    // Reload (masked read) then save it back: identical, so an edit dialog
+    // reopens on exactly what was stored. (`delivery` is read-only and is
+    // not part of a settings write.)
+    let reloaded = get_notif(&h).await;
+    let mut settings = reloaded.clone();
+    let obj = settings.as_object_mut().unwrap();
+    obj.remove("delivery");
+    let (s, saved) = patch_notif(&h, settings.clone()).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{saved}");
+    for channel in ["events", "webhook", "telegram", "smtp"] {
+        assert_eq!(saved[channel], settings[channel], "{channel} round trip");
+    }
+
+    let rec = Arc::new(Recording::default());
+    h.p.notify.set_transport(rec.clone());
+    let task = h.p.start_notifications().expect("consumer starts");
+
+    // Worker start: webhook only.
+    h.p.log_event(
+        "notes",
+        Event::WorkerStarted,
+        Level::Info,
+        "worker started on release 1.0.0 (request)".into(),
+        json!({"version": "1.0.0", "generation": 1, "reason": "request"}),
+    );
+    assert!(rec.wait_count(1).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(delivered_channels(&rec), vec!["webhook"]);
+    assert_eq!(sent_on(&rec, "webhook", "worker_started").len(), 1);
+
+    // Crash: telegram only, even though the global fallback also lists it.
+    log_crash(&h, "notes");
+    assert!(rec.wait_count(2).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(sent_on(&rec, "telegram", "crash").len(), 1);
+    assert!(sent_on(&rec, "webhook", "crash").is_empty());
+    assert!(sent_on(&rec, "smtp", "crash").is_empty());
+
+    // A kind selected by nobody reaches nobody (SMTP's empty list is a
+    // decision, not \"inherit everything\").
+    h.p.log_event(
+        "notes",
+        Event::ActivationFailed,
+        Level::Error,
+        "synthetic".into(),
+        json!({"outcome": "failed"}),
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.count(), 2, "{:?}", sent_snapshot(&rec));
+
+    // A legacy global write does not widen the connectors that have their
+    // own list; the empty connector stays empty.
+    let (s, b) = patch_notif(&h, json!({"events": ["activation_failed"]})).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    h.p.log_event(
+        "jobs",
+        Event::ActivationFailed,
+        Level::Error,
+        "synthetic".into(),
+        json!({"outcome": "failed"}),
+    );
+    log_crash(&h, "jobs");
+    assert!(rec.wait_count(3).await, "{:?}", sent_snapshot(&rec));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.count(), 3, "crash still only reaches telegram");
+    assert_eq!(sent_on(&rec, "telegram", "crash").len(), 2, "both crashes");
+    assert!(sent_on(&rec, "smtp", "crash").is_empty());
+
+    // Clearing SMTP's list makes it inherit the global one again.
+    let (s, b) = patch_notif(&h, json!({"smtp": {"events": null}})).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert_eq!(b["smtp"]["events"], Value::Null);
+    h.p.log_event(
+        "quiet",
+        Event::ActivationFailed,
+        Level::Error,
+        "synthetic".into(),
+        json!({"outcome": "failed"}),
+    );
+    assert!(rec.wait_count(4).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(sent_on(&rec, "smtp", "activation_failed").len(), 1);
+    assert!(sent_on(&rec, "webhook", "activation_failed").is_empty());
+    assert!(sent_on(&rec, "telegram", "activation_failed").is_empty());
+
+    // The per-app opt-out still suppresses on every connector.
+    let vars = "/api/v1/apps/{id}/variables";
+    let (s, b) = h
+        .send(
+            "PATCH",
+            vars,
+            "/api/v1/apps/quiet/variables",
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_NOTIFY": {"value": "off"}}}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    h.p.log_event(
+        "quiet",
+        Event::ActivationFailed,
+        Level::Error,
+        "synthetic again".into(),
+        json!({"outcome": "failed"}),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rec.count(), 4, "toggle off suppresses the smtp delivery");
+    task.abort();
+
+    // Shape validation is per connector and names the exact field.
+    let (s, b) = patch_notif(&h, json!({"webhook": {"events": ["bogus"]}})).await;
+    assert_eq!(
+        (s, code(&b)),
+        (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed"
+        )
+    );
+    assert_eq!(b["error"]["details"]["field"], "webhook.events");
+    let (s, _) = patch_notif(&h, json!({"telegram": {"events": "crash"}})).await;
+    assert_eq!(s, axum::http::StatusCode::BAD_REQUEST);
+    // A list longer than the kind set is rejected rather than silently cut.
+    let too_many: Vec<&str> = (0..19).map(|_| "crash").collect();
+    let (s, b) = patch_notif(&h, json!({"webhook": {"events": too_many}})).await;
+    assert_eq!(s, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+}

@@ -716,6 +716,83 @@ async function main() {
     await page.getByRole("dialog").waitFor({ state: "detached" });
   });
 
+  await step("connector events: groups, partial mixed state, save and reload", async () => {
+    await page.goto(baseUrl + "/#/host");
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    // The telegram connector saved in the previous step owns one event, so
+    // its Problems group toggle is a partial (mixed) state, not "all".
+    await page.getByRole("button", { name: "Edit Telegram" }).click();
+    const dialog = page.getByRole("dialog");
+    const problems = dialog.getByRole("checkbox", { name: "Toggle all Problems events" });
+    assert.equal(await problems.getAttribute("aria-checked"), "mixed", "partial selection is a mixed state");
+    assert.equal(await problems.evaluate((el) => el.indeterminate), true, "native mixed indicator");
+    assert.match(await dialog.getByTestId("event-selection-summary").innerText(), /1 of 18 events selected/);
+    // Group toggle: a partial group selects all of its events.
+    await problems.click();
+    assert.equal(await problems.getAttribute("aria-checked"), "true");
+    for (const label of [
+      "Worker crash or failed start",
+      "Failed deployment or activation",
+      "Failed recovery (the revert also failed)",
+      "Scheduled worker ready late",
+      "Scheduled worker missed its due minute",
+      "Scheduled wake failed to start",
+    ]) {
+      assert.equal(await dialog.getByLabel(label, { exact: true }).isChecked(), true, label);
+    }
+    // Any individual combination is allowed; deselecting one is mixed again.
+    await dialog.getByLabel("Failed recovery (the revert also failed)", { exact: true }).uncheck();
+    assert.equal(await problems.getAttribute("aria-checked"), "mixed");
+    // A second group is independent of the first.
+    const keys = dialog.getByRole("checkbox", { name: "Toggle all Keys & access events" });
+    await keys.click();
+    assert.equal(await dialog.getByLabel("Key created", { exact: true }).isChecked(), true);
+    await dialog.getByLabel("Key revoked", { exact: true }).check();
+    assert.match(await dialog.getByTestId("event-selection-summary").innerText(), /7 of 18 events selected/);
+    // Wait for this PATCH's own response: a toast from an earlier save can
+    // still be on screen and must not be mistaken for this one.
+    const firstSave = page.waitForResponse(
+      (res) => res.url().includes("/api/v1/host/notifications") && res.request().method() === "PATCH"
+    );
+    await page.getByRole("button", { name: "Save notification settings" }).click();
+    assert.equal((await firstSave).status(), 200, "the per-connector selection was saved");
+    // Reload: the per-connector selection and summary survive a full reload.
+    await page.reload();
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    const telegramRow = page.locator("tr", { hasText: "Telegram" }).filter({ has: page.getByRole("button", { name: "Edit Telegram" }) });
+    assert.match(await telegramRow.innerText(), /7 of 18 · Problems, Keys & access/);
+    await page.getByRole("button", { name: "Edit Telegram" }).click();
+    const reopened = page.getByRole("dialog");
+    assert.equal(await reopened.getByLabel("Worker crash or failed start", { exact: true }).isChecked(), true);
+    assert.equal(await reopened.getByLabel("Failed recovery (the revert also failed)", { exact: true }).isChecked(), false);
+    assert.equal(await reopened.getByLabel("Key created", { exact: true }).isChecked(), true);
+    assert.match(await reopened.getByTestId("event-selection-summary").innerText(), /7 of 18 events selected/);
+    // Evidence for the grouped selector: wait out the modal's 0.3 s entrance
+    // and look at the group toggles themselves rather than the top of the form.
+    await reopened.getByRole("heading", { name: "Events for this connector" }).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(evidenceDir, "notification-events-dialog.png") });
+    // Deliberately empty: select-all then clear both groups, and the summary
+    // says plainly that nothing will be delivered.
+    await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).click();
+    await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).click();
+    await reopened.getByRole("checkbox", { name: "Toggle all Keys & access events" }).click();
+    assert.match(await reopened.getByTestId("event-selection-summary").innerText(), /Nothing selected: this connector will receive no events/);
+    assert.equal(await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).getAttribute("aria-checked"), "false");
+    const secondSave = page.waitForResponse(
+      (res) => res.url().includes("/api/v1/host/notifications") && res.request().method() === "PATCH"
+    );
+    await page.getByRole("button", { name: "Save notification settings" }).click();
+    assert.equal((await secondSave).status(), 200, "the empty selection was saved");
+    await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
+    await page.reload();
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    const emptyRow = page.locator("tr", { hasText: "Telegram" }).filter({ has: page.getByRole("button", { name: "Edit Telegram" }) });
+    assert.match(await emptyRow.innerText(), /None selected — receives nothing/);
+    await page.getByRole("heading", { name: "Notifications" }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(evidenceDir, "notification-events-per-connector.png") });
+  });
+
   let exportedPath;
   await step("export downloads a portable ZIP from the UI", async () => {
     await page.goto(baseUrl + "/#/apps/notes");

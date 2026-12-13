@@ -1888,46 +1888,63 @@
     fetchLogs(false);
   }
 
-  /* ---------- Host notifications card (D41) ---------- */
+  /* ---------- Host notifications card (D41, per-connector D57) ---------- */
 
-  /* One global selector shared by every connector (D41), with the exact
-   * event choices grouped (D56). The first five are the original D41
-   * problem kinds; every granular kind starts unsubscribed. */
+  /* The exact event kinds, grouped for selection only (D57). A group is a
+   * dashboard shortcut over the same flat list: only the selected kinds are
+   * persisted, never a group or a rule, and every kind appears exactly once. */
   var NOTIFICATION_GROUPS = [
-    { key: "worker", title: "Worker lifecycle" },
     {
-      key: "scheduled",
-      title: "Scheduled jobs",
-      hint: "A scheduled wake means the platform started a worker for scheduled jobs; it does not confirm a PocketBase job ran.",
+      key: "problems",
+      title: "Problems",
+      hint: "Crashes, failed deployments and failed recoveries, plus scheduled wakes that came up late, missed their minute or failed to start. A crash already combines a worker crash and a failed start.",
     },
-    { key: "apps", title: "Apps" },
+    {
+      key: "capacity",
+      title: "Host & capacity",
+      hint: "Low disk space on the host and per-app resource or storage limits. Low disk is host-wide and has no app.",
+    },
+    {
+      key: "worker",
+      title: "Worker lifecycle",
+      hint: "Every start, stop and restart, with the lifecycle reason in the message.",
+    },
+    {
+      key: "schedules",
+      title: "Schedules",
+      hint: "Routine scheduled wakes: the platform started or kept a worker for scheduled jobs. It does not confirm a PocketBase job ran.",
+    },
+    {
+      key: "apps",
+      title: "Apps & releases",
+      hint: "Successful app creation, updates, deployments and deletions. A no-op change notifies nothing.",
+    },
     {
       key: "keys",
-      title: "Keys",
+      title: "Keys & access",
       hint: "Platform keys only. There is no key-rotation operation: creating a replacement and revoking the old key are separate events.",
     },
-    { key: "problems", title: "Problems and host health" },
   ];
 
   var NOTIFICATION_EVENTS = [
+    { value: "crash", label: "Worker crash or failed start", group: "problems" },
+    { value: "activation_failed", label: "Failed deployment or activation", group: "problems" },
+    { value: "recovery_failed", label: "Failed recovery (the revert also failed)", group: "problems" },
+    { value: "scheduled_wake_late", label: "Scheduled worker ready late", group: "problems" },
+    { value: "scheduled_wake_missed", label: "Scheduled worker missed its due minute", group: "problems" },
+    { value: "scheduled_wake_failed", label: "Scheduled wake failed to start", group: "problems" },
+    { value: "low_storage", label: "Low disk space on the host (host-wide)", group: "capacity" },
+    { value: "resource_breach", label: "App resource or storage limit breach", group: "capacity" },
     { value: "worker_started", label: "Worker started", group: "worker" },
     { value: "worker_stopped", label: "Worker stopped", group: "worker" },
     { value: "worker_restarted", label: "Worker restarted", group: "worker" },
-    { value: "scheduled_wake", label: "Scheduled wake / keep-awake start", group: "scheduled" },
-    { value: "scheduled_wake_late", label: "Scheduled worker ready late", group: "scheduled" },
-    { value: "scheduled_wake_missed", label: "Scheduled worker missed its due minute", group: "scheduled" },
-    { value: "scheduled_wake_failed", label: "Scheduled wake failed to start", group: "scheduled" },
+    { value: "scheduled_wake", label: "Routine scheduled wake or keep-awake start", group: "schedules" },
     { value: "app_created", label: "App created", group: "apps" },
     { value: "app_updated", label: "App updated (variables, settings or hostnames)", group: "apps" },
     { value: "app_deployed", label: "App deployed (release activated)", group: "apps" },
     { value: "app_deleted", label: "App deleted", group: "apps" },
     { value: "key_created", label: "Key created", group: "keys" },
     { value: "key_revoked", label: "Key revoked", group: "keys" },
-    { value: "resource_breach", label: "Resource limit breach", group: "problems" },
-    { value: "activation_failed", label: "Failed activation", group: "problems" },
-    { value: "crash", label: "Worker crash or failed start", group: "problems" },
-    { value: "recovery_failed", label: "Recovery failure (the revert also failed)", group: "problems" },
-    { value: "low_storage", label: "Low host storage (host-wide)", group: "problems" },
   ];
 
   var CONNECTOR_TYPES = [
@@ -2028,6 +2045,28 @@
     return cfg.smtp.host + ":" + cfg.smtp.port + " → " + cfg.smtp.to.join(", ");
   }
 
+  /* D57: the kinds one connector really delivers on. Its own list wins
+   * (including a deliberately empty one); with none it inherits the legacy
+   * host-wide selection. Never "everything". */
+  function connectorEvents(cfg, type) {
+    var channel = cfg[type];
+    if (!channel) return [];
+    return Array.isArray(channel.events) ? channel.events : (cfg.events || []);
+  }
+
+  /* Per-connector summary for the table: a count, the groups represented,
+   * and an explicit empty state that says it receives nothing. */
+  function eventsSummary(events) {
+    if (!events || events.length === 0) return "None selected — receives nothing";
+    if (events.length === NOTIFICATION_EVENTS.length) return "All " + NOTIFICATION_EVENTS.length + " events";
+    var groups = NOTIFICATION_GROUPS.filter(function (group) {
+      return NOTIFICATION_EVENTS.some(function (kind) {
+        return kind.group === group.key && events.indexOf(kind.value) >= 0;
+      });
+    }).map(function (group) { return group.title; });
+    return events.length + " of " + NOTIFICATION_EVENTS.length + " · " + groups.join(", ");
+  }
+
   /* Read-only dialog with arbitrary content; close only. */
   function infoDialog(title, nodes) {
     closeModal();
@@ -2099,24 +2138,68 @@
       actions.appendChild(healthBtn);
     }
 
-    function eventPicker() {
+    function eventPicker(selected) {
+      var chosen = selected || [];
       var boxes = {};
-      var nodes = [el("h3", null, "Subscribed events")];
+      var groupState = [];
+      var summary = el("p", { class: "small muted event-selection-summary", "data-testid": "event-selection-summary" });
+      var nodes = [el("h3", null, "Events for this connector")];
+      nodes.push(el("p", { class: "small muted" }, "Only the events selected here are delivered to this connector. Groups are shortcuts over one flat selection; nothing about a group is stored."));
       NOTIFICATION_GROUPS.forEach(function (group) {
-        var section = el("div", { class: "event-group" });
-        section.appendChild(el("h4", null, group.title));
+        var kinds = NOTIFICATION_EVENTS.filter(function (kind) { return kind.group === group.key; });
+        var groupBoxes = [];
+        var section = el("div", { class: "event-group", role: "group", "aria-labelledby": "event-group-" + group.key });
+        var toggle = el("input", { type: "checkbox", class: "event-group-toggle", "aria-label": "Toggle all " + group.title + " events" });
+        var count = el("span", { class: "small muted event-group-count" });
+        section.appendChild(el("div", { class: "event-group-head" },
+          toggle,
+          el("h4", { id: "event-group-" + group.key }, group.title),
+          count));
         if (group.hint) section.appendChild(el("p", { class: "small muted" }, group.hint));
         var grid = el("div", { class: "event-grid" });
-        NOTIFICATION_EVENTS.filter(function (kind) { return kind.group === group.key; }).forEach(function (kind) {
-          var box = el("input", { type: "checkbox" });
-          box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
+        kinds.forEach(function (kind) {
+          var box = el("input", { type: "checkbox", "data-event": kind.value });
+          box.checked = chosen.indexOf(kind.value) >= 0;
           boxes[kind.value] = box;
+          groupBoxes.push(box);
+          box.addEventListener("change", function () { sync(); });
           grid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
         });
         section.appendChild(grid);
         nodes.push(section);
+        groupState.push({ group: group, toggle: toggle, count: count, boxes: groupBoxes });
       });
-      nodes.push(el("p", { class: "small muted" }, "The event subscription is host-wide and shared by every connector. Granular events are off until you subscribe here."));
+      nodes.push(summary);
+
+      function sync() {
+        var total = 0;
+        groupState.forEach(function (state) {
+          var picked = state.boxes.filter(function (box) { return box.checked; }).length;
+          total += picked;
+          var all = picked === state.boxes.length;
+          var none = picked === 0;
+          state.toggle.checked = all;
+          /* A partial choice is exposed as the mixed state, not as a
+           * misleading "some are on" checkbox (D57, accessibility). */
+          state.toggle.indeterminate = !all && !none;
+          state.toggle.setAttribute("aria-checked", all ? "true" : (none ? "false" : "mixed"));
+          state.count.textContent = picked + " of " + state.boxes.length;
+        });
+        var allSelected = total === NOTIFICATION_EVENTS.length;
+        summary.textContent = total === 0
+          ? "Nothing selected: this connector will receive no events."
+          : (allSelected ? "All " + total + " events selected." : total + " of " + NOTIFICATION_EVENTS.length + " events selected.");
+      }
+
+      groupState.forEach(function (state) {
+        state.toggle.addEventListener("click", function () {
+          var all = state.boxes.every(function (box) { return box.checked; });
+          state.boxes.forEach(function (box) { box.checked = !all; });
+          sync();
+        });
+      });
+      sync();
+
       return { nodes: nodes,
         value: function () { return NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return boxes[v].checked; }); } };
     }
@@ -2130,7 +2213,9 @@
     function openEditor(type) {
       var meta = CONNECTOR_TYPES.filter(function (c) { return c.value === type; })[0];
       var form = connectorForm(type, cfg);
-      var events = eventPicker();
+      /* An existing connector reopens on its effective selection; a new one
+       * starts empty so adding it never silently subscribes it to events. */
+      var events = eventPicker(cfg[type] ? connectorEvents(cfg, type) : []);
       formDialog({
         title: (cfg[type] ? "Edit " : "Add ") + meta.short,
         nodes: form.nodes.concat(events.nodes),
@@ -2138,7 +2223,11 @@
         action: async function () {
           var value = form.build();
           if (value === null) return false;
-          var patch = { events: events.value() };
+          /* D57: the selection belongs to this connector. Only the flat kind
+           * list is persisted; the legacy top-level list is left untouched
+           * so a connector without its own list keeps falling back to it. */
+          value.events = events.value();
+          var patch = {};
           patch[type] = value;
           await save(patch);
         },
@@ -2200,7 +2289,7 @@
         table.appendChild(el("tr", null,
           el("td", null, el("strong", null, c.short)),
           el("td", { class: "small mono" }, connectorSummary(c.value, cfg)),
-          el("td", { class: "small" }, String((cfg.events || []).length) + " of " + NOTIFICATION_EVENTS.length),
+          el("td", { class: "small", title: "Events delivered to this connector" }, eventsSummary(connectorEvents(cfg, c.value))),
           el("td", { "data-label": "", class: "row-actions" }, testBtn, editBtn, delBtn)));
       });
       tableWrap.appendChild(table);

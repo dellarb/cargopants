@@ -4982,35 +4982,15 @@
       "NotificationSettings": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Host notification channels, event selection and per-channel settings\n(D41, granular kinds D56). Credentials (`webhook.headers`,\n`telegram.bot_token`, `smtp.password`) are write-only and masked as\nnull on read when set. The original five kinds keep their meaning;\nthe granular kinds are opt-in and default off (absent from a stored\nselection). One global selection is shared by every channel. A\nroutine scheduled start is reported only as `scheduled_wake`, never\nalso as `worker_started`, and it does not confirm a PocketBase job\nran. Payloads carry a stable `event` type, the kind as `type`, and\ncompact allowlisted fields per kind (worker/version/reason data,\napp mode or changed names, key label/scope/id metadata — never key\nvalues or hashes, variable values, auth material, DB records or raw\nlogs). There is no `key_rotated` kind: no first-class platform-key\nrotation operation exists, so none is faked. For `app_deleted` the\napp's `PLATFORM_NOTIFY` decision is captured before its row is\nremoved. PATCH validation and storage are unchanged otherwise.\nPATCH merges with the stored settings: an absent top-level key or\nchannel field keeps its value; a null channel deletes that channel;\nan absent or null credential keeps the stored credential (so a read\nbody can be patched back unchanged); an empty credential string is\nrejected. Whole settings are stored sealed (D41) and validated as\none unit before commit.\n\nA read also carries `delivery`, a bounded, payload-free summary of\nin-memory delivery health (D48). It is counters only — never a\nmessage, address, URL or credential — and is ignored on PATCH.\n",
+        "description": "Host notification channels, event selection and per-channel settings\n(D41, granular kinds D56, per-connector selections D57). Credentials\n(`webhook.headers`, `telegram.bot_token`, `smtp.password`) are\nwrite-only and masked as null on read when set. The original five\nkinds keep their meaning; the granular kinds are opt-in and default\noff (absent from a stored selection). Each connector carries its own\n`events` list and delivers only those kinds; a null list means the\nconnector inherits the legacy top-level `events` as a compatibility\nfallback, while an explicitly empty list (`[]`) means it is sent\nnothing — never \"everything\". The top-level `events` therefore stays\nthe fallback for an existing setup and for an API client that still\nwrites only that field; it never overrides a connector that has its\nown list. A routine scheduled start is reported only as\n`scheduled_wake`, never also as `worker_started`, and it does not\nconfirm a PocketBase job ran. Payloads carry a stable `event` type,\nthe kind as `type`, and compact allowlisted fields per kind\n(worker/version/reason data, app mode or changed names, key\nlabel/scope/id metadata — never key values or hashes, variable\nvalues, auth material, DB records or raw logs). There is no\n`key_rotated` kind: no first-class platform-key rotation operation\nexists, so none is faked. For `app_deleted` the app's\n`PLATFORM_NOTIFY` decision is captured before its row is removed.\nThe dashboard groups the kinds for selection only; groups are never\nstored, so a group is just a shortcut over the same flat list.\nPATCH validation and storage are unchanged otherwise.\nPATCH merges with the stored settings: an absent top-level key or\nchannel field keeps its value; a null channel deletes that channel;\nan absent or null credential keeps the stored credential (so a read\nbody can be patched back unchanged); an empty credential string is\nrejected. Whole settings are stored sealed (D41) and validated as\none unit before commit.\n\nA read also carries `delivery`, a bounded, payload-free summary of\nin-memory delivery health (D48). It is counters only — never a\nmessage, address, URL or credential — and is ignored on PATCH.\n",
         "properties": {
           "events": {
             "type": "array",
             "uniqueItems": true,
             "maxItems": 18,
-            "description": "Subscribed event kinds (D41 mapping from the internal D34 events; D56 granular kinds map from the D55 lifecycle reasons and from successful app/key mutations only — no-ops notify nothing). Empty subscribes to nothing. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind).",
+            "description": "Legacy host-wide selection (D41/D56). D57 keeps it as the compatibility fallback for a connector whose own `events` is null, so existing setups and existing API clients keep working; it is ignored by a connector that has its own list. Empty subscribes to nothing.",
             "items": {
-              "type": "string",
-              "enum": [
-                "resource_breach",
-                "activation_failed",
-                "crash",
-                "recovery_failed",
-                "low_storage",
-                "worker_started",
-                "worker_stopped",
-                "worker_restarted",
-                "scheduled_wake",
-                "scheduled_wake_late",
-                "scheduled_wake_missed",
-                "scheduled_wake_failed",
-                "app_created",
-                "app_updated",
-                "app_deployed",
-                "app_deleted",
-                "key_created",
-                "key_revoked"
-              ]
+              "$ref": "#/components/schemas/NotificationEventKind"
             }
           },
           "webhook": {
@@ -5053,6 +5033,18 @@
                   "ntfy"
                 ],
                 "default": "custom"
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true,
+                "maxItems": 18,
+                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
+                "items": {
+                  "$ref": "#/components/schemas/NotificationEventKind"
+                }
               }
             }
           },
@@ -5083,6 +5075,18 @@
                 "format": "uri",
                 "maxLength": 512,
                 "description": "Bot API base; defaults to https://api.telegram.org. http is accepted only for loopback hosts (local Bot API server or test mock)."
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true,
+                "maxItems": 18,
+                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
+                "items": {
+                  "$ref": "#/components/schemas/NotificationEventKind"
+                }
               }
             }
           },
@@ -5142,6 +5146,18 @@
                 ],
                 "default": "starttls",
                 "description": "starttls/tls encrypt and (for starttls) fail closed when not advertised. none sends in cleartext - LAN relays only."
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true,
+                "maxItems": 18,
+                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
+                "items": {
+                  "$ref": "#/components/schemas/NotificationEventKind"
+                }
               }
             }
           },
@@ -5151,6 +5167,30 @@
             "description": "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
           }
         }
+      },
+      "NotificationEventKind": {
+        "type": "string",
+        "description": "One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.",
+        "enum": [
+          "resource_breach",
+          "activation_failed",
+          "crash",
+          "recovery_failed",
+          "low_storage",
+          "worker_started",
+          "worker_stopped",
+          "worker_restarted",
+          "scheduled_wake",
+          "scheduled_wake_late",
+          "scheduled_wake_missed",
+          "scheduled_wake_failed",
+          "app_created",
+          "app_updated",
+          "app_deployed",
+          "app_deleted",
+          "key_created",
+          "key_revoked"
+        ]
       },
       "NotificationDelivery": {
         "type": "object",

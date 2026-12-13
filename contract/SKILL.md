@@ -399,10 +399,9 @@ URLs — so an undelivered notification is visible without reading logs.
 
 ```sh
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"events":["crash","activation_failed","recovery_failed","resource_breach","low_storage"],
-       "webhook":{"url":"https://ntfy.sh/my-topic","preset":"ntfy"},
-       "telegram":{"bot_token":"…","chat_id":"-1001234567890"},
-       "smtp":{"host":"mail.example.test","port":587,"username":"…","password":"…","from":"platform@example.test","to":["ops@example.test"],"tls":"starttls"}}' \
+  -d '{"webhook":{"url":"https://ntfy.sh/my-topic","preset":"ntfy","events":["crash","activation_failed","low_storage"]},
+       "telegram":{"bot_token":"…","chat_id":"-1001234567890","events":["crash","resource_breach"]},
+       "smtp":{"host":"mail.example.test","port":587,"username":"…","password":"…","from":"platform@example.test","to":["ops@example.test"],"tls":"starttls","events":[]}}' \
   "$API/api/v1/host/notifications"
 # One synthetic test message on one saved channel:
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -430,8 +429,14 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   worker crash or failed start, `activation_failed` = an activation that
   failed, `recovery_failed` = the revert also failed (app now disabled),
   `resource_breach` = memory/storage limit enforcement, `low_storage` =
-  host free space crossed the floor (host-wide; no app). Granular kinds
-  (D56, default off, one global selection for all channels):
+  host free space crossed the floor (host-wide; no app). Each connector
+  carries its own `events` list (D57) and delivers exactly those kinds:
+  `[]` means it receives nothing, and `null`/absent means it inherits the
+  legacy top-level `events` list as a compatibility fallback (the old
+  one-selection-for-all-channels setup keeps working unchanged, and
+  writing the top-level list still controls every connector that has no
+  list of its own). Granular kinds
+  (D56, default off):
   `worker_started`/`worker_stopped` (with the D55 `reason`),
   `worker_restarted`, `scheduled_wake` (a routine scheduled start —
   reported instead of `worker_started` for that transition, and never
