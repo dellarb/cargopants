@@ -57,7 +57,8 @@ an atomic swap avoids a half-moved host.
 - Unknown hosts get `404 unknown_host` with no app inventory hints and never
   wake anything. Missing/duplicate/malformed `Host` → `400`.
 - Both listeners reject absolute-form targets, CONNECT and protocol upgrades
-  before host dispatch (`400 bad_request`).
+  before the `Host` header is read or any host dispatch (`400 bad_request`),
+  whatever the header says or omits (D68).
 - No verbs in place of IDs: collection-level actions use separate nouns
   (`/api/v1/imports`), so no app ID needs reserving.
 
@@ -273,6 +274,14 @@ uninitialised superuser route never exists.
   including explicit directory entries. Implicit parent directories also
   need consistent spelling. Central directory and local headers must
   agree, and local entry spans must not overlap.
+- The archive end is pinned (D68): the end-of-central-directory record must be
+  the one the declared comment length places exactly at the end of the file,
+  and the reader's entry count and central-directory offset must agree with
+  it. A comment is data, never structure: one that contains an end-record,
+  ZIP64-record or ZIP64-locator signature, or bytes the declared length does
+  not cover, is `422 archive_invalid` before any entry is read. Extraction
+  keeps its own independent checks (path, type, size, magic and no-follow
+  create) and does not rely on this one.
 - Limits (defaults; host settings in Phase 3): archive ≤ 64 MiB, ≤ 10,000
   entries, uncompressed total ≤ 512 MiB, single file ≤ 128 MiB, per-entry
   compression ratio ≤ 200:1. Declared sizes are checked before writing and
@@ -502,7 +511,9 @@ See [state-machine.md](state-machine.md). Summary:
 | Gateway crashed mid-activation | unchanged (previous) | unchanged | `interrupted` (recorded at next start) | — |
 
 An `activation_failed` body carries `attempted_version`, `active_version`,
-`recovery` and the full app `state`. `details.data_may_have_changed` is true
+`recovery` and the full app `state`. `errors[].message` never contains a
+filesystem path of the platform's own layout (D68): the directories of absolute
+paths are dropped and the last segment kept, so a failing hook is still named. `details.data_may_have_changed` is true
 whenever the target started far enough to run migrations, because applied
 migrations are never undone.
 
@@ -1972,8 +1983,11 @@ the layer that hides what UID separation cannot.
   should run `isolation: strict`, or `auto` on a host whose Landlock probe
   succeeds.
 - **Unchanged**: no `/dev/shm` state blocks startup, and the bootstrap touches
-  only `./data`. The Compose files, the container capability set, the
-  capabilities kept after the drop and the egress policy are untouched.
+  only `./data`. The container capability set, the capabilities kept after the
+  drop and the egress policy are untouched. *(D68 adds one operator-side
+  setting without changing any of this: the shipped Compose files mount
+  `/dev/shm` as their own root-owned `0700` tmpfs. The platform itself still
+  never rewrites it.)*
 - *Rationale*: a fail-closed check that fails on every ordinary host is not a
   control, it is an outage; documenting an exposure nobody can silently rely
   on is more honest than shipping either version of the rewrite.
@@ -2737,3 +2751,101 @@ the layer that hides what UID separation cannot.
   expiry, duties, apps and per-app grants. The only new control is the Save
   button; step 1 is unchanged in shape, so an operator who knows the creation
   flow already knows this one.
+
+
+### D68 — Penetration-test remediation (2026-12-13): fixes, sandbox metadata limits and the trust model
+
+The 2026-12-13 report confirmed the existing controls (app-data isolation,
+management authorisation, secret protection, sandbox enforcement); none of them
+changed. This record fixes the contained findings and states, with evidence,
+what the sandbox can and cannot hide.
+
+**Fixed**
+
+- **Absolute-form targets.** The request form (absolute-form target, CONNECT,
+  `Upgrade`) is checked first, before the `Host` header is parsed, on every
+  listener. Previously a bad, missing or mismatched `Host` on an absolute-form
+  request answered `bad_host`; every such request is now `400 bad_request`
+  regardless of the header, so a second authority can never reach routing.
+- **ZIP comment.** See D7. The reader locates its end record by scanning
+  backwards for a signature, so a comment carrying a second record could show
+  the validator a different archive than another reader. The end record is now
+  pinned to the canonical position and the comment may not contain a record
+  signature. Releases and backup archives share the check. Extraction safety
+  stays independent and is not weakened.
+- **Internal paths.** Platform-built start and activation failure messages,
+  launcher stderr and worker output excerpts pass through one path filter before
+  they reach `errors[].message` or the retained app log. Absolute paths of two
+  or more segments lose their directories and keep the last segment; URLs and
+  prose are untouched. The container's stderr keeps the full text for the
+  operator. The filter is textual: a path written without a leading `/` or
+  inside a longer token is not recognised.
+- **Launcher-owned names.** Already refused for every caller (D11). A drift test
+  now also fails if the launcher ever `setenv`s a name that is not reserved.
+- **LAN egress is structurally subordinate.** The worker options derive
+  `(egress, lan)` from one function in which `lan` can never be true without
+  `egress` (it already was not effective: with egress off the launcher refuses
+  `connect` itself). Every stored value pair is tested.
+
+**Landlock capability (verified, not assumed).** On the evidence host (kernel
+6.12.118) the Landlock ABI is 6. `landlock_create_ruleset` accepts filesystem
+rights in bits 0-15 (the highest is `IOCTL_DEV`) and rejects bit 16 and above
+with `EINVAL`; network rights are bind and connect only; scopes are abstract
+UNIX sockets and signals only. There is **no right for `stat`, `readlink` or
+path traversal**: Landlock can refuse to open, list or modify, not to
+look up. The launcher already handles every filesystem right the kernel offers
+and both scopes. A future ABI is not assumed to add one.
+
+**Measured exposure** (`launcher/native-check.c` `meta_*`, one worker run as an
+app identity beside a sibling and the supervisor; test lane
+`tests/e2e/test_launcher.py`):
+
+| Probe | Landlock on | Landlock off (`E2E_NO_LANDLOCK=1`) |
+| --- | --- | --- |
+| list `/proc`, other pids | none visible | 2 foreign pids |
+| `/proc/<pid>/{cmdline,status,stat,comm,cgroup,limits}` of another UID | refused | readable |
+| `/proc/<pid>/{environ,mem}`, `cwd`, `exe`, `root`, `fd/*` of another UID | refused | refused |
+| `/proc/net/tcp` | refused | readable |
+| list or create in `/dev/shm` | refused | allowed (1777 tmpfs) unless the Compose tmpfs below is used |
+| create in `/tmp` | refused | refused with `read_only: true` |
+| list the data root or `apps/` | refused | refused |
+| `stat` of the platform database by exact name | **visible** | **visible** |
+| `stat` or traverse a sibling's directory | refused | refused |
+
+**Decisions on what remains**
+
+- *`/proc`*: a hidden `/proc` needs a `hidepid` remount or a PID namespace per
+  worker, i.e. `CAP_SYS_ADMIN` or new namespace infrastructure; both are
+  outside the approved envelope (D49). Without Landlock another app's command
+  line (data path, port, flags), status and `/proc/net/tcp` stay readable. The
+  command line names no secret (the launcher passes none in argv). Accepted and
+  documented.
+- *Metadata by exact name*: the data root and `apps/` are `0711` because every
+  worker must traverse them to reach its own tree. They are never listable, but
+  a worker that guesses a name can `stat` it (existence, size, mtime of
+  `platform.db`; existence of an app directory). Closing it needs either an
+  ancestor path no worker can walk (fd-passed trees and rewritten arguments) or
+  a Landlock lookup right that does not exist. App IDs are also the public host
+  labels, so existence of an app ID is not a secret. Accepted.
+- *Shared temp*: `/tmp` and `/var/tmp` are on the read-only root in the shipped
+  Compose files; `HOME` and `TMPDIR` of every worker are its own `0700`
+  `tmp/worker`. `/dev/shm` is now closed by the shipped Compose files with a
+  root-owned `0700` tmpfs (`mode=0700,noexec,nosuid,nodev`), an operator-side
+  setting that adds no capability. See D52 for why the platform does not rewrite
+  it itself. A deployment that does not use the shipped files, or that removes
+  `read_only`, is back to the D52 position.
+
+**Deployment trust model.** Apps on one platform are mutually *isolated* (data,
+secrets, network, signals) but not mutually *invisible*. Without Landlock, treat
+co-hosted apps as able to learn each other's process list, ports and
+command-line shape. Where that is not acceptable, run `isolation: strict` on a
+kernel with Landlock ABI 6 or newer, and put apps that must not learn of each
+other in separate platform instances.
+
+**Regression and egress validation.** Egress combinations (`PLATFORM_EGRESS` ×
+`PLATFORM_LAN_EGRESS`, default/off/on/invalid, host key and app key) are covered
+at three levels: the setting resolver, the broker policy (every destination
+class) and the live e2e lane (`test_lan_egress_is_subordinate_and_keeps_protected_destinations_closed`
+and the egress and launcher fail-closed cases). Host-key authorisation, the
+dashboard CSRF rule for every write operation in the contract, and a
+route-by-route multi-app key matrix have their own tests.

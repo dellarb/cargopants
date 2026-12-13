@@ -26,10 +26,8 @@ pub fn service(d: Dispatch) -> Router {
 }
 
 async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
-    let host = match proxy::parse_host(req.headers()) {
-        Ok(h) => h,
-        Err(e) => return e.into_response(),
-    };
+    // Request form first: an absolute-form target names a second authority, so it is refused
+    // before any `Host` header is read or routed on, whatever the header says (or omits).
     if req.method() == Method::CONNECT
         || req.headers().contains_key(header::UPGRADE)
         || req.uri().scheme().is_some()
@@ -37,6 +35,10 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
     {
         return ApiError::bad_request("unsupported request form").into_response();
     }
+    let host = match proxy::parse_host(req.headers()) {
+        Ok(h) => h,
+        Err(e) => return e.into_response(),
+    };
     // The TCP peer, from the listener. Tests that drive the router in-process may set it by
     // hand; without it the client address is unknown, which never matches an allow-list.
     let peer = req

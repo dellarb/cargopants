@@ -177,6 +177,48 @@ pub fn redact(text: &str) -> String {
     redact_key_tokens(&out)
 }
 
+/// D35/D66: the two stored egress settings as the worker sees them. Only the exact value
+/// `on` grants anything; absent, `off`, `ON` or garbage mean off. LAN egress is subordinate:
+/// it is never effective without egress (the launcher refuses connect itself then, and the
+/// broker's policy would not be consulted), so the pair `(false, true)` cannot exist.
+pub(crate) fn effective_egress(egress: Option<&str>, lan: Option<&str>) -> (bool, bool) {
+    let egress = egress == Some("on");
+    (egress, egress && lan == Some("on"))
+}
+
+/// Drop the directories of absolute filesystem paths from text that leaves in an API
+/// response (a start or activation failure): the data root, an app's tree, a release tree
+/// and the image's own layout are the platform's business, not the caller's. A path of two
+/// or more segments keeps only its last segment (`/a/b/main.pb.js:3` -> `.../main.pb.js:3`),
+/// which is what a developer needs to find a failing hook. URLs and single-segment
+/// words such as `and/or` are left alone. The full text stays in the platform log.
+pub(crate) fn without_paths(text: &str) -> String {
+    const OPEN: &str = " \t\r\n([{\"'=<";
+    const STOP: &str = " \t\r\n\"'()[]{}<>,;";
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '/' && prev.is_none_or(|p| OPEN.contains(p)) {
+            let end = rest.find(|ch| STOP.contains(ch)).unwrap_or(rest.len());
+            let run = rest[..end].trim_end_matches('.');
+            let run = if run.is_empty() { &rest[..end] } else { run };
+            if run.matches('/').count() >= 2 {
+                let last = run.rsplit('/').next().unwrap_or_default();
+                out.push_str(".../");
+                out.push_str(last);
+                prev = Some('/');
+                rest = &rest[run.len()..];
+                continue;
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// `<KEY_TOKEN_PREFIX>_` followed by token characters (D4): never kept in a log.
 fn redact_key_tokens(text: &str) -> String {
     let marker = format!("{}_", crate::naming::KEY_TOKEN_PREFIX);
@@ -738,14 +780,20 @@ impl Platform {
                     id,
                     Event::StartFailed,
                     Level::Error,
-                    format!("start of {version} refused ({}): {e:#}", reason.as_str()),
+                    // The container's stderr (above) keeps the full text; the retained log is
+                    // readable with app keys, so it carries no filesystem paths.
+                    format!(
+                        "start of {version} refused ({}): {}",
+                        reason.as_str(),
+                        without_paths(&format!("{e:#}"))
+                    ),
                     serde_json::json!({"version": version, "stage": "start", "reason": reason.as_str()}),
                 );
                 return Err((
                     StartError {
                         version: version.into(),
                         stage: "start",
-                        message: format!("{e:#}"),
+                        message: without_paths(&format!("{e:#}")),
                         spawned: false,
                     },
                     capacity,
@@ -856,7 +904,7 @@ impl Platform {
         let failed = |stage: &'static str, message: String, spawned: bool| StartError {
             version: String::new(),
             stage,
-            message,
+            message: without_paths(&message),
             spawned,
         };
         let mut command = Command::new(&self.paths.launcher);
@@ -1528,12 +1576,11 @@ impl Platform {
         .await
         .context("composing the worker root")?
         .context("composing the worker's stock-shaped root")?;
+        let (egress, lan) = effective_egress(egress.as_deref(), lan.as_deref());
         Ok(WorkerOptions {
             hooks,
-            egress: egress.as_deref() == Some("on"),
-            // D66: LAN egress is subordinate to egress: an egress-off worker never reaches it
-            // (the launcher refuses connect itself), and the broker's policy checks both.
-            lan: lan.as_deref() == Some("on"),
+            egress,
+            lan,
             memory_limit: memory.and_then(|m| m.parse().ok()),
             discovery,
         })
@@ -2583,6 +2630,71 @@ async fn run_provision(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_egress_setting_combination_resolves_fail_closed() {
+        use super::effective_egress as e;
+        let values = [
+            None,
+            Some("off"),
+            Some("on"),
+            Some("ON"),
+            Some("yes"),
+            Some(""),
+        ];
+        for egress in values {
+            for lan in values {
+                let (want_egress, want_lan) = (
+                    egress == Some("on"),
+                    egress == Some("on") && lan == Some("on"),
+                );
+                assert_eq!(
+                    e(egress, lan),
+                    (want_egress, want_lan),
+                    "{egress:?} {lan:?}"
+                );
+                assert!(
+                    !e(egress, lan).1 || e(egress, lan).0,
+                    "LAN never without egress"
+                );
+            }
+        }
+        assert_eq!(e(None, None), (false, false), "default is closed");
+        assert_eq!(
+            e(Some("off"), Some("on")),
+            (false, false),
+            "stored grant is dormant"
+        );
+        assert_eq!(
+            e(Some("on"), None),
+            (true, false),
+            "egress alone is public only"
+        );
+        assert_eq!(e(Some("on"), Some("on")), (true, true));
+    }
+
+    #[test]
+    fn failure_text_loses_directories_and_keeps_the_rest() {
+        use super::without_paths as w;
+        assert_eq!(
+            w("/data/apps/a1/releases/1.0.0/pb_hooks: not a real directory"),
+            ".../pb_hooks: not a real directory"
+        );
+        assert_eq!(
+            w("symlink in directory path: /data/apps/a1/tmp (x)"),
+            "symlink in directory path: .../tmp (x)"
+        );
+        assert_eq!(
+            w(
+                "ReferenceError at \"/data/apps/a1/releases/2/pb_hooks/main.pb.js:3:5\"; see /usr/local/bin/pocketbase."
+            ),
+            "ReferenceError at \".../main.pb.js:3:5\"; see .../pocketbase."
+        );
+        // Prose, URLs and one-segment names are not paths.
+        let plain = "needs PocketBase 0.39.0 and/or http://127.0.0.1:8090/api/health (D9) /tmp";
+        assert_eq!(w(plain), plain);
+        assert_eq!(w("/a//b"), ".../b");
+    }
+
     #[test]
     fn the_worker_address_channel_is_added_at_launch_and_wins_over_a_same_named_variable() {
         // D43: applied to every start, so the channel is present whatever the app's variables

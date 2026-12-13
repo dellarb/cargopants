@@ -107,6 +107,15 @@ prevents two gateways on one data directory.
 
 ## Residual exposure
 
+- **Metadata is not isolation (D68).** Landlock ABI 6 has no stat, readlink or
+  traversal right (verified against the kernel: filesystem rights end at bit
+  15), and a worker must traverse the `0711` data root and `apps/` to reach its
+  own tree. So in every mode a worker that guesses an exact name can `stat` it:
+  `platform.db` (existence, size, mtime) or an app directory (existence). Neither
+  can be listed. App IDs are the public host labels, so existence is not a
+  secret. The deployment trust model is: apps are isolated from each other, not
+  invisible to each other; instances that must not learn of each other should be
+  separate ([production](production.md#what-workers-can-still-see-without-landlock-trust-model)).
 - Without Landlock, a worker can see other workers' `/proc` metadata:
   cmdline (data paths, ports, UIDs and the `--encryptionEnv` *name*, no
   secret values — the launcher never passes a key in argv), status
@@ -124,7 +133,10 @@ prevents two gateways on one data directory.
   channel — an app must not put secrets there, and must not trust a file it
   did not create in this worker generation. When active, the Landlock
   allow-list covers none of `/dev/shm` and closes this; per-app UID/GID does
-  not, because a root-owned file left by another app is world-readable.
+  not, because a root-owned file left by another app is world-readable. The
+  shipped Compose files close it without Landlock too, by mounting `/dev/shm`
+  as a root-owned `0700` tmpfs (D68); a Compose file without that entry is back
+  to the exposure described here.
   Rewriting the mode from the root bootstrap was implemented and withdrawn
   (D52): the platform cannot tell the runtime's own private tmpfs from a
   host directory shared with another container under the supported runtime

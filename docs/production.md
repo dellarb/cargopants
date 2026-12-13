@@ -195,6 +195,22 @@ when nothing changed.
   actual mount) as the authoritative test. Rootless/user-owner
   behaviour of the automatic path is **not proven** by the AMD64 UAT.
 
+### What workers can still see without Landlock (trust model)
+
+Per-app identities, the seccomp filter and the socket broker keep apps from
+reading, writing, signalling or connecting to each other, and the platform's own
+files and API stay out of reach. They do not hide *that* another app exists.
+Without Landlock a worker can read another worker's `/proc` command line, status
+and `/proc/net/tcp` (data path, port, UID, flags; never a secret) and can `stat`
+a path it names exactly, such as `platform.db` or a sibling's app directory
+(existence, size, modification time). Landlock (ABI 6) closes the `/proc` views
+and the shared directories but has no right to hide a `stat`, so the exact-name
+lookups stay visible in every mode. Hiding `/proc` needs `hidepid` or a PID
+namespace per worker, which need `CAP_SYS_ADMIN`; the platform will not ask for
+it. If apps on one instance must not learn of each other, use `isolation:
+strict` on a Landlock-capable kernel and separate instances per trust group
+(D68, [threat model](threat-model.md#residual-exposure)).
+
 ### `/dev/shm` without Landlock
 
 Docker mounts the container's `/dev/shm` as a root-owned tmpfs at mode `1777`.
@@ -222,8 +238,21 @@ means for you:
 | Setup | What protects `/dev/shm` |
 | --- | --- |
 | `auto` on a host whose Landlock probe succeeds, or `strict` | Landlock, which denies workers `/dev/shm` entirely. |
-| `auto`/`standard` on a host without Landlock | Nothing beyond per-app UID/GID. Keep secrets and inter-app signals out of `/dev/shm`; do not trust a file you did not create in this worker generation. |
+| `auto`/`standard` on a host without Landlock, using the shipped Compose files | The Compose `tmpfs:` entry for `/dev/shm` (root-owned, mode `0700`, `noexec,nosuid,nodev`, 64 MiB): workers cannot list, read or create anything there (D68). It adds no capability and nothing in the platform uses `/dev/shm`. |
+| The same, with your own Compose file that lacks that entry | Nothing beyond per-app UID/GID. Add the entry below, or keep secrets and inter-app signals out of `/dev/shm`. |
 | A `/dev/shm` bind or `tmpfs:` mount of your own | Whatever you configured. The platform neither inspects nor changes it, and makes no promise about it. |
+
+The shipped files carry exactly this, and it is safe to copy into your own:
+
+```yaml
+    read_only: true            # keeps /tmp and /var/tmp unwritable for workers
+    tmpfs:
+      - /dev/shm:rw,noexec,nosuid,nodev,size=64m,mode=0700
+```
+
+Keep `read_only: true`: the image's `/tmp` is mode `1777`, and the worker's own
+`HOME` and `TMPDIR` are private (`tmp/worker`, `0700`), so nothing needs a shared
+temporary directory. Do not add a `tmpfs:` entry for `/tmp`.
 
 This is not a general IPC guarantee either way: POSIX and SysV IPC, `/proc`
 metadata, world-readable image files and any host directory you share with

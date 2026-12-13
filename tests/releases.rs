@@ -458,6 +458,16 @@ async fn first_activation_preflight_and_failure_without_a_previous_release() {
     assert_eq!(d["errors"][0]["stage"], "start");
     assert_eq!(b["error"]["state"]["lifecycle"], "undeployed");
     assert!(!b.to_string().contains("s3cr3t-token-value"));
+    // No filesystem path of the platform's own layout reaches the response.
+    let leaked = |v: &Value| {
+        let text = v.to_string();
+        let root = h.dir.path().to_string_lossy().into_owned();
+        text.contains(&root)
+            || text.contains("/data/")
+            || text.contains("/usr/")
+            || text.contains("/tmp/")
+    };
+    assert!(!leaked(&b), "{b}");
     let (s, v) = h
         .get(
             "/api/v1/apps/{id}/active",
@@ -478,6 +488,37 @@ async fn first_activation_preflight_and_failure_without_a_previous_release() {
     assert_eq!(
         (s, code(&b)),
         (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
+    );
+    // Break the release tree on disk so the start fails on a path the platform itself
+    // names: the response still carries the reason without the directory.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let release = h.p.app_dir("notes").join("releases").join("1");
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&release, writable.clone()).unwrap();
+        std::fs::set_permissions(release.join("pb_hooks"), writable).unwrap();
+        std::fs::remove_dir_all(release.join("pb_hooks")).unwrap();
+    }
+    let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "activation_failed"),
+        "{b}"
+    );
+    let message = b["error"]["details"]["errors"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(!message.is_empty() && !leaked(&b), "{b}");
+    let (_, log) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            "/api/v1/apps/notes/logs?limit=50",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert!(
+        !leaked(&log),
+        "the retained log carries no platform paths: {log}"
     );
 }
 

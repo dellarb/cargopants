@@ -55,7 +55,7 @@ info:
 
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
-    bad_request` before host dispatch. Any
+    bad_request` before the `Host` header is read or any host dispatch (D68). Any
     route can also answer `400 bad_host` (missing, duplicate or malformed
     `Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,
     `413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are
@@ -2270,7 +2270,9 @@ components:
             properties:
               version: {type: string}
               stage: {type: string, enum: [start, readiness, stop]}
-              message: {type: string}
+              message:
+                type: string
+                description: The reason, with no filesystem path of the platform's layout (D68).
     ActiveView:
       type: object
       required: [active_version, in_progress, state]

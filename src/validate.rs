@@ -340,6 +340,30 @@ mod tests {
     }
 
     #[test]
+    fn every_name_the_launcher_sets_is_reserved() {
+        // Any `setenv("NAME", ...)` literal in the launcher is an environment name it owns.
+        // A name added there without a reservation fails here, so an app variable can never
+        // be set first and then be silently overwritten (or, worse, not overwritten).
+        let src = include_str!("../launcher/launcher.c");
+        let mut set = std::collections::BTreeSet::new();
+        for part in src.split("setenv(\"").skip(1) {
+            set.insert(part.split('"').next().unwrap());
+        }
+        assert!(
+            set.contains("HOME") && set.contains("PLATFORM_APP_DATA_DIR"),
+            "{set:?}"
+        );
+        for name in set {
+            assert!(
+                is_launcher_controlled(name) || is_reserved_prefix(name),
+                "{name} is set by the launcher but not reserved"
+            );
+        }
+        // The internal settings key is PLATFORM_-prefixed and set through a macro.
+        assert!(is_reserved_prefix("PLATFORM_INTERNAL_PB_SETTINGS_KEY"));
+    }
+
+    #[test]
     fn variable_rules() {
         assert!(variable_name("SMTP_PASSWORD").is_ok());
         assert!(variable_name("_X1").is_ok());

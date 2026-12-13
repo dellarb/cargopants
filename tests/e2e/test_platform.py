@@ -393,11 +393,16 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual((s, code(b)), (400, "bad_request"))
             for raw in (f"CONNECT example.com:443 HTTP/1.1\r\nHost: {host}\r\n\r\n",
                         f"GET http://{host}/api/health HTTP/1.1\r\nHost: {host}\r\n\r\n",
+                        f"GET http://{host}/api/health HTTP/1.1\r\nHost: other.{BASE}\r\n\r\n",
+                        f"GET http://{host}/api/health HTTP/1.1\r\n\r\n",
                         f"GET /api/health HTTP/1.1\r\nHost: {host}\r\nHost: other.{BASE}\r\n\r\n"):
                 with socket.create_connection(("127.0.0.1", gw.port), timeout=5) as sock:
                     sock.sendall(raw.encode())
                     reply = sock.recv(4096).decode(errors="replace")
                 self.assertTrue(reply.startswith("HTTP/1.1 400"), reply[:80])
+                if "http://" in raw:
+                    # Absolute-form is refused as a request form, before Host is considered.
+                    self.assertIn("bad_request", reply, reply[:200])
             # Everything unknown went nowhere near a worker beyond the one we woke.
             self.assertEqual(len(children(gw.proc.pid)), 1)
 

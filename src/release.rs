@@ -319,6 +319,52 @@ fn local_header_agrees(
 }
 
 const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
+/// End-of-central-directory, ZIP64 end record and ZIP64 locator signatures.
+const END_SIGNATURES: [&[u8]; 3] = [b"PK\x05\x06", b"PK\x06\x06", b"PK\x06\x07"];
+
+/// Pin the archive end to the one canonical end-of-central-directory record: the record the
+/// declared comment length places exactly at the end of the file. The reader finds its record
+/// by scanning backwards for a signature, so a comment that carries a second record (and a
+/// second central directory behind it) could present one set of entries to a validator and
+/// another to a different reader. A comment is data, never structure: it may not contain a
+/// record or locator signature, and the record this reader chose must be the canonical one.
+fn check_archive_end<R: Read + Seek>(
+    zip: &ZipArchive<R>,
+    headers: &mut (impl Read + Seek),
+) -> Result<(), ArchiveError> {
+    let bad = || invalid("ambiguous end of central directory", None);
+    let len = headers.seek(SeekFrom::End(0)).map_err(|_| bad())?;
+    let window = len.min(22 + u16::MAX as u64);
+    headers
+        .seek(SeekFrom::Start(len - window))
+        .map_err(|_| bad())?;
+    let mut tail = vec![0; window as usize];
+    headers.read_exact(&mut tail).map_err(|_| bad())?;
+    let comment_len = zip.comment().len();
+    let at = tail.len().checked_sub(22 + comment_len).ok_or_else(bad)?;
+    let record = &tail[at..];
+    if &record[..4] != END_SIGNATURES[0]
+        || u16::from_le_bytes([record[20], record[21]]) as usize != comment_len
+    {
+        return Err(bad());
+    }
+    // Nothing in the comment may look like an end record, ZIP64 record or locator.
+    if tail[at + 22..]
+        .windows(4)
+        .any(|w| END_SIGNATURES.contains(&w))
+    {
+        return Err(invalid("archive comment contains an end record", None));
+    }
+    // The record the reader used must be this one (ZIP64 sentinels defer to the reader).
+    let entries = u16::from_le_bytes([record[10], record[11]]);
+    let offset = u32::from_le_bytes([record[16], record[17], record[18], record[19]]);
+    if (entries != u16::MAX && entries as usize != zip.len())
+        || (offset != u32::MAX && u64::from(offset) != zip.central_directory_start())
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
 
 /// D7 checks on the central directory, before anything is written.
 pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, ArchiveError> {
@@ -384,6 +430,7 @@ pub(crate) fn inspect_entries<R: Read + Seek>(
             limits.entries
         )));
     }
+    check_archive_end(zip, &mut headers)?;
     let mut files = Vec::new();
     let mut directories = Vec::new();
     let mut entry_keys = HashSet::new();
@@ -953,6 +1000,48 @@ pub mod tests {
                 ("pb_hooks/a.pb.js", b"// a"),
             ])
         );
+    }
+
+    /// A ZIP whose end-of-central-directory comment is `comment`.
+    fn commented(comment: &[u8]) -> Vec<u8> {
+        let mut z = ok_zip(&[]);
+        let n = z.len();
+        z[n - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        z.extend_from_slice(comment);
+        z
+    }
+
+    #[test]
+    fn a_zip_comment_is_data_and_cannot_carry_a_second_directory() {
+        // A plain comment is allowed and changes nothing.
+        let plain = commented(b"built by a release tool");
+        assert!(inspect(&plain, &LIMITS, PB).is_ok());
+        // A comment that embeds a whole second archive tail (a benign-looking record the
+        // reader would prefer, being nearest the end) is refused before any entry is read.
+        let evil = ok_zip(&[("pb_public/../../x", b"x", None)]);
+        let fake = ok_zip(&[]);
+        let mut comment = b"x".to_vec();
+        comment.extend_from_slice(&fake);
+        let mut smuggled = evil.clone();
+        let n = smuggled.len();
+        smuggled[n - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        smuggled.extend_from_slice(&comment);
+        assert!(inspect(&smuggled, &LIMITS, PB).is_err());
+        // Any end-record or ZIP64 signature inside the comment is refused.
+        for sig in [b"PK\x05\x06", b"PK\x06\x06", b"PK\x06\x07"] {
+            let z = commented(&[b"a".as_slice(), sig].concat());
+            assert!(inspect(&z, &LIMITS, PB).is_err(), "{sig:?}");
+        }
+        // Bytes after the record that the declared comment length does not cover.
+        let mut trailing = ok_zip(&[]);
+        trailing.extend_from_slice(b"junk");
+        assert!(inspect(&trailing, &LIMITS, PB).is_err());
+        // A comment never relaxes extraction: an unsafe entry is still refused with one.
+        let mut unsafe_commented = ok_zip(&[("pb_public/../x", b"x", None)]);
+        let n = unsafe_commented.len();
+        unsafe_commented[n - 2..].copy_from_slice(&1u16.to_le_bytes());
+        unsafe_commented.push(b'c');
+        assert!(inspect(&unsafe_commented, &LIMITS, PB).is_err());
     }
 
     #[test]

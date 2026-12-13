@@ -759,3 +759,69 @@ async fn sessions_live_on_the_management_host_only() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
 }
+
+/// Every state-changing operation in the contract that a cookie session can reach is refused
+/// without the session's CSRF token and with a foreign Origin, before it reads a body, looks
+/// up a resource or changes anything. Driven by the contract, so a new write route is
+/// covered the moment it is added.
+#[tokio::test]
+async fn csrf_protection_covers_every_write_operation_in_the_contract() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    let (sess, _) = login(&h, BOOTSTRAP).await;
+    let mut swept = 0;
+    for (template, ops) in h.spec["paths"].as_object().unwrap() {
+        for (method, _) in ops.as_object().unwrap() {
+            if !matches!(method.as_str(), "post" | "put" | "patch" | "delete") {
+                continue;
+            }
+            // Login itself carries no session yet.
+            if template == "/api/v1/sessions" {
+                continue;
+            }
+            let path = template
+                .replace("{id}", "alpha")
+                .replace("{hostname}", "a.example.test")
+                .replace("{key_id}", "key_x")
+                .replace("{version}", "1.0.0")
+                .replace("{collection}", "things")
+                .replace("{record}", "rec_x");
+            assert!(!path.contains('{'), "unfilled parameter in {template}");
+            let m = method.to_uppercase();
+            let body = || Some(json!({}));
+            let (s, _, b) = req(&h.shared, MGMT, &m, &path, &sess.headers(false), body()).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "csrf_failed"),
+                "{m} {template}: no token {b}"
+            );
+            let mut wrong = sess.headers(false);
+            wrong.push((naming::CSRF_HEADER, "not-the-token".into()));
+            let (s, _, b) = req(&h.shared, MGMT, &m, &path, &wrong, body()).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "csrf_failed"),
+                "{m} {template}: wrong token"
+            );
+            let mut cross = sess.headers(true);
+            cross.push(("origin", "https://evil.example".into()));
+            let (s, _, b) = req(&h.shared, MGMT, &m, &path, &cross, body()).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "csrf_failed"),
+                "{m} {template}: foreign origin"
+            );
+            // The same request with the token and the management origin gets past CSRF (it
+            // then fails or succeeds on its own merits), so the sweep is not vacuous.
+            // (Logout would end the session this sweep is using.)
+            if template != "/api/v1/sessions/current" {
+                let mut good = sess.headers(true);
+                good.push(("origin", format!("https://{MGMT}")));
+                let (s, _, b) = req(&h.shared, MGMT, &m, &path, &good, body()).await;
+                assert_ne!(code(&b), "csrf_failed", "{m} {template}: {s}");
+            }
+            swept += 1;
+        }
+    }
+    assert!(swept >= 30, "swept only {swept} write operations");
+}

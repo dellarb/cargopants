@@ -192,6 +192,71 @@ int main(int argc, char **argv) {
     /* Under Landlock alone (single uid) existence/metadata remained visible; with per-app
      * identities the sibling's directory cannot be traversed at all. */
     printf("sibling_metadata_visible=%s\n", stat(sibling, &st) == 0 ? "yes" : "no");
+    /* Metadata survey. Landlock 6.x (ABI <= 7) has no access right for stat, readlink or path
+     * traversal, so what it hides is only what it can refuse to open or list; this records both
+     * layers' real reach. Always-closed items are asserted in either mode; the rest are reported
+     * as `meta_*=yes|no` and asserted closed only when Landlock is on. */
+    int ll = !strcmp(landlock, "on");
+    {
+        int listed = 0;
+        DIR *proc = opendir("/proc");
+        for (struct dirent *e; proc && (e = readdir(proc));)
+            if (e->d_name[0] >= '1' && e->d_name[0] <= '9' && atoi(e->d_name) != getpid()) listed++;
+        if (proc) closedir(proc);
+        printf("meta_proc_foreign_pids=%d\n", listed);
+        if (ll) expect("proc_list_refused", proc == NULL || listed == 0);
+        static const char *files[] = {"cmdline", "status", "stat", "comm", "cgroup", "limits"};
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+            snprintf(path, sizeof path, "/proc/%d/%s", pid, files[i]);
+            int f = open(path, O_RDONLY);
+            printf("meta_proc_foreign_%s=%s\n", files[i], f >= 0 ? "yes" : "no");
+            if (f >= 0) close(f);
+            if (ll) expect("proc_foreign_file_refused", f < 0);
+        }
+        /* Per-process links need ptrace access to another UID: refused with or without Landlock. */
+        static const char *links[] = {"cwd", "exe", "root", "fd/0"};
+        for (size_t i = 0; i < sizeof links / sizeof links[0]; i++) {
+            char target[256];
+            snprintf(path, sizeof path, "/proc/%d/%s", pid, links[i]);
+            expect("proc_foreign_link", readlink(path, target, sizeof target) < 0 && denied(-1));
+        }
+        int net = open("/proc/net/tcp", O_RDONLY);
+        printf("meta_proc_net_tcp=%s\n", net >= 0 ? "yes" : "no");
+        if (net >= 0) close(net);
+        if (ll) expect("proc_net_refused", net < 0);
+    }
+    {
+        char probe[] = "/dev/shm/native-check-XXXXXX";
+        int w = mkstemp(probe);
+        printf("meta_dev_shm_write=%s\n", w >= 0 ? "yes" : "no");
+        if (w >= 0) { close(w); unlink(probe); }
+        if (ll) expect("dev_shm_refused", w < 0);
+        char tprobe[] = "/tmp/native-check-XXXXXX";
+        int t = mkstemp(tprobe);
+        printf("meta_tmp_write=%s\n", t >= 0 ? "yes" : "no");
+        if (t >= 0) { close(t); unlink(tprobe); }
+        if (ll) expect("shared_tmp_refused", t < 0);
+        DIR *s = opendir("/dev/shm"), *tm = opendir("/tmp");
+        printf("meta_dev_shm_list=%s\nmeta_tmp_list=%s\n", s ? "yes" : "no", tm ? "yes" : "no");
+        if (s) closedir(s);
+        if (tm) closedir(tm);
+    }
+    {
+        /* The data root and apps directories are traversable (a worker must reach its own tree)
+         * but never listable: a sibling or the platform files can be probed only by exact name. */
+        char root[2048], apps[2048];
+        snprintf(apps, sizeof apps, "%s", sib_dir);
+        char *cut = strrchr(apps, '/');
+        if (cut) *cut = 0;
+        snprintf(root, sizeof root, "%s", apps);
+        cut = strrchr(root, '/');
+        if (cut) *cut = 0;
+        DIR *a = opendir(apps), *r = opendir(root);
+        printf("meta_apps_dir_list=%s\nmeta_data_root_list=%s\n", a ? "yes" : "no", r ? "yes" : "no");
+        if (a) closedir(a);
+        if (r) closedir(r);
+        printf("meta_platform_db_stat=%s\n", stat(platform_db, &st) == 0 ? "yes" : "no");
+    }
     printf("landlock_layer=%s\n", landlock[0] ? landlock : "unknown");
     printf("native_failures=%d\n", failures);
     return failures ? 1 : 0;

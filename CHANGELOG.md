@@ -5,6 +5,17 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Penetration-test remediation, 2026-12-13 (D68): absolute-form, CONNECT and
+  upgrade requests are refused before the `Host` header is read; a ZIP comment
+  can no longer carry a second end record past archive validation (the end
+  record is pinned to the canonical position, in releases and backups alike);
+  start and activation failure responses and the retained log no longer carry
+  the platform's filesystem paths; a drift test fails if the launcher sets an
+  environment name that is not reserved; LAN egress is structurally
+  subordinate to egress. The shipped Compose files mount `/dev/shm` as a
+  root-owned `0700` tmpfs (no added capability). The sandbox's metadata
+  exposure is measured and documented, with the deployment trust model.
+
 - Edit a key's settings in place (D67): `PATCH /api/v1/keys/{key_id}` changes a
   live key's name, expiry and whole scope — including moving between host, one-app
   and app-set shapes and changing the app duties and cap — without issuing a new

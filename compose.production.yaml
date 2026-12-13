@@ -47,6 +47,11 @@ services:
     # an operator stops the container manually.
     restart: unless-stopped
     read_only: true
+    # The container's /dev/shm is otherwise one shared 1777 tmpfs for every app identity. A
+    # root-owned 0700 tmpfs closes it for workers on hosts without Landlock (where nothing else
+    # does). It adds no capability and nothing in the platform uses /dev/shm (D52, D68).
+    tmpfs:
+      - /dev/shm:rw,noexec,nosuid,nodev,size=64m,mode=0700
     init: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]

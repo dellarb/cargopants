@@ -321,6 +321,15 @@ routerAdd("GET", "/stock/{path...}", (e) => e.fileFS($os.dirFS(`${__hooks}/../pb
                       "setuid_root", "setuid_sibling", "foreign_environ", "foreign_mem", "sibling_dir_list"):
             self.assertEqual(report[check], "passed", check)
         self.assertEqual(report["sibling_metadata_visible"], "no", "D49: a sibling's directory cannot even be traversed")
+        # Metadata survey (see launcher/native-check.c). Reported for the evidence record; the
+        # containers' apps directory is traversable but not listable in either mode, and under
+        # Landlock the process, shared-tmp and /proc network views are refused outright.
+        self.assertEqual(report["meta_apps_dir_list"], "no", "apps/ is traversable, never listable")
+        if LANDLOCK == "on":
+            for key in ("meta_proc_foreign_cmdline", "meta_proc_foreign_status", "meta_proc_net_tcp",
+                        "meta_dev_shm_write", "meta_tmp_write", "meta_dev_shm_list", "meta_tmp_list"):
+                self.assertEqual(report[key], "no", key)
+            self.assertEqual(report["meta_proc_foreign_pids"], "0")
         self.assertEqual(broker.binds, [(b"TCP", "127.0.0.1", own)], "only the own port was bound, by the broker")
 
     def test_native_policy_provision_mode(self):

@@ -172,6 +172,12 @@ class ComposeNativeBootstrap(unittest.TestCase):
             self.assertEqual(platform["cap_drop"], ["ALL"])
             self.assertEqual(set(platform["cap_add"]), self.BOOTSTRAP_CAPS)
             self.assertTrue(platform["read_only"])
+            # D68: the container's /dev/shm is a root-owned 0700 tmpfs, not the shared 1777 one.
+            shm = [t for t in platform["tmpfs"] if t.startswith("/dev/shm:")]
+            self.assertEqual(len(shm), 1)
+            for opt in ("mode=0700", "noexec", "nosuid", "nodev"):
+                self.assertIn(opt, shm[0])
+            self.assertEqual(platform["tmpfs"], shm, "no other tmpfs, in particular none for /tmp")
             self.assertNotIn("privileged", platform)
             self.assertIn("no-new-privileges:true", platform["security_opt"])
             (port,) = platform["ports"]

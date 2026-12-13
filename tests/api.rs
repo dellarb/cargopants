@@ -244,6 +244,30 @@ async fn management_paths_exist_only_on_the_management_host() {
         let (s, _, b) = raw(router, "GET", MGMT, &absolute, None, None).await;
         assert_eq!((s, code(&b)), (StatusCode::BAD_REQUEST, "bad_request"));
     }
+    // The form is refused before the Host header is looked at: a mismatched, unknown or
+    // malformed Host cannot turn an absolute-form target into a routed request.
+    for host in [
+        MGMT,
+        "alpha.example.test",
+        "unknown.example.test",
+        "bad host",
+        "",
+    ] {
+        for target in [
+            format!("http://{MGMT}/api/v1/info"),
+            "http://alpha.example.test/".to_string(),
+            "https://unknown.example.test/x".to_string(),
+        ] {
+            for router in [&h.shared, &main, &only] {
+                let (s, _, b) = raw(router, "GET", host, &target, None, None).await;
+                assert_eq!(
+                    (s, code(&b)),
+                    (StatusCode::BAD_REQUEST, "bad_request"),
+                    "{host} {target}"
+                );
+            }
+        }
+    }
     for host in ["alpha.example.test", "unknown.example.test"] {
         let (s, _, b) = raw(&only, "GET", host, "/", None, None).await;
         assert_eq!(
@@ -3156,6 +3180,282 @@ async fn issue_ok(h: &Harness, scope: Value) -> (String, Value) {
     let (s, b) = issue_apps_key(h, scope).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     (b["token"].as_str().unwrap().to_string(), b)
+}
+
+/// Host-key authorisation, separately from the route matrix: a host credential is accepted only
+/// as the exact bearer token (or a session it minted), never from a query string, a
+/// look-alike cookie, a near miss of the token, or a request whose first Authorization header is
+/// not the key. A revoked or expired key stops at once, and an app key never gains host routes.
+#[tokio::test]
+async fn host_key_authorisation_accepts_only_the_exact_bearer_token() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    let host_route = "/api/v1/keys";
+    // The exact token works.
+    assert_eq!(
+        h.get(host_route, host_route, Some(BOOTSTRAP)).await.0,
+        StatusCode::OK
+    );
+    let attempt = |target: String, headers: Vec<(&'static str, String)>| {
+        let router = h.shared.clone();
+        async move {
+            let mut b = axum::http::Request::builder()
+                .uri(target)
+                .header("host", MGMT);
+            for (k, v) in headers {
+                b = b.header(k, v);
+            }
+            let resp =
+                tower::ServiceExt::oneshot(router, b.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+            resp.status()
+        }
+    };
+    let bearer = |t: &str| ("authorization", format!("Bearer {t}"));
+    let short = &BOOTSTRAP[..BOOTSTRAP.len() - 1];
+    type Case = (&'static str, String, Vec<(&'static str, String)>);
+    let cases: Vec<Case> = vec![
+        ("query key", format!("{host_route}?key={BOOTSTRAP}"), vec![]),
+        (
+            "query access_token",
+            format!("{host_route}?access_token={BOOTSTRAP}"),
+            vec![],
+        ),
+        (
+            "cookie not a session",
+            host_route.into(),
+            vec![("cookie", format!("key={BOOTSTRAP}"))],
+        ),
+        (
+            "x-api-key header",
+            host_route.into(),
+            vec![("x-api-key", BOOTSTRAP.into())],
+        ),
+        ("truncated", host_route.into(), vec![bearer(short)]),
+        (
+            "extended",
+            host_route.into(),
+            vec![bearer(&format!("{BOOTSTRAP}x"))],
+        ),
+        ("empty bearer", host_route.into(), vec![bearer("")]),
+        (
+            "basic scheme",
+            host_route.into(),
+            vec![("authorization", format!("Basic {BOOTSTRAP}"))],
+        ),
+        (
+            "bad first header",
+            host_route.into(),
+            vec![bearer("invalid"), bearer(BOOTSTRAP)],
+        ),
+    ];
+    for (what, target, headers) in cases {
+        let s = attempt(target, headers).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{what}");
+    }
+    // An app key never reaches a host route, and a host key's session-less cookie grants nothing.
+    let alpha = h.app_key("alpha").await;
+    let (s, _, b) = raw(&h.shared, "GET", MGMT, host_route, Some(&alpha), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    // A revoked host key stops immediately; an expired one never works. The last-host-key
+    // rule keeps the platform from being locked out.
+    let (s, b) = h
+        .send(
+            "POST",
+            host_route,
+            host_route,
+            BOOTSTRAP,
+            json!({"name": "short lived", "scope": {"type": "host"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (token, id) = (
+        b["token"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    assert_eq!(
+        h.get(host_route, host_route, Some(&token)).await.0,
+        StatusCode::OK
+    );
+    let (s, b) = h
+        .send(
+            "POST",
+            host_route,
+            host_route,
+            BOOTSTRAP,
+            json!({"name": "already expired", "scope": {"type": "host"}, "expires_at": "2000-01-01T00:00:00Z"}),
+        )
+        .await;
+    assert!(
+        s == StatusCode::UNPROCESSABLE_ENTITY || s == StatusCode::CREATED,
+        "{s} {b}"
+    );
+    if s == StatusCode::CREATED {
+        let t = b["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            h.get(host_route, host_route, Some(&t)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        h.get(host_route, host_route, Some(&token)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Route-by-route authorisation matrix for a multi-app key (D60/D64): for every route in the
+/// router table, a duty on one app opens that route on that app only, never on an app that
+/// is in the set without the duty, never on an app outside the set (which looks absent),
+/// and no other duty, however broad, stands in for it. Host-only routes and the
+/// app-management duties stay shut to a key that was not given them.
+#[tokio::test]
+async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    for id in ["alpha", "bravo", "charlie", "delta"] {
+        h.create_app(id).await;
+    }
+    let names = [
+        (AppPermission::Deploy, "deploy"),
+        (AppPermission::ReadRecords, "read_records"),
+        (AppPermission::EditRecords, "edit_records"),
+        (AppPermission::ManageUsers, "manage_users"),
+        (AppPermission::AdministerApp, "administer_app"),
+    ];
+    let perms = |keep: &dyn Fn(AppPermission) -> bool| {
+        let mut m = serde_json::Map::new();
+        for (p, n) in names {
+            m.insert(n.to_string(), json!(keep(p)));
+        }
+        Value::Object(m)
+    };
+    let (_, table) = api::router(h.p.clone());
+    let call = |method: &'static str, path: String, key: String| {
+        let router = h.shared.clone();
+        async move {
+            raw(
+                &router,
+                method,
+                MGMT,
+                &path,
+                Some(&key),
+                Some(("application/json", b"{}".to_vec())),
+            )
+            .await
+        }
+    };
+    let mut app_routes = 0;
+    for (needed, _) in names {
+        // alpha: exactly the needed duty. bravo: every duty but it. charlie: none at all.
+        // delta: not in the set.
+        let (token, _) = issue_ok(
+            &h,
+            json!({"type": "apps", "apps": [
+                {"app": "alpha", "permissions": perms(&|p| p == needed)},
+                {"app": "bravo", "permissions": perms(&|p| p != needed)},
+                {"app": "charlie", "permissions": perms(&|_| false)},
+            ]}),
+        )
+        .await;
+        for r in table.iter().filter(|r| r.path.contains("{id}")) {
+            let at = |app: &str| {
+                r.path
+                    .replace("{id}", app)
+                    .replace("{key_id}", "k_aaaaaaaaaaaaaaaa")
+                    .replace("{collection}", "pbc_123")
+                    .replace("{record}", "abcdefghijklmno")
+                    .replace("{hostname}", "a.example.test")
+                    .replace("{version}", "1.0.0")
+            };
+            let route_duty = if r.scopes.contains(&api::Scope::App) && r.capability.is_none() {
+                r.app_permission
+            } else {
+                None
+            };
+            let denied = (StatusCode::FORBIDDEN, "forbidden_scope");
+            // `want_open` per app: alpha holds only `needed`, bravo everything but it, charlie
+            // nothing. A route with no per-app duty (host-only, or a management duty this key
+            // was not given) is shut to all three.
+            let want_open = |app: &str| match (app, route_duty) {
+                (_, None) => false,
+                ("alpha", Some(p)) => p == needed,
+                ("bravo", Some(p)) => p != needed,
+                _ => false,
+            };
+            for app in ["alpha", "bravo", "charlie"] {
+                let (s, _, b) = call(r.method, at(app), token.clone()).await;
+                if want_open(app) {
+                    if app == "alpha" {
+                        app_routes += 1;
+                    }
+                    assert!(
+                        s != StatusCode::FORBIDDEN
+                            && !(s == StatusCode::NOT_FOUND && code(&b) == "app_not_found"),
+                        "{} {} on {app}: the duty opens it: {s} {b}",
+                        r.method,
+                        r.path
+                    );
+                } else {
+                    assert_eq!((s, code(&b)), denied, "{} {} on {app}", r.method, r.path);
+                }
+            }
+            // Outside the set a per-app route looks absent; a host-only one is still refused.
+            let (s, _, b) = call(r.method, at("delta"), token.clone()).await;
+            if r.scopes.contains(&api::Scope::App) {
+                // Including the management-duty route (DELETE /apps/{id}): absence is not leaked.
+                assert_eq!(
+                    (s, code(&b)),
+                    (StatusCode::NOT_FOUND, "app_not_found"),
+                    "{} {} delta",
+                    r.method,
+                    r.path
+                );
+            } else {
+                assert_eq!((s, code(&b)), denied, "{} {} delta", r.method, r.path);
+            }
+        }
+    }
+    assert!(
+        app_routes >= 15,
+        "only {app_routes} (route, duty) pairs exercised"
+    );
+    // Routes without an app id: nothing host-only opens, and the management duties (create
+    // and delete apps) stay shut to a key that was never given them.
+    let (token, _) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [{"app": "alpha", "permissions": perms(&|_| true)}]}),
+    )
+    .await;
+    for r in table.iter().filter(|r| !r.path.contains("{id}")) {
+        if r.scopes == vec![api::Scope::Anonymous] || r.scopes.contains(&api::Scope::Anonymous) {
+            continue;
+        }
+        let path = r.path.replace("{key_id}", "k_aaaaaaaaaaaaaaaa");
+        let (s, _, b) = call(r.method, path, token.clone()).await;
+        let reachable =
+            r.scopes.contains(&api::Scope::App) && r.capability.is_none() && r.method == "GET";
+        if !reachable {
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "forbidden_scope"),
+                "{} {}",
+                r.method,
+                r.path
+            );
+        }
+    }
 }
 
 async fn app_ids(h: &Harness, token: &str) -> Vec<String> {
