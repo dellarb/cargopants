@@ -15,6 +15,7 @@ sandbox allows and never claims more.
 | Configured management key | `<ENV>_MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
+| Backup archives (D59) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIP copies of one app's `pb_data` and active release, mode 0600 in 0700 directories owned by the runtime user; no download endpoint |
 | Release code | `apps/<id>/releases/<version>` (immutable) |
 | Export passphrases | in transit only |
 
@@ -71,6 +72,29 @@ See D7. Additionally: the platform resolves every path it writes relative to
 an `openat`-style directory handle under `apps/<id>/`, refuses to follow
 symlinks anywhere under `./data/apps`, and creates directories itself rather
 than trusting archive directory entries.
+
+## Backup archives (D59)
+
+- **Only the platform user can read them.** Archives are created `0600` inside
+  `0700` directories owned by the runtime user. Workers run as their own
+  identity with no capabilities, so an app cannot read another app's archive,
+  its own archive, or the backup directory. There is no HTTP download route.
+- **No new privileged component.** The ZIP is written by the gateway itself
+  with the data access it already has; there is no backup daemon, tool
+  running with extra capabilities, repository credential or remote backend.
+  The copy is only taken while the app's worker is stopped under its
+  operation lock.
+- **Archives are unencrypted.** They carry the same sensitivity as `pb_data`
+  (including password hashes). The residual exposure is the same as the data
+  mount itself: anyone who can read `/data` can read them, so the data mount
+  and any copy of it must be protected at the host level.
+- **Restore is bounded and validated.** Only a recorded archive of the same app
+  and the exact 64-hex ID can be restored; the ZIP is verified entry by entry
+  (paths, sizes, digests), the PocketBase database must pass
+  `PRAGMA integrity_check`, the release tree must hash to the stored release
+  row, and the restored pair must pass readiness before the original is
+  removed. A cross-app restore is impossible; host state and platform secrets
+  are never touched.
 
 ## Worker identity and generation
 

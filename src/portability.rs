@@ -1,7 +1,7 @@
 //! D17/D18 portable app archives. Keep long copies off the async executor and
 //! finish lifecycle restoration or publication even if the client disconnects.
 
-mod archive;
+pub(crate) mod archive;
 
 use crate::{
     activation::{Attempt, random_hex},

@@ -356,9 +356,13 @@ pub enum StartReason {
     SettingsRestart,
     /// The relaunch after an export snapshot (D17).
     ExportRestore,
+    /// D59: the relaunch after a scheduled or pre-activation backup.
+    BackupRestore,
+    /// D59: the validation start of a restored data pair before it is kept.
+    DataRestore,
 }
 impl StartReason {
-    pub const ALL: [StartReason; 11] = [
+    pub const ALL: [StartReason; 13] = [
         StartReason::Request,
         StartReason::RequestRecovery,
         StartReason::CronWake,
@@ -370,6 +374,8 @@ impl StartReason {
         StartReason::Rollback,
         StartReason::SettingsRestart,
         StartReason::ExportRestore,
+        StartReason::BackupRestore,
+        StartReason::DataRestore,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -384,6 +390,8 @@ impl StartReason {
             StartReason::Rollback => "rollback",
             StartReason::SettingsRestart => "settings_restart",
             StartReason::ExportRestore => "export_restore",
+            StartReason::BackupRestore => "backup_restore",
+            StartReason::DataRestore => "data_restore",
         }
     }
 }
@@ -2021,6 +2029,16 @@ impl Platform {
             eprintln!("deletion of {id}: filesystem: {e}");
             return Err(self.incomplete(id, vec!["database_rows", "files"]));
         }
+        // D59: this app's backup archives live outside its directory; remove them with it.
+        if let Err(e) = tokio::task::spawn_blocking({
+            let dir = self.backups.root.join(id);
+            move || crate::release::remove_tree(&dir)
+        })
+        .await
+        .expect("backup removal")
+        {
+            eprintln!("deletion of {id}: backup archives: {e}");
+        }
         let idc = id.to_string();
         // No reuse until the writer closes the old directory's handles.
         let logs = self.logs.clone();
@@ -2090,6 +2108,9 @@ impl Platform {
                 crate::release::remove_tree(&entry.path())?;
             }
         }
+        // D59: roll an interrupted restore back to its previous data before the generic
+        // intent recovery clears the record, then sweep incomplete backup writes.
+        self.recover_backups().await?;
         self.recover_operations().await?;
         self.sweep_release_debris().await?;
         Ok(())

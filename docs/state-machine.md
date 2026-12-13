@@ -164,6 +164,22 @@ During maintenance the drain counts ordinary requests only. SSE streams
 close when the worker stops. A `504 activation_timeout` ends the caller's
 wait, and any persisted intent remains pollable until the task finishes.
 
+## Backups and restores (D59)
+
+A scheduled backup and a restore enter the same `maintenance` state as an
+activation, under the same exclusive operation lock: new ordinary requests get
+`503 app_unavailable`, a second deploy or restore gets
+`409 operation_in_progress`, and the reconciler cannot wake or stop the app.
+Ordinary requests drain for up to 5 s and the worker is then stopped with its
+normal graceful signal (never force-killed for a backup). A drain that does not
+finish is a logged scheduled skip with the app left serving, or an aborted
+restore with nothing changed. Afterwards the prior run/sleep/disabled behaviour
+is put back: always-on keeps its worker, on-demand keeps it only if it was
+running, disabled is validated and stopped. A restore keeps the previous data
+at `.restore-old` and the previous release as the active one until the restored
+pair passes readiness; a failure or an interrupted run puts the whole pair back
+and is never reported as an activation.
+
 ## Failure cases
 
 - **Failed activation, previous exists**: previous is started once against

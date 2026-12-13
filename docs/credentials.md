@@ -185,6 +185,23 @@ If step 2 is wrong, the start refuses with an actionable message and changes
 nothing: do not delete `platform.key` or point the platform at a fresh key to
 "fix" it, and do not expect a different key to work — supply the matching one.
 
+## Local backup archives (D59)
+
+There is **no separate backup credential**: a backup is a local ZIP written by
+the platform user (`10001`) into `<data>/backups`, mode `0600` inside `0700`
+directories. It is not encrypted at rest and it does not include the platform
+encryption key, the configured management key, host keys, app keys, variables
+or any other platform secret — but it does include the app's own PocketBase
+data, including account records and password hashes. Treat a copy of the
+archive as you would a copy of `pb_data`: keep it on storage only the runtime
+user (and you) can read, and encrypt it with your own tooling if it leaves the
+host. Back up the encryption key and the management key **separately**, exactly
+as described above; a backup of an app cannot recover either.
+
+The archives are rotated automatically (count per app and trigger) and are not
+downloadable over the API. Restore is a platform operation and validates the
+archive before it replaces any data.
+
 ## Replacing the management key
 
 1. Generate a new value (for example `openssl rand -hex 32`).

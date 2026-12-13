@@ -51,6 +51,9 @@
     },
     {
       "name": "notifications"
+    },
+    {
+      "name": "backups"
     }
   ],
   "security": [
@@ -1950,6 +1953,182 @@
         }
       }
     },
+    "/api/v1/apps/{id}/backups": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "getAppBackups",
+        "summary": "Local backup settings, last attempt, history and archive store (D59). Host only.",
+        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. Both triggers are off by default and retention is\nseparate per trigger. App keys cannot read or change backups.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "Settings, status, repository state and the history (newest first, bounded).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backups"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "updateAppBackups",
+        "summary": "Change opt-in backup settings (D59). Host only.",
+        "description": "Settings are platform state: no worker is touched and no backup is taken\nimplicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled` and\n`keep_pre_activation` 1–100.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupSettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored settings with the current status and history.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backups"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/restores": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "restoreAppBackup",
+        "summary": "Restore one recorded backup of this app (D59). Host only, manual and confirmed.",
+        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The original is kept as\n`.restore-old` until the restored pair starts and passes readiness; any\nfailure or interruption puts the previous release and data back. No host\nstate, app secret, variable, routing setting or platform DB row is\nchanged, and data is never rolled back independently of its code.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The restored pair, its provenance and the app state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/superusers": {
       "parameters": [
         {
@@ -3305,7 +3484,7 @@
         }
       },
       "NotFound": {
-        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `not_found` (no such endpoint).",
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `not_found` (no such endpoint).",
         "content": {
           "application/json": {
             "schema": {
@@ -3315,7 +3494,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`.",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -3345,7 +3524,7 @@
         }
       },
       "Unprocessable": {
-        "description": "Validation or operation failure: `validation_failed`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`.\n",
+        "description": "Validation or operation failure: `validation_failed`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`, `restore_failed` (the archive did not validate or the\nrestored pair did not start; the previous pair was put back, D59).\n",
         "content": {
           "application/json": {
             "schema": {
@@ -3355,7 +3534,7 @@
         }
       },
       "Internal": {
-        "description": "`internal`, `provisioning_failed`, `deletion_incomplete`.",
+        "description": "`internal`, `provisioning_failed`, `deletion_incomplete`, `backup_failed` (a backup attempt did not produce a verified archive, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -4998,6 +5177,293 @@
           },
           "superuser": {
             "$ref": "#/components/schemas/Superuser"
+          }
+        }
+      },
+      "BackupSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scheduled",
+          "interval_minutes",
+          "pre_activation",
+          "keep_scheduled",
+          "keep_pre_activation"
+        ],
+        "description": "D59. Independent per-app opt-in triggers, both off by default, with a\nbounded interval and separate count-based retention per trigger.\n",
+        "properties": {
+          "scheduled": {
+            "type": "boolean",
+            "description": "Take a backup when the interval has elapsed. Default false."
+          },
+          "interval_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080,
+            "description": "Measured from the last attempt. Default 1440."
+          },
+          "pre_activation": {
+            "type": "boolean",
+            "description": "Require a successful backup before activating an existing deployed app. Default false."
+          },
+          "keep_scheduled": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Scheduled archives kept after a new one is published. Default 3."
+          },
+          "keep_pre_activation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Pre-activation archives kept after a new one is published. Default 1."
+          }
+        }
+      },
+      "BackupStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "last_attempt_at",
+          "last_outcome",
+          "last_error",
+          "next_scheduled_at"
+        ],
+        "properties": {
+          "last_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "snapshot",
+              "failed",
+              "skipped",
+              null
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A safe reason; never a credential or a file's contents."
+          },
+          "next_scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null when the scheduled trigger is off or nothing has been attempted yet."
+          }
+        }
+      },
+      "BackupStore": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "initialized",
+          "backups"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the data directory (`backups`)."
+          },
+          "initialized": {
+            "type": "boolean",
+            "description": "True once the private backup directory exists."
+          },
+          "backups": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Recorded archives for this app (bounded history)."
+          }
+        }
+      },
+      "BackupEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "short_id",
+          "trigger",
+          "release",
+          "created_at",
+          "size_bytes",
+          "files"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The immutable backup ID; the archive is `<data>/backups/<app>/<trigger>/<id>.zip`."
+          },
+          "short_id": {
+            "type": "string",
+            "description": "The first eight characters",
+            "for display only; never accepted by restore.": null
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "pre_activation"
+            ]
+          },
+          "release": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The complete ZIP on disk (full copy",
+            "no deduplication).": null
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Backups": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app_id",
+          "settings",
+          "status",
+          "store",
+          "backups"
+        ],
+        "properties": {
+          "app_id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/BackupSettings"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BackupStatus"
+          },
+          "store": {
+            "$ref": "#/components/schemas/BackupStore"
+          },
+          "backups": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/BackupEntry"
+            }
+          }
+        }
+      },
+      "BackupSettingsPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "scheduled": {
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080
+          },
+          "pre_activation": {
+            "type": "boolean"
+          },
+          "keep_scheduled": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "keep_pre_activation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "RestoreRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "confirm"
+        ],
+        "description": "D59. A restore replaces the app's data with the archive's copy. The\ncaller states the exact backup ID and confirms explicitly; the dashboard\nalso shows the capture time, release and the newer-writes warning.\n",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be true; false is refused and changes nothing."
+          }
+        }
+      },
+      "RestoreResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app_id",
+          "id",
+          "trigger",
+          "release",
+          "captured_at",
+          "previous_release",
+          "outcome",
+          "state"
+        ],
+        "properties": {
+          "app_id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "pre_activation"
+            ]
+          },
+          "release": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "captured_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_release": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "restored"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppState"
           }
         }
       },

@@ -690,6 +690,41 @@ pub fn hash_lines<'a>(lines: impl Iterator<Item = &'a String>) -> String {
     format!("sha256:{:x}", h.finalize())
 }
 
+/// D8 over a published release tree on disk. D59 uses this to bind a restored data pair to
+/// the exact release row it was captured with: the archived code and the stored code must
+/// hash to the row's `content_hash`. Symlinks and other non-regular entries are refused.
+pub fn hash_tree(dir: &Path) -> std::io::Result<String> {
+    fn walk(root: &Path, dir: &Path, lines: &mut BTreeMap<Vec<u8>, String>) -> std::io::Result<()> {
+        let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                walk(root, &path, lines)?;
+            } else if meta.is_file() {
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|_| std::io::Error::other("release path outside its root"))?;
+                let relative: String = relative.to_string_lossy().nfc().collect();
+                let digest = format!("{:x}", Sha256::digest(fs::read(&path)?));
+                lines.insert(
+                    relative.as_bytes().to_vec(),
+                    format!("{digest}  {relative}\n"),
+                );
+            } else {
+                return Err(std::io::Error::other(
+                    "the release tree contains a link or a special file",
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut lines = BTreeMap::new();
+    walk(dir, dir, &mut lines)?;
+    Ok(hash_lines(lines.values()))
+}
+
 /// D8 over an in-memory tree (path → bytes); used by tests and the golden vector.
 pub fn content_hash(files: &[(&str, &[u8])]) -> String {
     let lines: BTreeMap<Vec<u8>, String> = files

@@ -422,6 +422,8 @@ pub struct Platform {
     /// consumer loop is spawned from `main` (`start_notifications`); the
     /// handle exists from startup so producers never wait on it.
     pub notify: Arc<crate::notify::NotifyHandle>,
+    /// D59: the local backup directory (`<data>/backups`) and skip bookkeeping.
+    pub backups: crate::backup::Backups,
     /// D35: the container's DNS resolvers (the only non-public egress destinations).
     pub resolvers: Arc<Vec<std::net::IpAddr>>,
     pub openapi: String,

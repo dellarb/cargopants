@@ -327,6 +327,24 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         post(crate::portability::export).with_state(p.clone()),
     );
     r.add(
+        "GET",
+        "/api/v1/apps/{id}/backups",
+        &[Host],
+        get(crate::backup::view).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/apps/{id}/backups",
+        &[Host],
+        patch(crate::backup::patch).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/restores",
+        &[Host],
+        post(crate::backup::restore).with_state(p.clone()),
+    );
+    r.add(
         "POST",
         "/api/v1/imports",
         &[Host],

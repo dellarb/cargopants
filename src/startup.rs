@@ -283,6 +283,7 @@ pub async fn build(
         )),
         below_floor: AtomicBool::new(false),
         notify: crate::notify::NotifyHandle::new(notify_transport),
+        backups: crate::backup::Backups::new(&data),
         resolvers: Arc::new(crate::egress::system_resolvers()),
         _lock: lock,
     });

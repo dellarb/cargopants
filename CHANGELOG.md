@@ -5,6 +5,33 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Local backups and same-app restore (D59): each app can opt into local ZIP
+  backups of its active release pair (`pb_data` with its consistent databases
+  and local uploads, plus the active release tree), taken together while the
+  worker is stopped under the existing operation lock and `maintenance`
+  lifecycle. A scheduled interval (1–10080 minutes, measured from the last
+  attempt) and a required pre-activation backup are separate and both off by
+  default; retention is count-based per app **and** trigger (defaults 3 and 1,
+  bounded 1–100) and only rotates after a new archive is written, verified and
+  published by rename. Archives live at
+  `backups/<app>/<trigger>/<id>.zip` on the existing data mount, mode 0600 in
+  0700 directories owned by the runtime user; they are full, unencrypted ZIP
+  copies (no deduplication) and are not downloadable. The host free-space floor
+  and a documented archive bound (3 GiB / 20 000 entries / 1 GiB per file) are
+  enforced before writing. A failed or incomplete backup publishes nothing,
+  records `failed` and keeps the last good archive; a busy app is a logged
+  scheduled skip. A required pre-activation backup that cannot complete aborts
+  the activation with the previous release and data intact. Restore is manual,
+  host-only and confirmed with the exact 64-character backup ID of that app;
+  the archive is staged and validated (digests, app/release binding, bundled
+  PocketBase version, `PRAGMA integrity_check`, release tree hash) before
+  `pb_data` is swapped, the original is kept until the restored pair passes
+  readiness, and any failure or interruption puts the whole pair back. Host
+  state, secrets, variables and routing are never changed. Three management
+  operations (`GET`/`PATCH /api/v1/apps/{id}/backups`, `POST
+  /api/v1/apps/{id}/restores`) and a dashboard **Backups** card with the
+  triggers, retention, history and a restore dialog; no new notification kind.
+
 - Optional release notes (D58): a release can carry a short, human-readable
   note ("what changed") separate from the manifest's app description. Send it
   as `X-Release-Notes` on the existing ZIP upload — the body, auth, scopes,

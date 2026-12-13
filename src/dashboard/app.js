@@ -1111,9 +1111,195 @@
     }
     wrap.appendChild(actCard);
 
+    wrap.appendChild(buildBackupsCard(app));
     wrap.appendChild(buildExportCard(app));
     wrap.appendChild(buildDangerZone(app));
     slot.appendChild(wrap);
+  }
+
+  /* ---------- Backups (D59) ---------- */
+
+  /* Local ZIP backups: opt-in triggers and count retention per app, a bounded
+   * history, and a deliberate restore. The card reads platform state only; a
+   * running backup cannot stall it because no archive is opened for a read. */
+  function buildBackupsCard(app) {
+    var card = el("div", { class: "card" });
+    card.appendChild(el("h2", null, "Backups"));
+    card.appendChild(
+      el("p", { class: "muted small" },
+        "Platform-owned local ZIP backups of this app's active release and native data (pb_data: PocketBase databases and local uploads). Stored under the data directory on the host, not downloadable, and not encrypted at rest — protect the data mount. A backup stops the worker briefly; both triggers are off until you enable them.")
+    );
+    var alertSlot = el("div", null);
+    var statusSlot = el("div", null);
+    var historySlot = el("div", null);
+    card.appendChild(alertSlot);
+    card.appendChild(statusSlot);
+    card.appendChild(historySlot);
+    var busy = false;
+
+    function showError(err) {
+      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+      alertSlot.appendChild(errorAlert(err));
+    }
+
+    function load() {
+      if (busy) return;
+      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+      statusSlot.textContent = "";
+      historySlot.textContent = "";
+      var note = el("p", { class: "muted small" }, "Loading backups…");
+      statusSlot.appendChild(note);
+      transport
+        .request("/api/v1/apps/" + encodeURIComponent(app.id) + "/backups")
+        .then(function (data) {
+          note.remove();
+          renderStatus(data);
+          renderHistory(data);
+        })
+        .catch(function (err) {
+          note.remove();
+          showError(err);
+        });
+    }
+
+    function checkbox(labelText, checked) {
+      var input = el("input", { type: "checkbox" });
+      input.checked = !!checked;
+      return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
+    }
+
+    function renderStatus(data) {
+      var s = data.settings;
+      var st = data.status || {};
+      var repo = data.store || {};
+      var scheduled = checkbox("Scheduled backups", s.scheduled);
+      var pre = checkbox("Require a backup before activation", s.pre_activation);
+      var interval = textInput({ type: "number", value: s.interval_minutes, minlength: 1 });
+      interval.min = "1";
+      interval.max = "10080";
+      interval.style.maxWidth = "9rem";
+      var keepScheduled = textInput({ type: "number", value: s.keep_scheduled });
+      keepScheduled.min = "1";
+      keepScheduled.max = "100";
+      keepScheduled.style.maxWidth = "7rem";
+      var keepPre = textInput({ type: "number", value: s.keep_pre_activation });
+      keepPre.min = "1";
+      keepPre.max = "100";
+      keepPre.style.maxWidth = "7rem";
+      var saveBtn = el("button", { type: "submit", class: "button primary" }, "Save backup settings");
+      var form = el(
+        "form",
+        null,
+        el("div", { class: "stack" }, scheduled.label, pre.label),
+        el(
+          "div",
+          { class: "row" },
+          field("Interval (minutes, 1–10080)", interval),
+          field("Scheduled archives kept", keepScheduled),
+          field("Pre-activation archives kept", keepPre)
+        ),
+        el("div", { class: "row" }, saveBtn)
+      );
+      form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+        var toInt = function (input, field) {
+          var n = Number(input.value);
+          if (!Number.isInteger(n)) throw new Error(field + " must be a whole number");
+          return n;
+        };
+        try {
+          var body = {
+            scheduled: scheduled.input.checked,
+            pre_activation: pre.input.checked,
+            interval_minutes: toInt(interval, "Interval"),
+            keep_scheduled: toInt(keepScheduled, "Scheduled retention"),
+            keep_pre_activation: toInt(keepPre, "Pre-activation retention"),
+          };
+          setBusy(saveBtn, true, "Saving…");
+          busy = true;
+          await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/backups", { method: "PATCH", body: body });
+          toast("success", "Backup settings saved.");
+          busy = false;
+          load();
+        } catch (err) {
+          busy = false;
+          showError(err);
+        } finally {
+          setBusy(saveBtn, false);
+        }
+      });
+      statusSlot.appendChild(form);
+      var last = st.last_outcome
+        ? (st.last_outcome === "snapshot" ? "completed" : st.last_outcome) + " " + api.formatDateTime(st.last_attempt_at)
+        : "no attempt yet";
+      statusSlot.appendChild(
+        kvList([
+          ["Last attempt", last],
+          ["Last error", st.last_error || "—"],
+          ["Next scheduled", st.next_scheduled_at ? api.formatDateTime(st.next_scheduled_at) : "— (no scheduled trigger)"],
+          ["Archive store", el("span", { class: "mono" }, (repo.path || "backups") + " · " + (repo.initialized ? repo.backups + " recorded archive(s)" : "not created yet"))],
+        ])
+      );
+    }
+
+    function renderHistory(data) {
+      var rows = data.backups || [];
+      var head = el("h3", null, "Backup history");
+      historySlot.appendChild(head);
+      if (!rows.length) {
+        historySlot.appendChild(el("p", { class: "muted small" }, "No completed backups yet. Enable a trigger above, or take one by activating a release with the pre-activation trigger on."));
+        return;
+      }
+      var table = el("table", { class: "table" });
+      table.appendChild(
+        el("thead", null, el("tr", null, ["Captured", "Trigger", "Release", "Size", "ID", ""].map(function (h) {
+          return el("th", null, h);
+        })))
+      );
+      var body = el("tbody");
+      rows.forEach(function (row) {
+        var restoreBtn = el("button", { type: "button", class: "button small" }, "Restore…");
+        restoreBtn.addEventListener("click", function () {
+          confirmDialog({
+            title: "Restore backup from " + api.formatDateTime(row.created_at) + "?",
+            body: el(
+              "div",
+              null,
+              el("p", null, "This replaces the app's native data with the copy captured " + api.formatDateTime(row.created_at) + " of release v" + row.release + " (" + row.trigger.replace("_", "-") + " trigger)."),
+              el("p", null, "Anything written after that moment — records, uploads, PocketBase settings — is lost. The app stops briefly while the archive is verified and started; if the restored pair does not start, the previous data and release are put back. The platform DB, variables, keys and routing are not changed."),
+              el("p", { class: "mono small" }, "backup " + row.id)
+            ),
+            confirmLabel: "Restore this backup",
+            action: async function () {
+              var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/restores", {
+                method: "POST",
+                body: { id: row.id, confirm: true },
+              });
+              toast("success", "Restored backup " + row.short_id + " (v" + result.release + ") over v" + result.previous_release + ".");
+            },
+          }).then(function (done) {
+            if (done) renderApp(app.id, "overview");
+          });
+        });
+        body.appendChild(
+          el("tr", null,
+            el("td", null, api.formatDateTime(row.created_at)),
+            el("td", null, badge(row.trigger.replace("_", "-"), row.trigger === "pre_activation" ? "info" : "")),
+            el("td", null, "v" + row.release),
+            el("td", null, api.formatBytes(row.size_bytes)),
+            el("td", null, el("span", { class: "mono small" }, row.short_id)),
+            el("td", null, restoreBtn))
+        );
+      });
+      table.appendChild(body);
+      var wrap = el("div", { class: "table-wrap" }, table);
+      historySlot.appendChild(wrap);
+      historySlot.appendChild(el("p", { class: "small muted" }, "Count rotation keeps the newest archives per trigger; older ones are deleted only after a new archive is complete. Archives are plain ZIPs: unencrypted, mode 0600 on the host."));
+    }
+
+    load();
+    return card;
   }
 
   function buildExportCard(app) {

@@ -580,7 +580,7 @@ impl Platform {
     }
 
     async fn run_activation(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         version: &str,
         app_key: Option<String>,
@@ -710,16 +710,31 @@ impl Platform {
         };
         let keep = |m: Mode| m == Mode::AlwaysOn || (m == Mode::OnDemand && running);
         let mut errors = Vec::new();
-        match self
-            .launch(
-                &rt,
-                id,
-                version,
-                capacity,
-                crate::lifecycle::StartReason::Activation,
-            )
-            .await
-        {
+        // D59: a required pre-activation backup of the pair that is about to be replaced,
+        // under this same exclusive operation and after the worker stopped. An existing
+        // deployed app only: a first deploy has no prior pair to capture. A failure aborts
+        // before the target release runs, and the code-only revert below puts the previous
+        // release back with its data untouched.
+        let backup_failure = match previous.as_deref() {
+            Some(prev) if self.pre_activation_backup_enabled(id).await => {
+                self.pre_activation_backup(id, prev).await.err()
+            }
+            _ => None,
+        };
+        let started = match backup_failure {
+            Some(e) => Err((e, capacity)),
+            None => {
+                self.launch(
+                    &rt,
+                    id,
+                    version,
+                    capacity,
+                    crate::lifecycle::StartReason::Activation,
+                )
+                .await
+            }
+        };
+        match started {
             Ok(w) => {
                 let w = self.keep_or_stop(&rt, w, keep(mode), "activation").await;
                 let record = attempt.record("activated", Some("not_needed"), true, &[]);

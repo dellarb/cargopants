@@ -20,6 +20,11 @@ pub const PLATFORM_DB_FILE: &str = "platform.db";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const RESERVED_VAR_PREFIX: &str = "PLATFORM_";
 pub const ENCRYPTION_KEY_FILE: &str = "platform.key";
+/// D59: the platform's private backup directory under the data dir (`<data>/backups`),
+/// outside every app directory and every backup input.
+pub const BACKUP_DIR: &str = "backups";
+/// D59: the metadata entry inside every backup archive.
+pub const BACKUP_METADATA_FILE: &str = "backup.json";
 pub const LOCK_FILE: &str = ".platform.lock";
 pub const EXPORT_MANIFEST_FILE: &str = "export.json";
 pub const API_BASE: &str = "/api/v1";
@@ -58,6 +63,8 @@ pub fn render_names() -> String {
         ("NOTES_HEADER", NOTES_HEADER),
         ("PLATFORM_DB_FILE", PLATFORM_DB_FILE),
         ("ENCRYPTION_KEY_FILE", ENCRYPTION_KEY_FILE),
+        ("BACKUP_DIR", BACKUP_DIR),
+        ("BACKUP_METADATA_FILE", BACKUP_METADATA_FILE),
         ("LOCK_FILE", LOCK_FILE),
     ];
     rows.iter().map(|(k, v)| format!("{k}={v}\n")).collect()

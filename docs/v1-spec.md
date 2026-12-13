@@ -284,7 +284,9 @@ GET    /api/v1/apps/{id}/logs
   - With no prior release, report the failure. The exact resulting state
     (undeployed / failed / disabled) is part of the Phase 0 state machine
     ([`state-machine.md`](state-machine.md), D14).
-  - No DB snapshots, migration rollback, automatic backups or recovery engine.
+  - No migration rollback, automatic database rollback or recovery engine.
+    (Opt-in per-app local backups and the manual same-app restore are the D59
+    add-on below; an activation failure still never rolls data back.)
     Applied migrations are never undone, and code rollback is never reported
     as data rollback.
   - Recoverable failures still return non-success, with the attempted
@@ -400,7 +402,8 @@ GET    /api/v1/apps/{id}/logs
   - Imported PocketBase credentials live in native data. Never overwrite them
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.
-    No cloning, full host backup or scheduled backups.
+    No cloning or full host backup. Per-app local backups are the D59 add-on
+    below; they are not a host backup and never leave the data mount.
 - **Notifications:** host-level, through three channels (Phase 6, D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
@@ -447,3 +450,51 @@ GET    /api/v1/apps/{id}/logs
       variables and keys are removed. Crashes or partial filesystem errors
       are reported visibly.
     - A soft disable is never treated as a delete.
+
+## 7. Local backups and same-app restore (D59 add-on)
+
+This add-on extends V1 with platform-owned local backups. It adds no second
+service, mount, package, daemon or remote backend, and it does not become a
+recovery engine.
+
+- **What a backup is.** One ZIP archive of a single app's **active release
+  pair**: its PocketBase `pb_data` (SQLite databases in their consistent
+  on-disk state, and local uploads) plus the active release tree, captured
+  together while the worker is stopped. Archives are full copies without
+  deduplication. The platform DB, keys, credentials, variables and secrets,
+  logs, `tmp`, other apps, inactive releases, the backup directory itself and
+  any external storage an app's own settings point at are never included.
+- **Where it lives.** `<data>/backups/<app id>/<trigger>/<backup id>.zip` on
+  the existing single bind mount, mode 0600 inside 0700 directories owned by
+  the platform user. Archives are unencrypted ZIPs with PB data sensitivity;
+  there is no download endpoint and no off-host integration.
+- **Triggers and retention are per app and opt-in**, both off by default: an
+  interval (bounded) and a required pre-activation backup. Retention is
+  count-based and separate per trigger (defaults 3 scheduled, 1
+  pre-activation), runs only after a verified archive is published, and obeys
+  the existing host free-space floor and a documented archive bound.
+- **Offline capture.** A trigger takes the app's existing operation lock and
+  `maintenance` lifecycle, refuses new work, drains ordinary requests for at
+  most 5 s, then stops the worker with its normal graceful signal. A bounded
+  drain failure is a logged scheduled skip or an aborted activation; nothing
+  is force-killed and there is no quiet-window polling. The prior
+  run/sleep/disabled behaviour is restored afterwards.
+- **Publication.** The archive is written to a private temporary file,
+  flushed, reopened and verified, then published by rename. An incomplete
+  write is removed, records a failure and changes nothing; the last complete
+  archive is retained until its replacement is complete.
+- **Pre-activation.** For an app that already has an active release, an
+  enabled pre-activation backup runs inside the same activation operation
+  after maintenance, drain and stop and before the target release starts. A
+  failure aborts the activation with the previous release and data intact.
+  A first deploy has no prior pair and never invents a checkpoint.
+- **Restore is manual, confirmed and same-app only.** It requires the exact
+  backup ID recorded for that app and explicit confirmation (the dashboard
+  shows the capture time, release and a newer-writes warning; the API
+  requires `confirm: true`). The archive is staged and validated (paths,
+  sizes, digests, app and release binding, bundled PocketBase version,
+  `PRAGMA integrity_check`, and the release tree hashing to the stored
+  release row) before `pb_data` is swapped. The original is kept until the
+  restored pair passes readiness; on any failure or interruption the previous
+  release and data are put back, and data is never rolled back independently
+  of its code. Host state, app secrets, variables and routing are unchanged.

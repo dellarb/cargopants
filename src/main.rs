@@ -104,6 +104,8 @@ async fn serve(cfg: Config) -> Result<()> {
     // D41: notification delivery consumer; queued items are dropped on
     // shutdown (no persistent queue). Aborted with the loops below.
     let notify_consumer = p.start_notifications();
+    // D59: opt-in scheduled backups, beside the reconciler and the wake monitor.
+    let backup_scheduler = tokio::spawn(p.clone().backup_loop());
     let signal_p = p.clone();
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -136,6 +138,7 @@ async fn serve(cfg: Config) -> Result<()> {
     }
     reconcile.abort();
     cron_monitor.abort();
+    backup_scheduler.abort();
     if let Some(task) = notify_consumer {
         task.abort();
     }

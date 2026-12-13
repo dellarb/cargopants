@@ -2069,9 +2069,13 @@ the layer that hides what UID separation cannot.
   its target release), `rollback` (an activation relaunching the previous
   release after the target failed), `settings_restart` (a variable or
   runtime-setting change restarting a running worker, D11) and
-  `export_restore` (the relaunch after an export snapshot, D17).
+  `export_restore` (the relaunch after an export snapshot, D17),
+  `backup_restore` (the relaunch after a scheduled or pre-activation backup,
+  D59) and `data_restore` (the validation start of a restored data pair before
+  it is kept, D59).
 - **Stop reasons** keep their existing values: `idle`, `scheduled`,
-  `evicted`, `stop_now`, `restart`, `activation`, `export`, `deleted`,
+  `evicted`, `stop_now`, `restart`, `activation`, `export`, `backup`,
+  `restore`, `deleted`,
   `shutdown`, `mode_disabled`, `not_routable`, `pocketbase_identity`,
   `superuser_provisioning`, `memory_limit`, `storage_limit`. Three
   refinements make the recorded initiator the true one: a
@@ -2271,3 +2275,116 @@ the layer that hides what UID separation cannot.
   rule and is *not* added to the file hash list. Limitation: an export carries
   only the **active** release, so notes of inactive versions are not part of
   a portable archive.
+
+### D59 — Local ZIP backups with a deliberate, staged same-app restore
+
+- **Choice: one plain ZIP archive per backup, no second system.** A backup is a
+  complete copy of one app's **active release pair** — PocketBase's `pb_data`
+  (its SQLite databases in their consistent on-disk state, and local uploads)
+  plus the active release tree — written with the platform's existing export
+  ZIP writer and read with its existing hardened ZIP validator. There is no
+  backup daemon, sidecar, package, second mount, remote backend, repository
+  credential or bespoke engine: the archive is a file under `<data>/backups`,
+  the single bind mount the deployment already has. Archives are **full
+  copies without deduplication**; storage is bounded by count rotation, not by
+  content addressing, and is disclosed as such in `docs/production.md`.
+- **Location and identity.** `<data>/backups/<app id>/<trigger>/<backup id>.zip`
+  with the trigger `scheduled` or `pre_activation` and a 64-character
+  lowercase-hex random ID. The path embeds the app's immutable ID and the
+  trigger, so two apps and two triggers can never mix, and the directory is
+  outside every app directory and outside every backup input. Count-based
+  rotation is per app **and per trigger**: `keep_scheduled` (default 3) and
+  `keep_pre_activation` (default 1), each bounded 1–100.
+- **What is captured, together, from a stopped app.** The capture runs under
+  the existing per-app operation lock and `maintenance` lifecycle: new
+  ordinary requests are refused, the reconciler cannot wake or stop the app
+  underneath the operation, another deploy or restore gets
+  `409 operation_in_progress`, and the worker is stopped with its normal
+  graceful signal (never force-killed for a backup; an in-flight PocketBase
+  job is interrupted exactly as on any other stop). Ordinary HTTP requests
+  drain for at most 5 s. A drain that does not finish is a **logged scheduled
+  skip** with the app left serving, or an **abort of the activation** with the
+  old release and data intact. No quiet-window polling exists: after the
+  bounded drain the worker stops and the copy is taken.
+- **Exclusions.** The platform DB, key material, credentials, app variables
+  and secrets, logs, `tmp`, other apps, inactive release versions, the
+  `backups` directory itself and any external storage an app's own
+  PocketBase settings point at are never part of an archive. A backup is app
+  data and code only.
+- **Atomic publication, incomplete writes fail closed.** The archive is
+  written to a private `.incoming-<id>.zip` (mode 0600, `O_EXCL`) in the same
+  directory, fully flushed, then **reopened and verified** with the same rules
+  restore applies (entry paths, declared sizes, per-file digests, app binding)
+  before an `fs` rename publishes it and the directory is fsynced. Any error
+  removes the incoming file, writes no history row and records the failure;
+  the previous archive is untouched. Startup removes stray incoming files,
+  archives whose history row is gone, and archives of apps that no longer
+  exist. The last complete archive is therefore always retained until its
+  replacement is complete.
+- **Bounds, free space and rotation.** Before writing, the platform measures
+  the pair, refuses above the documented archive bound (3 GiB total, 20 000
+  entries, 1 GiB per file — below the ZIP64 threshold the reader refuses, so a
+  written archive is always restorable), and enforces the existing host
+  free-space floor plus the measured size on every write. Rotation runs only
+  **after** a verified archive is published, off the request and deploy path;
+  it deletes history rows first, then files, so a crash leaves a removable
+  orphan file and never a history entry whose archive is already gone.
+- **Triggers are per-app opt-in and off by default.** A scheduled trigger is
+  an interval of 1–10080 minutes (default 1440) measured from the last
+  attempt; a never-attempted enabled app runs at the next scheduler tick
+  (20 s). The pre-activation trigger is separate. Both are settings, not
+  app-mode or host-wide policy, and neither is ever enabled implicitly.
+- **A required pre-activation backup precedes activation.** For an app that
+  already has an active release, activation takes the backup of that existing
+  pair inside the same operation, after maintenance, drain and stop, before
+  the target release starts. A failure aborts the activation with the
+  `activation_failed` shape (`stage: "snapshot"`), the previous release is
+  restarted by the existing code-only revert path and its data is untouched.
+  A first deploy has no prior pair and therefore never invents a checkpoint.
+- **Restore is manual, host-scope and confirmed.** `POST
+  /api/v1/apps/{id}/restores` requires the exact 64-hex backup ID of an
+  archive **recorded for that app** and `confirm: true`; short IDs, `latest`,
+  paths and another app's archive are refused (`404 backup_not_found`), so a
+  cross-app restore is impossible. The operation takes the app's exclusive
+  lock and maintenance, drains and stops the worker, extracts the archive into
+  a private staging directory, and validates the pair before any rename:
+  `backup.json` format version, app ID, the archive's recorded release, the
+  bundled PocketBase version (a cross-version restore is refused rather than
+  migrated), every file's digest, `pb_data/data.db` passing
+  `PRAGMA integrity_check`, and the archived release tree hashing (D8) to the
+  stored release row's `content_hash`. Only then is `pb_data` swapped: the
+  original becomes `.restore-old` and the validated copy takes its place. The
+  release tree is not rewritten because published releases are immutable and
+  content-addressed; the restored **pair** is bound by setting the active
+  release to the archive's recorded version in the same operation.
+- **Readiness decides; the whole pair is rolled back if it fails.** The
+  restored pair must start and pass the normal readiness check. On success the
+  original `.restore-old` is deleted and the prior run/sleep/disabled
+  behaviour is put back (always-on keeps the worker, on-demand keeps it only
+  if it was running, disabled is validated and stopped). On any failure or
+  interruption the original data is renamed back and the previous release is
+  the active one again — data is never rolled back independently of its code,
+  and an activation failure never triggers a data rollback. Interruption is
+  recovered at startup: a pending restore intent plus `.restore-old` means
+  roll back before the generic intent sweep clears the record, so the app
+  comes back on a coherent pair. Restore never changes host state, app
+  secrets, platform variables, routing or the platform DB.
+- **Archive confidentiality and permissions.** Archives are plain,
+  **unencrypted** ZIPs (like export archives, which are also not fully
+  encrypted), so they carry the same sensitivity as `pb_data`: account
+  records and password hashes. They are created mode 0600 inside 0700
+  directories owned by the platform user, workers run as their own identity
+  and cannot read them, and there is no download endpoint — the archives are
+  reachable only through the platform's own restore path on the host. The
+  operator must protect the data mount and any copy taken of it; this is
+  documented in `docs/production.md` and `docs/credentials.md`.
+- **Scope of the API.** Three host-scope operations: read settings, history
+  and status; patch settings (CSRF required); restore (CSRF required, explicit
+  confirmation). App keys cannot read, configure or restore backups. There is
+  deliberately no manual "back up now", no download, no scheduling of
+  host-wide backups and no off-host integration. Backup outcomes are ordinary
+  lifecycle log entries (`operation: "backup"`), not new D34/D56 notification
+  kinds, so the notification vocabulary is unchanged.
+- **Unchanged elsewhere.** Export/import (D17/D18) is untouched and a backup
+  archive is not a portable archive: it has no `export.json`, no variables and
+  no hostnames, and it is never served over HTTP.

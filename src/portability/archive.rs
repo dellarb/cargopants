@@ -33,9 +33,19 @@ const LIMITS: Limits = Limits {
     ratio: release::LIMITS.ratio,
 };
 pub(super) const ARCHIVE_BYTES: u64 = LIMITS.archive_bytes;
+/// D59: the backup archive bound. A backup is written and read by the same rules as an
+/// export ZIP (single-disk, stored/deflated, digest-verified), with a bound that keeps it
+/// below the ZIP64 threshold the reader refuses.
+pub(crate) const BACKUP_LIMITS: Limits = Limits {
+    archive_bytes: 3 * 1024 * 1024 * 1024,
+    entries: 20_000,
+    total_bytes: 3 * 1024 * 1024 * 1024,
+    file_bytes: 1024 * 1024 * 1024,
+    ratio: release::LIMITS.ratio,
+};
 pub(super) const VARIABLE_BYTES: u64 = 4 * 1024 * 1024;
 const METADATA_BYTES: u64 = 16 * 1024 * 1024;
-const BLOCK: u64 = 4096;
+pub(crate) const BLOCK: u64 = 4096;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +119,7 @@ fn zip_error(err: zip::result::ZipError) -> ApiError {
     }
 }
 
-fn new_file(path: &Path) -> Result<File, ApiError> {
+pub(crate) fn new_file(path: &Path) -> Result<File, ApiError> {
     io(OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -117,7 +127,7 @@ fn new_file(path: &Path) -> Result<File, ApiError> {
         .open(path))
 }
 
-fn read_file(path: &Path) -> Result<File, ApiError> {
+pub(crate) fn read_file(path: &Path) -> Result<File, ApiError> {
     io(OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -140,7 +150,7 @@ pub(super) fn staged_size(root: &Path) -> Result<u64, ApiError> {
     Ok(total)
 }
 
-pub(super) fn sync_dir(path: &Path) -> Result<(), ApiError> {
+pub(crate) fn sync_dir(path: &Path) -> Result<(), ApiError> {
     io(File::open(path).and_then(|dir| dir.sync_all()))
 }
 
@@ -153,7 +163,7 @@ pub(super) fn write_bytes(
     io(writer.write_all(bytes))
 }
 
-fn transfer(
+pub(crate) fn transfer(
     p: &Platform,
     mut reader: impl Read,
     mut out: impl Write,
@@ -193,13 +203,13 @@ fn transfer(
     Ok(format!("{:x}", hash.finalize()))
 }
 
-struct SnapshotEntry {
-    name: String,
-    source: PathBuf,
-    size: Option<u64>,
+pub(crate) struct SnapshotEntry {
+    pub(crate) name: String,
+    pub(crate) source: PathBuf,
+    pub(crate) size: Option<u64>,
 }
 
-fn list_tree(
+pub(crate) fn list_tree(
     source: &Path,
     entries: &mut Vec<SnapshotEntry>,
     name: String,
@@ -367,7 +377,7 @@ pub(super) fn build_zip(
     Ok((io(File::open(archive))?, size))
 }
 
-struct ZipSource {
+pub(crate) struct ZipSource {
     reader: BufReader<File>,
     index_floor: Rc<Cell<Option<u64>>>,
 }
@@ -401,7 +411,7 @@ impl Seek for ZipSource {
 
 // Bound ZIP metadata before the ZIP library allocates its central index. D17 uses
 // single-disk ZIP with standard (32-bit) offsets.
-fn open_zip(
+pub(crate) fn open_zip(
     archive: &Path,
     deadline: Instant,
 ) -> Result<(ZipArchive<ZipSource>, BufReader<File>), ApiError> {

@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phases 6-7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
+status: Phases 6-7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, local backups and same-app restore, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -395,6 +395,54 @@ operation on the same app is running: wait and re-read state.
    default off, and scheduled jobs are rediscovered on activation. Issue
    fresh app keys on the destination.
 
+## Local backups and same-app restore (host key, D59)
+
+Backups are per app, local and opt-in; both triggers are off until a host key
+turns them on with `PATCH /api/v1/apps/$APP/backups`:
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"scheduled":true,"interval_minutes":1440,"pre_activation":true,
+       "keep_scheduled":3,"keep_pre_activation":1}' \
+  "$API/api/v1/apps/notes/backups"
+```
+
+- **What is captured.** One ZIP of the app's active release pair: `pb_data`
+  (PocketBase databases and local uploads) and the active release tree,
+  together, while the worker is stopped under maintenance. The platform DB,
+  keys, variables, secrets, logs, other apps and external storage are not
+  included. Archives are full copies (no deduplication), so expect each one
+  to be about the size of `pb_data`.
+- **Where.** `<data>/backups/<app>/<trigger>/<id>.zip`, mode 0600 in 0700
+  directories owned by the platform user. They are plain, **unencrypted**
+  ZIPs (they contain PocketBase account data and password hashes), are not
+  downloadable, and are never uploaded anywhere. Protect the data mount.
+- **Triggers.** `scheduled` runs every `interval_minutes` (1–10080, measured
+  from the last attempt) and never before the next scheduler tick; a busy app
+  is a logged skip and is retried at the following tick, not sooner.
+  `pre_activation` requires a successful backup of the existing pair before an
+  activation replaces it; a failure aborts the activation (422
+  `activation_failed` with `stage: "snapshot"`) with the previous release and
+  data intact. A first deploy has no prior pair and takes no backup.
+- **Retention.** Count-based per app **and** trigger: the newest
+  `keep_scheduled` (default 3) and `keep_pre_activation` (default 1) are kept;
+  older archives are deleted only after a new one is written and verified. A
+  failed attempt keeps everything and records `failed` in the status.
+  Backups obey the host free-space floor (`storage_floor_bytes`) and a 3 GiB / 20 000 entry / 1 GiB
+  per-file bound; above it the backup fails closed.
+- **Status and history.** `GET /api/v1/apps/$APP/backups` returns the
+  settings, the last attempt (with a safe error), the next scheduled time and
+  the history newest first (id, trigger, release, size). App keys cannot read
+  or change any of this.
+- **Restore.** `POST /api/v1/apps/$APP/restores` with the exact 64-hex `id`
+  from the history and `"confirm": true`. The archive is staged and validated
+  (digests, app and release binding, bundled PocketBase version, database
+  integrity, release tree hash), then `pb_data` is swapped; the original is
+  kept until the restored pair starts. Any failure or interruption puts the
+  previous release and data back. Restoring never changes host settings,
+  variables, keys, routing or the platform DB, and only this app's archive can
+  be restored.
+
 ## Notifications (host settings, D41)
 
 Host-level event notifications go to three channels you configure once;
@@ -510,7 +558,7 @@ must be the management host; otherwise `403 csrf_failed`.
 Everything in this guide is in the UI: apps (provision, status/resources,
 restart), releases (upload ZIP, activate with timeout polling, delete
 inactive), variables and `PLATFORM_*` settings (secrets masked and
-write-only), logs (filter, page, clear), export/import, host settings and
+write-only), logs (filter, page, clear), export/import, backups (opt-in triggers, retention and restore), host settings and
 status (with each limit's true enforcement kind), and keys (token shown
 once at creation). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. Notification

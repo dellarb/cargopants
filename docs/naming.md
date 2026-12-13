@@ -35,6 +35,8 @@ symbolic names below, never the literal values.
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
 | `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | Phase 3 follow-up |
 | `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | Phase 0 |
+| `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | Phase 11 |
+| `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every backup archive (D59) | Phase 11 |
 | `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Phase 0 |
 | `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Phase 0 |
 | `API_BASE` | `/api/v1` | Management API base path | Spec (fixed) |

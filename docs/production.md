@@ -289,6 +289,60 @@ missing-default case, plus an image-only `docker run` cold boot.
   Compose configuration of a live deployment (`docker compose config`
   includes env-file values) in bug reports or logs.
 
+## Local backups (D59)
+
+Backups are per app and opt-in; nothing runs until an operator turns a trigger
+on for that app (dashboard **Backups** card, or `PATCH
+/api/v1/apps/<id>/backups`). They add no service, mount, package or daemon: an
+archive is a plain ZIP under `/data/backups` on the existing bind mount.
+
+- **Layout.** `/data/backups/<app>/<trigger>/<backup id>.zip`, with the trigger
+  `scheduled` or `pre_activation`. Directories are `0700`, archives `0600`,
+  owned by the platform user (`10001`). App workers run as their own identity
+  and cannot read them. There is no download endpoint: you reach the archives
+  through the platform's restore path, or by copying the data mount on the
+  host.
+- **Storage cost is a full copy each time.** Archives are not deduplicated or
+  compressed beyond ZIP's stored entries: a backup is roughly as large as that
+  app's `pb_data` plus its active release tree. Count-based rotation keeps the
+  newest `keep_scheduled` (default 3) and `keep_pre_activation` (default 1)
+  archives per app and trigger; older ones are deleted only after a new archive
+  has been written and verified. A never-attempted enabled app runs on the next
+  scheduler tick (20 s); a scheduled trigger measures its interval from the
+  last *attempt*, so a failing app does not retry faster than its interval.
+- **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
+  1 GiB per file, and every write must leave the host free-space floor
+  (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
+  bound fails the backup closed (recorded in the app's backup status and its
+  lifecycle log) rather than producing an archive the platform cannot restore.
+- **Downtime.** A backup stops the app's worker for the copy: the app enters
+  `maintenance` (new requests get `503`, deploys and restores get `409`),
+  ordinary requests drain for at most 5 s, and the worker is stopped with its
+  normal graceful signal. On-demand apps that were not running stay asleep;
+  always-on apps and apps that were serving are restarted afterwards. A
+  PocketBase cron job running at that moment is interrupted exactly as on any
+  other stop (PocketBase does not catch up). Expect one pause per interval
+  while the copy is written, longest for the largest `pb_data`.
+- **Encryption.** Archives are **not encrypted**: like the native `pb_data`
+  they contain account records and password hashes. Anyone who can read the
+  data mount (or a copy of it) can read them. Protect the mount and any
+  off-host copy with host permissions or your own encryption; the platform
+  never uploads or copies them anywhere.
+- **Restore.** Restoring is manual and confirmed: `POST
+  /api/v1/apps/<id>/restores` with the exact 64-character backup ID and
+  `confirm: true` (the dashboard shows the capture time, release and a
+  newer-writes warning first). It verifies the archive, a consistent
+  PocketBase database and the release pair, keeps the original until the
+  restored pair starts, and rolls the pair back on failure. It does not roll
+  back the platform DB, variables, keys, notifications or host settings — an
+  app deleted or renamed since the backup is not recreated.
+- **Interruptions.** An interrupted restore is rolled back at the next start
+  (a `.restore-old` directory is restored over the staged data), stale staging
+  directories and incomplete `.incoming-*.zip` files are removed, and archives
+  whose history row is gone are deleted. An interrupted *backup* leaves
+  nothing: the temporary file is removed and no history entry or rotation
+  happens.
+
 ## HTTPS reverse proxy (out of the box)
 
 The gateway serves plain HTTP on the container port and publishes it on

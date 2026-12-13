@@ -58,6 +58,9 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) | |
+| GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | local backup settings, status and history; app keys cannot read them (D59) | |
+| PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers and retention only; nothing runs implicitly (D59) | |
+| POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive; app keys refused (D59) | |
 | POST | /api/v1/imports | – | ✓ | – | 5 | staged new app, names checked before provisioning and at publication (D18, D51) | |
 | PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
