@@ -1082,7 +1082,7 @@
           });
           resCard.appendChild(jobList);
         }
-        resCard.appendChild(el("p", { class: "small muted" }, "PocketBase runs the jobs. With the default gate off, an on-demand app with known jobs is kept awake instead of sleeping between runs; schedules that cannot be reliably detected should use the always-on mode. Missed runs are not caught up."));
+        resCard.appendChild(el("p", { class: "small muted" }, "PocketBase runs the jobs. Unless the host setting lets scheduled apps sleep, an on-demand app with known jobs is kept awake instead of sleeping between runs; schedules that cannot be reliably detected should use the always-on mode. Missed runs are not caught up."));
       }
     }
     wrap.appendChild(resCard);
@@ -2225,6 +2225,8 @@
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
+    var sleepInput = el("input", { type: "checkbox" });
+    sleepInput.checked = !!settings.scheduled_jobs_may_sleep;
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
     var initial = {
       base_domain: settings.base_domain,
@@ -2232,13 +2234,15 @@
       storage_floor_bytes: toMibString(settings.storage_floor_bytes),
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
+      scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
     };
     settingsCard.appendChild(el("div", { class: "form-grid" },
       el("div", { class: "full" }, field("App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept.")),
       field("Max active workers (1–256)", workersInput),
       field("Storage floor (MiB free to preserve, 0 disables)", floorInput, mibHint(settings.storage_floor_bytes, "Uploads, activations and portability operations must leave at least this much free space.")),
       field("Per-app retained logs (MiB)", logBytesInput, mibHint(settings.log_max_bytes, "Older log data is pruned once an app exceeds this.")),
-      field("Log retention (days)", logAgeInput)));
+      field("Log retention (days)", logAgeInput),
+      field("Let apps with scheduled jobs sleep", sleepInput, "Off (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them. On: it sleeps between runs and is woken 30 s before a job is due (UTC) and kept up while it runs. Best effort: schedules the host cannot detect (unknown discovery, a hook-name collision, a changed cron timezone or interval) should use the app's always-on mode. Missed runs are not caught up.")));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
@@ -2248,6 +2252,7 @@
         storage_floor_bytes: floorInput.value.trim(),
         log_max_bytes: logBytesInput.value.trim(),
         log_max_age_days: logAgeInput.value.trim(),
+        scheduled_jobs_may_sleep: sleepInput.checked,
       };
       if (formState.base_domain !== initial.base_domain) patch.base_domain = formState.base_domain;
       ["max_active_workers", "storage_floor_bytes", "log_max_bytes", "log_max_age_days"].forEach(function (key) {
@@ -2260,6 +2265,7 @@
           }
         }
       });
+      if (formState.scheduled_jobs_may_sleep !== initial.scheduled_jobs_may_sleep) patch.scheduled_jobs_may_sleep = formState.scheduled_jobs_may_sleep;
       if (Object.keys(patch).length === 0) {
         toast("error", "No host settings changed.");
         return;

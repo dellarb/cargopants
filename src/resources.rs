@@ -124,9 +124,9 @@ impl Platform {
             crate::db::fmt(crate::db::now() - ago)
         });
         // D36: scheduled-job discovery and the next planned wake. With the
-        // internal wake gate off, a known-scheduled on-demand app is kept
-        // awake rather than woken, so its reason says so instead of implying
-        // a planned wake (`next_wake_at` is then null).
+        // host setting `scheduled_jobs_may_sleep` off, a known-scheduled
+        // on-demand app is kept awake rather than woken, so its reason says
+        // so instead of implying a planned wake (`next_wake_at` is then null).
         // The list is polled every five seconds. Use the primary key for each
         // row, with an ID lookup only if a concurrent route change raced the read.
         let routes = self.route_snapshot();
@@ -146,12 +146,12 @@ impl Platform {
             {
                 Some(d) => {
                     let reason = d.status.reason().map(str::to_owned).or_else(|| {
-                        (!self.cfg.scheduled_wake
+                        (!self.scheduled_jobs_may_sleep()
                             && d.status == crate::cron::Status::Scheduled
                             && route
                                 .is_some_and(|r| r.mode == Mode::OnDemand))
                         .then(|| {
-                            "scheduled-job wake is gated off; kept awake so PocketBase can run its jobs"
+                            "scheduled-job sleep is off in host settings; kept awake so PocketBase can run its jobs"
                                 .to_string()
                         })
                     });
@@ -221,7 +221,7 @@ impl Platform {
             "max_active_workers": self.capacity.max.load(Ordering::Acquire),
             "apps": apps,
             "limits": limits_json(),
-            "capabilities": capabilities_json(self.resolvers.len(), self.cfg.scheduled_wake, &self.isolation),
+            "capabilities": capabilities_json(self.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),
         })
     }
 
@@ -384,18 +384,18 @@ fn fs_total_bytes(path: &Path) -> std::io::Result<u64> {
 /// D38: the capability matrix as served (`GET /host/status`).
 pub fn capabilities_json(
     resolvers: usize,
-    scheduled_wake: bool,
+    scheduled_jobs_may_sleep: bool,
     isolation: &crate::isolation::Isolation,
 ) -> Value {
-    let cron_wake = if scheduled_wake {
+    let cron_wake = if scheduled_jobs_may_sleep {
         json!({
             "mode": "best-effort",
-            "reason": "PocketBase runs the jobs. Internal gate on (not a supported end-user feature): jobs registered by startup hook code are discovered from the worker, an on-demand app is woken 30 s before a job is due (UTC) and kept up while it runs, and jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
+            "reason": "PocketBase runs the jobs. Host setting scheduled_jobs_may_sleep on: jobs registered by startup hook code are discovered from the worker, an on-demand app may sleep between runs and is woken 30 s before a job is due (UTC) and kept up while it runs, and jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
         })
     } else {
         json!({
             "mode": "kept-awake",
-            "reason": "PocketBase runs the jobs. The scheduled-job wake is gated off by default (internal gate; wake timing is future hardening): an on-demand app with jobs discovered from its running worker is kept awake instead of sleeping, so PocketBase can run them, while an app with no discovered jobs sleeps normally. Schedules that cannot be reliably detected (unknown discovery, a hook-name collision, an unobservable timezone/interval change) are not pinned: set PLATFORM_MODE=always-on for those. Discovery happens on each start of a release; there is no catch-up for missed runs. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
+            "reason": "PocketBase runs the jobs. Host setting scheduled_jobs_may_sleep off (the default): an on-demand app with jobs discovered from its running worker is kept awake instead of sleeping, so PocketBase can run them, while an app with no discovered jobs sleeps normally. Schedules that cannot be reliably detected (unknown discovery, a hook-name collision, an unobservable timezone/interval change) are not pinned: set PLATFORM_MODE=always-on for those. Discovery happens on each start of a release; there is no catch-up for missed runs. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
         })
     };
     json!({

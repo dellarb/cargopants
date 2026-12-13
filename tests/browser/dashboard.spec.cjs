@@ -268,8 +268,20 @@ async function main() {
     const age = page.getByLabel(/Log retention/);
     const before = await age.inputValue();
     await age.fill(before === "13" ? "14" : "13");
+    // The scheduled-sleep host setting (D36/D21) is a real toggle on this page,
+    // off by default and persisted by the same save.
+    const sleep = page.getByLabel(/Let apps with scheduled jobs sleep/);
+    assert.equal(await sleep.isChecked(), false, "scheduled sleep is off by default");
+    await sleep.check();
     await page.getByRole("button", { name: "Save host settings" }).click();
     await page.locator(".toast.success").filter({ hasText: "Host settings saved" }).waitFor();
+    const saved = await page.evaluate(() =>
+      fetch("/api/v1/host/settings").then((res) => res.json()));
+    assert.equal(saved.scheduled_jobs_may_sleep, true, "the toggle persisted the host setting");
+    await page.reload();
+    await page.getByLabel(/Let apps with scheduled jobs sleep/).waitFor();
+    assert.equal(await page.getByLabel(/Let apps with scheduled jobs sleep/).isChecked(), true,
+      "a reload shows the stored value");
     await page.goto(baseUrl + "/#/apps");
     await page.getByRole("heading", { name: "Apps" }).waitFor();
   });

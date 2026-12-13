@@ -1222,12 +1222,13 @@ impl Platform {
                 }
                 continue;
             }
-            // D36: with the internal scheduled-wake gate off (the default), an
-            // on-demand app with known registered jobs is kept awake so
-            // PocketBase can run them, and a fallback likewise; with the gate
-            // on, it is woken shortly before a due job instead. Either way a
-            // running job and the due window protect it from idle stop and
-            // eviction, and the ordinary cap/cooldown path starts it.
+            // D36: while the host setting `scheduled_jobs_may_sleep` is off
+            // (the default), an on-demand app with known registered jobs is
+            // kept awake so PocketBase can run them, and a fallback likewise;
+            // with it on, the app may sleep and is woken shortly before a due
+            // job instead. Either way a running job and the due window protect
+            // it from idle stop and eviction, and the ordinary cap/cooldown
+            // path starts it.
             let (window, keep_awake, running) =
                 self.cron_plan(route, time::OffsetDateTime::now_utc());
             let wanted = window.is_some() || keep_awake;
@@ -1379,8 +1380,8 @@ impl Platform {
 
     /// D36: whether a running worker is protected from idle stop/eviction
     /// right now, derived live from `cron_plan` — the single policy source
-    /// for both the reconciler and eviction. With the gate off, a known
-    /// schedule (or the fallback) for the active release keeps the app
+    /// for both the reconciler and eviction. With scheduled sleep off, a
+    /// known schedule (or the fallback) for the active release keeps the app
     /// awake at every instant; with it on, only the fallback, the wake
     /// window, or a running job protect it. Unknown/`none` discovery and
     /// another release's schedule never protect. Judged from the discovery
@@ -1391,9 +1392,9 @@ impl Platform {
         window.is_some() || keep_awake || running > 0
     }
 
-    /// D36: `(due minute if inside the gated wake window, keep-awake, running jobs)`.
-    /// With the internal gate off, a known schedule (or the always-on fallback)
-    /// is keep-awake and no window is planned; with it on, the retained
+    /// D36: `(due minute if inside the wake window, keep-awake, running jobs)`.
+    /// With scheduled sleep off, a known schedule (or the always-on fallback)
+    /// is keep-awake and no window is planned; with it on, the
     /// wake-before-due window below applies. Unknown/none never keep awake.
     pub fn cron_plan(
         &self,
@@ -1410,7 +1411,7 @@ impl Platform {
             c.due = None;
             return (None, false, running);
         };
-        if !self.cfg.scheduled_wake
+        if !self.scheduled_jobs_may_sleep()
             && crate::cron::kept_awake_without_wake(Some(&d), route.active_version.as_deref())
         {
             c.due = None;
@@ -1432,10 +1433,12 @@ impl Platform {
     }
 
     /// D36: the planned wake time for status (`next_wake_at`), on-demand apps
-    /// only, and only in the retained gated branch. With the gate off there
-    /// is no planned wake: a known-scheduled app is kept awake instead.
+    /// only, and only when scheduled sleep is on. With it off there is no
+    /// planned wake: a known-scheduled app is kept awake instead.
     pub fn next_wake(&self, route: &AppRoute) -> Option<time::OffsetDateTime> {
-        if !self.cfg.scheduled_wake || route.mode != Mode::OnDemand || route.lifecycle != "deployed"
+        if !self.scheduled_jobs_may_sleep()
+            || route.mode != Mode::OnDemand
+            || route.lifecycle != "deployed"
         {
             return None;
         }
@@ -1459,8 +1462,8 @@ impl Platform {
     /// count, and emit exactly one `app.cron_wake_late`/`app.cron_wake_missed`
     /// per due minute when the worker was not ready in time. This pass never
     /// starts, stops or pins a worker, never retries and never touches
-    /// `PLATFORM_MODE` or the discovery status: the reconciler (gate off:
-    /// kept awake; gate on: wake window), request wakes, caps and cooldowns
+    /// `PLATFORM_MODE` or the discovery status: the reconciler (sleep off:
+    /// kept awake; sleep on: wake window), request wakes, caps and cooldowns
     /// keep their existing behaviour, and PocketBase still owns every job
     /// with no catch-up or replay. It awaits nothing per app, so a slow
     /// unrelated start/stop elsewhere cannot delay it.
@@ -1604,9 +1607,9 @@ impl Platform {
             c.wake_failure_logged = Some((window, Instant::now()));
         }
         let due = window.map(crate::db::fmt);
-        // Gate on: a timed wake failed. Gate off: the keep-awake start failed.
-        // Same event and once-per-window suppression either way (D36).
-        let what = if self.cfg.scheduled_wake {
+        // Sleep on: a timed wake failed. Sleep off: the keep-awake start
+        // failed. Same event and once-per-window suppression either way (D36).
+        let what = if self.scheduled_jobs_may_sleep() {
             "scheduled-job wake could not start the worker"
         } else {
             "scheduled-job keep-awake could not start the worker"

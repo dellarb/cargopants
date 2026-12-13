@@ -231,10 +231,12 @@ class PlatformFlows(unittest.TestCase):
                 row = next(v for v in b["variables"] if v["name"] == "API_TOKEN")
                 self.assertEqual((row["secret"], row["value"]), (True, None))
             # Everything persisted: settings, app, keys. Phase 3 adds the storage floor and the
-            # log bounds (D31/D32), which keep their defaults across the restart.
+            # log bounds (D31/D32), which keep their defaults across the restart; the
+            # scheduled-sleep host setting (D36) likewise stays off.
             self.assertEqual(gw.api("GET", "/api/v1/host/settings")[2],
                              {"base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
-                              "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14})
+                              "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
+                              "scheduled_jobs_may_sleep": False})
             self.assertEqual(gw.api("GET", "/api/v1/apps/alpha", key=ak)[2]["hostname"], f"alpha.{BASE}")
             self.assertEqual(len(gw.api("GET", "/api/v1/keys")[2]["keys"]), 2)
             # The secret decrypts with the key file and the right context only.

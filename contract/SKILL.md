@@ -253,11 +253,14 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   is started. A restart, activation or variable change by you clears it.
 - **Scheduled jobs** (`cronAdd` in your hooks) are run by PocketBase. For an
   `on-demand` app the host learns them from the worker on each start of a
-  release (activation always starts one). By default the scheduled wake is
-  gated off: an app with known registered jobs is kept awake instead of
+  release (activation always starts one). Sleep is a host setting, not
+  something an app controls: with `scheduled_jobs_may_sleep` off (the
+  default) an app with known registered jobs is kept awake instead of
   sleeping between runs, so PocketBase can run them, while an app with no
   discovered jobs sleeps normally; `resources.scheduled_jobs` shows the
   status and the kept-awake reason, and `resources.next_wake_at` is null.
+  With it on, such an app may sleep and a wake is planned 30 s before the
+  due minute and held through it.
   Jobs registered or changed later (from a request or another job) switch
   the app to `always-on-fallback`: it is kept awake, as before, with
   `PLATFORM_MODE` unchanged either way. Schedules the host cannot reliably

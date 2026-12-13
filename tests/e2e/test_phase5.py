@@ -281,7 +281,7 @@ class Portability(unittest.TestCase):
             self.assertEqual(s, 200, b)
             view = dst.api("GET", "/api/v1/apps/notes", key=DEST_KEY)[2]
             self.assertEqual(view["resources"]["scheduled_jobs"]["status"], "scheduled")
-            self.assertIn("gated off", view["resources"]["scheduled_jobs"]["reason"])
+            self.assertIn("sleep is off in host settings", view["resources"]["scheduled_jobs"]["reason"])
             self.assertIsNone(view["resources"]["next_wake_at"])
             self.assertEqual(view["state"]["mode"], "on-demand")
             info = dst.host(DEST, path="/api/notes/info")[2]

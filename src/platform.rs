@@ -395,6 +395,9 @@ pub struct Platform {
     pub upload_slots: Arc<Semaphore>,
     pub(crate) reserved_space: std::sync::Mutex<u64>,
     pub storage_floor: std::sync::atomic::AtomicU64,
+    /// D36/D21: the host setting `scheduled_jobs_may_sleep`, mirrored live
+    /// by `reload_routes` (initialised from the stored settings at startup).
+    pub scheduled_sleep: AtomicBool,
     /// D31: retained logs; one writer thread.
     pub logs: Arc<crate::logs::LogStore>,
     /// Edge detector for the host free-space floor event.
@@ -416,6 +419,12 @@ impl Platform {
         map.entry(id.to_string())
             .or_insert_with(|| Arc::new(AppRuntime::new(id, port)))
             .clone()
+    }
+
+    /// D36/D21: may on-demand apps with known scheduled jobs sleep between
+    /// runs (host setting `scheduled_jobs_may_sleep`, default false).
+    pub fn scheduled_jobs_may_sleep(&self) -> bool {
+        self.scheduled_sleep.load(Ordering::Acquire)
     }
     pub fn existing_runtime(&self, id: &str) -> Option<Arc<AppRuntime>> {
         self.runtimes.lock().expect("runtimes").get(id).cloned()
@@ -490,6 +499,8 @@ impl Platform {
             .store(host.max_active_workers as usize, Ordering::Release);
         self.storage_floor
             .store(host.storage_floor_bytes, Ordering::Release);
+        self.scheduled_sleep
+            .store(host.scheduled_jobs_may_sleep, Ordering::Release);
         let limits = &self.logs.limits;
         if limits.max_bytes.load(Ordering::Acquire) != host.log_max_bytes
             || limits.max_age_days.load(Ordering::Acquire) != host.log_max_age_days

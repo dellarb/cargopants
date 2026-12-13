@@ -586,6 +586,10 @@ pub struct HostSettings {
     /// D31: per-app log bounds.
     pub log_max_bytes: u64,
     pub log_max_age_days: u64,
+    /// D36/D21: host-wide permission for on-demand apps with known scheduled
+    /// jobs to sleep between runs and wake shortly before a due minute.
+    /// Default false (kept awake); only the stored literal `true` enables it.
+    pub scheduled_jobs_may_sleep: bool,
 }
 
 pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
@@ -611,6 +615,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
         log_max_age_days: get("log_max_age_days")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::logs::DEFAULT_MAX_AGE_DAYS),
+        scheduled_jobs_may_sleep: get("scheduled_jobs_may_sleep")?.is_some_and(|v| v == "true"),
     })
 }
 
@@ -633,6 +638,7 @@ pub struct SettingsPatch {
     pub storage_floor_bytes: Option<u64>,
     pub log_max_bytes: Option<u64>,
     pub log_max_age_days: Option<u64>,
+    pub scheduled_jobs_may_sleep: Option<bool>,
 }
 
 pub enum SettingsError {
@@ -673,6 +679,13 @@ pub fn update_host_settings(
         if let Some(n) = v {
             put_setting(&tx, name, Some(&n.to_string()))?;
         }
+    }
+    if let Some(may_sleep) = patch.scheduled_jobs_may_sleep {
+        put_setting(
+            &tx,
+            "scheduled_jobs_may_sleep",
+            Some(if may_sleep { "true" } else { "false" }),
+        )?;
     }
     let out = host_settings(&tx)?;
     tx.commit()?;
@@ -1857,6 +1870,7 @@ mod tests {
             storage_floor_bytes: None,
             log_max_bytes: None,
             log_max_age_days: None,
+            scheduled_jobs_may_sleep: None,
         }
     }
 

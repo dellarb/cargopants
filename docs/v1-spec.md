@@ -321,9 +321,10 @@ GET    /api/v1/apps/{id}/logs
     keeps running until the next ordinary stop/start (D39).
   - Host-level notification connectivity is separate from app egress.
 - **Scheduled jobs (D36):** PocketBase runs the jobs; the platform only
-  discovers supported schedules from a running worker. The scheduled-wake
-  branch sits behind a single internal gate that defaults off and is not a
-  supported end-user feature. With the gate off (V1), an on-demand app with
+  discovers supported schedules from a running worker. Whether an on-demand
+  app may sleep between runs is one host setting,
+  `scheduled_jobs_may_sleep`, which defaults off (kept awake) and is
+  best effort in both states. With it off (V1), an on-demand app with
   known registered jobs is kept awake instead of sleeping between runs, its
   stored `PLATFORM_MODE` is unchanged, and its effective state shows the
   kept-awake reason with no planned wake. An app with no discovered jobs

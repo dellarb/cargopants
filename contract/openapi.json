@@ -289,7 +289,7 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (app-base moves per D51).",
-        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32) and the log bounds `log_max_bytes` /\n`log_max_age_days` (D31) are implemented; they apply to every app and\ntake effect immediately. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base.\n",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31) and `scheduled_jobs_may_sleep` (D36) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -3612,11 +3612,11 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When an on-demand app will be woken for its next discovered scheduled job under the retained internal wake gate (D36); null by default (gate off: a known-scheduled app is kept awake instead) and whenever nothing is planned."
+            "description": "When an on-demand app will be woken for its next discovered scheduled job (D36); null while the host setting scheduled_jobs_may_sleep is off (a known-scheduled app is kept awake instead) and whenever nothing is planned."
           },
           "scheduled_jobs": {
             "type": "object",
-            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. With the internal scheduled-wake gate off by default, a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null), an unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.",
+            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. While the host setting scheduled_jobs_may_sleep is off (the default), a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null); with it on, the app may sleep and a wake is planned. An unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.",
             "required": [
               "status",
               "reason",
@@ -4539,7 +4539,8 @@
           "max_active_workers",
           "storage_floor_bytes",
           "log_max_bytes",
-          "log_max_age_days"
+          "log_max_age_days",
+          "scheduled_jobs_may_sleep"
         ],
         "properties": {
           "base_domain": {
@@ -4569,6 +4570,10 @@
             "minimum": 1,
             "maximum": 3650,
             "description": "Per-app log age (D31); default 14."
+          },
+          "scheduled_jobs_may_sleep": {
+            "type": "boolean",
+            "description": "Host-wide (D36/D21). False (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them, its stored PLATFORM_MODE unchanged and next_wake_at null. True: such an app may sleep between runs and is woken 30 s before a due job (UTC) and kept up through the due minute and while a job runs. Best effort in both states: discovery is from the running worker, unknown discovery is never pinned and late-registered or unevaluable schedules keep the app awake; undetectable schedules belong in per-app always-on. Applies live, without a restart, and never reaches workers."
           }
         }
       },
@@ -4600,6 +4605,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 3650
+          },
+          "scheduled_jobs_may_sleep": {
+            "type": "boolean"
           }
         }
       },
@@ -4669,7 +4677,7 @@
           },
           "capabilities": {
             "type": "object",
-            "description": "The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the internal scheduled-wake gate on) and resource_limits (`reactive`), each with `mode` and `reason`, plus the effective worker isolation (D49).",
+            "description": "The capability matrix (D38) for egress (`public-only`), cron_wake (`kept-awake` by default, `best-effort` only with the host setting `scheduled_jobs_may_sleep` on) and resource_limits (`reactive`), each with `mode` and `reason`, plus the effective worker isolation (D49).",
             "required": [
               "isolation"
             ],

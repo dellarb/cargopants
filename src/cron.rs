@@ -1,6 +1,8 @@
 //! Scheduled-job wake (D36). PocketBase owns and runs every job; the platform only learns the
-//! schedules from the running worker, wakes an on-demand app shortly before a job is due and
-//! keeps it awake while a job runs. There is no job engine and no source parsing.
+//! schedules from the running worker and, when the host setting allows scheduled sleep,
+//! wakes an on-demand app shortly before a job is due and keeps it awake while a job runs;
+//! otherwise a known-scheduled app is kept awake throughout. There is no job engine and no
+//! source parsing.
 //!
 //! Discovery: an image-owned hook (copied next to the release's `pb_hooks` in the per-app,
 //! platform-owned stock-shaped worker root, D47) writes PocketBase's own `$app.cron().jobs()` list into the
@@ -355,9 +357,9 @@ impl Discovery {
     }
 }
 
-/// Gate-off scheduled-sleep policy (D36): with the internal scheduled-wake
-/// gate off, an app whose active release has *known* registered jobs is kept
-/// awake so PocketBase can run them. That covers the existing
+/// Scheduled-sleep-off policy (D36): while the host setting
+/// `scheduled_jobs_may_sleep` is off, an app whose active release has *known*
+/// registered jobs is kept awake so PocketBase can run them. That covers the
 /// always-on-fallback (jobs registered/changed after startup, or an
 /// expression that cannot be evaluated). Unknown discovery (no report yet,
 /// or the release blocks the reporting hook) and a reported `none` are not

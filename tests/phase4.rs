@@ -205,21 +205,33 @@ async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
         )
         .await;
     assert_eq!(b["capabilities"]["egress"]["mode"], "public-only");
-    // Default: the internal scheduled-wake gate is off, so the capability is
-    // the kept-awake policy, not a supported wake feature (D36).
+    // Default: scheduled sleep is off in the host settings, so the capability
+    // is the kept-awake policy, not a wake plan (D36).
     assert_eq!(b["capabilities"]["cron_wake"]["mode"], "kept-awake");
     assert_eq!(b["capabilities"]["resource_limits"]["mode"], "reactive");
 }
 
-/// The retained opt-in branch, explicitly gated on (D36). No test in this
-/// harness may rely on the wall-clock phase of a due minute: plans are
-/// judged at fixed instants through `cron_plan(route, now)`, and a running
-/// job is the hook's `run-*` marker file, exactly as in production.
-async fn gated_harness() -> Harness {
-    Harness::with(&[
-        ("BOOTSTRAP_KEY", BOOTSTRAP.to_string()),
-        ("SCHEDULED_WAKE", "true".to_string()),
-    ])
+/// The opt-in branch, enabled through the host setting `scheduled_jobs_may_sleep`
+/// (D36/D21). No test in this harness may rely on the wall-clock phase of a due
+/// minute: plans are judged at fixed instants through `cron_plan(route, now)`, and
+/// a running job is the hook's `run-*` marker file, exactly as in production.
+async fn sleep_allowed_harness() -> Harness {
+    let h = Harness::new().await;
+    let (s, _) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": true})).await;
+    assert_eq!(s, StatusCode::OK);
+    h
+}
+
+/// PATCH the host settings as the host key, then reload routes, exactly as the
+/// endpoint does, so the live flag mirrors the stored value.
+async fn set_host_settings(h: &Harness, body: Value) -> (StatusCode, Value) {
+    h.send(
+        "PATCH",
+        "/api/v1/host/settings",
+        "/api/v1/host/settings",
+        BOOTSTRAP,
+        body,
+    )
     .await
 }
 
@@ -248,8 +260,9 @@ async fn a_known_schedule_is_kept_awake_by_default_and_unscheduled_apps_sleep() 
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    // A nightly job, nowhere near due at any plausible test time: with the
-    // gate off the app is kept awake anyway, so PocketBase can run the job.
+    // A nightly job, nowhere near due at any plausible test time: with
+    // scheduled sleep off the app is kept awake anyway, so PocketBase can run
+    // the job.
     h.p.record_cron(
         "jobs",
         &rt,
@@ -277,7 +290,7 @@ async fn a_known_schedule_is_kept_awake_by_default_and_unscheduled_apps_sleep() 
         b["resources"]["scheduled_jobs"]["reason"]
             .as_str()
             .unwrap_or_default()
-            .contains("gated off"),
+            .contains("sleep is off"),
         "{b}"
     );
     assert_eq!(b["resources"]["next_wake_at"], Value::Null, "{b}");
@@ -313,7 +326,7 @@ async fn a_known_schedule_protects_against_eviction_before_the_next_reconcile_ti
     // cached `scheduled` flag, so a worker whose known schedule had been
     // recorded since the last tick could be evicted as ordinary idle.
     // Eviction must judge the live policy (`cron_plan`) immediately.
-    let h = Harness::new().await; // gate off (the V1 default)
+    let h = Harness::new().await; // scheduled sleep off (the V1 default)
     let jobs = seed_running(&h, "jobs").await;
     let plain = seed_running(&h, "plain").await;
     // Unknown discovery is not pinned: `plain` stays an ordinary idle worker.
@@ -423,9 +436,10 @@ async fn apps_without_a_known_schedule_sleep_normally_by_default() {
 
 #[tokio::test]
 async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
-    // The retained gated branch. Timing is deterministic: the wake window is
-    // judged at fixed instants, and the running job is a marker file.
-    let h = gated_harness().await;
+    // Scheduled sleep on through the host setting. Timing is deterministic:
+    // the wake window is judged at fixed instants, and the running job is a
+    // marker file.
+    let h = sleep_allowed_harness().await;
     let rt = seed_running(&h, "jobs").await;
     let (s, _) = set_var(
         &h,
@@ -501,8 +515,8 @@ async fn a_due_job_holds_the_worker_against_idle_stop_and_eviction() {
 
 #[tokio::test]
 async fn a_kept_awake_start_that_cannot_start_is_reported_once_and_cools_down() {
-    // Default (gate off): the kept-awake start uses the ordinary wake path,
-    // so a failure is logged once and the D30 cooldown applies.
+    // Default (scheduled sleep off): the kept-awake start uses the ordinary
+    // wake path, so a failure is logged once and the D30 cooldown applies.
     let h = Harness::new().await;
     let rt = seed_running(&h, "jobs").await;
     rt.worker.lock().await.take();
@@ -531,11 +545,11 @@ async fn a_kept_awake_start_that_cannot_start_is_reported_once_and_cools_down() 
 
 #[tokio::test]
 async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
-    // The retained gated branch: same start/log/cooldown path. The timed
+    // Scheduled sleep on: same start/log/cooldown path. The timed
     // window is asserted at a fixed instant above; the reconcile trigger
     // here is the fallback, which is wanted at every instant, so the test
     // never depends on the wall-clock phase of a due minute.
-    let h = gated_harness().await;
+    let h = sleep_allowed_harness().await;
     let rt = seed_running(&h, "jobs").await;
     rt.worker.lock().await.take();
     rt.state.store(RT_STOPPED, Ordering::Release);
@@ -567,8 +581,8 @@ async fn a_wake_that_cannot_start_is_reported_once_and_cools_down() {
 
 #[tokio::test]
 async fn next_wake_is_reported_and_the_fallback_keeps_the_app_up() {
-    // The retained gated branch, explicitly on: only here is a wake planned.
-    let h = gated_harness().await;
+    // Scheduled sleep on through the host setting: only here is a wake planned.
+    let h = sleep_allowed_harness().await;
     let rt = seed_running(&h, "jobs").await;
     let (_, b) = h
         .get(
@@ -598,7 +612,7 @@ async fn next_wake_is_reported_and_the_fallback_keeps_the_app_up() {
     assert_eq!(
         r["scheduled_jobs"]["reason"],
         Value::Null,
-        "no gate-off reason"
+        "no kept-awake reason under scheduled sleep"
     );
     let wake = r["next_wake_at"].as_str().expect("a planned wake");
     assert!(
@@ -629,6 +643,96 @@ async fn next_wake_is_reported_and_the_fallback_keeps_the_app_up() {
         "kept up like always-on"
     );
     assert_eq!(rt.runtime_name(), "running");
+}
+
+#[tokio::test]
+async fn the_host_setting_switches_scheduled_sleep_on_and_off_live() {
+    // D36/D21: `scheduled_jobs_may_sleep` is a host setting, not a startup env
+    // var. Changing it applies on the next reconcile (and to the live
+    // eviction check) without a restart, and the stored mode never changes.
+    let h = Harness::new().await;
+    let (_, b) = h
+        .get(
+            "/api/v1/host/settings",
+            "/api/v1/host/settings",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["scheduled_jobs_may_sleep"], false, "off by default: {b}");
+    let rt = seed_running(&h, "jobs").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "jobs",
+        "PLATFORM_IDLE_TIMEOUT",
+        json!({"value": "1"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("nightly", "0 3 * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    h.p.reconcile_once().await;
+    assert_eq!(rt.runtime_name(), "running", "kept awake by default");
+    let kept_awake = |b: &Value| {
+        b["resources"]["scheduled_jobs"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sleep is off in host settings")
+    };
+    let (_, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
+        .await;
+    assert!(kept_awake(&b), "{b}");
+    assert_eq!(b["resources"]["next_wake_at"], Value::Null, "{b}");
+
+    // Switch it on: the app may sleep, a wake is planned, and protection is
+    // judged live (the idle worker is no longer protected).
+    let (s, b) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": true})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["scheduled_jobs_may_sleep"], true, "{b}");
+    h.p.reload_routes().await.unwrap();
+    assert!(h.p.scheduled_jobs_may_sleep());
+    let (_, b) = h
+        .get(
+            "/api/v1/host/status",
+            "/api/v1/host/status",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["capabilities"]["cron_wake"]["mode"], "best-effort");
+    let (_, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
+        .await;
+    assert!(!kept_awake(&b), "the kept-awake reason is gone: {b}");
+    assert!(
+        b["resources"]["next_wake_at"].as_str().is_some(),
+        "a wake is planned: {b}"
+    );
+    assert_eq!(variable(&h, "jobs", "PLATFORM_MODE").await, "on-demand");
+    // Idle for 120 s with a 1 s timeout and no window due: the worker stops.
+    h.p.reconcile_once().await;
+    assert!(!rt.scheduled.load(Ordering::Acquire));
+    assert_eq!(rt.runtime_name(), "stopped");
+
+    // Switch it back off: the known schedule pins the app again.
+    let (s, _) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": false})).await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.reload_routes().await.unwrap();
+    assert!(!h.p.scheduled_jobs_may_sleep());
+    h.p.reconcile_once().await;
+    assert!(rt.scheduled.load(Ordering::Acquire));
+    let (_, b) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/jobs", Some(BOOTSTRAP))
+        .await;
+    assert!(kept_awake(&b), "{b}");
+    assert_eq!(b["resources"]["next_wake_at"], Value::Null, "{b}");
+    // Only a JSON boolean is accepted.
+    let (s, b) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": "yes"})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
 }
 
 #[tokio::test]
@@ -873,7 +977,7 @@ async fn the_wake_monitor_reports_late_and_missed_readiness_and_changes_nothing(
     // D40: report-only. The monitor classifies each due minute from the live
     // ready stamp and logs at most one entry per due minute; it never starts,
     // stops or pins a worker, never rewrites PLATFORM_MODE or the discovery.
-    let h = Harness::new().await; // gate off (the V1 default)
+    let h = Harness::new().await; // scheduled sleep off (the V1 default)
     let rt = seed_running(&h, "jobs").await;
     h.p.record_cron(
         "jobs",

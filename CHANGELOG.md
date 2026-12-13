@@ -5,6 +5,14 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Scheduled-job sleep is a host setting (D36/D21): `scheduled_jobs_may_sleep`
+  on `GET/PATCH /api/v1/host/settings` and the dashboard Host page replaces
+  the former operator env gate. Off (the default) keeps a known-scheduled
+  on-demand app awake; on lets it sleep between runs and plans a wake before
+  the due minute. It applies live without a restart, survives restarts with
+  the platform DB, and never reaches workers. The env variable is removed
+  (an unknown `<ENV>_*` variable still fails startup loudly).
+
 - Phase 0-5: contract, sandboxed per-app PocketBase workers behind a hostname
   gateway, immutable release upload and transactional activation, per-app
   variables with write-only secrets, proxy trust and native-admin policy,

@@ -76,7 +76,7 @@ that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
 in-flight request or SSE stream and has been quiet for at least 1 s is stopped
 (reason `evicted`) and its slot is reused. Always-on, `disabled`,
 transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps (D36:
-with the gate off, kept awake for a known schedule or the always-on
+with the host setting off, kept awake for a known schedule or the always-on
 fallback; with it on, a job due or running) are never evicted
 or idle-stopped. Scheduled protection is judged live from the active
 release's recorded discovery at eviction time, not from the reconciler

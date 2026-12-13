@@ -843,6 +843,7 @@ fn settings_json(s: &db::HostSettings) -> Value {
         "storage_floor_bytes": s.storage_floor_bytes,
         "log_max_bytes": s.log_max_bytes,
         "log_max_age_days": s.log_max_age_days,
+        "scheduled_jobs_may_sleep": s.scheduled_jobs_may_sleep,
     })
 }
 
@@ -865,6 +866,7 @@ async fn patch_host_settings(
         storage_floor_bytes: None,
         log_max_bytes: None,
         log_max_age_days: None,
+        scheduled_jobs_may_sleep: None,
     };
     let bounded = |k: &str, v: &Value, lo: u64, hi: u64| -> Result<u64, ApiError> {
         let n = v
@@ -918,6 +920,11 @@ async fn patch_host_settings(
             }
             "log_max_age_days" => {
                 patch.log_max_age_days = Some(bounded(k, v, 1, 3650)?);
+            }
+            "scheduled_jobs_may_sleep" => {
+                patch.scheduled_jobs_may_sleep = Some(v.as_bool().ok_or_else(|| {
+                    ApiError::bad_request("scheduled_jobs_may_sleep must be a boolean")
+                })?);
             }
             other => return Err(ApiError::bad_request(format!("unknown setting {other:?}"))),
         }

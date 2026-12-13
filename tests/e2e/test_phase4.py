@@ -415,7 +415,7 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertEqual(res["state"]["mode"], "on-demand", res)
                 self.assertEqual(res["resources"]["scheduled_jobs"]["status"], "scheduled", res)
                 self.assertEqual(res["resources"]["scheduled_jobs"]["jobs"], [{"id": "tick", "expression": expr}], res)
-                self.assertIn("gated off", res["resources"]["scheduled_jobs"]["reason"] or "", res)
+                self.assertIn("sleep is off in host settings", res["resources"]["scheduled_jobs"]["reason"] or "", res)
                 self.assertIsNone(res["resources"]["next_wake_at"], res)
                 port = gw.app_port("jobs")
                 pid = wait_for(lambda: worker_pid(port), 15, "kept awake after activation")
@@ -526,13 +526,16 @@ class ScheduledJobs(unittest.TestCase):
             finally:
                 gw.stop()
 
-    def test_gated_discovery_wake_completion_restart_and_fallback(self):
-        # The retained opt-in branch, explicitly gated on (internal only):
-        # discovery, the wake 30 s before due, completion hold, restart
-        # durability and the runtime-registration fallback.
+    def test_sleep_allowed_discovery_wake_completion_restart_and_fallback(self):
+        # The opt-in branch, enabled by the host setting scheduled_jobs_may_sleep
+        # (D36/D21; a setting, not a startup env var): discovery, the wake 30 s
+        # before due, completion hold, restart durability and the
+        # runtime-registration fallback.
         with Workdir() as root:
-            gw = new_gateway(root, env={env_name("SCHEDULED_WAKE"): "true"})
+            gw = new_gateway(root)
             try:
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"scheduled_jobs_may_sleep": True})
+                self.assertEqual(s, 200, b)
                 t0 = time.monotonic()
                 # Wake is 30 s before due, so a 33 s floor leaves setup a
                 # 3 s budget before the wake. Measured setup (note below, and
