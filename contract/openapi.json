@@ -4982,13 +4982,13 @@
       "NotificationSettings": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Host notification channels, event selection and per-channel settings\n(D41). Credentials (`webhook.headers`, `telegram.bot_token`,\n`smtp.password`) are write-only and masked as null on read when set.\nPATCH merges with the stored settings: an absent top-level key or\nchannel field keeps its value; a null channel deletes that channel;\nan absent or null credential keeps the stored credential (so a read\nbody can be patched back unchanged); an empty credential string is\nrejected. Whole settings are stored sealed (D41) and validated as\none unit before commit.\n\nA read also carries `delivery`, a bounded, payload-free summary of\nin-memory delivery health (D48). It is counters only — never a\nmessage, address, URL or credential — and is ignored on PATCH.\n",
+        "description": "Host notification channels, event selection and per-channel settings\n(D41, granular kinds D56). Credentials (`webhook.headers`,\n`telegram.bot_token`, `smtp.password`) are write-only and masked as\nnull on read when set. The original five kinds keep their meaning;\nthe granular kinds are opt-in and default off (absent from a stored\nselection). One global selection is shared by every channel. A\nroutine scheduled start is reported only as `scheduled_wake`, never\nalso as `worker_started`, and it does not confirm a PocketBase job\nran. Payloads carry a stable `event` type, the kind as `type`, and\ncompact allowlisted fields per kind (worker/version/reason data,\napp mode or changed names, key label/scope/id metadata — never key\nvalues or hashes, variable values, auth material, DB records or raw\nlogs). There is no `key_rotated` kind: no first-class platform-key\nrotation operation exists, so none is faked. For `app_deleted` the\napp's `PLATFORM_NOTIFY` decision is captured before its row is\nremoved. PATCH validation and storage are unchanged otherwise.\nPATCH merges with the stored settings: an absent top-level key or\nchannel field keeps its value; a null channel deletes that channel;\nan absent or null credential keeps the stored credential (so a read\nbody can be patched back unchanged); an empty credential string is\nrejected. Whole settings are stored sealed (D41) and validated as\none unit before commit.\n\nA read also carries `delivery`, a bounded, payload-free summary of\nin-memory delivery health (D48). It is counters only — never a\nmessage, address, URL or credential — and is ignored on PATCH.\n",
         "properties": {
           "events": {
             "type": "array",
             "uniqueItems": true,
-            "maxItems": 5,
-            "description": "Subscribed event kinds (D41 mapping from the internal D34 events). Empty subscribes to nothing.",
+            "maxItems": 18,
+            "description": "Subscribed event kinds (D41 mapping from the internal D34 events; D56 granular kinds map from the D55 lifecycle reasons and from successful app/key mutations only — no-ops notify nothing). Empty subscribes to nothing. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind).",
             "items": {
               "type": "string",
               "enum": [
@@ -4996,7 +4996,20 @@
                 "activation_failed",
                 "crash",
                 "recovery_failed",
-                "low_storage"
+                "low_storage",
+                "worker_started",
+                "worker_stopped",
+                "worker_restarted",
+                "scheduled_wake",
+                "scheduled_wake_late",
+                "scheduled_wake_missed",
+                "scheduled_wake_failed",
+                "app_created",
+                "app_updated",
+                "app_deployed",
+                "app_deleted",
+                "key_created",
+                "key_revoked"
               ]
             }
           },
@@ -5031,7 +5044,7 @@
               "body_template": {
                 "type": "string",
                 "maxLength": 8192,
-                "description": "Custom-preset body with {{event}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values. Empty uses a structured JSON payload. Must be empty for the ntfy preset."
+                "description": "Custom-preset body with {{event}}, {{type}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values ({{type}} is the subscribed kind). Empty uses a structured JSON payload. Must be empty for the ntfy preset."
               },
               "preset": {
                 "type": "string",

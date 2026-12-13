@@ -2345,8 +2345,21 @@ components:
       additionalProperties: false
       description: |
         Host notification channels, event selection and per-channel settings
-        (D41). Credentials (`webhook.headers`, `telegram.bot_token`,
-        `smtp.password`) are write-only and masked as null on read when set.
+        (D41, granular kinds D56). Credentials (`webhook.headers`,
+        `telegram.bot_token`, `smtp.password`) are write-only and masked as
+        null on read when set. The original five kinds keep their meaning;
+        the granular kinds are opt-in and default off (absent from a stored
+        selection). One global selection is shared by every channel. A
+        routine scheduled start is reported only as `scheduled_wake`, never
+        also as `worker_started`, and it does not confirm a PocketBase job
+        ran. Payloads carry a stable `event` type, the kind as `type`, and
+        compact allowlisted fields per kind (worker/version/reason data,
+        app mode or changed names, key label/scope/id metadata — never key
+        values or hashes, variable values, auth material, DB records or raw
+        logs). There is no `key_rotated` kind: no first-class platform-key
+        rotation operation exists, so none is faked. For `app_deleted` the
+        app's `PLATFORM_NOTIFY` decision is captured before its row is
+        removed. PATCH validation and storage are unchanged otherwise.
         PATCH merges with the stored settings: an absent top-level key or
         channel field keeps its value; a null channel deletes that channel;
         an absent or null credential keeps the stored credential (so a read
@@ -2361,9 +2374,9 @@ components:
         events:
           type: array
           uniqueItems: true
-          maxItems: 5
-          description: Subscribed event kinds (D41 mapping from the internal D34 events). Empty subscribes to nothing.
-          items: {type: string, enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage]}
+          maxItems: 18
+          description: Subscribed event kinds (D41 mapping from the internal D34 events; D56 granular kinds map from the D55 lifecycle reasons and from successful app/key mutations only — no-ops notify nothing). Empty subscribes to nothing. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind).
+          items: {type: string, enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage, worker_started, worker_stopped, worker_restarted, scheduled_wake, scheduled_wake_late, scheduled_wake_missed, scheduled_wake_failed, app_created, app_updated, app_deployed, app_deleted, key_created, key_revoked]}
         webhook:
           type: [object, "null"]
           additionalProperties: false
@@ -2371,7 +2384,7 @@ components:
           properties:
             url: {type: string, format: uri, maxLength: 2048, description: "http is accepted only for loopback hosts; otherwise https. Userinfo and fragments are rejected."}
             headers: {type: [object, "null"], additionalProperties: {type: string}, writeOnly: true, maxProperties: 32, description: "Custom headers (may carry auth; treated as a credential). Null/absent on PATCH keeps them; an empty object clears them."}
-            body_template: {type: string, maxLength: 8192, description: "Custom-preset body with {{event}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values. Empty uses a structured JSON payload. Must be empty for the ntfy preset."}
+            body_template: {type: string, maxLength: 8192, description: "Custom-preset body with {{event}}, {{type}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values ({{type}} is the subscribed kind). Empty uses a structured JSON payload. Must be empty for the ntfy preset."}
             preset: {type: string, enum: [custom, ntfy], default: custom}
         telegram:
           type: [object, "null"]

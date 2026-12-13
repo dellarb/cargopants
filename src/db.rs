@@ -942,15 +942,18 @@ fn live_app(tx: &Transaction, app_id: &str) -> Result<AppRow, HostnameOpError> {
         .ok_or(HostnameOpError::AppNotFound)
 }
 
-/// Add one custom name (already normalised). Idempotent for a name the app already has.
+/// Add one custom name (already normalised). Idempotent for a name the app
+/// already has; the result reports whether a row was actually inserted
+/// (D56: an idempotent re-add is a no-op and notifies nothing).
 pub fn add_hostname(
     c: &mut Connection,
     app_id: &str,
     hostname: &str,
     management_host: &str,
-) -> Result<(), HostnameOpError> {
+) -> Result<bool, HostnameOpError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     live_app(&tx, app_id)?;
+    let mut changed = false;
     match judge(&tx, app_id, hostname, management_host)? {
         Err(conflict) => return Err(HostnameOpError::Conflict(conflict)),
         Ok(false) => {}
@@ -962,18 +965,20 @@ pub fn add_hostname(
                 "INSERT INTO app_hostnames(hostname,app_id,kind,created_at) VALUES(?1,?2,'custom',?3)",
                 params![hostname, app_id, now_string()],
             )?;
+            changed = true;
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok(changed)
 }
 
 /// Remove one name. The primary and the generated name cannot be removed.
+/// Success always removed a row, so the result is always `true`.
 pub fn remove_hostname(
     c: &mut Connection,
     app_id: &str,
     hostname: &str,
-) -> Result<(), HostnameOpError> {
+) -> Result<bool, HostnameOpError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let app = live_app(&tx, app_id)?;
     let kind: String = tx
@@ -992,26 +997,29 @@ pub fn remove_hostname(
     }
     tx.execute("DELETE FROM app_hostnames WHERE hostname = ?1", [hostname])?;
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
-/// Make one of the app's own names primary: a single row update, nothing else moves.
+/// Make one of the app's own names primary: a single row update, nothing
+/// else moves. The result reports whether the primary actually changed
+/// (D56: re-making the current primary primary is a no-op).
 pub fn set_primary_hostname(
     c: &mut Connection,
     app_id: &str,
     hostname: &str,
-) -> Result<(), HostnameOpError> {
+) -> Result<bool, HostnameOpError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    live_app(&tx, app_id)?;
+    let app = live_app(&tx, app_id)?;
     if owner_of(&tx, hostname)?.as_deref() != Some(app_id) {
         return Err(HostnameOpError::NotFound);
     }
+    let changed = app.hostname != hostname;
     tx.execute(
         "UPDATE apps SET hostname = ?2 WHERE id = ?1",
         params![app_id, hostname],
     )?;
     tx.commit()?;
-    Ok(())
+    Ok(changed)
 }
 
 /// D41: the sealed host notification settings blob, if any has been stored.
@@ -2371,7 +2379,7 @@ mod tests {
         for i in 0..MAX_APP_HOSTNAMES {
             let h = format!("n{i}.many.test");
             match add_hostname(&mut c, "beta", &h, MGMT) {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(HostnameOpError::TooMany) => {
                     assert_eq!(names(&c, "beta").len(), MAX_APP_HOSTNAMES);
                     return;

@@ -59,7 +59,10 @@ const AAD: &[u8] = b"host-notifications-v1";
 
 // ------------------------------------------------------------------ kinds
 
-/// The five subscribable kinds (the contract's `events` enum, spec §6).
+/// The subscribable kinds (the contract's `events` enum, spec §6). The
+/// first five are the original D41 problem kinds, in their original order,
+/// so a stored selection keeps its meaning and order; the D56 granular
+/// kinds follow and are opt-in (absent from a stored selection means off).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -68,15 +71,41 @@ pub enum Category {
     Crash,
     RecoveryFailed,
     LowStorage,
+    WorkerStarted,
+    WorkerStopped,
+    WorkerRestarted,
+    ScheduledWake,
+    ScheduledWakeLate,
+    ScheduledWakeMissed,
+    ScheduledWakeFailed,
+    AppCreated,
+    AppUpdated,
+    AppDeployed,
+    AppDeleted,
+    KeyCreated,
+    KeyRevoked,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 18] = [
         Category::ResourceBreach,
         Category::ActivationFailed,
         Category::Crash,
         Category::RecoveryFailed,
         Category::LowStorage,
+        Category::WorkerStarted,
+        Category::WorkerStopped,
+        Category::WorkerRestarted,
+        Category::ScheduledWake,
+        Category::ScheduledWakeLate,
+        Category::ScheduledWakeMissed,
+        Category::ScheduledWakeFailed,
+        Category::AppCreated,
+        Category::AppUpdated,
+        Category::AppDeployed,
+        Category::AppDeleted,
+        Category::KeyCreated,
+        Category::KeyRevoked,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -86,6 +115,19 @@ impl Category {
             Category::Crash => "crash",
             Category::RecoveryFailed => "recovery_failed",
             Category::LowStorage => "low_storage",
+            Category::WorkerStarted => "worker_started",
+            Category::WorkerStopped => "worker_stopped",
+            Category::WorkerRestarted => "worker_restarted",
+            Category::ScheduledWake => "scheduled_wake",
+            Category::ScheduledWakeLate => "scheduled_wake_late",
+            Category::ScheduledWakeMissed => "scheduled_wake_missed",
+            Category::ScheduledWakeFailed => "scheduled_wake_failed",
+            Category::AppCreated => "app_created",
+            Category::AppUpdated => "app_updated",
+            Category::AppDeployed => "app_deployed",
+            Category::AppDeleted => "app_deleted",
+            Category::KeyCreated => "key_created",
+            Category::KeyRevoked => "key_revoked",
         }
     }
 
@@ -94,8 +136,15 @@ impl Category {
     }
 }
 
-/// D41 mapping from the internal D34 events to a subscribable kind.
+/// D41/D56 mapping from the internal D34 events to a subscribable kind.
 /// Anything not listed here is logged only and never delivered.
+///
+/// D56 precedence: a successful start whose D55 reason is `cron_wake` or
+/// `cron_keep_awake` is a routine scheduled wake, not a plain
+/// `worker_started` — one log entry yields at most one notification, so
+/// selecting both never duplicates the same start. A scheduled wake says
+/// only that the platform started (or kept) the worker for scheduled
+/// jobs; it is not proof any PocketBase job ran (D36/D40).
 pub fn category_of(event: Event, fields: &Value) -> Option<Category> {
     match event {
         Event::ResourceLimitExceeded | Event::StorageAllowanceExceeded => {
@@ -110,8 +159,77 @@ pub fn category_of(event: Event, fields: &Value) -> Option<Category> {
         ),
         Event::Crashed | Event::StartFailed => Some(Category::Crash),
         Event::StorageFloorCrossed => Some(Category::LowStorage),
+        Event::WorkerStarted => {
+            let reason = fields.get("reason").and_then(Value::as_str);
+            Some(
+                if matches!(reason, Some("cron_wake") | Some("cron_keep_awake")) {
+                    Category::ScheduledWake
+                } else {
+                    Category::WorkerStarted
+                },
+            )
+        }
+        Event::WorkerStopped => Some(Category::WorkerStopped),
+        Event::Restarted => Some(Category::WorkerRestarted),
+        Event::Activated => Some(Category::AppDeployed),
+        Event::CronWakeLate => Some(Category::ScheduledWakeLate),
+        Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
+        Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
         _ => None,
     }
+}
+
+/// D56: the compact `fields` allowlist for one granular kind. Anything not
+/// listed is dropped before a notification can leave the platform, so a
+/// producer cannot leak a value, credential, record or log line by
+/// putting it in `fields`. The five original D41 kinds keep their
+/// existing platform-built fields unchanged.
+fn allowlisted_fields(category: Category, event_type: &str, fields: &Value) -> Value {
+    let keys: &[&str] = match category {
+        Category::WorkerStarted | Category::ScheduledWake => &["version", "generation", "reason"],
+        Category::WorkerStopped => &["reason", "generation", "uptime_seconds"],
+        Category::WorkerRestarted | Category::AppDeployed => &["version", "attempt_id", "reason"],
+        Category::ScheduledWakeLate | Category::ScheduledWakeMissed => &[
+            "due_at",
+            "ready_at",
+            "lead_seconds",
+            "outcome",
+            "execution",
+            "version",
+        ],
+        Category::ScheduledWakeFailed => &["due_at"],
+        Category::AppCreated => &["mode", "imported"],
+        Category::AppUpdated => &["change", "variables", "hostname"],
+        Category::AppDeleted => &["mode", "keys_removed", "worker_stopped"],
+        Category::KeyCreated => &[
+            "key_id",
+            "key_name",
+            "scope_type",
+            "app_id",
+            "expires_at",
+            "permissions",
+        ],
+        Category::KeyRevoked => &[
+            "key_id",
+            "key_name",
+            "scope_type",
+            "app_id",
+            "expires_at",
+            "permissions",
+            "revoked_at",
+        ],
+        _ => return fields.clone(),
+    };
+    let mut out = Map::new();
+    out.insert("event".to_string(), Value::String(event_type.to_string()));
+    if let Some(src) = fields.as_object() {
+        for k in keys {
+            if let Some(v) = src.get(*k) {
+                out.insert((*k).to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
 }
 
 // ------------------------------------------------------------------ config
@@ -405,7 +523,11 @@ fn configured_channels(cfg: &NotificationConfig) -> Vec<Channel> {
 
 #[derive(Clone, Debug)]
 pub struct Notification {
-    pub event: Event,
+    /// The stable machine-readable event type: a D34 name (`app.crashed`)
+    /// for lifecycle-derived notifications, or a D56 action type
+    /// (`app.created`, `key.revoked`, …) for platform mutations that have
+    /// no lifecycle log entry.
+    pub event: String,
     pub category: Category,
     pub app: Option<String>,
     pub message: String,
@@ -414,25 +536,33 @@ pub struct Notification {
     /// D48: a random per-delivery id, stable across retries of this delivery
     /// (so a retried SMTP message keeps the same `Message-ID`).
     pub id: u64,
+    /// D56: the per-app `PLATFORM_NOTIFY` decision captured when the
+    /// notification was produced. `Some` is set only where the app row is
+    /// about to disappear (`app_deleted`), so the consumer must not
+    /// re-derive the toggle from a row that no longer exists; `None`
+    /// keeps the existing delivery-time lookup.
+    pub captured_notify: Option<bool>,
 }
 
 impl Notification {
     fn build(
-        event: Event,
+        event_type: &str,
+        category: Category,
         app: Option<String>,
         message: &str,
         fields: Value,
-    ) -> Option<Notification> {
-        let category = category_of(event, &fields)?;
-        Some(Notification {
-            event,
+        captured_notify: Option<bool>,
+    ) -> Notification {
+        Notification {
+            event: event_type.to_string(),
             category,
             app,
             message: truncate(message, MAX_MESSAGE_CHARS),
-            fields,
+            fields: allowlisted_fields(category, event_type, &fields),
             at: db::now_string(),
             id: delivery_id(),
-        })
+            captured_notify,
+        }
     }
 
     /// From a lifecycle event for one app (the `log_event` hook).
@@ -442,24 +572,76 @@ impl Notification {
         message: &str,
         fields: &Value,
     ) -> Option<Notification> {
-        Notification::build(event, Some(app.to_string()), message, fields.clone())
+        let category = category_of(event, fields)?;
+        Some(Notification::build(
+            event.as_str(),
+            category,
+            Some(app.to_string()),
+            message,
+            fields.clone(),
+            None,
+        ))
     }
 
     /// A host-level event (no app; the per-app toggle does not apply).
     pub fn host(event: Event, message: &str, fields: Value) -> Option<Notification> {
-        Notification::build(event, None, message, fields)
+        let category = category_of(event, &fields)?;
+        Some(Notification::build(
+            event.as_str(),
+            category,
+            None,
+            message,
+            fields,
+            None,
+        ))
+    }
+
+    /// A successful platform mutation with no lifecycle log entry of its
+    /// own (D56: app created/updated/deleted, key created/revoked). The
+    /// caller invokes this only after the mutation committed; `fields`
+    /// is filtered to the category allowlist in `build`, so no key
+    /// value, auth material, variable value or record can ride along.
+    /// `captured_notify` carries a pre-captured per-app toggle decision
+    /// for `app_deleted` (the row is gone by delivery time).
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthetic(
+        event_type: &'static str,
+        category: Category,
+        app: Option<String>,
+        message: &str,
+        fields: Value,
+        captured_notify: Option<bool>,
+    ) -> Notification {
+        Notification::build(event_type, category, app, message, fields, captured_notify)
     }
 
     /// The synthetic message behind the test endpoint (never a real event).
     pub fn test_message() -> Notification {
         Notification {
-            event: Event::WorkerStarted,
+            event: Event::WorkerStarted.as_str().to_string(),
             category: Category::Crash,
             app: None,
             message: "test notification sent from notification settings".to_string(),
             fields: json!({"event": Event::WorkerStarted.as_str(), "test": true}),
             at: db::now_string(),
             id: delivery_id(),
+            captured_notify: None,
+        }
+    }
+
+    /// D56: the cooldown discriminator beyond (channel, kind, app). Key
+    /// events for different keys of one app are unrelated activity and
+    /// must not collapse into one another; everything else keeps the
+    /// existing per-(channel, kind, app) dedup.
+    fn cooldown_extra(&self) -> String {
+        if matches!(self.category, Category::KeyCreated | Category::KeyRevoked) {
+            self.fields
+                .get("key_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        } else {
+            String::new()
         }
     }
 
@@ -536,11 +718,12 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// Substitute the five documented placeholders with JSON-escaped values.
+/// Substitute the documented placeholders with JSON-escaped values.
 /// Unknown placeholders are left untouched. No template engine, no shell.
 fn render_template(tpl: &str, n: &Notification) -> String {
-    let subs: [(&str, &str); 5] = [
+    let subs: [(&str, &str); 6] = [
         ("{{event}}", n.event.as_str()),
+        ("{{type}}", n.category.as_str()),
         ("{{category}}", n.category.as_str()),
         ("{{app}}", n.app.as_deref().unwrap_or("host")),
         ("{{message}}", &n.message),
@@ -1113,6 +1296,7 @@ impl Transport for RealTransport {
             } else if cfg.body_template.trim().is_empty() {
                 let payload = json!({
                     "event": msg.event.as_str(),
+                    "type": msg.category.as_str(),
                     "category": msg.category.as_str(),
                     "app": msg.app,
                     "message": msg.message,
@@ -1630,7 +1814,7 @@ pub struct NotifyService {
     crypto: Arc<Crypto>,
     logs: Arc<LogStore>,
     semaphore: Arc<Semaphore>,
-    cooldown: Mutex<HashMap<(Channel, Category, String), Instant>>,
+    cooldown: Mutex<HashMap<(Channel, Category, String, String), Instant>>,
 }
 
 impl NotifyService {
@@ -1660,22 +1844,30 @@ impl NotifyService {
     async fn load_for(&self, n: &Notification) -> Option<(NotificationConfig, bool)> {
         let crypto = self.crypto.clone();
         let app = n.app.clone();
+        let captured = n.captured_notify;
         let res = self
             .db
             .run(
                 move |c| -> std::result::Result<Option<(NotificationConfig, bool)>, String> {
                     let cfg = load_config(c, &crypto)?;
-                    let allow = match &app {
-                        None => true,
-                        Some(id) => {
-                            let exists = db::get_app(c, id)
-                                .map_err(|e| e.to_string())?
-                                .is_some_and(|a| a.lifecycle != "deleting");
-                            exists
-                                && db::get_variable(c, id, "PLATFORM_NOTIFY")
+                    // D56: a deletion captured its toggle before the row was
+                    // removed; the row (and its variables) no longer exist
+                    // here by design, so that captured decision is the toggle.
+                    let allow = if let Some(allowed) = captured {
+                        allowed
+                    } else {
+                        match &app {
+                            None => true,
+                            Some(id) => {
+                                let exists = db::get_app(c, id)
                                     .map_err(|e| e.to_string())?
-                                    .as_deref()
-                                    != Some("off")
+                                    .is_some_and(|a| a.lifecycle != "deleting");
+                                exists
+                                    && db::get_variable(c, id, "PLATFORM_NOTIFY")
+                                        .map_err(|e| e.to_string())?
+                                        .as_deref()
+                                        != Some("off")
+                            }
                         }
                     };
                     Ok(Some((cfg, allow)))
@@ -1697,7 +1889,12 @@ impl NotifyService {
         if map.len() > 512 {
             map.retain(|_, t| now.duration_since(*t) < COOLDOWN);
         }
-        let key = (channel, n.category, n.app.clone().unwrap_or_default());
+        let key = (
+            channel,
+            n.category,
+            n.app.clone().unwrap_or_default(),
+            n.cooldown_extra(),
+        );
         match map.get(&key) {
             Some(t) if now.duration_since(*t) < COOLDOWN => true,
             _ => {
@@ -1837,6 +2034,77 @@ impl Platform {
         Some(tokio::spawn(async move { svc.run(rx).await }))
     }
 
+    /// D56: enqueue one successful app mutation (created/updated). The
+    /// caller calls this only after the mutation committed, with
+    /// allowlisted fields; delivery stays bounded and best-effort.
+    pub fn notify_app_event(&self, app: &str, category: Category, message: &str, fields: Value) {
+        let event_type = match category {
+            Category::AppCreated => "app.created",
+            Category::AppUpdated => "app.updated",
+            Category::AppDeployed => "app.deployed",
+            _ => return,
+        };
+        self.notify.enqueue(Notification::synthetic(
+            event_type,
+            category,
+            Some(app.to_string()),
+            message,
+            fields,
+            None,
+        ));
+    }
+
+    /// D56: enqueue a successful app deletion. `captured_notify` is the
+    /// app's `PLATFORM_NOTIFY` decision captured before its row was
+    /// removed; the consumer applies it instead of a delivery-time lookup.
+    pub fn notify_app_deleted(&self, app: &str, fields: Value, captured_notify: bool) {
+        self.notify.enqueue(Notification::synthetic(
+            "app.deleted",
+            Category::AppDeleted,
+            Some(app.to_string()),
+            "app deleted",
+            fields,
+            Some(captured_notify),
+        ));
+    }
+
+    /// D56: enqueue a platform-key creation or revocation with only safe
+    /// label/scope/identifier metadata — never the token or its hash.
+    /// There is no first-class platform-key rotation operation (a
+    /// rotation is an operator's create-then-revoke), so no `key_rotated`
+    /// kind exists and none is faked from those two operations.
+    pub fn notify_key_event(&self, category: Category, key: &db::KeyRow) {
+        let (event_type, verb) = match category {
+            Category::KeyCreated => ("key.created", "created"),
+            Category::KeyRevoked => ("key.revoked", "revoked"),
+            _ => return,
+        };
+        let mut fields = json!({
+            "key_id": key.id,
+            "key_name": key.name,
+            "scope_type": key.scope_type,
+            "app_id": key.app_id,
+            "expires_at": key.expires_at,
+        });
+        if category == Category::KeyRevoked
+            && let Some(at) = &key.revoked_at
+        {
+            fields["revoked_at"] = json!(at);
+        }
+        if key.app_permissions & crate::keys::AppPermissions::GRANULAR != 0 {
+            fields["permissions"] =
+                json!(crate::keys::AppPermissions::from_bits(key.app_permissions));
+        }
+        self.notify.enqueue(Notification::synthetic(
+            event_type,
+            category,
+            key.app_id.clone(),
+            &format!("platform key {verb}"),
+            fields,
+            None,
+        ));
+    }
+
     pub async fn notification_config(&self) -> Result<NotificationConfig, ApiError> {
         let crypto = self.crypto.clone();
         self.db
@@ -1949,9 +2217,32 @@ mod tests {
                 Event::ActivationFailed => Some(Category::ActivationFailed),
                 Event::Crashed | Event::StartFailed => Some(Category::Crash),
                 Event::StorageFloorCrossed => Some(Category::LowStorage),
+                Event::WorkerStarted => Some(Category::WorkerStarted),
+                Event::WorkerStopped => Some(Category::WorkerStopped),
+                Event::Restarted => Some(Category::WorkerRestarted),
+                Event::Activated => Some(Category::AppDeployed),
+                Event::CronWakeLate => Some(Category::ScheduledWakeLate),
+                Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
+                Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
                 _ => None,
             };
             assert_eq!(plain, want, "{e:?}");
+        }
+        // D56: a routine scheduled start is its own kind, never also a
+        // plain worker start (one entry, one notification).
+        for reason in ["cron_wake", "cron_keep_awake"] {
+            assert_eq!(
+                category_of(Event::WorkerStarted, &json!({"reason": reason})),
+                Some(Category::ScheduledWake),
+                "{reason}"
+            );
+        }
+        for reason in ["request", "start_now", "restart", "always_on"] {
+            assert_eq!(
+                category_of(Event::WorkerStarted, &json!({"reason": reason})),
+                Some(Category::WorkerStarted),
+                "{reason}"
+            );
         }
         assert_eq!(
             category_of(
@@ -2047,6 +2338,117 @@ mod tests {
     }
 
     #[test]
+    fn granular_kinds_are_off_by_default_and_round_trip_with_the_old_five() {
+        // A stored D41 selection has none of the new kinds: opt-in only.
+        let mut cfg = NotificationConfig::default();
+        merge(&mut cfg, &json!({"events": ["crash", "low_storage"]})).unwrap();
+        assert_eq!(cfg.events, vec![Category::Crash, Category::LowStorage]);
+        // New kinds merge, canonicalise to ALL order (old five first, in
+        // their original relative order), and a masked read patched back
+        // preserves both the selection and every credential.
+        merge(
+            &mut cfg,
+            &json!({
+                "events": ["key_revoked", "worker_started", "crash", "scheduled_wake", "app_deleted"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.events,
+            vec![
+                Category::Crash,
+                Category::WorkerStarted,
+                Category::ScheduledWake,
+                Category::AppDeleted,
+                Category::KeyRevoked,
+            ]
+        );
+        let mut full = stored();
+        merge(
+            &mut full,
+            &json!({"events": ["worker_stopped", "key_created", "scheduled_wake_failed"]}),
+        )
+        .unwrap();
+        let masked = masked_json(&full);
+        let mut again = full.clone();
+        merge(&mut again, &masked).unwrap();
+        validate(&mut again).unwrap();
+        assert_eq!(again, full);
+        // Every kind parses back from its stable string form.
+        for c in Category::ALL {
+            assert_eq!(Category::parse(c.as_str()), Some(c), "{}", c.as_str());
+        }
+    }
+
+    #[test]
+    fn granular_payloads_are_allowlisted_and_compact() {
+        // A lifecycle producer field outside the per-kind allowlist can
+        // never reach a destination, whatever the caller put there.
+        let n = Notification::from_event(
+            "notes",
+            Event::WorkerStarted,
+            "worker started on release 1.0.0 (request)",
+            &json!({
+                "version": "1.0.0", "generation": 3, "reason": "request",
+                "token": "must-not-leave", "password": "must-not-leave",
+                "record": {"secret": true}
+            }),
+        )
+        .unwrap();
+        assert_eq!(n.category, Category::WorkerStarted);
+        assert_eq!(n.event, "app.worker_started");
+        assert_eq!(
+            n.fields,
+            json!({"event": "app.worker_started", "version": "1.0.0", "generation": 3, "reason": "request"})
+        );
+        assert!(!n.body_text().contains("must-not-leave"));
+        // A failed scheduled wake keeps only its due minute: the raw start
+        // error text is not forwarded.
+        let n = Notification::from_event(
+            "notes",
+            Event::CronWakeFailed,
+            "scheduled-job wake could not start the worker",
+            &json!({"due_at": "2026-01-05T12:34:00Z", "reason": "raw error with /paths"}),
+        )
+        .unwrap();
+        assert_eq!(n.category, Category::ScheduledWakeFailed);
+        assert_eq!(
+            n.fields,
+            json!({"event": "app.cron_wake_failed", "due_at": "2026-01-05T12:34:00Z"})
+        );
+        // Key synthetic events carry label/scope/identifier metadata only,
+        // even if a caller mistakenly adds the token or hash.
+        let n = Notification::synthetic(
+            "key.created",
+            Category::KeyCreated,
+            Some("notes".into()),
+            "platform key created",
+            json!({
+                "key_id": "k_1", "key_name": "deployer", "scope_type": "app",
+                "app_id": "notes", "expires_at": null,
+                "token": "must-not-leave", "token_hash": "must-not-leave"
+            }),
+            None,
+        );
+        let text = n.fields.to_string();
+        assert!(!text.contains("must-not-leave"), "{text}");
+        assert_eq!(n.fields["event"], "key.created");
+        assert_eq!(n.cooldown_extra(), "k_1");
+        // The cron precedence gives a scheduled start the scheduled kind
+        // (and the D55 reason), as a single notification.
+        let n = Notification::from_event(
+            "jobs",
+            Event::WorkerStarted,
+            "worker started on release 1.0.0 (cron_wake)",
+            &json!({"version": "1.0.0", "generation": 1, "reason": "cron_wake"}),
+        )
+        .unwrap();
+        assert_eq!(n.category, Category::ScheduledWake);
+        assert_eq!(n.fields["reason"], "cron_wake");
+        assert_eq!(n.cooldown_extra(), "");
+    }
+
+    #[test]
     fn template_substitution_is_json_safe() {
         let n = Notification::from_event(
             "notes",
@@ -2055,10 +2457,15 @@ mod tests {
             &json!({"version": "1"}),
         )
         .unwrap();
-        let rendered = render_template("{\"m\": \"{{message}}\", \"a\": \"{{app}}\"}", &n);
+        let rendered = render_template(
+            "{\"m\": \"{{message}}\", \"a\": \"{{app}}\", \"t\": \"{{type}}\", \"e\": \"{{event}}\"}",
+            &n,
+        );
         let v: Value = serde_json::from_str(&rendered).unwrap();
         assert_eq!(v["m"], "bad \"quote\" and\nnewline");
         assert_eq!(v["a"], "notes");
+        assert_eq!(v["t"], "activation_failed");
+        assert_eq!(v["e"], "app.activation_failed");
         assert_eq!(truncate("12345678", 5), "12...");
     }
 
@@ -2157,6 +2564,55 @@ mod tests {
             "ntfy posts to origin: {req}"
         );
         assert!(req.contains("\"topic\":\"alerts42\""), "{req}");
+    }
+
+    /// D56: the structured JSON payload of a granular kind, over a real
+    /// loopback HTTP delivery, carries the stable type and only the
+    /// allowlisted fields.
+    #[tokio::test]
+    async fn granular_webhook_payload_is_structured_and_safe_to_loopback_mock() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = WebhookCfg {
+            url: format!("http://127.0.0.1:{port}/hook"),
+            preset: Preset::Custom,
+            headers: BTreeMap::new(),
+            body_template: String::new(),
+        };
+        let msg = Notification::synthetic(
+            "app.created",
+            Category::AppCreated,
+            Some("notes".into()),
+            "app created",
+            json!({"mode": "on-demand", "imported": false, "token": MARKER_TOKEN}),
+            None,
+        );
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+            req
+        });
+        RealTransport::new()
+            .unwrap()
+            .send_webhook(&cfg, &msg)
+            .await
+            .unwrap();
+        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
+        assert!(
+            !req.contains(MARKER_TOKEN),
+            "payload leaked a secret: {req}"
+        );
+        let body = req.split("\r\n\r\n").nth(1).expect("request body");
+        let payload: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["event"], "app.created");
+        assert_eq!(payload["type"], "app_created");
+        assert_eq!(payload["category"], "app_created");
+        assert_eq!(payload["app"], "notes");
+        assert_eq!(payload["fields"]["mode"], "on-demand");
+        assert_eq!(payload["fields"]["imported"], false);
     }
 
     async fn smtp_line<S>(s: &mut S) -> String

@@ -410,7 +410,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 ```
 
 - **Channels:** `webhook` (custom `url`, `headers`, `body_template` with
-  `{{event}}`, `{{category}}`, `{{app}}`, `{{message}}`, `{{time}}`
+  `{{event}}`, `{{type}}`, `{{category}}`, `{{app}}`, `{{message}}`, `{{time}}`
   placeholders, or `preset: "ntfy"` which ends the URL at the topic),
   `telegram` (`bot_token`, `chat_id`, optional `api_base`), and `smtp`
   (`host`, `port`, optional `username`/`password`, `from`, `to`, `tls`:
@@ -430,7 +430,17 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   worker crash or failed start, `activation_failed` = an activation that
   failed, `recovery_failed` = the revert also failed (app now disabled),
   `resource_breach` = memory/storage limit enforcement, `low_storage` =
-  host free space crossed the floor (host-wide; no app).
+  host free space crossed the floor (host-wide; no app). Granular kinds
+  (D56, default off, one global selection for all channels):
+  `worker_started`/`worker_stopped` (with the D55 `reason`),
+  `worker_restarted`, `scheduled_wake` (a routine scheduled start —
+  reported instead of `worker_started` for that transition, and never
+  proof a PocketBase job ran), `scheduled_wake_late`/`_missed`/`_failed`,
+  `app_created`/`app_updated`/`app_deployed`/`app_deleted`, and
+  `key_created`/`key_revoked`. Only successful mutations and actual
+  transitions notify; payloads are allowlisted per kind (changed names,
+  never values; key label/scope/id metadata, never key material). There
+  is no `key_rotated` kind: no first-class platform-key rotation exists.
 - **Per-app opt-out:** `PLATFORM_NOTIFY` is `on` (default) or `off` per app
   (host keys only, via the variables PATCH); `off` suppresses that app's
   notifications. It never reaches the worker and causes no restart.

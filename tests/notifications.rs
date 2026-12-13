@@ -73,9 +73,12 @@ fn full_config(webhook_url: &str, telegram_base: &str) -> Value {
     })
 }
 
+// channel, category, app, event type, fields JSON
+type SentRow = (String, String, String, String, String);
+
 #[derive(Default)]
 struct Recording {
-    sent: Mutex<Vec<(String, String, String)>>, // channel, category, app
+    sent: Mutex<Vec<SentRow>>,
     fail: AtomicBool,
 }
 
@@ -105,6 +108,8 @@ impl Transport for Recording {
                 "webhook".into(),
                 msg.category.as_str().into(),
                 msg.app.clone().unwrap_or_default(),
+                msg.event.clone(),
+                msg.fields.to_string(),
             ));
             if self.fail.load(Ordering::Relaxed) {
                 Err(DeliveryError::Timeout)
@@ -123,6 +128,8 @@ impl Transport for Recording {
                 "telegram".into(),
                 msg.category.as_str().into(),
                 msg.app.clone().unwrap_or_default(),
+                msg.event.clone(),
+                msg.fields.to_string(),
             ));
             if self.fail.load(Ordering::Relaxed) {
                 Err(DeliveryError::Timeout)
@@ -141,6 +148,8 @@ impl Transport for Recording {
                 "smtp".into(),
                 msg.category.as_str().into(),
                 msg.app.clone().unwrap_or_default(),
+                msg.event.clone(),
+                msg.fields.to_string(),
             ));
             if self.fail.load(Ordering::Relaxed) {
                 Err(DeliveryError::Timeout)
@@ -895,4 +904,396 @@ async fn a_saturated_destination_drops_and_reports_without_blocking_producers() 
     );
     task.abort();
     hang.abort();
+}
+
+// ------------------------------------------------------------------ D56 granular kinds
+
+type Sent = Vec<SentRow>;
+
+fn sent_snapshot(rec: &Recording) -> Sent {
+    rec.sent.lock().unwrap().clone()
+}
+
+fn sent_where(rec: &Recording, category: &str, app: &str) -> Sent {
+    sent_snapshot(rec)
+        .into_iter()
+        .filter(|(_, c, a, _, _)| c == category && a == app)
+        .collect()
+}
+
+/// D56: worker/scheduled kinds are off until selected; a routine
+/// scheduled start is reported once, as `scheduled_wake` only, even when
+/// `worker_started` is also selected; payloads carry the D55 reason and
+/// nothing outside the allowlist.
+#[tokio::test]
+async fn granular_worker_and_scheduled_kinds_are_opt_in_and_not_duplicated() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("notes").await;
+    h.create_app("jobs").await;
+    let (s, b) = patch_notif(
+        &h,
+        json!({
+            "events": ["crash"],
+            "webhook": {"url": "https://hooks.example.test/x"}
+        }),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    let rec = Arc::new(Recording::default());
+    h.p.notify.set_transport(rec.clone());
+    let task = h.p.start_notifications().expect("consumer starts");
+
+    // Off by default: nothing subscribed delivers nothing.
+    h.p.log_event(
+        "notes",
+        Event::WorkerStarted,
+        Level::Info,
+        "worker started on release 1.0.0 (request)".into(),
+        json!({"version": "1.0.0", "generation": 1, "reason": "request"}),
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.count(), 0, "granular kinds default off");
+
+    let (s, b) = patch_notif(
+        &h,
+        json!({"events": ["worker_started", "worker_stopped", "worker_restarted", "scheduled_wake", "scheduled_wake_failed"]}),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+
+    // An ordinary start delivers once, with its reason and no extras.
+    h.p.log_event(
+        "notes",
+        Event::WorkerStarted,
+        Level::Info,
+        "worker started on release 1.0.0 (request)".into(),
+        json!({"version": "1.0.0", "generation": 1, "reason": "request", "token": "must-not-leave"}),
+    );
+    assert!(rec.wait_count(1).await, "{:?}", sent_snapshot(&rec));
+    let sent = sent_snapshot(&rec);
+    assert_eq!(sent[0].1, "worker_started");
+    assert_eq!(sent[0].3, "app.worker_started");
+    assert!(
+        sent[0].4.contains("\"reason\":\"request\""),
+        "{}",
+        sent[0].4
+    );
+    assert!(!sent[0].4.contains("must-not-leave"), "{}", sent[0].4);
+
+    // A cron wake start is scheduled_wake only — no second worker_started
+    // message for the same transition even though both are selected.
+    h.p.log_event(
+        "jobs",
+        Event::WorkerStarted,
+        Level::Info,
+        "worker started on release 1.0.0 (cron_wake)".into(),
+        json!({"version": "1.0.0", "generation": 1, "reason": "cron_wake"}),
+    );
+    assert!(rec.wait_count(2).await, "{:?}", sent_snapshot(&rec));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rec.count(), 2, "no duplicate start message");
+    assert_eq!(sent_where(&rec, "scheduled_wake", "jobs").len(), 1);
+    assert!(sent_where(&rec, "worker_started", "jobs").is_empty());
+    assert!(sent_snapshot(&rec)[1].4.contains("cron_wake"));
+
+    // Stop, restart and a failed scheduled wake are their own kinds with
+    // compact allowlisted fields (the raw wake-failure error is dropped).
+    h.p.log_event(
+        "notes",
+        Event::WorkerStopped,
+        Level::Info,
+        "worker stopped (idle)".into(),
+        json!({"reason": "idle", "generation": 1, "uptime_seconds": 9}),
+    );
+    h.p.log_event(
+        "notes",
+        Event::Restarted,
+        Level::Info,
+        "release 1.0.0 restarted".into(),
+        json!({"version": "1.0.0", "attempt_id": "a_1", "reason": "restart"}),
+    );
+    h.p.log_event(
+        "jobs",
+        Event::CronWakeFailed,
+        Level::Warn,
+        "scheduled-job wake could not start the worker".into(),
+        json!({"due_at": "2026-01-05T12:34:00Z", "reason": "raw error must-not-leave"}),
+    );
+    assert!(rec.wait_count(5).await, "{:?}", sent_snapshot(&rec));
+    let stopped = sent_where(&rec, "worker_stopped", "notes");
+    assert_eq!(stopped.len(), 1);
+    assert!(
+        stopped[0].4.contains("\"reason\":\"idle\""),
+        "{}",
+        stopped[0].4
+    );
+    assert_eq!(sent_where(&rec, "worker_restarted", "notes").len(), 1);
+    let failed = sent_where(&rec, "scheduled_wake_failed", "jobs");
+    assert_eq!(failed.len(), 1);
+    assert!(!failed[0].4.contains("must-not-leave"), "{}", failed[0].4);
+    assert!(failed[0].4.contains("due_at"), "{}", failed[0].4);
+    task.abort();
+}
+
+/// D56: app/key kinds fire only on committed success, carry safe
+/// metadata only, different keys do not collapse under the cooldown,
+/// idempotent re-revoke is silent, and a deletion notifies (captured
+/// toggle) only when the app's toggle allows it.
+#[tokio::test]
+async fn app_and_key_kinds_notify_safely_on_success_only() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    let (s, b) = patch_notif(
+        &h,
+        json!({
+            "events": ["app_created", "app_updated", "app_deployed", "app_deleted", "key_created", "key_revoked"],
+            "webhook": {"url": "https://hooks.example.test/x"}
+        }),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    let rec = Arc::new(Recording::default());
+    h.p.notify.set_transport(rec.clone());
+    let task = h.p.start_notifications().expect("consumer starts");
+
+    h.create_app("notes").await;
+    h.create_app("other").await;
+    assert!(rec.wait_count(2).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(sent_where(&rec, "app_created", "notes").len(), 1);
+    assert_eq!(sent_where(&rec, "app_created", "other").len(), 1);
+
+    // Two keys for the same app: both created events deliver (the key id
+    // discriminates the cooldown), with label/scope metadata only.
+    let mut tokens = Vec::new();
+    let mut key_ids = Vec::new();
+    for name in ["deployer-one", "deployer-two"] {
+        let (s, b) = h
+            .send(
+                "POST",
+                "/api/v1/keys",
+                "/api/v1/keys",
+                BOOTSTRAP,
+                json!({"name": name, "scope": {"type": "app", "app": "notes"}}),
+            )
+            .await;
+        assert_eq!(s, axum::http::StatusCode::CREATED, "{b}");
+        tokens.push(b["token"].as_str().unwrap().to_string());
+        key_ids.push(b["id"].as_str().unwrap().to_string());
+    }
+    assert!(rec.wait_count(4).await, "{:?}", sent_snapshot(&rec));
+    let created = sent_where(&rec, "key_created", "notes");
+    assert_eq!(created.len(), 2, "different keys are not collapsed");
+    for (i, row) in created.iter().enumerate() {
+        assert!(row.4.contains(&key_ids[i]), "{}", row.4);
+        assert!(row.4.contains("deployer"), "{}", row.4);
+        assert!(row.4.contains("\"scope_type\":\"app\""), "{}", row.4);
+        for token in &tokens {
+            assert!(!row.4.contains(token), "key token leaked: {}", row.4);
+        }
+        assert!(!row.4.contains("token_hash"), "{}", row.4);
+    }
+
+    // Revocation notifies once; the idempotent re-revoke does not.
+    let path = format!("/api/v1/keys/{}", key_ids[0]);
+    let (s, b) = h
+        .send(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &path,
+            BOOTSTRAP,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert!(rec.wait_count(5).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(sent_where(&rec, "key_revoked", "notes").len(), 1);
+    let (s, b) = h
+        .send(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &path,
+            BOOTSTRAP,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.count(), 5, "re-revoke is a no-op");
+
+    // A variables update reports changed names only — never values, and
+    // a secret variable reports its name without its value.
+    let vars = "/api/v1/apps/{id}/variables";
+    let (s, b) = h
+        .send(
+            "PATCH",
+            vars,
+            "/api/v1/apps/notes/variables",
+            BOOTSTRAP,
+            json!({"variables": {"GREETING": {"value": "hello-value"}}}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert!(rec.wait_count(6).await, "{:?}", sent_snapshot(&rec));
+    let updated = sent_where(&rec, "app_updated", "notes");
+    assert_eq!(updated.len(), 1);
+    assert!(updated[0].4.contains("GREETING"), "{}", updated[0].4);
+    assert!(!updated[0].4.contains("hello-value"), "{}", updated[0].4);
+    let (s, b) = h
+        .send(
+            "PATCH",
+            vars,
+            "/api/v1/apps/other/variables",
+            BOOTSTRAP,
+            json!({"variables": {"SECRET_X": {"value": "sensitive-value-123", "secret": true}}}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert!(rec.wait_count(7).await, "{:?}", sent_snapshot(&rec));
+    let secret_updated = sent_where(&rec, "app_updated", "other");
+    assert_eq!(secret_updated.len(), 1);
+    assert!(
+        secret_updated[0].4.contains("SECRET_X"),
+        "{}",
+        secret_updated[0].4
+    );
+    assert!(!secret_updated[0].4.contains("sensitive-value-123"));
+
+    // A hostname change is an app update naming the hostname; re-adding
+    // the same name is a no-op.
+    h.create_app("third").await;
+    assert!(rec.wait_count(8).await, "{:?}", sent_snapshot(&rec));
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps/{id}/hostnames",
+            "/api/v1/apps/third/hostnames",
+            BOOTSTRAP,
+            json!({"hostname": "third-custom.example.test"}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert!(rec.wait_count(9).await, "{:?}", sent_snapshot(&rec));
+    let host_updated = sent_where(&rec, "app_updated", "third");
+    assert_eq!(host_updated.len(), 1);
+    assert!(
+        host_updated[0].4.contains("third-custom.example.test"),
+        "{}",
+        host_updated[0].4
+    );
+    assert!(
+        host_updated[0].4.contains("hostname_added"),
+        "{}",
+        host_updated[0].4
+    );
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps/{id}/hostnames",
+            "/api/v1/apps/third/hostnames",
+            BOOTSTRAP,
+            json!({"hostname": "third-custom.example.test"}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.count(), 9, "idempotent hostname re-add is a no-op");
+
+    // Deployed is the successful-activation lifecycle event.
+    h.p.log_event(
+        "notes",
+        Event::Activated,
+        Level::Info,
+        "release 1.0.0 activated".into(),
+        json!({"version": "1.0.0", "attempt_id": "a_1"}),
+    );
+    assert!(rec.wait_count(10).await, "{:?}", sent_snapshot(&rec));
+    assert_eq!(sent_where(&rec, "app_deployed", "notes").len(), 1);
+
+    // Deletion delivers with its captured context even though the row is
+    // gone by delivery time.
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/third?confirm=third",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    assert!(rec.wait_count(11).await, "{:?}", sent_snapshot(&rec));
+    let deleted = sent_where(&rec, "app_deleted", "third");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].3, "app.deleted");
+    assert!(deleted[0].4.contains("keys_removed"), "{}", deleted[0].4);
+
+    // With the app's toggle off, its deletion is captured as suppressed.
+    h.create_app("quiet").await;
+    assert!(rec.wait_count(12).await, "{:?}", sent_snapshot(&rec));
+    let (s, b) = h
+        .send(
+            "PATCH",
+            vars,
+            "/api/v1/apps/quiet/variables",
+            BOOTSTRAP,
+            json!({"variables": {"PLATFORM_NOTIFY": {"value": "off"}}}),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/quiet?confirm=quiet",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rec.count(), 12, "toggle-off deletion delivers nothing");
+    assert!(sent_where(&rec, "app_deleted", "quiet").is_empty());
+    task.abort();
+}
+
+/// D56: a stored old-five selection round-trips through PATCH/GET, and
+/// adding granular kinds preserves the old ones and the credentials.
+#[tokio::test]
+async fn selector_old_and_new_round_trip() {
+    let h = Harness::new().await;
+    let (s, b) = patch_notif(
+        &h,
+        json!({
+            "events": ["crash", "low_storage"],
+            "webhook": {"url": "https://hooks.example.test/x", "headers": {"Authorization": MARKER_HEADER}}
+        }),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b}");
+    // Patching the masked read back keeps selection and header credential.
+    let (s, b2) = patch_notif(&h, b.clone()).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b2}");
+    assert_eq!(b2["events"], json!(["crash", "low_storage"]));
+    // Granular kinds join without disturbing the old selection.
+    let (s, b3) = patch_notif(
+        &h,
+        json!({"events": ["app_created", "crash", "scheduled_wake", "low_storage", "key_revoked"]}),
+    )
+    .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b3}");
+    assert_eq!(
+        b3["events"],
+        json!([
+            "crash",
+            "low_storage",
+            "scheduled_wake",
+            "app_created",
+            "key_revoked"
+        ])
+    );
+    let (s, b4) = patch_notif(&h, b3.clone()).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{b4}");
+    assert_eq!(b4["events"], b3["events"], "masked round-trip is stable");
+    assert!(!b4.to_string().contains(MARKER_HEADER));
 }

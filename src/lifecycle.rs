@@ -1957,6 +1957,29 @@ impl Platform {
 
     /// Steps 2-5 of D16. Safe to call again after a crash.
     pub async fn finish_deletion(&self, id: &str) -> Result<Deleted, ApiError> {
+        // D56: capture the minimal deletion context and the app's
+        // notification toggle before any step removes the row (and with
+        // it the variables the toggle lives in). The notification itself
+        // is enqueued only once every step below has succeeded.
+        let captured_deleted: Option<(String, bool)> = {
+            let idc = id.to_string();
+            self.db
+                .run(move |c| {
+                    let exists = db::get_app(c, &idc)?.is_some();
+                    Ok::<_, rusqlite::Error>(if exists {
+                        Some((
+                            db::get_variable(c, &idc, "PLATFORM_MODE")?
+                                .unwrap_or_else(|| "on-demand".to_string()),
+                            db::get_variable(c, &idc, "PLATFORM_NOTIFY")?.as_deref() != Some("off"),
+                        ))
+                    } else {
+                        None
+                    })
+                })
+                .await
+                .ok()
+                .flatten()
+        };
         let mut remaining: Vec<&str> = Vec::new();
         let mut worker_stopped = false;
         let rt = self.existing_runtime(id);
@@ -2025,6 +2048,17 @@ impl Platform {
             eprintln!("deletion of {id}: filesystem: {e}");
             remaining.push("files");
             return Err(self.incomplete(id, remaining));
+        }
+        if let Some((mode, notify)) = captured_deleted {
+            self.notify_app_deleted(
+                id,
+                serde_json::json!({
+                    "mode": mode,
+                    "keys_removed": keys,
+                    "worker_stopped": worker_stopped,
+                }),
+                notify,
+            );
         }
         Ok(Deleted {
             keys_removed: keys,

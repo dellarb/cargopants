@@ -1394,6 +1394,8 @@ async fn create_key(
     if !inserted {
         return Err(ApiError::app_not_found());
     }
+    // D56: the row is committed; notify with label/scope metadata only.
+    p.notify_key_event(crate::notify::Category::KeyCreated, &row);
     let mut v = key_json(&row, false);
     v["token"] = Value::String(token);
     Ok((StatusCode::CREATED, Json(v)).into_response())
@@ -1410,9 +1412,26 @@ async fn revoke_key(
             "no such key",
         ));
     }
+    // D56: revoking an already-revoked key is an idempotent no-op and
+    // notifies nothing; only the actual transition does.
+    let idc = key_id.clone();
+    let already_revoked =
+        p.db.run(move |c| {
+            Ok::<_, rusqlite::Error>(
+                db::key_by_id(c, &idc)?
+                    .map(|k| k.revoked_at.is_some())
+                    .unwrap_or(false),
+            )
+        })
+        .await?;
     match p.db.run(move |c| db::revoke_key(c, &key_id)).await? {
         // `Supplied` is refused above, so this row is never the environment-owned one.
-        db::RevokeOutcome::Revoked(k) => Ok(ok(key_json(&k, false))),
+        db::RevokeOutcome::Revoked(k) => {
+            if !already_revoked {
+                p.notify_key_event(crate::notify::Category::KeyRevoked, &k);
+            }
+            Ok(ok(key_json(&k, false)))
+        }
         db::RevokeOutcome::NotFound => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "key_not_found",
@@ -1664,6 +1683,7 @@ async fn create_app_inner(
             }
         }
     };
+    let mode_for_notify = mode.clone();
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
         p.db.run(move |c| {
@@ -1688,6 +1708,14 @@ async fn create_app_inner(
         .load_app_json(&id)
         .await?
         .ok_or_else(|| ApiError::internal("created app vanished", id.as_str()))?;
+    // D56: creation committed and routes reloaded; notify once (the new
+    // app has no prior `PLATFORM_NOTIFY` row, so the toggle defaults on).
+    p.notify_app_event(
+        &id,
+        crate::notify::Category::AppCreated,
+        "app created",
+        json!({"mode": mode_for_notify, "imported": false}),
+    );
     if let Some(email) = human_email {
         v["superuser"] = json!({"email": email, "created": true});
     }
@@ -1799,18 +1827,25 @@ fn hostname_op_error(e: db::HostnameOpError) -> ApiError {
 }
 
 /// Run one hostname change as a detached task (a dropped client cannot cancel it half
-/// way), swap the routing table, and answer with the app.
-async fn hostname_change<F>(p: Arc<Platform>, id: String, op: F) -> Result<Response, ApiError>
+/// way), swap the routing table, and answer with the app. The operation
+/// reports whether anything actually changed (D56: an idempotent re-add
+/// or re-primary is a no-op and notifies nothing).
+async fn hostname_change<F>(
+    p: Arc<Platform>,
+    id: String,
+    op: F,
+) -> Result<(Response, bool), ApiError>
 where
-    F: FnOnce(&mut rusqlite::Connection) -> Result<(), db::HostnameOpError> + Send + 'static,
+    F: FnOnce(&mut rusqlite::Connection) -> Result<bool, db::HostnameOpError> + Send + 'static,
 {
     tokio::spawn(async move {
-        p.db.run(op).await.map_err(hostname_op_error)?;
+        let changed = p.db.run(op).await.map_err(hostname_op_error)?;
         p.reload_routes().await?;
-        p.load_app_json(&id)
+        let v = p
+            .load_app_json(&id)
             .await?
-            .map(ok)
-            .ok_or_else(ApiError::app_not_found)
+            .ok_or_else(ApiError::app_not_found)?;
+        Ok((ok(v), changed))
     })
     .await
     .map_err(|e| ApiError::internal("hostname task", e))?
@@ -1824,7 +1859,20 @@ async fn add_hostname(
     let host = custom_hostnames(&[req.hostname])?.remove(0);
     let mgmt = p.cfg.management_host.clone();
     let idc = id.clone();
-    hostname_change(p, id, move |c| db::add_hostname(c, &idc, &host, &mgmt)).await
+    let host_for_op = host.clone();
+    let (resp, changed) = hostname_change(p.clone(), id.clone(), move |c| {
+        db::add_hostname(c, &idc, &host_for_op, &mgmt)
+    })
+    .await?;
+    if changed {
+        p.notify_app_event(
+            &id,
+            crate::notify::Category::AppUpdated,
+            "app updated",
+            json!({"change": "hostname_added", "hostname": host}),
+        );
+    }
+    Ok(resp)
 }
 
 async fn remove_hostname(
@@ -1839,7 +1887,20 @@ async fn remove_hostname(
         )
     })?;
     let idc = id.clone();
-    hostname_change(p, id, move |c| db::remove_hostname(c, &idc, &host)).await
+    let host_for_op = host.clone();
+    let (resp, changed) = hostname_change(p.clone(), id.clone(), move |c| {
+        db::remove_hostname(c, &idc, &host_for_op)
+    })
+    .await?;
+    if changed {
+        p.notify_app_event(
+            &id,
+            crate::notify::Category::AppUpdated,
+            "app updated",
+            json!({"change": "hostname_removed", "hostname": host}),
+        );
+    }
+    Ok(resp)
 }
 
 async fn set_primary_hostname(
@@ -1849,7 +1910,20 @@ async fn set_primary_hostname(
 ) -> Result<Response, ApiError> {
     let host = custom_hostnames(&[req.hostname])?.remove(0);
     let idc = id.clone();
-    hostname_change(p, id, move |c| db::set_primary_hostname(c, &idc, &host)).await
+    let host_for_op = host.clone();
+    let (resp, changed) = hostname_change(p.clone(), id.clone(), move |c| {
+        db::set_primary_hostname(c, &idc, &host_for_op)
+    })
+    .await?;
+    if changed {
+        p.notify_app_event(
+            &id,
+            crate::notify::Category::AppUpdated,
+            "app updated",
+            json!({"change": "primary_hostname_changed", "hostname": host}),
+        );
+    }
+    Ok(resp)
 }
 
 pub(crate) fn create_error(e: db::CreateError) -> ApiError {
@@ -2321,7 +2395,7 @@ async fn apply_app_variables(
         (db::VarOp::Set { value: Some(v), .. }, "PLATFORM_MODE") => Mode::parse(v),
         _ => None,
     });
-    let (old_mode, runtime_changed) = {
+    let (old_mode, runtime_changed, changed_names) = {
         let (_, rows) = load_vars(&p, &id).await?;
         let old = |name: &str| {
             rows.iter()
@@ -2340,7 +2414,46 @@ async fn apply_app_variables(
                     db::VarOp::Delete => old(&c.name).is_some_and(|v| v != "unlimited"),
                 }
         });
-        (mode, runtime_changed)
+        // D56: which entries really change, by name only (never a value,
+        // secret or otherwise). A set to the current plain value —
+        // including a reserved setting's effective default — and a
+        // delete of an absent name are no-ops and notify nothing. A
+        // secret set always counts: sealed values cannot be compared
+        // without decrypting them, and the name alone leaks nothing.
+        let effective_default = |name: &str| -> Option<String> {
+            Some(match name {
+                "PLATFORM_MODE" => "on-demand".to_string(),
+                "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
+                "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" => "off".to_string(),
+                "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".to_string(),
+                "PLATFORM_NOTIFY" => "on".to_string(),
+                "PLATFORM_IDLE_TIMEOUT" => DEFAULT_IDLE_SECONDS.to_string(),
+                _ => return None,
+            })
+        };
+        let changed_names: Vec<String> = changes
+            .iter()
+            .filter_map(|c| {
+                let existing = rows.iter().find(|r| r.name == c.name);
+                let changed = match &c.op {
+                    db::VarOp::Delete => existing.is_some(),
+                    db::VarOp::Set { value, secret, .. } => {
+                        if *secret {
+                            true
+                        } else {
+                            let old_plain: Option<String> = match existing {
+                                Some(r) if !r.secret => r.value.clone(),
+                                Some(_) => None,
+                                None => effective_default(&c.name),
+                            };
+                            old_plain.as_deref() != value.as_deref()
+                        }
+                    }
+                };
+                changed.then(|| c.name.clone())
+            })
+            .collect();
+        (mode, runtime_changed, changed_names)
     };
     let idc = id.clone();
     let applied =
@@ -2350,6 +2463,17 @@ async fn apply_app_variables(
         return Err(patch_error(&p, &id, e).await);
     }
     p.reload_routes().await?;
+    // D56: the variables committed (a later restart failure still leaves
+    // them saved, which the response says with `committed: true`). Only
+    // names are reported — a secret variable's name, never its value.
+    if !changed_names.is_empty() {
+        p.notify_app_event(
+            &id,
+            crate::notify::Category::AppUpdated,
+            "app updated",
+            json!({"change": "variables", "variables": changed_names}),
+        );
+    }
     if let Some(m) = new_mode.filter(|m| *m != old_mode) {
         rt.manually_stopped
             .store(false, std::sync::atomic::Ordering::Release);

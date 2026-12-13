@@ -408,8 +408,12 @@ GET    /api/v1/apps/{id}/logs
   - SMTP
 
   Events are resource breach, failed activation, crash, recovery failure and
-  low host storage. Event selection is global, with a per-app toggle that
-  defaults to on.
+  low host storage, plus opt-in granular kinds (D56): worker
+  start/stop/restart with the lifecycle reason, routine scheduled wakes
+  (independent of late/missed/failed wakes, and never proof a PocketBase
+  job ran), app created/updated/deployed/deleted, and platform-key
+  created/revoked. Event selection is global, with a per-app toggle that
+  defaults to on; granular kinds default off.
   - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
     logging.
   - Reliability (D48) uses bounded retries for failed connections and

@@ -5,6 +5,16 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Granular opt-in notifications (D56): the existing host notification
+  selector gains default-off kinds for worker start/stop/restart (with
+  the D55 reason), routine scheduled wakes (separate from
+  late/missed/failed, never also a plain worker-start message, and never
+  proof a PocketBase job ran), app created/updated/deployed/deleted, and
+  platform-key created/revoked. Existing subscriptions, channels,
+  cooldowns and the per-app toggle are unchanged; payloads are stable,
+  compact and allowlisted, and no-ops notify nothing. There is no
+  key-rotated kind, because no first-class platform-key rotation exists.
+
 - Worker lifecycle log entries now name why a worker started, not only why
   it stopped (D55, logging only): `app.worker_started` and
   `app.start_failed` carry `fields.reason` (`request`, `cron_wake`,

@@ -1890,12 +1890,44 @@
 
   /* ---------- Host notifications card (D41) ---------- */
 
+  /* One global selector shared by every connector (D41), with the exact
+   * event choices grouped (D56). The first five are the original D41
+   * problem kinds; every granular kind starts unsubscribed. */
+  var NOTIFICATION_GROUPS = [
+    { key: "worker", title: "Worker lifecycle" },
+    {
+      key: "scheduled",
+      title: "Scheduled jobs",
+      hint: "A scheduled wake means the platform started a worker for scheduled jobs; it does not confirm a PocketBase job ran.",
+    },
+    { key: "apps", title: "Apps" },
+    {
+      key: "keys",
+      title: "Keys",
+      hint: "Platform keys only. There is no key-rotation operation: creating a replacement and revoking the old key are separate events.",
+    },
+    { key: "problems", title: "Problems and host health" },
+  ];
+
   var NOTIFICATION_EVENTS = [
-    { value: "resource_breach", label: "Resource limit breach" },
-    { value: "activation_failed", label: "Failed activation" },
-    { value: "crash", label: "Worker crash or failed start" },
-    { value: "recovery_failed", label: "Recovery failure (the revert also failed)" },
-    { value: "low_storage", label: "Low host storage (host-wide)" },
+    { value: "worker_started", label: "Worker started", group: "worker" },
+    { value: "worker_stopped", label: "Worker stopped", group: "worker" },
+    { value: "worker_restarted", label: "Worker restarted", group: "worker" },
+    { value: "scheduled_wake", label: "Scheduled wake / keep-awake start", group: "scheduled" },
+    { value: "scheduled_wake_late", label: "Scheduled worker ready late", group: "scheduled" },
+    { value: "scheduled_wake_missed", label: "Scheduled worker missed its due minute", group: "scheduled" },
+    { value: "scheduled_wake_failed", label: "Scheduled wake failed to start", group: "scheduled" },
+    { value: "app_created", label: "App created", group: "apps" },
+    { value: "app_updated", label: "App updated (variables, settings or hostnames)", group: "apps" },
+    { value: "app_deployed", label: "App deployed (release activated)", group: "apps" },
+    { value: "app_deleted", label: "App deleted", group: "apps" },
+    { value: "key_created", label: "Key created", group: "keys" },
+    { value: "key_revoked", label: "Key revoked", group: "keys" },
+    { value: "resource_breach", label: "Resource limit breach", group: "problems" },
+    { value: "activation_failed", label: "Failed activation", group: "problems" },
+    { value: "crash", label: "Worker crash or failed start", group: "problems" },
+    { value: "recovery_failed", label: "Recovery failure (the revert also failed)", group: "problems" },
+    { value: "low_storage", label: "Low host storage (host-wide)", group: "problems" },
   ];
 
   var CONNECTOR_TYPES = [
@@ -2068,15 +2100,24 @@
     }
 
     function eventPicker() {
-      var grid = el("div", { class: "event-grid" });
       var boxes = {};
-      NOTIFICATION_EVENTS.forEach(function (kind) {
-        var box = el("input", { type: "checkbox" });
-        box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
-        boxes[kind.value] = box;
-        grid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
+      var nodes = [el("h3", null, "Subscribed events")];
+      NOTIFICATION_GROUPS.forEach(function (group) {
+        var section = el("div", { class: "event-group" });
+        section.appendChild(el("h4", null, group.title));
+        if (group.hint) section.appendChild(el("p", { class: "small muted" }, group.hint));
+        var grid = el("div", { class: "event-grid" });
+        NOTIFICATION_EVENTS.filter(function (kind) { return kind.group === group.key; }).forEach(function (kind) {
+          var box = el("input", { type: "checkbox" });
+          box.checked = (cfg.events || []).indexOf(kind.value) >= 0;
+          boxes[kind.value] = box;
+          grid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
+        });
+        section.appendChild(grid);
+        nodes.push(section);
       });
-      return { nodes: [el("h3", null, "Subscribed events"), grid, el("p", { class: "small muted" }, "The event subscription is host-wide and shared by every connector.")],
+      nodes.push(el("p", { class: "small muted" }, "The event subscription is host-wide and shared by every connector. Granular events are off until you subscribe here."));
+      return { nodes: nodes,
         value: function () { return NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return boxes[v].checked; }); } };
     }
 

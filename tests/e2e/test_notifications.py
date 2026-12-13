@@ -346,5 +346,81 @@ class Notifications(unittest.TestCase):
         self.assertNotIn(PASS, json.dumps(b))
 
 
+    def test_granular_kinds_reach_loopback_webhook(self):
+        """D56 over real HTTP: the structured payloads for app/key/worker
+        kinds reach a loopback webhook mock, safely and once each."""
+        http_mock = CaptureHTTP()
+        self.addCleanup(http_mock.close)
+        with Workdir() as root:
+            gw = Gateway(root).start()
+            try:
+                self.assertEqual(
+                    gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+                s, _, b = gw.api("PATCH", "/api/v1/host/notifications", {
+                    "events": ["app_created", "app_updated", "app_deployed",
+                               "app_deleted", "key_created", "worker_started",
+                               "scheduled_wake"],
+                    "webhook": {"url": f"http://127.0.0.1:{http_mock.port}/hook",
+                                "preset": "custom", "body_template": ""},
+                })
+                self.assertEqual(s, 200, b)
+
+                def payloads(kind):
+                    out = []
+                    for c in http_mock.captured:
+                        if f'"type":"{kind}"' in c["body"]:
+                            out.append(json.loads(c["body"]))
+                    return out
+
+                def wait_type(kind):
+                    wait_for(lambda: payloads(kind), 20, f"{kind} webhook")
+                    return payloads(kind)
+
+                gw.create_app("gran")
+                created = wait_type("app_created")
+                self.assertEqual(created[0]["event"], "app.created")
+                self.assertEqual(created[0]["app"], "gran")
+                self.assertEqual(created[0]["fields"]["mode"], "on-demand")
+                self.assertEqual(created[0]["fields"]["imported"], False)
+
+                s, _, b = gw.api("POST", "/api/v1/keys", {
+                    "name": "gran deployer",
+                    "scope": {"type": "app", "app": "gran"}})
+                self.assertEqual(s, 201, b)
+                token = b["token"]
+                keys = wait_type("key_created")
+                self.assertEqual(keys[0]["event"], "key.created")
+                self.assertEqual(keys[0]["fields"]["key_name"], "gran deployer")
+                self.assertEqual(keys[0]["fields"]["scope_type"], "app")
+                self.assertEqual(keys[0]["fields"]["app_id"], "gran")
+                self.assertNotIn(token, json.dumps(keys))
+
+                s, _, b = gw.set_vars("gran", {"NOTES_GREETING": {"value": "granular hello"}})
+                self.assertEqual(s, 200, b)
+                updated = [p for p in wait_type("app_updated") if p["app"] == "gran"]
+                self.assertEqual(updated[0]["fields"]["variables"], ["NOTES_GREETING"])
+                self.assertNotIn("granular hello", json.dumps(updated))
+
+                self.assertEqual(gw.upload("gran", zip_release("notes-v1"))[0], 201)
+                s, _, b = gw.activate("gran", "1.0.0")
+                self.assertEqual(s, 200, b)
+                deployed = wait_type("app_deployed")
+                self.assertEqual(deployed[0]["fields"]["version"], "1.0.0")
+                started = [p for p in wait_type("worker_started") if p["app"] == "gran"]
+                self.assertEqual(started[0]["fields"]["reason"], "activation")
+                self.assertEqual(payloads("scheduled_wake"), [],
+                                 "an activation start is not a scheduled wake")
+
+                s, _, b = gw.api("DELETE", "/api/v1/apps/gran?confirm=gran")
+                self.assertEqual(s, 200, b)
+                deleted = wait_type("app_deleted")
+                self.assertEqual(deleted[0]["event"], "app.deleted")
+                self.assertEqual(deleted[0]["fields"]["keys_removed"], 1)
+                joined = "\n".join(c["body"] for c in http_mock.captured)
+                self.assertNotIn(token, joined, "key token reached a webhook")
+            finally:
+                gw.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

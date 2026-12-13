@@ -740,6 +740,7 @@ async fn import_app(
         + release.manifest.len() as u64;
     let commit_headroom = 64 * 1024 + 3 * row_bytes;
     let _serial = p.create_lock.lock().await;
+    let mode_for_notify = mode.clone();
     let idc = id.clone();
     p.db.run({
         let p = p.clone();
@@ -784,9 +785,18 @@ async fn import_app(
     })
     .await?;
     p.reload_routes().await?;
-    p.load_app_json(&id)
+    let body = p
+        .load_app_json(&id)
         .await?
-        .ok_or_else(|| ApiError::internal("import", "the committed app is missing"))
+        .ok_or_else(|| ApiError::internal("import", "the committed app is missing"))?;
+    // D56: an import publishes a new (undeployed) app; that is a creation.
+    p.notify_app_event(
+        &id,
+        crate::notify::Category::AppCreated,
+        "app created",
+        serde_json::json!({"mode": mode_for_notify, "imported": true}),
+    );
+    Ok(body)
 }
 
 fn check_allowance(app: &Path, allowance: Option<u64>) -> Result<(), ApiError> {

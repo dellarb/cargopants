@@ -1362,15 +1362,15 @@ and the D49 Compose capabilities.
   plain SMTP exposes the credentials and every message; defaults unchanged. Telegram
   `api_base` defaults to `https://api.telegram.org` and may point at a
   local Bot API server or a test mock.
-- **Event mapping.** Subscriptions are the five contract kinds; internal
+- **Event mapping** (extended by D56). Subscriptions are the five contract kinds; internal
   D34 events map as: `app.resource_limit_exceeded` and
   `app.storage_allowance_exceeded` → `resource_breach`;
   `app.activation_failed` → `activation_failed`, except
   `fields.outcome == "revert_failed"` → `recovery_failed`;
   `app.crashed` and `app.start_failed` → `crash`;
   `host.storage_floor_crossed` → `low_storage` (host event: no app, the
-  per-app toggle does not apply). Every other D34 event is logged only and
-  never delivered. Delivery attaches at `Platform::log_event` (the one
+  per-app toggle does not apply). Every other D34 event was logged only
+  under D41; D56 subscribes several of them granularly. Delivery attaches at `Platform::log_event` (the one
   call all lifecycle events pass through) plus the host-floor edge in
   `check_host_floor`; events synthesised inside the log writer or the
   egress-broker callback bypass it and are unsubscribed by this mapping.
@@ -2110,3 +2110,69 @@ the layer that hides what UID separation cannot.
   a second log system, and fixing the token at the owning caller keeps the
   answer true under races: whichever path actually starts or stops the
   worker is the one whose reason is recorded, once, for that generation.
+
+### D56 — Granular opt-in notifications reuse the D41 selector, transports and bounds
+
+- **Choice**: extend the one global `events` selection with opt-in kinds
+  (`worker_started`, `worker_stopped`, `worker_restarted`,
+  `scheduled_wake`, `scheduled_wake_late`, `scheduled_wake_missed`,
+  `scheduled_wake_failed`, `app_created`, `app_updated`, `app_deployed`,
+  `app_deleted`, `key_created`, `key_revoked`). The five D41 kinds keep
+  their names, relative order, mapping and meaning, so a stored sealed
+  selection round-trips unchanged and every new kind defaults off by
+  absence. There is still one selection for all channels (no
+  per-destination rules), the same sealed storage, merge/validation,
+  per-app `PLATFORM_NOTIFY` toggle, bounded queue, cooldown, retries
+  (D48) and no-recursion paths; no provider, durable queue, log
+  forwarding, job instrumentation or lifecycle behaviour is added.
+- **Stable type and allowlisted payloads.** Structured webhook payloads
+  carry `event` (a D34 name or a D56 action type such as `app.created` /
+  `key.revoked`), `type` and `category` (both the subscribed kind; a new
+  `{{type}}` template placeholder is additive), `app`, `message`, `time`
+  and `fields`. Granular `fields` are filtered to a per-kind allowlist
+  at construction: version/generation/reason for worker transitions,
+  due/ready/outcome data for scheduled wakes, changed variable or
+  setting *names* and hostname actions for `app_updated`, and
+  label/scope/identifier/expiry metadata (plus granular permission
+  switches when present) for key events. Key tokens and hashes, auth
+  headers, variable values (including secrets), DB records and raw logs
+  never appear.
+- **Worker and scheduled mapping (uses D55, adds no lifecycle logic).**
+  `app.worker_started` → `worker_started`, except D55 reasons
+  `cron_wake`/`cron_keep_awake` → `scheduled_wake` only: one log entry
+  produces at most one notification, so selecting both never duplicates
+  a routine scheduled start. A scheduled wake claims only that the
+  platform started/kept the worker for scheduled jobs — never that a
+  PocketBase job ran or finished (D36). `app.worker_stopped` →
+  `worker_stopped` (with its `reason`), `app.restarted` →
+  `worker_restarted`, `app.activated` → `app_deployed`, and
+  `app.cron_wake_late`/`_missed`/`_failed` → the three independent
+  scheduled-problem kinds. Failed starts still map to `crash`.
+- **App and key producers fire only on committed success.** `app_created`
+  after creation/import publication; `app_updated` after a variables
+  patch commits (only names that really change; a same-value set against
+  the effective value and deleting an absent name are no-ops — a secret
+  set counts, since sealed values are not compared) and after a hostname
+  add/remove/primary change that actually changes a row (idempotent
+  re-adds and re-primarying the current name notify nothing);
+  `app_deployed` only via a successful activation; `key_created` after
+  the key row inserts and `key_revoked` only when revocation actually
+  transitions the row (an idempotent re-revoke notifies nothing).
+  No-op starts/stops already log nothing (D55) and so notify nothing.
+- **No faked rotation.** No first-class platform-key rotation operation
+  exists (rotation is an operator's create-then-revoke, two separate
+  successful mutations that notify as such), and the delegated
+  PocketBase identity rotation is not a platform key, so there is no
+  `key_rotated` kind. If a real rotation endpoint is ever added, it
+  gets its own kind then.
+- **Deletion captures before removal.** `finish_deletion` captures the
+  app's mode and `PLATFORM_NOTIFY` decision before any step removes the
+  row, and enqueues `app_deleted` (with `keys_removed`/`worker_stopped`
+  counts) only after every step succeeds; the consumer applies the
+  captured toggle instead of looking up the deleted row. A toggle-off
+  app's deletion delivers nothing, exactly as the toggle promises.
+- **Cooldown does not collapse unrelated activity.** The existing
+  600 s per-(channel, kind, app) cooldown is unchanged, except key
+  events add the key id as a discriminator: creating or revoking a
+  different key for the same app is not suppressed by an earlier key.
+  Every other kind remains distinct by kind, as before.
