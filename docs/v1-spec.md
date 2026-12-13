@@ -7,49 +7,33 @@ see [`naming.md`](naming.md). Fixed neutral defaults: platform DB
 `platform.db`, release manifest `manifest.json`, reserved variable prefix
 `PLATFORM_`. Each is a single constant in code.
 
-**Frozen in Phase 0.** Open edges are resolved in
+Open edges are resolved in
 [`contract-decisions.md`](contract-decisions.md) (`D…` IDs below); the API is
 [`../contract/openapi.yaml`](../contract/openapi.yaml).
 
 **Goal:** deliver the complete self-hosted, agent-first PocketBase hosting
-platform, built one gated phase at a time. Not an abbreviated public MVP, and
-not one sprawling coding task.
+platform. Not an abbreviated public MVP.
 
-## 0. Baseline and evidence
+## 0. Baseline and limitations
 
 V1 delivery and release gates target native Linux AMD64. Native ARM64
-support is an optional Phase 9 add-on.
+support is an optional add-on: packaging is code-ready, but ARM64 support
+is not claimed until the native suites pass on a real ARM64 host.
 
-The spike repo lives locally at `spike/` in the project root, commit `20cf180` (read-only
-archive). It contains:
-
-- **PB1:** stock PocketBase compatibility (bundled v0.43.1; PB1 itself was
-  proven on v0.40.6) and a Linux Landlock/seccomp launcher. Native
-  AMD64/ARM64 verification passed on v0.40.6; see the phase-9 handoff and the
-  PocketBase 0.43.1 bump handoff for the current evidence.
-- **PB2:** the Rust gateway, with hostname routing, on-demand workers, idle
-  shutdown, SSE-aware leases, restart, worker cap and gateway-death cleanup.
-  Passed in [CI 47969332062](https://github.com/dellarb/esky/actions/runs/47969332062).
-  PB2 is a spike, not a production control plane. Requests made at the exact
-  instant of a worker crash can fail; recovery after reap was verified.
-- **M1 (Wasmtime):** frozen. Historical only, never a second backend.
-
-Read `spike/docs/pocketbase-direction.md`, `pb1-isolation.md`,
-`pb2-gateway.md` and the relevant spike code before porting anything. The
-production repo is a **clean start**: port proven designs deliberately and
-re-verify them. Do not copy the spike wholesale.
-
-Measured spike numbers are synthetic guidance, not SLAs:
-
-- Ten workers use ~189–190 MB PSS in total.
-- 100 dormant apps add ~70–78 KB of gateway RSS.
-- 12 simultaneous requests wake one app in 76–89 ms.
-- Gateway health p95 under concurrency is 4.25–5.83 ms.
-- The compressed image is estimated at ~42–44 MB.
+The gateway and launcher designs were proven in read-only spikes before
+this production repo: PB1 (stock PocketBase compatibility and a Linux
+Landlock/seccomp launcher, with the bundled PocketBase) and PB2 (the Rust
+gateway, with hostname routing, on-demand workers, idle shutdown,
+SSE-aware leases, restart, worker cap and gateway-death cleanup). PB2 is
+a spike, not a production control plane. Requests made at the exact
+instant of a worker crash can fail; recovery after reap was verified.
+The production repo is a clean start: port proven designs deliberately
+and re-verify them. Do not copy the spikes wholesale. M1 (Wasmtime) is
+frozen historical evidence only, never a second backend.
 
 Known gaps:
 
-- Landlock ABI 6 (minimum for the optional layer) is verified natively on AMD64 kernel 6.12 and ABI 8 was tested in the spike; ABI 7 has not been tested.
+- Landlock ABI 6 (minimum for the optional layer) is verified natively on AMD64 kernel 6.12; ABI 7 has not been tested.
 - Some process metadata remains visible without Landlock (D49). The
   other layers were inspected on such a host: see the [threat
   model](threat-model.md#deep-inspection-without-landlock).

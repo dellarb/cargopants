@@ -4,13 +4,10 @@ Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
 container, one `./data` bind mount, a Rust gateway that routes by hostname
 and supervises one sandboxed native PocketBase worker per active app.
 
-**Status: V1 release candidate under Phase 8 review: not tagged, published or
-deployed.** Phases 0-7 and the Phase 6 notifications are implemented. Two
-optional add-ons are outside the V1 gate: Phase 9 (ARM64 packaging is code-ready,
-**ARM64 support is not claimed**) and Phase 10 (delegated PocketBase
-administration, **default off**, unreleased, no native admin handoff). The
-management API provisions apps, manages
-keys, app variables and host settings, accepts immutable release ZIPs,
+Native AMD64 is the supported target; ARM64 packaging is code-ready but
+**ARM64 support is not claimed**. Delegated PocketBase administration is
+opt-in — its permission switches default off — and provides no native
+dashboard handoff. The management API provisions apps, manages keys, app variables and host settings, accepts immutable release ZIPs,
 activates them with a single code-only revert on failure, serves bounded
 logs and lifecycle controls, and exports/imports portable app archives.
 A responsive management dashboard is served on the management hostname
@@ -145,6 +142,13 @@ concurrency is detected from the host or set with `TEST_E2E_JOBS`, and
 `TEST_CARGO_JOBS` caps the lane. Set `TEST_PARALLEL=0` for the previous
 fully-sequential behaviour. Each suite is bounded by `TEST_TIMEOUT`
 seconds (default 1800); e2e also inherits `e2e.sh`'s container limits.
+The e2e image build uses persistent BuildKit cache mounts for the crate
+registry and Cargo target directory (keyed by `TARGETARCH`): a fresh
+builder pays one full cold compile, later source-only changes reuse the
+cache — clear a suspected stale cache with `docker builder prune`.
+Per-test e2e wall times are recorded in each test's JSON report and filed
+in `tests.txt`'s fourth column; rust and contract entries show `-`
+because stable libtest and plain unittest report no per-test times.
 
 The parser is checked offline, without running any suite, by
 `tests/runner/harness.sh`: it copies the runner, swaps only its execution
@@ -183,8 +187,8 @@ requests through the proxy. Nginx Proxy Manager is not tested; see
 
 The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
 Native AMD64 is the supported V1 target (optional Landlock ABI 6+, see
-[`docs/production.md`](docs/production.md)). Native Linux ARM64 packaging is
-code-ready (Phase 9)
-but ARM64 support is **not claimed** until the native contract, Rust,
-launcher, gateway and Compose UAT suites pass on a real ARM64 host under
+[`docs/production.md`](docs/production.md)). Native Linux ARM64 packaging
+is code-ready but ARM64 support is **not claimed** until the native
+contract, Rust, launcher, gateway and Compose UAT suites pass on a real
+ARM64 host under
 normal restrictions.

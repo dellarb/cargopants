@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Phases 6-7. Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, local backups and same-app restore, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
+status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, explicit restart, logs, export and import, local backups and same-app restore, notifications, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -30,7 +30,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
 management hostnames often resolve to private addresses, which such tools
 refuse. The served name of this guide is `pocketbase-hosting`.
 
-## 0. What works today (Phase 7 first slice)
+## 0. What the platform does
 
 The platform provisions apps, manages keys, host settings and variables,
 stores immutable release ZIPs, activates them (with one code-only revert on

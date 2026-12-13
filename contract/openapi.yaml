@@ -4,15 +4,14 @@ info:
   version: 1.0.0-draft
   summary: Management API for a self-hosted, agent-first stock PocketBase host.
   description: |
-    Authoritative V1 contract (frozen in Phase 0). The product name is a
+    Authoritative V1 contract. The product name is a
     working title; this document uses neutral names. Operator variables are
     written `<ENV>_NAME` (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
-    `planned`) and `x-phase` (the phase that implements it). Since Phase 3
-    the operations with `x-phase` 1, 2 or 3 are `implemented` and served; the
-    rest are `planned` and answer `404 not_found`. `x-scopes` lists who may call
-    it (`host`, `app`, `anonymous`); the router enforces it centrally (D5).
+    `planned`) and `x-phase` (the phase that implements it). `x-scopes` lists
+    who may call it (`host`, `app`, `anonymous`); the router enforces it
+    centrally (D5).
     Decision IDs `D…` refer to docs/contract-decisions.md.
 
     **Host.** Served only on the dedicated management hostname (D19). App

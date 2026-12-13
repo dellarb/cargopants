@@ -8,13 +8,13 @@ The product name is a working title; see [naming.md](naming.md).
 | --- | --- |
 | [v1-spec.md](v1-spec.md) | V1 functional scope, baseline and decisions. |
 
-## Phase 0 contract set
+## Contract set
 
 | Doc | Purpose |
 | --- | --- |
 | [../contract/openapi.yaml](../contract/openapi.yaml) | Authoritative OpenAPI 3.1 contract (`openapi.json` is generated). |
 | [../contract/SKILL.md](../contract/SKILL.md) | Initial agent workflow guide, served as `/SKILL.md`. |
-| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D62` with rationale (D59: opt-in local ZIP backups with a staged, same-app restore; D58: optional write-once release notes in a request header; D57: per-connector event selections with the legacy global list as fallback; D56: granular opt-in notification kinds; D51: generated and custom hostnames, one movable primary; D49 covers portable application isolation. D48: delivery reliability and counts. D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake unless the host setting allows sleep; D38: capability matrix; D39: egress broker readiness). |
+| [contract-decisions.md](contract-decisions.md) | Resolved contract edges `D1`–`D63` with rationale (D59: opt-in local ZIP backups with a staged, same-app restore; D58: optional write-once release notes in a request header; D57: per-connector event selections with the legacy global list as fallback; D56: granular opt-in notification kinds; D51: generated and custom hostnames, one movable primary; D49 covers portable application isolation. D48: delivery reliability and counts. D47: stock directory layout as seen by hooks; D36: scheduled jobs kept awake unless the host setting allows sleep; D38: capability matrix; D39: egress broker readiness). |
 | [permissions.md](permissions.md) | Caller × operation permission matrix (checked against the contract). |
 | [state-machine.md](state-machine.md) | App lifecycle × mode state machine and failure cases. |
 | [naming.md](naming.md) | Naming constants and operator env vars. |
@@ -22,9 +22,6 @@ The product name is a working title; see [naming.md](naming.md).
 | [threat-model.md](threat-model.md) | Assets, actors, invariants, capability fallbacks. |
 | [reverse-proxy.md](reverse-proxy.md) | Caddy and Nginx Proxy Manager (untested) setup, shared network, wildcard DNS/TLS. |
 | [production.md](production.md) | Production single-container Compose example and quickstart: isolation modes and upgrades, data-dir/user-namespace ownership, HTTPS proxy defaults, resource/PID/log bounds, restart and health. |
-
-Test-suite performance (baseline, measurements, serial exceptions):
-[test-performance.md](test-performance.md).
 
 Precedence: the spec wins over everything; contract decisions refine the
 spec without changing approved behaviour; the OpenAPI file and permission
@@ -34,8 +31,7 @@ The gated phase plan, phase handoffs, engineering policy, release
 checklist and spike findings are operator-held outside this repository;
 they are deliberately not part of the published tree.
 
-## Spike evidence (project root `spike/`, read-only)
+## Spike evidence
 
-`docs/pocketbase-direction.md`, `docs/pb1-isolation.md`,
-`docs/pb2-gateway.md` are current evidence; M1 docs are historical. Where
-they conflict with the spec, the spec wins.
+The read-only spike evidence behind the spec's baseline is held outside
+this repository. Where it conflicts with the spec, the spec wins.
