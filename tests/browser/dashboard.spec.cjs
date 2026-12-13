@@ -455,11 +455,10 @@ async function main() {
     await filter.clear();
     const start = row.getByRole("button", { name: "Start notes" });
     const stop = row.getByRole("button", { name: "Stop notes" });
+    // D53 start/stop are transient and single-click: no dialog, and a second
+    // click while the first is in flight must not open one either.
     await start.click();
-    await page.keyboard.press("Escape");
-    assert.equal(await start.evaluate((button) => button === document.activeElement), true);
-    await start.click();
-    await page.getByRole("button", { name: "Start app", exact: true }).click();
+    assert.equal(await page.locator(".modal").count(), 0, "Start opens no dialog");
     await row.getByText("running", { exact: true }).waitFor();
     await row.locator('[data-label="CPU"]').getByText(/\d+\.\d+%/).waitFor();
     await row.locator('[data-label="Memory"]').getByText(/\d.*[KMGT]iB/).waitFor();
@@ -488,7 +487,7 @@ async function main() {
     ]);
 
     await stop.click();
-    await page.getByRole("button", { name: "Stop app", exact: true }).click();
+    assert.equal(await page.locator(".modal").count(), 0, "Stop opens no dialog");
     // D53: stopping the worker preserves the configured mode.
     await row.getByText("stopped", { exact: true }).waitFor();
     await row.getByText("on-demand", { exact: true }).waitFor();
@@ -547,7 +546,7 @@ async function main() {
     await row.getByText("always-on", { exact: true }).waitFor();
     for (const [action, runtime] of [["Stop", "stopped"], ["Start", "running"]]) {
       await row.getByRole("button", { name: action + " notes", exact: true }).click();
-      await page.getByRole("button", { name: action + " app", exact: true }).click();
+      assert.equal(await page.locator(".modal").count(), 0, action + " opens no dialog");
       await row.getByText(runtime, { exact: true }).waitFor();
       await row.getByText("always-on", { exact: true }).waitFor();
     }
@@ -565,13 +564,13 @@ async function main() {
     assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0);
 
     await stopApp.click();
-    await page.locator(".modal").getByRole("button", { name: "Stop app", exact: true }).click();
+    assert.equal(await page.locator(".modal").count(), 0, "the top bar Stop opens no dialog");
     await page.waitForFunction(() => {
       const btn = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
       return btn("Start app") && !btn("Start app").disabled && btn("Stop app").disabled;
     }, null, { timeout: 30000 });
     await startApp.click();
-    await page.locator(".modal").getByRole("button", { name: "Start app", exact: true }).click();
+    assert.equal(await page.locator(".modal").count(), 0, "the top bar Start opens no dialog");
     await page.waitForFunction(() => {
       const btn = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
       return btn("Stop app") && !btn("Stop app").disabled && btn("Start app").disabled;

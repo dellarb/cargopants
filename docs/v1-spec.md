@@ -452,6 +452,10 @@ GET    /api/v1/apps/{id}/logs
   settings.
   - No code or DB editing, and no duplicated app auth. The native PocketBase
     dashboard is reachable only per policy.
+  - Start and Stop are transient (D53) and reversible by the next request or
+    by each other, so the dashboard acts on a single click with no
+    confirmation dialog; the disabled-button tooltip is the only gate. Every
+    irreversible or far-reaching action keeps its confirmation.
   - **Permanent deletion** (host only):
     - The UI has a separate danger zone, requires the exact app ID to be
       copied in, puts the final button in a distinct position and shows an

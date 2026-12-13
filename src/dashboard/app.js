@@ -417,24 +417,22 @@
     }
   }
 
-  /* Start/Stop behind its confirmation, shared by the apps-table toggle and
-   * the detail top bar: same bodies, same busy/error handling in the dialog.
-   * `onSuccess(result)` runs only after the API call succeeds. */
-  function confirmLifecycleAction(appId, action, onSuccess) {
+  /* Start/Stop run immediately, shared by the apps-table toggle and the detail
+   * top bar. D53 keeps them transient: the mode, the active release and every
+   * setting stay as they are, the next request or Start reverses a Stop, and
+   * api.lifecycleActions() already disables the button with its reason when the
+   * action cannot run. Nothing is lost by skipping a prompt here, so this is a
+   * single click; dialogs stay for the irreversible actions (delete, restore,
+   * restart, mode and settings changes). A failure is reported as it would be
+   * from any other action. `onSuccess(result)` runs only after the call works. */
+  async function runLifecycleAction(appId, action, onSuccess) {
     var stopping = action === "stop";
-    var label = stopping ? "Stop" : "Start";
-    return confirmDialog({
-      title: label + " " + appId + "?",
-      body: stopping
-        ? "Stops the worker without changing its mode. Start or the next app request wakes it. An always-on app also starts when the platform restarts. Scheduled jobs can be missed while stopped."
-        : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
-      confirmLabel: label + " app",
-      danger: stopping,
-      action: async function () {
-        var result = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + (stopping ? "/stop" : "/start"), { method: "POST", body: {} });
-        onSuccess(result);
-      },
-    });
+    try {
+      var result = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + (stopping ? "/stop" : "/start"), { method: "POST", body: {} });
+      onSuccess(result);
+    } catch (err) {
+      toast("error", (stopping ? "Stop" : "Start") + " failed: " + api.messageOf(err));
+    }
   }
 
   function markNav(view) {
@@ -852,7 +850,7 @@
 
     toggle.addEventListener("click", function () {
       var info = api.lifecycleActions(row.app.state).toggle;
-      confirmLifecycleAction(id, info.action, function (result) {
+      runLifecycleAction(id, info.action, function (result) {
         if (row.node.isConnected) {
           row.update(Object.assign({}, row.app, { state: result }), false);
           toast("success", info.label + " finished. Runtime: " + (result && result.runtime) + ".");
@@ -1181,7 +1179,7 @@
     if (app.state && app.state.active_version) badgeRow.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
     else badgeRow.appendChild(badge("no active release", "warn"));
 
-    /* Start/Stop share the apps-table toggle's rule and confirmation; the
+    /* Start/Stop share the apps-table toggle's rule and single-click action; the
      * inapplicable one is disabled with its reason as the tooltip. */
     var acts = api.lifecycleActions(app.state);
     function topBarLifecycle(entry, labelText) {
@@ -1189,9 +1187,13 @@
       btn.disabled = entry.disabled;
       if (entry.reason) btn.title = entry.reason;
       btn.addEventListener("click", function () {
-        confirmLifecycleAction(app.id, entry.action, function (result) {
+        setBusy(btn, true, entry.label + "…");
+        runLifecycleAction(app.id, entry.action, function (result) {
           toast("success", entry.label + " finished. Runtime: " + (result && result.runtime) + ".");
           renderApp(app.id, requestedTab);
+        }).then(function () {
+          // A rerender replaces the button; only re-enable one still on screen.
+          if (btn.isConnected) setBusy(btn, false);
         });
       });
       return btn;
