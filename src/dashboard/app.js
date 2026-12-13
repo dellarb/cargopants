@@ -2261,10 +2261,10 @@
     if (type === "telegram") {
       var t = cfg.telegram;
       var token = textInput({ type: "password", autocomplete: "off", placeholder: t ? "stored (masked)" : "bot token" });
-      var chat = textInput({ placeholder: "chat id, e.g. -1001234567890 or @channel", value: t ? t.chat_id : "" });
+      var chat = textInput({ placeholder: "e.g. 812345678", value: t ? t.chat_id : "" });
       var base = textInput({ placeholder: "https://api.telegram.org", value: t ? t.api_base || "" : "" });
       nodes.push(field("Telegram bot token", token, maskedHint(!!t)));
-      nodes.push(field("Telegram chat ID", chat));
+      nodes.push(field("Your Telegram ID", chat, "For alerts to you by DM — message @userinfobot in Telegram to find yours. For a group, enter the group ID (starts with -100) or a public @channel name instead."));
       nodes.push(field("Telegram API base (advanced)", base, "Default https://api.telegram.org. A local Bot API server or test mock may use a loopback http URL."));
       return { nodes: nodes, build: function () {
         var obj = { chat_id: chat.value.trim() };

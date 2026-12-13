@@ -755,14 +755,15 @@ async function main() {
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByLabel(/Worker crash/).check();
     await page.getByLabel(/Telegram bot token/).fill("123456789:AAbrowserSyntheticToken1234567890");
-    await page.getByLabel(/Telegram chat ID/).fill("-42");
+    await page.getByLabel(/Your Telegram ID/).fill("-42");
+    await page.getByText(/@userinfobot/).waitFor();
     await page.getByLabel(/Telegram API base/).fill("http://127.0.0.1:9");
     await page.getByRole("button", { name: "Save notification settings" }).click();
     await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
     // The edit form never shows the stored token back.
     await page.getByRole("button", { name: "Edit Telegram" }).click();
     assert.equal(await page.getByLabel(/Telegram bot token/).inputValue(), "");
-    assert.equal(await page.getByLabel(/Telegram chat ID/).inputValue(), "-42");
+    assert.equal(await page.getByLabel(/Your Telegram ID/).inputValue(), "-42");
     await page.getByRole("button", { name: "Cancel" }).click();
     const text = await page.locator("body").innerText();
     assert.ok(!text.includes("AAbrowserSyntheticToken1234567890"), "bot token must never render");
