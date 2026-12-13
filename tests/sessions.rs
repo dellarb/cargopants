@@ -429,6 +429,90 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
 }
 
 #[tokio::test]
+async fn rotating_a_key_ends_the_sessions_minted_from_it_and_keeps_the_dashboard_working() {
+    let h = Harness::new().await;
+    // A second host key, so the dashboard can be signed in with one and rotate the other.
+    let (s, _, made) = req(
+        &h.shared,
+        MGMT,
+        "POST",
+        "/api/v1/keys",
+        &[("authorization", format!("Bearer {BOOTSTRAP}"))],
+        Some(json!({"name": "shared", "scope": {"type": "host"}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let target = made["id"].as_str().unwrap().to_string();
+    let old_token = made["token"].as_str().unwrap().to_string();
+    let (old_session, _) = login(&h, &old_token).await;
+    let (sess, _) = login(&h, BOOTSTRAP).await;
+
+    // A cookie write needs the CSRF token; the rotation is a write like any other.
+    let (s, headers, rotated) = req(
+        &h.shared,
+        MGMT,
+        "POST",
+        &format!("/api/v1/keys/{target}/rotate"),
+        &[
+            ("cookie", sess.cookie.clone()),
+            (naming::CSRF_HEADER, sess.csrf.clone()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rotated}");
+    h.check_contract("POST", "/api/v1/keys/{key_id}/rotate", s, &rotated);
+    assert!(
+        headers.get("set-cookie").is_none(),
+        "the caller's session is untouched"
+    );
+    let fresh = rotated["token"].as_str().unwrap().to_string();
+
+    // The old session and the old token are gone; the rotating session is not.
+    let (s, _, b) = req(
+        &h.shared,
+        MGMT,
+        "GET",
+        "/api/v1/apps",
+        &old_session.headers(false),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "session_expired"));
+    let (s, _, b) = req(
+        &h.shared,
+        MGMT,
+        "GET",
+        "/api/v1/apps",
+        &[("authorization", format!("Bearer {old_token}"))],
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));
+    let (s, _, b) = req(
+        &h.shared,
+        MGMT,
+        "GET",
+        "/api/v1/apps",
+        &sess.headers(false),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // The new token signs in normally.
+    let (s, _, b) = req(
+        &h.shared,
+        MGMT,
+        "POST",
+        "/api/v1/sessions",
+        &[],
+        Some(json!({"key": fresh})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}
+
+#[tokio::test]
 async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
     let h = Harness::new().await;
     let get = |sess: &Session| {

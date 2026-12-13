@@ -1232,6 +1232,266 @@ async fn dead_key_rows_can_be_deleted_but_live_ones_cannot() {
 }
 
 #[tokio::test]
+async fn rotating_a_key_replaces_only_its_token_and_keeps_its_scope() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    let (s, _) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            BOOTSTRAP,
+            json!({"id": "alpha"}),
+        )
+        .await;
+    assert!(s.is_success(), "{s}");
+
+    // A host key, an app-set key (its stored scope is the point) and a single-app key.
+    let (_, host) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "operator", "scope": {"type": "host"}}),
+        )
+        .await;
+    let before_host = host["id"].as_str().unwrap().to_string();
+    let (_, set) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "release bot", "scope": {"type": "apps", "apps": [
+                {"app": "alpha", "permissions": {"read_records": true, "deploy": true}}],
+                "app_management": {"create_apps": true, "max_apps": 3}}}),
+        )
+        .await;
+    let set_id = set["id"].as_str().unwrap().to_string();
+    let set_scope = set["scope"].clone();
+    let old_set_token = set["token"].as_str().unwrap().to_string();
+    let (_, app) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "notes agent", "scope": {"type": "app", "app": "alpha"},
+                   "expires_at": in_days(30)}),
+        )
+        .await;
+    let app_id = app["id"].as_str().unwrap().to_string();
+
+    // D65: the new token works at once, in the stored shape, with the same row.
+    let (s, _, rotated) = h
+        .api(
+            "POST",
+            "/api/v1/keys/{key_id}/rotate",
+            &format!("/api/v1/keys/{set_id}/rotate"),
+            Some(BOOTSTRAP),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{rotated}");
+    let new_token = rotated["token"].as_str().unwrap().to_string();
+    assert_ne!(new_token, old_set_token);
+    assert_eq!(rotated["id"], json!(set_id));
+    assert_eq!(rotated["name"], json!("release bot"));
+    assert_eq!(rotated["scope"], set_scope, "scope unchanged: {rotated}");
+    assert_eq!(rotated["revoked_at"], Value::Null);
+    assert_eq!(rotated["supplied"], json!(false));
+    let (s, _) = h
+        .get("/api/v1/apps", "/api/v1/apps", Some(&new_token))
+        .await;
+    assert_eq!(s, StatusCode::OK, "the rotated token authenticates");
+    let (s, old) = h
+        .get("/api/v1/apps", "/api/v1/apps", Some(&old_set_token))
+        .await;
+    assert_eq!((s, code(&old)), (StatusCode::UNAUTHORIZED, "invalid_key"));
+    // The old token is nowhere in storage; only the new hash is.
+    let stored = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT token_hash FROM keys WHERE id = ?1",
+            [&set_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(stored, platform_gateway::keys::hash(&new_token));
+    let listed = h
+        .get("/api/v1/keys", "/api/v1/keys", Some(&new_token))
+        .await
+        .1;
+    assert!(
+        !listed.to_string().contains(&new_token) && !listed.to_string().contains(&stored),
+        "a rotation token is shown once, like a create response: {listed}"
+    );
+
+    // Expiry, permissions and row identity survive: an expiring key keeps its expiry.
+    let (s, _, rotated) = h
+        .api(
+            "POST",
+            "/api/v1/keys/{key_id}/rotate",
+            &format!("/api/v1/keys/{app_id}/rotate"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{rotated}");
+    assert_eq!(rotated["expires_at"], app["expires_at"], "{rotated}");
+    assert_eq!(rotated["scope"], app["scope"]);
+    let app_token = rotated["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        h.get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(&app_token))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // Only a host rotates. An app key is refused for any key, its own included.
+    for (caller, target) in [(&app_token, &app_id), (&app_token, &before_host)] {
+        let (s, _, b) = h
+            .api(
+                "POST",
+                "/api/v1/keys/{key_id}/rotate",
+                &format!("/api/v1/keys/{target}/rotate"),
+                Some(caller),
+                None,
+            )
+            .await;
+        assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    }
+    // Unknown and malformed IDs are 404, exactly like revoke.
+    for bad in ["k_zzzzzzzzzzzzzzzz", "not-an-id"] {
+        let (s, _, b) = h
+            .api(
+                "POST",
+                "/api/v1/keys/{key_id}/rotate",
+                &format!("/api/v1/keys/{bad}/rotate"),
+                Some(BOOTSTRAP),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "key_not_found"),
+            "{bad}"
+        );
+    }
+
+    // Revoking rotates in one step: the key is dead and its old value is unusable.
+    let (s, _, revoked) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{app_id}"),
+            Some(BOOTSTRAP),
+            Some(json!({"rotate": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{revoked}");
+    assert!(revoked["revoked_at"].is_string(), "{revoked}");
+    let retired = revoked["token"].as_str().unwrap().to_string();
+    // The pre-rotation token is not the row's credential any more, so it is unknown; the
+    // rotated token belongs to a revoked row. Neither authenticates anything.
+    let (s, b) = h
+        .get("/api/v1/apps", "/api/v1/apps", Some(&app_token))
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(&retired)).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+    // An absent body is still the ordinary revoke and reports no token.
+    let (s, _, plain) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{set_id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{plain}");
+    assert!(plain.get("token").is_none(), "{plain}");
+    assert!(plain["revoked_at"].is_string());
+}
+
+#[tokio::test]
+async fn a_supplied_key_is_only_ever_rotated_through_its_variable() {
+    const CONFIGURED: &str = "configured-management-key-0123456789-abc";
+    let dir = tempfile::tempdir().unwrap();
+    let p = start(
+        dir.path(),
+        &[("MANAGEMENT_KEY", CONFIGURED.into())],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, keys) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{keys}");
+    let management = keys["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["supplied"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // D65/D45: the API cannot rotate it — the variable would restore its own value at the
+    // next start, so the call changes nothing and says what to do instead.
+    let (s, _, b) = raw(
+        &router,
+        "POST",
+        MGMT,
+        &format!("/api/v1/keys/{management}/rotate"),
+        Some(CONFIGURED),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"));
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        &format!("/api/v1/keys/{management}"),
+        Some(CONFIGURED),
+        Some(("application/json", br#"{"rotate":true}"#.to_vec())),
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"));
+    // The value still authenticates and nothing about the row moved.
+    let (s, _, again) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(CONFIGURED), None).await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(
+        again["keys"], keys["keys"],
+        "a refused rotation writes nothing"
+    );
+    drop((p, router));
+
+    // The variable is the rotation path: a new value replaces that same row's credential.
+    const ROTATED: &str = "configured-management-key-0123456789-xyz";
+    let p = start(
+        dir.path(),
+        &[("MANAGEMENT_KEY", ROTATED.into())],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = Harness::shared_router(&p);
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(ROTATED), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let rows = b["keys"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{b}");
+    assert_eq!(rows[0]["id"], json!(management), "same row: {b}");
+    assert_eq!(rows[0]["supplied"], json!(true));
+    let (s, _, old) = raw(&router, "GET", MGMT, "/api/v1/keys", Some(CONFIGURED), None).await;
+    assert_eq!((s, code(&old)), (StatusCode::UNAUTHORIZED, "invalid_key"));
+}
+
+#[tokio::test]
 async fn app_provisioning_listing_isolation_and_503() {
     let h = Harness::new().await;
     // No app base: the management hostname is the base. A custom name routes beside it.

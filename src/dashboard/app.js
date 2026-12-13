@@ -2746,7 +2746,7 @@
 
   /* One table renderer for both lists: `stubs` adds the deletion action and the
      dead-key wording, so the two tables cannot drift apart. */
-  function buildKeysTable(rows, stubs) {
+  function buildKeysTable(rows, stubs, canRotate) {
     var table = el("table", null);
     table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
     rows.forEach(function (key) {
@@ -2816,6 +2816,30 @@
             if (done) renderKeys();
           });
         });
+        // D65: replace the token in place; the key keeps its id, name, scope and
+        // expiry, so nothing else has to be re-entered. Only a host key or
+        // session can rotate, so the button appears only for a host caller.
+        if (canRotate) {
+          var rotateBtn = el("button", { type: "button", class: "button small" }, "Rotate");
+          rotateBtn.addEventListener("click", function () {
+            var action = async function () {
+              var rotated = await transport.request("/api/v1/keys/" + encodeURIComponent(key.id) + "/rotate", { method: "POST", body: {} });
+              return rotated && rotated.token;
+            };
+            confirmDialog({
+              title: "Rotate key \"" + key.name + "\" (" + key.id + ")?",
+              body: "The current token stops working immediately and any dashboard session signed in with it ends. The key keeps its ID, name, scope and expiry, and nothing else about the platform changes. The new token is shown once, right after — copy it into whatever uses this key.",
+              confirmLabel: "Rotate key",
+              action: async function () {
+                var token = await action();
+                showNewToken(key, token);
+              },
+            }).then(function (done) {
+              if (done) renderKeys();
+            });
+          });
+          actionCell.appendChild(rotateBtn);
+        }
         actionCell.appendChild(revokeBtn);
       }
       table.appendChild(
@@ -2832,12 +2856,46 @@
     return table;
   }
 
+  /* D65: the rotated token exists only in this response, so it is shown once, in
+     the same token box creation uses. Nothing is written to browser storage. */
+  function showNewToken(key, token) {
+    var shown = el("input", { type: "text", readonly: true, class: "mono", value: token || "" });
+    shown.setAttribute("aria-label", "New key token (shown once)");
+    var copyBtn = el("button", { type: "button", class: "button small" }, "Copy");
+    copyBtn.addEventListener("click", function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(token).then(
+          function () { toast("success", "Token copied."); },
+          function () {
+            shown.select();
+            toast("error", "Copy failed — copy the selected token manually.");
+          }
+        );
+      } else {
+        shown.select();
+        toast("error", "Clipboard unavailable — copy the selected token manually.");
+      }
+    });
+    var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
+    dismissBtn.addEventListener("click", function () {
+      shown.value = "";
+      closeModal();
+    });
+    var modal = infoDialog("New token for \"" + key.name + "\"", [
+      alertBox("warning", "Shown once", "The previous token no longer works and its sessions have ended. Copy this one now; only its hash is stored."),
+      el("div", { class: "token-box" }, shown, el("div", { class: "row" }, copyBtn, dismissBtn)),
+    ]);
+    shown.focus();
+    shown.select();
+    return modal;
+  }
+
   async function renderKeys() {
     markNav("keys");
     var page = el("div", null);
     var newKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newKey.disabled = true;
-    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app or to an explicit set of apps with permissions chosen per app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response shows a token, once. Only hashes are stored.", [newKey]));
+    page.appendChild(pageHeader("API keys", "Host keys manage everything; app keys are scoped to one app or to an explicit set of apps with permissions chosen per app (releases, activation, ordinary variables, status, logs — never deletion, keys, restart or export). Only the create response and a rotation show a token, once. Only hashes are stored.", [newKey]));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -2869,6 +2927,9 @@
     // also where a stub can be permanently deleted.
     var liveKeys = keys.filter(function (k) { return !isDeadKey(k); });
     var deadKeys = keys.filter(isDeadKey);
+    // D65: rotation is host authority; an app-set or single-app key never sees the
+    // control, so the page offers nothing the API would answer 403 to.
+    var canRotate = !!(state.caller && state.caller.scope && state.caller.scope.type === "host");
     var listCard = el("div", { class: "card" });
     listCard.appendChild(el("h2", null, "Existing keys"));
     listCard.appendChild(el("p", { class: "muted small" }, liveKeys.length
@@ -2878,7 +2939,7 @@
       listCard.appendChild(el("p", { class: "muted" }, "No active keys."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
-      tableWrap.appendChild(buildKeysTable(liveKeys, false));
+      tableWrap.appendChild(buildKeysTable(liveKeys, false, canRotate));
       listCard.appendChild(tableWrap);
     }
     wrap.appendChild(listCard);
@@ -2891,7 +2952,7 @@
       var deadBody = el("div", null,
         el("p", { class: "muted small" }, "A revoked or expired row is kept as an audit stub. Deleting one removes it from this list for good; the key stays invalid either way. Deleting an app removes its keys too."));
       var deadWrap = el("div", { class: "table-wrap" });
-      deadWrap.appendChild(buildKeysTable(deadKeys, true));
+      deadWrap.appendChild(buildKeysTable(deadKeys, true, canRotate));
       deadBody.appendChild(deadWrap);
       deadCard.appendChild(deadBody);
       wrap.appendChild(deadCard);

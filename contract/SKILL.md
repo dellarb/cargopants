@@ -135,6 +135,17 @@ key created them. Revoke
 it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
 from every set, and a later app that reuses the ID inherits nothing.
 
+To replace a key's token without recreating it (a leaked or shared
+credential), call `POST /api/v1/keys/{key_id}/rotate` with a host key (D65).
+The key keeps its id, name, scope, permissions and expiry; the response is the
+create shape, with the new `token` shown once. The old token stops
+authenticating immediately and its dashboard sessions end, so store the new
+token before the next request. Only a host key or session can rotate (an app
+key gets `403 forbidden_scope`, even on itself). The configured management
+key is rotated by setting a new `<ENV>_MANAGEMENT_KEY` and restarting; the API
+refuses it with `409 supplied_key`. To revoke and rotate in one step, send
+`DELETE /api/v1/keys/{key_id}` with `{"rotate": true}`.
+
 Once a key is revoked or past its `expires_at` it can no longer authenticate,
 and its row (the audit stub) can be deleted for good with
 `DELETE /api/v1/keys/{key_id}?purge=true`; that answers
@@ -663,7 +674,7 @@ restart), releases (upload ZIP, activate with timeout polling, delete
 inactive), variables and `PLATFORM_*` settings (secrets masked and
 write-only), logs (filter, page, clear), export/import, backups (opt-in triggers, retention and restore), host settings and
 status (with each limit's true enforcement kind), and keys (token shown
-once at creation). Permanent app deletion lives in a danger zone that
+once at creation, with Revoke and Rotate controls per row). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. Notification
 settings and per-channel test buttons are on the Host page.
 
@@ -711,7 +722,8 @@ ignored on every later start and never re-enabled by revoking all keys) or
 `<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to
 revoke the last non-expiring host key (`409 last_host_key`), so create a
-second one before rotating. A revoked or expired row can be deleted outright
+second one before retiring the first; an ordinary host key can also be rotated
+in place with `POST /api/v1/keys/{key_id}/rotate` instead (D65). A revoked or expired row can be deleted outright
 with `?purge=true` on that same URL; a live key cannot.
 Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
 directory. If you supply it, it must encode a 32-byte key in base64url. An

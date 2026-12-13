@@ -104,9 +104,10 @@ no second auth system and makes lockout through the API impossible.
 - **Errors**: `401 invalid_key` (unknown or malformed), `401 key_expired`,
   `401 key_revoked`. Revealing expiry to the holder of the token leaks
   nothing to anyone else.
-- **Management authority: only host keys create, list and revoke keys**, of
-  both kinds (confirms the spec's proposed default). App keys cannot mint
-  keys for their own app.
+- **Management authority: only host keys create, list, revoke and rotate
+  keys**, of both kinds (confirms the spec's proposed default). App keys
+  cannot mint keys for their own app, and cannot rotate any key, their own
+  included (D65).
 - Deleting an app deletes its keys.
 
 *Rationale:* an app key that can mint keys turns a leaked key into a
@@ -2165,12 +2166,12 @@ the layer that hides what UID separation cannot.
   the key row inserts and `key_revoked` only when revocation actually
   transitions the row (an idempotent re-revoke notifies nothing).
   No-op starts/stops already log nothing (D55) and so notify nothing.
-- **No faked rotation.** No first-class platform-key rotation operation
-  exists (rotation is an operator's create-then-revoke, two separate
-  successful mutations that notify as such), and the delegated
-  PocketBase identity rotation is not a platform key, so there is no
-  `key_rotated` kind. If a real rotation endpoint is ever added, it
-  gets its own kind then.
+- **No faked rotation.** A rotation (D65) is not a create and not a
+  revoke: the key, its scope and its expiry are unchanged and no
+  credential changes hands beyond the one response, so no `key_created`
+  or `key_revoked` is emitted for it. The delegated PocketBase identity
+  rotation is not a platform key either. There is no `key_rotated` kind;
+  if rotation ever needs to notify, it gets its own kind then.
 - **Deletion captures before removal.** `finish_deletion` captures the
   app's mode and `PLATFORM_NOTIFY` decision before any step removes the
   row, and enqueues `app_deleted` (with `keys_removed`/`worker_stopped`
@@ -2560,3 +2561,48 @@ the layer that hides what UID separation cannot.
   their permissions, or creates an app through the normal host flow and adds it
   to the selection. The key is issued only at Finish. An app created in step 2
   is a real host app and remains if the wizard is cancelled.
+
+### D65 — One key's token can be rotated in place, and a revoke can rotate
+
+- **Problem.** Before this, the only way to replace a leaked or shared credential
+  was to issue a new key and revoke the old one (D4). That loses the row: a new
+  key id and name, an audit trail split in two, and for an app key or an
+  app-set key (D60) every scope entry re-entered by hand. The configured
+  management key (D45) had a workaround (change the variable and restart) that
+  the API could not offer.
+- **Choice: `POST /api/v1/keys/{key_id}/rotate`.** It replaces the row's
+  `token_hash` and nothing else: id, name, scope type, app, per-app permissions,
+  app-management duties (D64), `created_at` and `expires_at` are unchanged, so
+  the key keeps exactly the authority it had. The response is the create
+  response's shape (`200` with `token` shown once), because there is no other
+  way to learn the new token. Rotation neither extends nor shortens expiry and
+  never revives a key.
+- **The old token dies at once.** The update, the session cleanup and the
+  rotation commit in one transaction, so a session minted from the old value
+  ends with it (D10) and no request can slip through between the write and the
+  cleanup. `last_used_at` is kept, so a rotated key's usage history stays
+  continuous.
+- **A dead row can be rotated too.** A revoked or expired stub may take a new
+  hash (it still cannot authenticate), which makes the retired value
+  unreplayable if it is ever pasted back; it does not make the row live.
+- **Revoke with `rotate`.** `DELETE /api/v1/keys/{key_id}` still takes no body,
+  and may take `{"rotate": true}` (D65): the key is revoked and its credential
+  replaced in the same transaction, so a key being retired for a leak does not
+  stay live with the leaked token. The revocation outcome is unchanged —
+  `404 key_not_found`, `409 last_host_key` (D3), `409 supplied_key` (D45) — and
+  an already-revoked row is still an idempotent no-op that now also rotates.
+- **Who may rotate.** Host scope only (D4): a host key or a dashboard session
+  rotates any key shape, including another host key. An app key cannot rotate
+  anything, its own key included (`403 forbidden_scope`): an app key is not a
+  key-management credential, and self-rotation would turn a leaked app key into
+  a credential its holder could keep alive forever.
+- **The supplied key is not rotatable through the API.** `409 supplied_key`:
+  the variable re-applies its value at every start (D45), so an API rotation
+  would last until the next restart and then silently revert. The rotation path
+  for that credential is a new `<ENV>_MANAGEMENT_KEY` and a restart, which the
+  start already applies to the same row.
+- **Dashboard.** The keys page gains a Rotate button on every row it can
+  rotate (every live key except the supplied one), behind a confirmation that
+  states the old token stops working immediately and that the new token is
+  shown once. The new token is displayed in a dialog to be copied; nothing is
+  written to browser storage, as for creation.

@@ -5,6 +5,15 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Key rotation (D65): `POST /api/v1/keys/{key_id}/rotate` replaces one key's
+  token in place — id, name, scope, permissions and expiry are unchanged and
+  the new token is shown once — and `DELETE /api/v1/keys/{key_id}` accepts
+  `{"rotate": true}` to rotate in the same step as a revocation. The previous
+  token stops authenticating immediately and its sessions end. Any key shape
+  can be rotated, by a host key or session only; the configured management key
+  stays variable-driven (`409 supplied_key`). The keys page gains a Rotate
+  control beside Revoke.
+
 - App-operator keys (D64): an app-set key can carry optional
   `scope.app_management` duties. `create_apps` (with a positive `max_apps` or
   `unlimited`) lets it create apps, each granted Deploy only, under one atomic

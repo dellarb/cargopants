@@ -397,13 +397,18 @@ paths:
     delete:
       tags: [keys]
       operationId: revokeKey
-      summary: Revoke a key immediately (idempotent; lockout rule D3). Not for a supplied key (D45). `purge=true` deletes an already dead row instead (D63).
+      summary: Revoke a key immediately (idempotent; lockout rule D3), optionally rotating it. Not for a supplied key (D45). `purge=true` deletes an already dead row instead (D63).
       description: |
         Without `purge`, the key stops authenticating immediately, its sessions end and
         the row stays as an audit stub (D4). With `purge=true` the stub itself is removed
         for good: this is refused for a key that is neither revoked nor expired
         (`409 key_not_revoked`) and for the supplied key (`409 supplied_key`), so removal is
         always a second, deliberate step after revocation.
+
+        `{"rotate": true}` (D65) replaces the row's credential in the same transaction, so a
+        retired key cannot be replayed if it is ever restored; the new token is returned
+        once in the `KeyCreated` shape. An absent or empty body revokes without rotating.
+        A supplied key is `409 supplied_key` in every case.
       x-status: implemented
       x-phase: 1
       x-scopes: [host]
@@ -414,15 +419,56 @@ paths:
           description: "`true` permanently deletes an already revoked or expired key row (D63). Absent or `false` revokes."
           schema: {type: boolean, default: false}
         - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/KeyChange"}
       responses:
         "200":
-          description: 'Revoked key metadata, or `{"id", "deleted": true}` when purged.'
+          description: 'Revoked key metadata, the rotated key with its new token (`rotate`), or `{"id", "deleted": true}` when purged.'
           content:
             application/json:
               schema:
-                oneOf:
+                anyOf:
                   - $ref: "#/components/schemas/Key"
+                  - $ref: "#/components/schemas/KeyCreated"
                   - $ref: "#/components/schemas/KeyDeleted"
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/keys/{key_id}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/KeyId"
+    post:
+      tags: [keys]
+      operationId: rotateKey
+      summary: Replace one key's token in place, keeping its id, name, scope and expiry (D65).
+      description: |
+        Rotation is the safe way to retire a leaked or shared credential: the key keeps
+        everything except its token, and the token is returned once in the create
+        response's shape, so store it before using it. The previous token stops
+        authenticating immediately and dashboard sessions minted from it end (D10). A host
+        key rotates a host key, an app key or an app-set key; an app key cannot rotate
+        anything. Revoked and expired rows can be rotated too, which makes the stub
+        unreplayable; a rotation never revives a key.
+
+        The configured management key cannot be rotated here: the variable would restore
+        its own value at the next start (`409 supplied_key`). Set a new
+        `<ENV>_MANAGEMENT_KEY` and restart instead (D45).
+      x-status: implemented
+      x-phase: 1
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The rotated key with its new token (shown once).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/KeyCreated"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
@@ -2401,6 +2447,15 @@ components:
           required: [token]
           properties:
             token: {type: string, description: Shown once. `<KEY_TOKEN_PREFIX>_` + 43 base64url chars.}
+    KeyChange:
+      type: object
+      additionalProperties: false
+      description: D65 optional body of `DELETE /api/v1/keys/{key_id}`.
+      properties:
+        rotate:
+          type: boolean
+          default: false
+          description: Replace the credential in the same transaction as the revocation.
     KeyDeleted:
       type: object
       additionalProperties: false

@@ -842,6 +842,59 @@ pub enum RevokeOutcome {
     Supplied,
 }
 
+/// D65: what happened to one key's credential hash during a rotation round (or a revoke
+/// with `rotate`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum RotationOutcome {
+    /// A new token hash replaced the old one on this row, or the key is revoked and got
+    /// a fresh one, so it cannot be replayed if it is ever restored.
+    Rotated {
+        id: String,
+        name: String,
+    },
+    /// D45: the environment owns this credential; a rotation would be undone at the next
+    /// start, so nothing was changed.
+    Supplied {
+        id: String,
+        name: String,
+    },
+    NotFound {
+        id: String,
+    },
+}
+
+/// D65: re-hash one key's credential. Only `token_hash` changes: the row, its id, name,
+/// scope, expiry, permissions and grant rows stay, and the previous token (and every
+/// session minted from the session it could have created) stops working at once (D10).
+/// An already-revoked row is not live, so it may take a new hash even when it carries no
+/// expiry: the D3 lockout rule counts live non-expiring host keys only.
+pub fn rotate_key(
+    c: &mut Connection,
+    id: &str,
+    new_hash: &str,
+) -> rusqlite::Result<RotationOutcome> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(key) = key_by_id(&tx, id)? else {
+        return Ok(RotationOutcome::NotFound { id: id.to_string() });
+    };
+    if is_supplied_key(&tx, &key.id)? {
+        return Ok(RotationOutcome::Supplied {
+            id: key.id,
+            name: key.name,
+        });
+    }
+    tx.execute(
+        "UPDATE keys SET token_hash = ?2 WHERE id = ?1",
+        params![key.id, new_hash],
+    )?;
+    tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&key.id])?;
+    tx.commit()?;
+    Ok(RotationOutcome::Rotated {
+        id: key.id,
+        name: key.name,
+    })
+}
+
 pub enum PurgeOutcome {
     /// The audit stub is gone; the returned row is what it held before removal.
     Purged(Box<KeyRow>),
@@ -877,11 +930,35 @@ pub fn purge_key(c: &mut Connection, id: &str, now: &str) -> rusqlite::Result<Pu
 
 /// D3/D4: immediate, idempotent, and never the last live non-expiring host key.
 pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcome> {
+    revoke(c, id, None)
+}
+
+/// D65: revoke and rotate in one transaction, so a key that is going away cannot be
+/// left live with a credential the operator asked to replace. `new_hash` is `None` when
+/// the caller asked for a rotation of a key that cannot have one (the environment owns
+/// it): then only the revocation happens and `Supplied` is reported.
+pub fn revoke_and_rotate(
+    c: &mut Connection,
+    id: &str,
+    new_hash: Option<&str>,
+) -> rusqlite::Result<RevokeOutcome> {
+    revoke(c, id, new_hash)
+}
+
+fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Result<RevokeOutcome> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(key) = key_by_id(&tx, id)? else {
         return Ok(RevokeOutcome::NotFound);
     };
     if key.revoked_at.is_some() {
+        // D65: an already-dead row still takes a fresh hash when one is asked for.
+        if let Some(hash) = new_hash {
+            tx.execute(
+                "UPDATE keys SET token_hash = ?2 WHERE id = ?1",
+                params![key.id, hash],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&key.id])?;
+        }
         return Ok(RevokeOutcome::Revoked(Box::new(key)));
     }
     if is_supplied_key(&tx, &key.id)? {
@@ -898,8 +975,8 @@ pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcom
         }
     }
     tx.execute(
-        "UPDATE keys SET revoked_at = ?2 WHERE id = ?1",
-        params![id, now_string()],
+        "UPDATE keys SET revoked_at = ?2, token_hash = COALESCE(?3, token_hash) WHERE id = ?1",
+        params![id, now_string(), new_hash],
     )?;
     // D10: a session dies with its key.
     tx.execute("DELETE FROM sessions WHERE key_id = ?1", [id])?;

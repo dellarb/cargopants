@@ -269,6 +269,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         delete(revoke_key).with_state(p.clone()),
     );
+    // D65: the same URL, a different operation (rotate the credential in place).
+    r.add(
+        "POST",
+        "/api/v1/keys/{key_id}/rotate",
+        &[Host],
+        post(rotate_key).with_state(p.clone()),
+    );
     r.add(
         "GET",
         "/api/v1/apps",
@@ -1744,6 +1751,7 @@ async fn revoke_key(
     State(p): State<Arc<Platform>>,
     Path(key_id): Path<String>,
     Query(q): Query<PurgeQuery>,
+    req: Request,
 ) -> Result<Response, ApiError> {
     if !keys::valid_key_id(&key_id) {
         return Err(ApiError::new(
@@ -1758,23 +1766,131 @@ async fn revoke_key(
     if q.purge.unwrap_or(false) {
         return purge_key(p, &key_id).await;
     }
+    // D65: `{"rotate":true}` replaces the credential in the same transaction that revokes
+    // the key, so a key being retired cannot be left live with the token it had. An empty
+    // body is the ordinary revoke: the flag is the only field and both are optional, so a
+    // client that sends nothing (or `{}`) can only ever revoke.
+    let rotate = match req.headers().get(header::CONTENT_TYPE) {
+        None => false,
+        Some(_) => JsonBody::<KeyChangeReq>::from_request(req, &p)
+            .await
+            .map(|JsonBody(b)| b.rotate)
+            .map_err(|_| {
+                ApiError::bad_request(
+                    "the optional body of a key revocation must be JSON: `{\"rotate\": true}` or an empty object",
+                )
+            })?,
+    };
+    let replacement = rotate.then(keys::new_token);
+    revoke_or_keep(p, &key_id, replacement).await
+}
+
+/// D65: `POST /api/v1/keys/{key_id}/rotate`. The key keeps its id, name, scope and expiry;
+/// only the token changes, and it is returned once like a create response so the caller
+/// can store it before using it. Sessions minted from the old token end at once (D10).
+async fn rotate_key(
+    State(p): State<Arc<Platform>>,
+    Path(key_id): Path<String>,
+) -> Result<Response, ApiError> {
+    if !keys::valid_key_id(&key_id) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "key_not_found",
+            "no such key",
+        ));
+    }
+    let token = keys::new_token();
+    let hash = keys::hash(&token);
+    let id = key_id.clone();
+    let outcome = p.db.run(move |c| db::rotate_key(c, &id, &hash)).await?;
+    let id = match outcome {
+        db::RotationOutcome::Rotated { id, .. } => id,
+        db::RotationOutcome::NotFound { .. } => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "key_not_found",
+                "no such key",
+            ));
+        }
+        db::RotationOutcome::Supplied { id, name } => {
+            return Err(supplied_rotation_error(&id, &name));
+        }
+    };
+    Ok(ok(rotated_json(&p, &id, token).await?))
+}
+
+/// D45/D65: the environment re-applies this credential on every start, so a rotation of it
+/// would last until the next start and then silently revert. Refuse and say what to do.
+fn supplied_rotation_error(id: &str, name: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "supplied_key",
+        format!(
+            "key {id} ({name:?}) is supplied by the environment (the configured management key); set a new value for that variable and restart the platform instead of rotating it here"
+        ),
+    )
+}
+
+/// The key's current metadata plus the one-time token, in the shape of a create response.
+async fn rotated_json(p: &Arc<Platform>, id: &str, token: String) -> Result<Value, ApiError> {
+    let idc = id.to_string();
+    let (row, supplied) =
+        p.db.run(move |c| {
+            let supplied = db::is_supplied_key(c, &idc)?;
+            Ok::<_, rusqlite::Error>(db::key_by_id(c, &idc)?.map(|row| (row, supplied)))
+        })
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "key_not_found", "no such key"))?;
+    let (scopes, management) = if row.scope_type == "apps" {
+        let idc = row.id.clone();
+        p.db.run(move |c| {
+            Ok::<_, rusqlite::Error>((
+                db::key_app_scopes(c, &idc)?,
+                db::key_app_management(c, &idc)?,
+            ))
+        })
+        .await?
+    } else {
+        Default::default()
+    };
+    let mut v = key_json(&row, &scopes, &management, supplied);
+    v["token"] = Value::String(token);
+    Ok(v)
+}
+
+/// `None` revokes; `Some(token)` revokes and replaces the credential with `token`.
+async fn revoke_or_keep(
+    p: Arc<Platform>,
+    key_id: &str,
+    replacement: Option<String>,
+) -> Result<Response, ApiError> {
     // D56: revoking an already-revoked key is an idempotent no-op and
     // notifies nothing; only the actual transition does.
-    let idc = key_id.clone();
-    let already_revoked =
+    let idc = key_id.to_string();
+    let (already_revoked, supplied) =
         p.db.run(move |c| {
-            Ok::<_, rusqlite::Error>(
-                db::key_by_id(c, &idc)?
-                    .map(|k| k.revoked_at.is_some())
-                    .unwrap_or(false),
-            )
+            let active = db::key_by_id(c, &idc)?
+                .map(|k| k.revoked_at.is_some())
+                .unwrap_or(false);
+            Ok::<_, rusqlite::Error>((active, db::is_supplied_key(c, &idc)?))
         })
         .await?;
-    match p.db.run(move |c| db::revoke_key(c, &key_id)).await? {
+    // D45: the environment owns this row. A rotation would be undone at the next start,
+    // but a revoke is still refused exactly as before (`409 supplied_key` below).
+    let hash = replacement.as_deref().map(keys::hash);
+    let idc = key_id.to_string();
+    let hash2 = hash.clone();
+    let outcome =
+        p.db.run(move |c| db::revoke_and_rotate(c, &idc, hash2.as_deref()))
+            .await?;
+    match outcome {
         // `Supplied` is refused above, so this row is never the environment-owned one.
         db::RevokeOutcome::Revoked(k) => {
             if !already_revoked {
                 p.notify_key_event(crate::notify::Category::KeyRevoked, &k);
+            }
+            if let Some(token) = replacement {
+                return Ok(ok(rotated_json(&p, &k.id, token).await?));
             }
             let (scopes, management) = if k.scope_type == "apps" {
                 let id = k.id.clone();
@@ -1788,7 +1904,7 @@ async fn revoke_key(
             } else {
                 Default::default()
             };
-            Ok(ok(key_json(&k, &scopes, &management, false)))
+            Ok(ok(key_json(&k, &scopes, &management, supplied)))
         }
         db::RevokeOutcome::NotFound => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -1806,6 +1922,14 @@ async fn revoke_key(
             "this is the last active host key without an expiry; create another non-expiring host key first",
         )),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyChangeReq {
+    /// D65: replace the credential while revoking, so the retired token is unusable.
+    #[serde(default)]
+    rotate: bool,
 }
 
 #[derive(serde::Deserialize)]

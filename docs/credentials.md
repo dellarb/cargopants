@@ -73,6 +73,12 @@ hash. The value is never stored, logged or returned.
   it on the next start. `GET /api/v1/keys` marks it `supplied: true` and the
   dashboard shows a read-only "Docker supplied" pill in place of a Revoke
   button. Remove or change the variable and restart to stop using it.
+- **Rotating the configured key** (`POST /api/v1/keys/{key_id}/rotate`, D65) is
+  refused the same way, for the same reason. The rotation path is the variable
+  itself: write a new value into the env file and restart; that start re-applies
+  it to the same row and ends the sessions of the old value. Independently
+  issued host and app keys are rotated from the dashboard or the API and are
+  never touched by this.
 - **Unset**: the platform stops owning the row. An existing `management` row
   stays as an ordinary host key (no longer marked `supplied`, revocable like
   any other) so removing the variable never locks you out silently.
@@ -90,7 +96,8 @@ deleting the line.
 ## Scoped keys: one app, or an explicit set of apps
 
 Agent credentials are issued by a **host** key (`POST /api/v1/keys`, D4, D60);
-the token is returned once and only its SHA-256 is stored. There are three
+the token is returned once and only its SHA-256 is stored. A token can be
+replaced later without recreating the key (D65, below). There are three
 scopes:
 
 - `{"type":"host"}` — everything. Keep the number of these small.
@@ -137,6 +144,15 @@ Rules an operator should know before handing one out:
   without scope there is nothing to delete. Deleting an app frees its slot.
   Creating via a key sends the ID (and optionally `mode`); hostnames and a
   superuser stay host-only.
+- **Rotation instead of recreation (D65).** `POST
+  /api/v1/keys/{key_id}/rotate` replaces one key's token and keeps its id,
+  name, scope, permissions and expiry, so a leaked or shared credential is
+  retired without re-entering an app set. The new token is returned once and
+  the old one stops authenticating immediately, ending its dashboard sessions
+  too. `DELETE /api/v1/keys/{key_id}` with `{"rotate":true}` rotates in the same
+  step as the revocation. Only a host key or dashboard session can rotate
+  (an app key cannot rotate even itself), and the supplied management key is
+  rotated through its variable instead.
 - **Revocation** is the existing `DELETE /api/v1/keys/{key_id}` and is
   immediate; create the replacement before revoking the old key, and keep
   `expires_at` bounded for anything that runs unattended. A revoked or expired
@@ -156,7 +172,9 @@ Delete apps; step 2 picks existing apps with their per-app permissions, or
 creates a new app on the spot. The key is issued only when you press Finish.
 An app created in step 2 is a real host app and **stays if you cancel the
 wizard**; it is never silently deleted. The key list shows the set, the duties
-and each app's permissions, and the usual Revoke control applies.
+and each app's permissions, and the usual Revoke and Rotate controls apply.
+Rotate asks for confirmation, states that the current token stops working at
+once, and shows the new token once for you to copy.
 
 ## Compose and env-file setup
 

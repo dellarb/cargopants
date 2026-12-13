@@ -622,6 +622,20 @@ async function main() {
     await page.getByRole("heading", { name: "API keys" }).waitFor();
     const after = await page.locator("body").innerText();
     assert.equal(after.includes(token), false, "token reappeared after dismiss/navigation");
+    // D65: Rotate replaces the token in place and shows it once, then it is gone.
+    await page.locator("tr", { hasText: "browser agent" }).getByRole("button", { name: "Rotate" }).click();
+    await page.locator(".modal .button.primary").click();
+    const rotatedInput = page.getByLabel(/New key token/);
+    await rotatedInput.waitFor();
+    const rotated = await rotatedInput.inputValue();
+    assert.ok(rotated.length > 20 && rotated !== token, "a rotation returns a different token");
+    await page.getByRole("button", { name: /Dismiss/ }).click();
+    await page.locator('[data-nav="apps"]').click();
+    await page.getByRole("heading", { name: "Apps" }).waitFor();
+    await page.locator('[data-nav="keys"]').click();
+    await page.getByRole("heading", { name: "API keys" }).waitFor();
+    const afterRotate = await page.locator("body").innerText();
+    assert.equal(afterRotate.includes(rotated), false, "the rotated token is shown once");
     // Revoke it from the list. D63: the revoked row leaves the working table and
     // appears in the collapsed stub panel at the bottom of the page.
     const row = page.locator("tr", { hasText: "browser agent" });

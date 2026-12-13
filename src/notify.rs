@@ -2173,9 +2173,8 @@ impl Platform {
 
     /// D56: enqueue a platform-key creation or revocation with only safe
     /// label/scope/identifier metadata — never the token or its hash.
-    /// There is no first-class platform-key rotation operation (a
-    /// rotation is an operator's create-then-revoke), so no `key_rotated`
-    /// kind exists and none is faked from those two operations.
+    /// D65 rotation keeps the key and its scope, so it is neither event:
+    /// no `key_rotated` kind exists and none is faked from create/revoke.
     pub fn notify_key_event(&self, category: Category, key: &db::KeyRow) {
         let (event_type, verb) = match category {
             Category::KeyCreated => ("key.created", "created"),
