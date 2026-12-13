@@ -50,7 +50,9 @@ Measured spike numbers are synthetic guidance, not SLAs:
 Known gaps:
 
 - Landlock ABI 6 (minimum for the optional layer) is verified natively on AMD64 kernel 6.12 and ABI 8 was tested in the spike; ABI 7 has not been tested.
-- Some process metadata remains visible without Landlock (D49).
+- Some process metadata remains visible without Landlock (D49). The
+  other layers were inspected on such a host: see the [threat
+  model](threat-model.md#deep-inspection-without-landlock).
 - There is no hard per-app RAM or disk quota.
 
 ## 1. Architecture and persistence

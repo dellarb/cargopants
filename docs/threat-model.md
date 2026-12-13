@@ -83,11 +83,24 @@ prevents two gateways on one data directory.
 
 ## Residual exposure
 
-- Without Landlock, workers can read world-readable image files, see
-  process metadata such as cmdline and status in proc, and access shared
-  `/dev/shm`. Keep secrets out of image files and command arguments.
-  A worker can replace itself via execve of an image binary. The filter
+- Without Landlock, a worker can see other workers' `/proc` metadata:
+  cmdline (data paths, ports, UIDs and the `--encryptionEnv` *name*, no
+  secret values — the launcher never passes a key in argv), status
+  (`Uid`/`Gid`/`Groups`) and process existence. Environ, memory and
+  descriptors of another UID stay refused by the UID separation alone.
+  Workers can also read world-readable image files (for example
+  `/etc/passwd` or the gateway binary). Keep secrets out of image files and
+  command arguments.
+- The container's `/dev/shm` is one shared, writable tmpfs for every app.
+  Treat predictable `/dev/shm` file names as a cross-app signalling channel:
+  an app must not put secrets there, and must not trust a file it did not
+  create in this worker generation.
+- A worker can replace itself via execve of an image binary. The filter
   forbids forking and no-new-privileges prevents privilege gain.
+- UID separation is only as good as the launcher. A process running as the
+  same app UID outside the launcher (under the Docker default profile alone)
+  would regain Unix sockets, SysV IPC and fork; the launcher's seccomp filter,
+  not the UID, is what removes them. Never run app code outside it.
 - Calling listen on an unbound socket can allocate an ephemeral port.
   Startup rejects overlap with the worker range (20000–29999). Publish
   only the gateway port. All workers share the container network.
@@ -112,6 +125,10 @@ prevents two gateways on one data directory.
   are not passed to it, so its own per-IP rate limiting and logs cannot tell
   clients apart.
 - Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12; ABI 8 was tested in the spike; ABI 7 is untested.
+- The no-Landlock configuration is verified only for amd64/x86_64 on kernel
+  7.0.14 (LXC, shared PVE host kernel) against PocketBase 0.43.1; other
+  kernels and architectures are not claimed. See [Deep inspection without
+  Landlock](#deep-inspection-without-landlock).
 - Egress validation covers the tested topology. See D35 for public sibling
   access and host routing caveats.
 - Scheduled-job discovery (D36) runs an image-owned hook inside each
@@ -119,12 +136,65 @@ prevents two gateways on one data directory.
   which only affects that app's own wakes.
 - A request timeout does not stop app code still running inside the worker.
 
+## Deep inspection without Landlock
+
+On 2026-08, the platform was inspected end to end on a host with no Landlock at
+all (fresh unprivileged LXC, kernel `7.0.14-32-pve`, the host LSM list without
+`landlock`, syscall 444 returning `EOPNOTSUPP`). The pinned build was
+`06d00a5`, built natively for amd64, against PocketBase 0.43.1. The point was
+to show what the layers other than Landlock actually do, rather than to
+claim they replace it.
+
+- **Modes behaved as specified.** `auto` reported per-app-uid-gid, seccomp,
+socket-broker and no-new-privileges with Landlock `unavailable` and the
+EOPNOTSUPP reason; `standard` reported the same four mechanisms with
+Landlock `disabled`; `strict` refused to start without ABI ≥ 6.
+- **The launcher lane passed.** The `tests/e2e` launcher group, run with
+`E2E_ISOLATION=standard` and `E2E_NO_LANDLOCK=1`, passed 14 of 14,
+including a native check reporting `landlock_layer=off` and
+`sibling_metadata_visible=no`.
+- **Live hostile-app battery.** Hooks and migrations were installed as real
+app code: one victim, two attacker apps and a hostile-migration app, as
+UIDs 30000–30003. Every worker ran with uid equal to gid, no supplementary
+groups, no effective or permitted capabilities, `NoNewPrivs=1` and seccomp
+mode 2. Attempts to read or write sibling `pb_data` and SQLite files, list
+sibling, `data/` or platform directories, read `platform.db` or
+`platform.key`, write the platform root or its own release, traverse `..`,
+read another UID's `/proc` environ or memory, signal, ptrace, exec, fork or
+run `$os.cmd` from a hook, query a sibling database, reach the management
+API or a sibling port over loopback or hostname, and reach private, LAN or
+`169.254.169.254` metadata targets or DNS were all refused. With egress off
+(the default) every connect was denied; with egress on for one app only,
+`example.com` worked by design while loopback sibling and management ports,
+the LAN gateway, metadata and sibling and management hostnames stayed
+refused by the broker.
+- **API scope held.** An app key used against another app returned
+`404 app_not_found`, host-only routes returned `403 forbidden_scope`, and an
+app attempting to set `PLATFORM_EGRESS` received `403 reserved_variable`.
+No victim secret or record value, and no attacker or victim secret, appeared
+in a peer environment, another UID's `/proc` or the logs.
+- **Archive and migration paths held.** The hostile migration got the same
+permission and fork denials as hooks; a symlink/escape archive was refused
+`422 archive_invalid` and a compression-ratio bomb `413 payload_too_large`.
+
+**What this proves.** In a configuration without Landlock, installed app
+code could not read another app's data or secrets, bypass the management
+API or escape the sandbox. Per-app UID/GID ownership and modes, the
+launcher's seccomp filter, the socket broker and no-new-privileges carried
+that. **What it does not prove:** that Landlock is unnecessary in general,
+anything about other kernels or architectures, or isolation against
+hostile multi-tenancy — this is the single-operator, trusted-release model
+of the scope above, with app code assumed untrusted. The metadata,
+world-readable image and `/dev/shm` exposure listed under
+[residual exposure](#residual-exposure) is real here and is not reduced by
+these controls.
+
 ## Capability fallbacks
 
 | Capability | If unavailable |
 | --- | --- |
 | Per-app identity, seccomp or bind broker | worker start refused (exit 125, `app_unavailable`); never unrestricted |
-| Landlock ABI ≥ 6 | Auto reports unavailable, standard disables it, strict refuses startup. Once selected any setup failure refuses the worker. |
+| Landlock ABI ≥ 6 | Auto reports unavailable, standard disables it, strict refuses startup. Once selected any setup failure refuses the worker. The remaining layers carry isolation on their own; what they do not hide is listed under [residual exposure](#residual-exposure) and tested in [deep inspection without Landlock](#deep-inspection-without-landlock). |
 | Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

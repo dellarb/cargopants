@@ -1821,7 +1821,12 @@ would require SYS_CHROOT and provisioning binaries, devices, CA roots and
 resolver configuration inside each jail. Its added concealment of image
 and process metadata does not justify that complexity for trusted app code.
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
-[production](production.md#isolation-and-upgrades).
+[production](production.md#isolation-and-upgrades). Those layers were
+inspected directly on a host without Landlock, where they carried isolation
+alone and no cross-app breach was found; the exposure that remains there is
+unchanged. See [deep inspection without
+Landlock](threat-model.md#deep-inspection-without-landlock). Landlock is still
+the layer that hides what UID separation cannot.
 
 ### D50 — One test runner, layered output, read-from-disk
 

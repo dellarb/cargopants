@@ -43,7 +43,15 @@ mode, active mechanisms and Landlock probe result.
 | `standard` | Required | Disabled | Serve with base controls |
 | `strict` | Required | Required | Refuse gateway startup |
 
-Once selected, failure to install Landlock refuses the worker. See
+Once selected, failure to install Landlock refuses the worker. On a host
+without Landlock (the `landlock.reason` on the status reports why), choose
+`auto` unless you want a definite answer either way: `auto` serves with the
+base controls and reports Landlock `unavailable`, `standard` reports it
+`disabled`, and `strict` refuses to start at all. Prefer `strict` whenever
+the host does offer ABI ≥ 6 or newer. Without the layer, workers can see
+each other's process metadata and share `/dev/shm`; see
+[threat model](threat-model.md#deep-inspection-without-landlock) for what
+was tested and what remains exposed. See
 [threat model](threat-model.md) for shared kernel, network and image exposure.
 Only native AMD64 is supported. A successful host probe alone does not
 establish compatibility with all container profiles.
