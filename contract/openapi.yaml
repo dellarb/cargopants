@@ -712,12 +712,11 @@ paths:
         D53. A transient runtime action: ordinary requests drain for at most 5 s
         and the worker is stopped. `mode`, `health` and every other persisted
         field are unchanged, so the next ordinary request wakes the app again
-        under its normal rules. Stopping an app that has no worker is a no-op
-        and still answers `200`.
-        `409 app_always_on` while `mode` is `always-on`: the reconciler restarts
-        a missing always-on worker on its next tick, so the stop would be undone
-        immediately; set the mode to `on-demand` first. `409
-        operation_in_progress` when another operation holds the app.
+        under its normal rules. For a deployed always-on app, Stop suspends
+        automatic recovery even when no worker is present. A successful launch,
+        mode change or platform restart clears the suspension. Scheduled jobs
+        may be missed while stopped. Repeated Stop returns `200`.
+        `409 operation_in_progress` when another operation holds the app.
       x-status: implemented
       x-phase: 3
       x-scopes: [host]
@@ -1709,7 +1708,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `app_always_on` (D53: a transient stop of an `always-on` app), `managed_identity_conflict`."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."

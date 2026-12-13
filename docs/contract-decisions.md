@@ -1988,7 +1988,7 @@ the layer that hides what UID separation cannot.
   an `on-demand` app still idle-stops after `PLATFORM_IDLE_TIMEOUT`, a running
   job and D36 schedules protect it exactly as before, and the next ordinary
   request wakes it. Start on a `disabled` app or one with no active release is
-  `409 app_not_startable`; Stop on an `always-on` app is `409 app_always_on`.
+  `409 app_not_startable`.
 - **Why a separate operation and not `PLATFORM_MODE`**: the mode is *policy*
   (`always-on`, `on-demand`, `disabled`) and is persisted, so using it as the
   button silently converted "start now" into "pin this app to always-on for
@@ -1996,12 +1996,13 @@ the layer that hides what UID separation cannot.
   action has to be transient in the contract too, and refusing to touch the
   mode is the only way the state machine stays honest: no transition row, no
   `maintenance` intent, no `restart.outcome` entry.
-- **Why Stop refuses `always-on` in this change**: the always-on reconciler
-  restarts a missing worker on its next 200 ms tick, so a stop would answer
-  `200` and be undone before the operator saw it. Reporting success for an
-  action that does not hold is worse than refusing it, so the mode must be
-  `on-demand` first. Removing the reconciler's start branch (a later change)
-  makes Stop uniform across modes; see the handoff.
+- **Always-on recovery**. A missing worker can mean a crash or an intentional
+  Stop. Record the latter in memory, including between recovery attempts.
+  The reconciler skips automatic starts for that app until a successful
+  launch, mode change or gateway restart. This preserves crash recovery,
+  capacity retries and cooldown for all other always-on workers. Jobs in
+  a manually stopped always-on app can be missed. D36 on-demand scheduling
+  is unchanged.
 - **`409 app_not_startable` is not `422`**: nothing about the request is
   wrong, the app's own state forbids the action, which is what `Conflict`
   already means for `app_undeployed` and `operation_in_progress`.

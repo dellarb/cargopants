@@ -195,9 +195,9 @@ not restart it.
 
 - `409 app_not_startable`: the app has no active release, or its mode is
   `disabled` — a disabled app never starts. Change `PLATFORM_MODE` first.
-- `409 app_always_on`: Stop on an `always-on` app. The platform keeps
-  always-on apps running, so a stop would be undone at once; set the mode to
-  `on-demand` to let it stop.
+- Stop suspends automatic recovery for an `always-on` app until a successful
+  launch (including Start or a request), mode change or platform restart.
+  Scheduled jobs can be missed while stopped.
 - `503 capacity`: no worker slot is free; retry later. `503 app_unavailable`
   with `Retry-After`: the app is cooling down after failed starts.
 

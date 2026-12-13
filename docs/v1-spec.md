@@ -298,6 +298,10 @@ GET    /api/v1/apps/{id}/logs
 - **Modes (admin-only):** `on-demand`, `always-on`, `disabled`.
   - Explicit restart is admin-only. App keys can trigger implicit restarts
     through deploys and variable changes.
+  - Host Start and Stop preserve mode (D53). Stop suspends automatic recovery
+    of an always-on app until a successful launch, mode change or platform
+    restart. Start and ordinary requests can wake it. Jobs may be missed
+    during this pause. Unexpected exits still trigger recovery.
   - Idle shutdown respects in-flight requests and SSE.
   - Under capacity pressure, LRU-evict genuinely idle workers only. Never
     evict busy, SSE, scheduled-job, always-on or transitioning apps.

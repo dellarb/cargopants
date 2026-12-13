@@ -11,9 +11,9 @@ product name is a working title (see `docs/naming.md`).
   request behind it, so an on-demand app still idles out on its own timeout and
   the next request wakes a stopped app exactly as before. Previously the row
   button wrote `PLATFORM_MODE`, so Start pinned the app to `always-on` for good
-  and Stop disabled it. A `disabled` app still never starts, and a transient
-  stop of an `always-on` app is refused (`409 app_always_on`) until the
-  always-on reconciler is replaced.
+  and Stop disabled it. A `disabled` app still never starts, and Stop on an
+  `always-on` app suspends recovery until a successful launch, mode change
+  or platform restart. Jobs may be missed while stopped.
 
 - Without Landlock, `/dev/shm` remains one shared, writable directory for
   every app (D52). The platform does not rewrite its mode: it cannot tell the

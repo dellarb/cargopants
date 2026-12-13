@@ -235,6 +235,9 @@ pub struct AppRuntime {
     /// `cron_plan` instead of trusting this alone, so a newly recorded
     /// known schedule protects its worker before the next tick.
     pub scheduled: AtomicBool,
+    /// D53: suppress automatic always-on recovery after a host Stop until
+    /// a successful launch, mode transition or gateway restart.
+    pub manually_stopped: AtomicBool,
     /// D35: rate limit for refused-connection log entries.
     pub egress_log: Arc<StdMutex<EgressLog>>,
     /// D39: the running worker's egress broker has exited; outbound now fails closed and
@@ -263,6 +266,7 @@ impl AppRuntime {
             started: StdMutex::new(None),
             cron: StdMutex::new(CronRuntime::default()),
             scheduled: AtomicBool::new(false),
+            manually_stopped: AtomicBool::new(false),
             egress_log: Arc::new(StdMutex::new(EgressLog::default())),
             egress_degraded: AtomicBool::new(false),
         }

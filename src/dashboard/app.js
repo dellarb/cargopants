@@ -715,7 +715,6 @@
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, manage))) };
 
     function buttonLabel(st) {
-      if (st.mode === "always-on") return "Restart";
       return st.runtime === "running" || st.runtime === "starting" ? "Stop" : "Start";
     }
 
@@ -752,20 +751,17 @@
 
     toggle.addEventListener("click", function () {
       var st = row.app.state;
-      var stopping = st.mode !== "always-on" && (st.runtime === "running" || st.runtime === "starting");
-      var restarting = st.mode === "always-on";
       var label = buttonLabel(st);
+      var stopping = label === "Stop";
       confirmDialog({
         title: label + " " + id + "?",
-        body: restarting
-          ? "Restarts the running worker. The app's mode and releases are unchanged."
-          : stopping
-            ? "Stops the running worker now. This changes no setting: an on-demand app starts again on the next request and idles out as usual; the next request wakes it."
-            : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
+        body: stopping
+          ? "Stops the worker without changing its mode. Start or the next app request wakes it. An always-on app also starts when the platform restarts. Scheduled jobs can be missed while stopped."
+          : "Starts the app now, as the next request would. Its mode is unchanged, so an on-demand app still sleeps after its idle timeout and an always-on app keeps running.",
         confirmLabel: label + " app",
         danger: stopping,
         action: async function () {
-          var path = restarting ? "/restart" : stopping ? "/stop" : "/start";
+          var path = stopping ? "/stop" : "/start";
           var result = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + path, { method: "POST", body: {} });
           if (row.node.isConnected) {
             row.update(Object.assign({}, row.app, { state: result }), false);

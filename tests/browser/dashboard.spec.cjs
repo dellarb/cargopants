@@ -500,6 +500,20 @@ async function main() {
     await assertNoPersistentCredentials();
   });
 
+  await step("always-on row stops and starts without changing mode", async () => {
+    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
+    await row.getByText("always-on", { exact: true }).waitFor();
+    for (const [action, runtime] of [["Stop", "stopped"], ["Start", "running"]]) {
+      await row.getByRole("button", { name: action + " notes", exact: true }).click();
+      await page.getByRole("button", { name: action + " app", exact: true }).click();
+      await row.getByText(runtime, { exact: true }).waitFor();
+      await row.getByText("always-on", { exact: true }).waitFor();
+    }
+    await row.getByRole("link", { name: "Manage notes" }).click();
+    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+  });
+
   if (process.env.CLIENT_IP_PROBE) {
     // Lane clientip: the allow-list is edited through the ordinary dashboard form, and
     // plain GETs come from two separately addressed synthetic containers via a stock

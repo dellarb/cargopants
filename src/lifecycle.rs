@@ -695,6 +695,7 @@ impl Platform {
             Ok((child, output, broker)) => {
                 let generation = rt.generation.fetch_add(1, Ordering::Relaxed) + 1;
                 rt.egress_degraded.store(false, Ordering::Release);
+                rt.manually_stopped.store(false, Ordering::Release);
                 rt.state.store(RT_RUNNING, Ordering::Release);
                 let now = Instant::now();
                 *rt.last.lock().expect("last activity") = now;
@@ -1150,23 +1151,17 @@ impl Platform {
 
     /// D53: stop the app's worker now, as a transient action. Mode, health and every other
     /// persisted field are untouched and the next ordinary request wakes it normally. An
-    /// always-on app is refused for now: the reconciler restarts a missing always-on worker
-    /// on its next tick, so a stop would report success and be undone a moment later. A
-    /// `disabled` or undeployed app has no worker to stop and is a no-op.
+    /// explicit Stop also suspends always-on recovery, even between launch attempts.
+    /// A disabled or undeployed app has no worker to stop and is a no-op.
     pub async fn stop_now(self: &Arc<Self>, route: Arc<AppRoute>) -> Result<(), ApiError> {
         let rt = route.runtime.clone();
         let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
             return Err(self.busy(&route.id).await);
         };
-        if route.mode == Mode::AlwaysOn {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "app_always_on",
-                "this app is always-on: the reconciler would start it again immediately; set its mode to on-demand to let it stop",
-            )
-            .state(self.state_of(&route.id).await.unwrap_or(Value::Null)));
-        }
         let mut slot = rt.worker.lock().await;
+        if route.mode == Mode::AlwaysOn && route.lifecycle == "deployed" {
+            rt.manually_stopped.store(true, Ordering::Release);
+        }
         let running = match slot.as_mut() {
             Some(w) => w.child.try_wait().ok().flatten().is_none(),
             None => false,
@@ -1335,7 +1330,7 @@ impl Platform {
             }
             if route.mode == Mode::AlwaysOn {
                 rt.scheduled.store(false, Ordering::Release);
-                if slot.is_none() {
+                if slot.is_none() && !rt.manually_stopped.load(Ordering::Acquire) {
                     // Errors are already counted (cooldown) or are a full host; try again later.
                     let _ = self.ensure_worker(route, &mut slot).await;
                 }

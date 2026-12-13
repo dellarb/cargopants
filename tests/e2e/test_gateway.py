@@ -338,8 +338,7 @@ class GatewayCapacityAndEviction(unittest.TestCase):
         Start is the ordinary wake with no request behind it, so an on-demand app
         still idles out on its own timeout; Stop stops the worker but changes no
         setting, so the next request wakes the app exactly as before. Neither
-        touches the mode, and an always-on app refuses a transient stop because
-        the reconciler would restart it at once.
+        touches the mode.
         """
         with Workdir() as root:
             gw = Gateway(root / "data")
@@ -398,8 +397,8 @@ class GatewayCapacityAndEviction(unittest.TestCase):
             finally:
                 gw.stop()
 
-    def test_a_disabled_app_never_starts_and_an_always_on_app_refuses_a_transient_stop(self):
-        """D53: the two states the buttons must not override."""
+    def test_disabled_refuses_start_and_always_on_honours_stop(self):
+        """D53: explicit Stop suspends recovery only until the next wake."""
         with Workdir() as root:
             gw = Gateway(root / "data")
             gw.start()
@@ -419,13 +418,32 @@ class GatewayCapacityAndEviction(unittest.TestCase):
                 self.assertEqual(b["error"]["state"]["mode"], "disabled")
                 self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 503)
 
-                # Always-on is kept running by the platform, so a transient stop would be
-                # undone on the next tick: it is refused rather than reported as a success.
-                wait_for(lambda: gw.host(host_of(1), path="/api/health")[0] == 200, 20, "always-on app starts")
-                s, _, b = gw.api("POST", "/api/v1/apps/app-1/stop", {})
-                self.assertEqual((s, code(b)), (409, "app_always_on"), b)
-                self.assertEqual(b["error"]["state"]["mode"], "always-on")
+                port = gw.app_port("app-1")
+                wait_for(lambda: gw.api("GET", "/api/v1/apps/app-1")[2]["state"]["runtime"] == "running",
+                         20, "always-on boot without traffic")
+
+                def action(verb, expected):
+                    s, _, b = gw.api("POST", "/api/v1/apps/app-1/" + verb, {})
+                    self.assertEqual(s, 200, b)
+                    self.assertEqual((b["mode"], b["runtime"]), ("always-on", expected))
+
+                action("stop", "stopped")
+                action("stop", "stopped")
+                time.sleep(1)  # Several reconciliation ticks without app traffic.
+                self.assertIsNone(worker_pid(port))
                 self.assertEqual(gw.host(host_of(1), path="/api/health")[0], 200)
+                pid = worker_pid(port)
+                self.assertTrue(pid)
+                os.kill(pid, 9)
+                wait_for(lambda: worker_pid(port) not in (None, pid)
+                         and gw.api("GET", "/api/v1/apps/app-1")[2]["state"]["runtime"] == "running",
+                         20, "automatic crash recovery")
+                action("stop", "stopped")
+                action("start", "running")
+                action("stop", "stopped")
+                gw.stop()
+                gw.start()
+                wait_for(lambda: worker_pid(port), 20, "manual stop expires at gateway boot")
             finally:
                 gw.stop()
 

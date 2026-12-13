@@ -1030,9 +1030,7 @@ fn app_exists_error() -> ApiError {
     ApiError::app_not_found()
 }
 
-/// D53: route-level start/stop. Both are transient runtime actions: neither writes the
-/// app's mode, health or any other persisted field, so the next ordinary request (or the
-/// always-on reconciler) resumes the app's normal lifecycle.
+/// D53: start and stop leave mode unchanged. Only a start attempt updates health.
 async fn start_app(
     State(p): State<Arc<Platform>>,
     Path(id): Path<String>,
@@ -2348,6 +2346,8 @@ async fn apply_app_variables(
     }
     p.reload_routes().await?;
     if let Some(m) = new_mode.filter(|m| *m != old_mode) {
+        rt.manually_stopped
+            .store(false, std::sync::atomic::Ordering::Release);
         p.log_event(
             &id,
             crate::events::Event::ModeChanged,

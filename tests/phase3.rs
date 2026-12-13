@@ -910,8 +910,7 @@ async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
     );
     assert_eq!(b["error"]["state"]["mode"], "disabled");
 
-    // Always-on is kept running by the reconciler, so a transient stop is refused instead
-    // of being reported as a success that is undone a tick later.
+    // Explicit Stop must survive subsequent reconciliation passes.
     let always = seed_running(&h, "always", "always-on").await;
     let (s, _, b) = h
         .api(
@@ -922,12 +921,13 @@ async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
             None,
         )
         .await;
-    assert_eq!(
-        (s, code(&b)),
-        (StatusCode::CONFLICT, "app_always_on"),
-        "{b}"
-    );
-    assert_eq!(always.runtime_name(), "running", "it keeps running");
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["mode"], "always-on");
+    assert_eq!(b["runtime"], "stopped");
+    h.p.reconcile_once().await;
+    h.p.reconcile_once().await;
+    assert_eq!(always.runtime_name(), "stopped");
+    assert_eq!(always.cooldown.lock().unwrap().remaining(), None);
 
     // Both operations are host-only, like the explicit restart they sit beside.
     let akey = h.app_key("live").await;

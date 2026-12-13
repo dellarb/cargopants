@@ -45,7 +45,7 @@ What a request to the app's hostname gets:
 | `deleting` | any | `404 unknown_host` |
 | `deployed` | `disabled` | `503 app_disabled` |
 | `deployed` | `on-demand` | proxied; wakes a worker if none (cap permitting, else `503 capacity`) |
-| `deployed` | `always-on` | proxied; the reconciler keeps a worker running |
+| `deployed` | `always-on` | proxied, automatic recovery unless manually stopped (D53) |
 
 A worker start failure on wake returns `503 app_unavailable`, sets `health:
 start_failed`, and does not change `mode`. Consecutive failures (and a worker
@@ -132,8 +132,10 @@ intent is written. Start is the ordinary wake path with no request to proxy, so
 an `on-demand` app still idle-stops after its timeout and an `always-on` app
 keeps running; Stop drains (≤ 5 s) and stops the worker, and the next ordinary
 request wakes it under the normal rules. Start is refused `409
-app_not_startable` for a `disabled` or undeployed app, and Stop is refused `409
-app_always_on` while the reconciler would immediately restart the worker.
+app_not_startable` for a `disabled` or undeployed app. Stop on a deployed
+`always-on` app suspends automatic recovery even between attempts. A successful
+launch, mode change or gateway restart clears this in-memory state. Scheduled
+jobs may be missed while stopped.
 
 Enabling a mode never re-validates by itself; if the active release is
 `start_failed`, the first start reports it again.
@@ -146,6 +148,7 @@ Enabling a mode never re-validates by itself; if the active release is
 | `undeployed` | `always-on` | start target, keep it running and routed on success |
 | `undeployed` | `disabled` | validate privately, then stop; mode stays `disabled` (D15) |
 | `deployed`, worker running | `on-demand`/`always-on` | drain → stop → start target; on-demand keeps the fresh worker until idle |
+| `deployed`, manually stopped | `always-on` | start target and keep it running on success |
 | `deployed`, dormant | `on-demand` | no drain needed; validate target, then stop |
 | `deployed` | `disabled` | validate privately, then stop; never routed |
 | `maintenance` | any | `409 operation_in_progress` |
