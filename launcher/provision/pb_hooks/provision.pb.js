@@ -7,9 +7,21 @@
 onBootstrap((e) => {
     const tmp = $os.getenv("TMPDIR");
     const result = (obj) => $os.writeFile(tmp + "/provision.result", JSON.stringify(obj), 384);
+    // Records the outcome for this request. Every operation runs inside `attempt`, which
+    // turns an unexpected throw into a generic outcome; a `fail` here is the operation's
+    // own answer and is never overwritten by that generic one.
+    class Outcome extends Error {}
     const fail = (message, code) => {
         result({ ok: false, message: message, code: code });
-        throw new Error("provisioning failed");
+        throw new Outcome();
+    };
+    const attempt = (body, onUnexpected) => {
+        try {
+            body();
+        } catch (err) {
+            if (err instanceof Outcome) throw err;
+            onUnexpected(err);
+        }
     };
     let request;
     try {
@@ -20,7 +32,7 @@ onBootstrap((e) => {
     const restoringSettings = request && request.managed === "export_finish";
     e.next();
     if (restoringSettings) {
-        try {
+        attempt(() => {
             const settings = $app.settings();
             const portable = JSON.parse(toString($os.readFile(tmp + "/portable-settings.json")));
             for (const key of Object.keys(portable)) {
@@ -33,24 +45,26 @@ onBootstrap((e) => {
             $app.vacuum();
             $os.remove(tmp + "/portable-settings.json");
             result({ ok: true, count: $app.countRecords("_superusers") });
-        } catch (_) {
-            fail("portable settings could not be saved");
-        }
+        }, () => fail("portable settings could not be saved"));
         return;
     }
     if (request && request.managed) {
-        try {
+        attempt(() => {
             const collection = $app.findCollectionByNameOrId("_superusers");
             const records = $app.findAllRecords(collection);
             let record = records.find((item) => item.id === request.id);
+            // A verified mismatch between the stored identity and native data is reported
+            // with its own code so the caller can tell drift from an unrelated failure
+            // (which keeps `superuser_exists` below) and answer for it separately.
             if (records.some((item) => item.id !== request.id &&
                 item.email().toLowerCase() === request.email.toLowerCase())) {
-                fail("managed identity collision", "superuser_exists");
+                fail("managed identity drift", "managed_identity_drift");
             }
-            if (record && (record.email() !== request.email ||
-                (!record.validatePassword(request.password) &&
-                    !(request.next && record.validatePassword(request.next))))) {
-                fail("managed identity collision", "superuser_exists");
+            if (record && request.managed !== "rotate" &&
+                (record.email() !== request.email ||
+                    (!record.validatePassword(request.password) &&
+                        !(request.next && record.validatePassword(request.next))))) {
+                fail("managed identity drift", "managed_identity_drift");
             }
             if (request.managed === "export") {
                 if (record) {
@@ -95,9 +109,7 @@ onBootstrap((e) => {
                 $app.save(record);
             }
             result({ ok: true, count: $app.countRecords("_superusers") });
-        } catch (_) {
-            fail("managed identity operation failed", "superuser_exists");
-        }
+        }, () => fail("managed identity operation failed", "superuser_exists"));
         return;
     }
     if (request && request.importing && request.email === undefined) {

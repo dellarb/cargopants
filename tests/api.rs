@@ -4271,6 +4271,82 @@ async fn lazy_identity_retry_reuses_the_stored_credentials() {
     assert!(identity(&h).0["next"].is_string());
 }
 
+// ---------------------------------------------------------------- D72: host human-account creation
+
+/// D72: host human-account creation is authorized on its own. Verified drift of the app's
+/// managed identity is reported for repair and does not block it: the stored identity is
+/// left byte-identical (never reset or replaced), the human step still runs, and an
+/// unrelated managed failure is still an error.
+#[tokio::test]
+async fn human_superuser_creation_survives_managed_identity_drift() {
+    let h = Harness::new().await;
+    h.create_app("alpha").await;
+    let template = "/api/v1/apps/{id}/superusers";
+    let route = "/api/v1/apps/alpha/superusers";
+    let human = json!({"email": "human@example.test", "password": "correct-horse-battery"});
+    let sealed = || {
+        h.p.db.with(|c| {
+            c.query_row(
+                "SELECT identity FROM delegated_admin WHERE app_id = 'alpha'",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .unwrap()
+        })
+    };
+    let before = sealed();
+
+    // Verified drift: the native managed record no longer matches the stored credential.
+    // The drift is stepped over and the human step is attempted (the harness has no launcher, so
+    // that step is the one that fails — 500, not the 409 the drift used to produce).
+    h.prov.drift_managed.store(1, Ordering::SeqCst);
+    let (s, b) = h.send("POST", template, route, BOOTSTRAP, human).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed"),
+        "drift must not fail authorization: {b}"
+    );
+    // The drift was actually met, and it was stepped over rather than repaired.
+    assert_eq!(h.prov.drift_managed.load(Ordering::SeqCst), 0);
+    assert_eq!(sealed(), before, "the managed identity must not change");
+
+    // Any other managed failure still stops the operation, exactly as before.
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    let (s, b) = h
+        .send(
+            "POST",
+            template,
+            route,
+            BOOTSTRAP,
+            json!({"email": "other@example.test", "password": "correct-horse-battery"}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "managed_identity_conflict"),
+        "{b}"
+    );
+    assert_eq!(sealed(), before);
+
+    // Drift never becomes an account reset: a duplicate email is still refused, not overwritten.
+    h.prov.drift_managed.store(1, Ordering::SeqCst);
+    let (s, _) = h
+        .send(
+            "POST",
+            template,
+            route,
+            BOOTSTRAP,
+            json!({"email": "human@example.test", "password": "correct-horse-battery"}),
+        )
+        .await;
+    assert_ne!(
+        s,
+        StatusCode::CREATED,
+        "an existing account is never silently reset"
+    );
+    assert_eq!(sealed(), before);
+}
+
 // ---------------------------------------------------------------- D69: Administer this app
 
 const SUPERUSERS_ROUTE: &str = "/api/v1/apps/{id}/pocketbase/superusers";

@@ -314,3 +314,19 @@ test("app-set wizard scope: zero apps only for a creating key; the cap counts th
   // Validation failures are reported before anything could be issued.
   assert.equal(api.appSetScope({ createApps: true, max: "abc" }, many).ok, false);
 });
+
+/* D72: creating a human PocketBase superuser is a host action. The dashboard hides the
+ * action for every other caller, and the server refuses them on the same route, so the
+ * two can never disagree about who is offered it. */
+test("only a host caller is offered human login creation (D72)", () => {
+  assert.equal(api.isHostCaller(hostInfo()), true);
+  assert.equal(api.isHostCaller(appInfo()), false);
+  // An app-set key reaches several apps but is still not a host.
+  const set = { caller: { key_id: "k_aaaaaaaaaaaaaaaa", scope: { type: "apps", apps: [{ app: "notes" }] }, via: "session" } };
+  assert.equal(api.isHostCaller(set), false);
+  // No session, no info, or a caller without a scope: never offered.
+  assert.equal(api.isHostCaller(null), false);
+  assert.equal(api.isHostCaller({}), false);
+  assert.equal(api.isHostCaller({ caller: {} }), false);
+  assert.equal(api.isHostCaller({ caller: { scope: {} } }), false);
+});

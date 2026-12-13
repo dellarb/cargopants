@@ -363,6 +363,10 @@ pub enum ProvisionError {
     Failed(String),
     Exists,
     Required,
+    /// The managed identity's native record no longer matches the stored credential (its
+    /// password, its email or the email it owns was changed by hand). Verified drift only:
+    /// every other managed failure stays `Failed`.
+    Drift,
     Storage(crate::error::ApiError),
 }
 /// The D6 mechanism sits behind this seam so API tests can run without PocketBase.

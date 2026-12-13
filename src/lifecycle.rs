@@ -2573,6 +2573,7 @@ async fn run_provision(
             (_, Some(r)) if importing && r["code"] == "superuser_exists" => {
                 Err(ProvisionError::Exists)
             }
+            (_, Some(r)) if r["code"] == "managed_identity_drift" => Err(ProvisionError::Drift),
             (_, Some(r)) if importing && r["code"] == "superuser_required" => {
                 Err(ProvisionError::Required)
             }

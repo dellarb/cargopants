@@ -1412,7 +1412,12 @@ paths:
       description: >
         Host only. The app worker is stopped for provisioning and can wake on
         the next request. Existing accounts are preserved. The password is
-        never stored by the platform, logged or returned.
+        never stored by the platform, logged or returned. Authorized
+        independently of the app's managed identity (D72): verified drift of
+        that identity is reported for repair and does not refuse this request,
+        and the stored identity is never altered by it. An email that already
+        exists is `409 superuser_exists`, never a silent reset. Any other
+        managed-identity failure is `409 managed_identity_conflict`.
       x-status: implemented
       x-phase: 1
       x-scopes: [host]

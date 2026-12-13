@@ -381,6 +381,46 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual([row["email"] for row in call("GET", "/superusers", 200)["items"]],
                              ["recovery@example.test"])
 
+    def test_human_login_survives_managed_identity_drift(self):
+        """D72: a drifted managed identity is reported, not used to refuse a host creating a
+        human superuser, and it is never altered or reset by that request."""
+        with Workdir() as root:
+            gw = self.gateway(root / "source")
+            self.setup_notes(gw)
+            self.assertEqual(gw.host(HOST)[0], 200)  # a running worker, so the app answers
+
+            def sealed():
+                with gw.db() as c:
+                    return c.execute("SELECT identity FROM delegated_admin WHERE app_id = 'notes'").fetchone()
+
+            before = bytes(sealed()["identity"])
+            managed = self.native_superusers(gw.port, HOST)
+            # Drift the managed record from outside the platform: change its native password.
+            status, _, auth = http(gw.port, "POST", "/api/collections/_superusers/auth-with-password",
+                                   HOST, {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+            self.assertEqual(status, 200)
+            status, _, listed = http(gw.port, "GET", "/api/collections/_superusers/records", HOST,
+                                     headers={"Authorization": auth["token"]})
+            self.assertEqual(status, 200)
+            managed_id = next(r["id"] for r in listed["items"] if r["email"] != "admin@example.test")
+            status, _, _ = http(gw.port, "PATCH", f"/api/collections/_superusers/records/{managed_id}", HOST,
+                                {"password": "drifted-native-password-1",
+                                 "passwordConfirm": "drifted-native-password-1"},
+                                headers={"Authorization": auth["token"]})
+            self.assertIn(status, (200, 204))
+            # The host can still create a human login, and the stored identity is untouched.
+            status, _, result = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                       {"email": "drifted-human@example.test", "password": "synthetic-superuser-pw-1"})
+            self.assertEqual(status, 201, result)
+            self.assertEqual(result["email"], "drifted-human@example.test")
+            self.assertEqual(bytes(sealed()["identity"]), before)
+            # The drift is reported for repair, never silently, and never with the password.
+            status, _, events = gw.api("GET", "/api/v1/apps/notes/logs?source=lifecycle&limit=200")
+            self.assertEqual(status, 200)
+            text = json.dumps(events)
+            self.assertIn("drifted", text)
+            self.assertNotIn("synthetic-superuser-pw-1", text)
+
     def test_existing_app_gets_identity_on_first_need(self):
         """An app without a managed identity gets one on host recovery, once, with no policy."""
         with Workdir() as root:

@@ -32,6 +32,8 @@ pub struct FakeProvisioner {
     pub managed: Mutex<Vec<(String, String, String, String)>>,
     /// Upcoming managed steps to fail, so a retry can be observed.
     pub fail_managed: AtomicUsize,
+    /// Upcoming managed steps that report verified drift (D72).
+    pub drift_managed: AtomicUsize,
 }
 impl Provision for FakeProvisioner {
     fn provision_managed<'a>(
@@ -51,6 +53,10 @@ impl Provision for FakeProvisioner {
                 payload["id"].as_str().unwrap_or_default().to_string(),
                 payload["email"].as_str().unwrap_or_default().to_string(),
             ));
+            if self.drift_managed.load(Ordering::SeqCst) > 0 {
+                self.drift_managed.fetch_sub(1, Ordering::SeqCst);
+                return Err(ProvisionError::Drift);
+            }
             if self.fail_managed.load(Ordering::SeqCst) > 0 {
                 self.fail_managed.fetch_sub(1, Ordering::SeqCst);
                 return Err(ProvisionError::Failed("managed step failed".into()));

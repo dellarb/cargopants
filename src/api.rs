@@ -2489,7 +2489,7 @@ async fn create_app_inner(
                     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "provisioning_failed", m)
                 }
                 ProvisionError::Storage(e) => e,
-                ProvisionError::Exists | ProvisionError::Required => {
+                ProvisionError::Exists | ProvisionError::Required | ProvisionError::Drift => {
                     ApiError::internal("create app", "unexpected provisioning outcome")
                 }
             });
@@ -2585,7 +2585,10 @@ async fn create_superuser(
             .uid
             .ok_or_else(|| ApiError::internal("superuser", "missing app identity"))?;
         // An app from before default provisioning gets its managed identity here, once.
-        let settings_key = Some(crate::delegated::ensure_identity(&p, &id, uid).await?);
+        // D72: verified drift of that identity does not block this operation — a host
+        // creating a human account does not need the managed credential. The drift was
+        // reported and the stored identity is untouched; a rotation repairs it.
+        let settings_key = crate::delegated::ensure_identity(&p, &id, uid).await?;
         let result = crate::lifecycle::provision_additional_superuser(
             &p,
             &id,
@@ -2608,6 +2611,13 @@ async fn create_superuser(
             }
             ProvisionError::Storage(e) => e,
             ProvisionError::Required | ProvisionError::Failed(_) => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "provisioning_failed",
+                "could not provision the superuser",
+            ),
+            // D72: drift is reported for the managed identity only. The human step never
+            // answers it, so if it ever did the operation failed as a whole.
+            ProvisionError::Drift => ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "provisioning_failed",
                 "could not provision the superuser",

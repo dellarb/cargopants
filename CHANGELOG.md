@@ -5,6 +5,19 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- A host can create a separate human PocketBase superuser for one app from its page
+  ("Create PocketBase login"): they choose the email and password, both are discarded
+  once submitted, and only PocketBase's own hash keeps it. The platform's private
+  managed account is never shown, never used for that sign-in and never changed. An
+  email that already exists stays `409 superuser_exists`, never a silent reset. After
+  success the page offers the app's stock admin at `/_/` when its policy allows it,
+  explains a policy that is off or IP-restricted, and never changes it (D72).
+- That action is authorized on its own (D72). Verified drift of the app's managed
+  identity — its native record no longer matches the stored credential — is logged
+  with the repair (rotate) and no longer refuses the request; the stored identity is
+  left untouched, and every other managed failure still answers
+  `409 managed_identity_conflict`.
+
 - Two fixes from the independent authorization review. An in-place key edit can no
   longer demote or expire the last live non-expiring host key: it is refused with the
   same `409 last_host_key` revocation gives (D3, D67), checked in the update's own

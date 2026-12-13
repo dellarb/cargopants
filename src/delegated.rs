@@ -170,11 +170,17 @@ pub(crate) fn insert_new_identity(
 /// row is stored first and the native `ensure` is idempotent, so a run that stored the row
 /// and then failed (or was killed) before PocketBase had the managed superuser is repaired
 /// by simply retrying with the same credentials.
+///
+/// The answer is `None` when the managed record verifiably drifted from the stored
+/// credential: the drift is logged for repair and the stored identity is left exactly as
+/// it is, so an operation that does not need the managed credential (a host creating a
+/// human superuser) can still be authorized and completed. Anything else that goes wrong
+/// still fails the caller.
 pub(crate) async fn ensure_identity(
     p: &Platform,
     app: &str,
     uid: u32,
-) -> Result<Zeroizing<String>, ApiError> {
+) -> Result<Option<Zeroizing<String>>, ApiError> {
     let current = match enrollment(p, app).await? {
         Some(existing) => existing,
         None => {
@@ -191,7 +197,8 @@ pub(crate) async fn ensure_identity(
     // here would leave the stored password out of sync with PocketBase. The rotation is
     // resumed by its own operation instead.
     if current.identity.next.is_none() {
-        p.provisioner
+        let outcome = p
+            .provisioner
             .provision_managed(
                 p,
                 app,
@@ -200,10 +207,29 @@ pub(crate) async fn ensure_identity(
                 current.identity.request("ensure"),
                 &current.identity.settings_key,
             )
-            .await
-            .map_err(|_| conflict())?;
+            .await;
+        match outcome {
+            Ok(()) => {}
+            Err(crate::platform::ProvisionError::Drift) => {
+                // Report, never repair silently: the native record is changed by someone
+                // with native access, and rotating or overwriting it here would destroy
+                // the credential that access was granted with. Recovery is a rotation.
+                p.logs.lifecycle(
+                    app,
+                    Level::Warn,
+                    "managed PocketBase identity drifted from its stored credential; rotate it to repair".into(),
+                    json!({"event": "app.pocketbase_delegation",
+                        "operation": "managed_identity",
+                        "status": 409,
+                        "reason": "managed_identity_drift",
+                        "repair": "rotate"}),
+                );
+                return Ok(None);
+            }
+            Err(_) => return Err(conflict()),
+        }
     }
-    Ok(Zeroizing::new(current.identity.settings_key.clone()))
+    Ok(Some(Zeroizing::new(current.identity.settings_key.clone())))
 }
 
 async fn store(p: &Platform, app: &str, enrolled: &Enrollment) -> Result<(), ApiError> {

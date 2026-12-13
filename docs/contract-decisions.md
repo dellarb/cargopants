@@ -2930,3 +2930,28 @@ delegated routes still answer `403` until a host enrolls the app (D42).
   verifies the stored credential). A pending rotation is the exception: while a
   rotation has stored its candidate password, the lazy ensure leaves the native
   password alone so the rotation itself finishes the swap.
+
+### D72 — Host human-account creation is authorized on its own
+
+**Choice.** A host creating a separate human PocketBase superuser
+(`POST /api/v1/apps/{id}/superusers`, D6) is authorized independently of the app's
+managed identity (D70). Verified drift of that identity does not block it.
+
+- **Drift is a distinct answer.** The provisioning hook reports a *verified* mismatch
+  between the stored managed credential and the native `_superusers` record — its
+  password or email changed by hand, or another account took its email — as its own
+  code. Every other managed failure keeps the generic answer, so nothing unrelated is
+  swallowed.
+- **Reported, not repaired.** A drift is written to the app's lifecycle log as a
+  warning naming the repair (rotate the identity). The sealed identity row is not
+  rewritten, not rotated and not removed: whoever changed the native record may hold
+  the credential that access was granted with, and silently overwriting it would hide
+  that.
+- **What still runs.** The human-account step runs without the managed settings key,
+  which it never needed. An email that already exists stays `409 superuser_exists`
+  (never a silent reset). A managed failure of any other kind still fails the request
+  with `409 managed_identity_conflict`, as before.
+- **Unchanged boundaries.** The route stays host-scope only (bearer host keys and host
+  dashboard sessions; every app-scoped key, including Administer, answers `403`
+  `forbidden_scope`), no proxy or automatic sign-in is added, and the app's
+  `PLATFORM_ADMIN_UI` policy is reported by the dashboard but never changed by it.
