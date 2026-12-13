@@ -403,7 +403,16 @@ async fn export_app(
     if let Some(capacity) = capacity
         && mode != Mode::Disabled
     {
-        match p.launch(&rt, &id, &version, capacity).await {
+        match p
+            .launch(
+                &rt,
+                &id,
+                &version,
+                capacity,
+                crate::lifecycle::StartReason::ExportRestore,
+            )
+            .await
+        {
             Ok(worker) => *slot = Some(worker),
             Err((_error, _capacity)) => {
                 p.note_start_failure(&rt);

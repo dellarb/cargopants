@@ -953,6 +953,170 @@ async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
     }
 }
 
+/// One app's lifecycle entries (newest first), as served by the logs API.
+async fn lifecycle_entries(h: &Harness, app: &str) -> Vec<Value> {
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            &format!("/api/v1/apps/{app}/logs?source=lifecycle"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    b["entries"].as_array().unwrap().clone()
+}
+
+fn entries_named<'a>(entries: &'a [Value], event: &str) -> Vec<&'a Value> {
+    entries
+        .iter()
+        .filter(|e| e["fields"]["event"] == event)
+        .collect()
+}
+
+#[tokio::test]
+async fn lifecycle_reasons_name_the_initiator_once_per_transition() {
+    // D55: the initiator of each actual start/stop is in `fields.reason` and
+    // in the message; a no-op start/stop logs nothing.
+    let h = Harness::new().await;
+    // A routed request whose wake fails to launch (no release directory)
+    // records the request as the initiator of the failed start.
+    h.create_app_with_base("req").await;
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id='req'",
+            [],
+        )
+        .unwrap()
+    });
+    h.p.reload_routes().await.unwrap();
+    let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), "req.apps.test", "/", &[]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_unavailable"),
+        "{b}"
+    );
+    let entries = lifecycle_entries(&h, "req").await;
+    let failed = entries_named(&entries, "app.start_failed");
+    assert_eq!(failed.len(), 1, "{entries:?}");
+    assert_eq!(failed[0]["fields"]["reason"], "request", "{}", failed[0]);
+    assert!(
+        failed[0]["message"].as_str().unwrap().contains("(request)"),
+        "{}",
+        failed[0]["message"]
+    );
+
+    // The transient start operation is its own initiator (`start_now`), even
+    // through the same wake path.
+    h.create_app_with_base("ops").await;
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id='ops'",
+            [],
+        )
+        .unwrap()
+    });
+    h.p.reload_routes().await.unwrap();
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/start",
+            "/api/v1/apps/ops/start",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    let entries = lifecycle_entries(&h, "ops").await;
+    let failed = entries_named(&entries, "app.start_failed");
+    assert_eq!(failed.len(), 1, "{entries:?}");
+    assert_eq!(failed[0]["fields"]["reason"], "start_now", "{}", failed[0]);
+    assert!(
+        failed[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("(start_now)"),
+        "{}",
+        failed[0]["message"]
+    );
+
+    // Start on a running worker and Stop on a stopped one are no-ops: no
+    // entries. The one real stop is recorded once, as `stop_now`.
+    let live = seed_running(&h, "live", "on-demand").await;
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/apps/{id}/start",
+            "/api/v1/apps/live/start",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(live.generation.load(Ordering::Relaxed), 1, "not restarted");
+    let entries = lifecycle_entries(&h, "live").await;
+    assert!(
+        entries_named(&entries, "app.worker_started").is_empty(),
+        "{entries:?}"
+    );
+    assert!(
+        entries_named(&entries, "app.start_failed").is_empty(),
+        "{entries:?}"
+    );
+    for _ in 0..2 {
+        let (s, _, b) = h
+            .api(
+                "POST",
+                "/api/v1/apps/{id}/stop",
+                "/api/v1/apps/live/stop",
+                Some(BOOTSTRAP),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    let entries = lifecycle_entries(&h, "live").await;
+    let stopped = entries_named(&entries, "app.worker_stopped");
+    assert_eq!(stopped.len(), 1, "{entries:?}");
+    assert_eq!(stopped[0]["fields"]["reason"], "stop_now", "{}", stopped[0]);
+    assert_eq!(stopped[0]["message"], "worker stopped (stop_now)");
+
+    // A worker that exits on its own is a crash with its cause, never a
+    // graceful stop.
+    let dead = seed_running(&h, "dead", "on-demand").await;
+    {
+        let mut slot = dead.worker.lock().await;
+        let w = slot.as_mut().unwrap();
+        w.child.start_kill().unwrap();
+        let _ = w.child.wait().await;
+    }
+    h.p.reconcile_once().await;
+    assert_eq!(dead.runtime_name(), "stopped");
+    let entries = lifecycle_entries(&h, "dead").await;
+    let crashed = entries_named(&entries, "app.crashed");
+    assert_eq!(crashed.len(), 1, "{entries:?}");
+    assert_eq!(crashed[0]["fields"]["reason"], "crashed", "{}", crashed[0]);
+    assert!(!crashed[0]["fields"]["status"].as_str().unwrap().is_empty());
+    assert!(
+        crashed[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("worker exited on its own")
+    );
+    assert!(
+        entries_named(&entries, "app.worker_stopped").is_empty(),
+        "{entries:?}"
+    );
+
+    // An ordinary worker that idles out says `idle`.
+    let idle_rt = seed_running(&h, "idleapp", "on-demand").await;
+    setting(&h, "idleapp", "PLATFORM_IDLE_TIMEOUT", "1").await;
+    h.p.reconcile_once().await;
+    assert_eq!(idle_rt.runtime_name(), "stopped");
+    let entries = lifecycle_entries(&h, "idleapp").await;
+    let stopped = entries_named(&entries, "app.worker_stopped");
+    assert_eq!(stopped.len(), 1, "{entries:?}");
+    assert_eq!(stopped[0]["fields"]["reason"], "idle", "{}", stopped[0]);
+}
+
 #[tokio::test]
 async fn eviction_takes_only_the_least_recently_used_genuinely_idle_worker() {
     let h = Harness::with(&[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())]).await;

@@ -663,6 +663,14 @@ class ScheduledJobs(unittest.TestCase):
                                   if e["fields"]["reason"] == "scheduled"), None),
                     10, "the scheduled stop reason")
                 self.assertEqual(reason, "scheduled")
+                # D55: the start that ran the job names its initiator too —
+                # the cron wake window, in the fields and in the message. The
+                # activation's earlier validation start has its own reason.
+                woke = wait_for(
+                    lambda: next((e for e in lifecycle(gw, "jobs", "app.worker_started")
+                                  if e["fields"].get("reason") == "cron_wake"), None),
+                    10, "the cron_wake start reason")
+                self.assertIn("(cron_wake)", woke["message"])
                 starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
                 self.assertEqual(len(starts), 1, "exactly one run; nothing replayed")
             finally:

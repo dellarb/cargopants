@@ -127,6 +127,125 @@ async fn events(h: &Harness, app: &str) -> Vec<String> {
         .collect()
 }
 
+/// One app's lifecycle entries (newest first), as served by the logs API.
+async fn lifecycle_entries(h: &Harness, app: &str) -> Vec<Value> {
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/logs",
+            &format!("/api/v1/apps/{app}/logs?source=lifecycle"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    b["entries"].as_array().unwrap().clone()
+}
+
+fn entries_named<'a>(entries: &'a [Value], event: &str) -> Vec<&'a Value> {
+    entries
+        .iter()
+        .filter(|e| e["fields"]["event"] == event)
+        .collect()
+}
+
+/// A deployed app with no release directory, so every start attempt fails at
+/// launch — the reason on the failure is the initiator under test (D55).
+async fn deployed_without_release(h: &Harness, id: &str) -> Arc<AppRuntime> {
+    h.create_app_with_base(id).await;
+    let a = id.to_string();
+    h.p.db.with(move |c| {
+        c.execute(
+            "UPDATE apps SET lifecycle='deployed', active_version='1', health='ok' WHERE id=?1",
+            rusqlite::params![a],
+        )
+        .unwrap()
+    });
+    h.p.reload_routes().await.unwrap();
+    h.p.existing_runtime(id).unwrap()
+}
+
+#[tokio::test]
+async fn cron_initiated_starts_and_the_scheduled_close_name_their_reason() {
+    // D55/D36: with scheduled sleep off a kept-awake start is `cron_keep_awake`;
+    // with it on a wake-window start is `cron_wake`; and a schedule-started
+    // worker closes as `scheduled` (window ended, nothing running — no claim
+    // that a specific job finished).
+    let h = Harness::new().await;
+    let awake = deployed_without_release(&h, "awake").await;
+    awake.cron.lock().unwrap().discovery = Some(discovery(
+        "1",
+        &[("job", "* * * * *")],
+        cron::Status::Scheduled,
+    ));
+    h.p.reconcile_once().await;
+    let entries = lifecycle_entries(&h, "awake").await;
+    let failed = entries_named(&entries, "app.start_failed");
+    assert_eq!(failed.len(), 1, "{entries:?}");
+    assert_eq!(
+        failed[0]["fields"]["reason"], "cron_keep_awake",
+        "{}",
+        failed[0]
+    );
+    assert!(
+        !entries_named(&entries, "app.cron_wake_failed").is_empty(),
+        "{entries:?}"
+    );
+
+    // Sleep on: preseed the tracked due minute to now so the wake window is
+    // open at this reconcile pass, whatever the wall-clock phase.
+    let (s, _) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": true})).await;
+    assert_eq!(s, StatusCode::OK);
+    let woken = deployed_without_release(&h, "woken").await;
+    {
+        let mut c = woken.cron.lock().unwrap();
+        c.discovery = Some(discovery(
+            "1",
+            &[("job", "* * * * *")],
+            cron::Status::Scheduled,
+        ));
+        c.due = Some(time::OffsetDateTime::now_utc());
+    }
+    h.p.reconcile_once().await;
+    let entries = lifecycle_entries(&h, "woken").await;
+    let failed = entries_named(&entries, "app.start_failed");
+    assert_eq!(failed.len(), 1, "{entries:?}");
+    assert_eq!(failed[0]["fields"]["reason"], "cron_wake", "{}", failed[0]);
+    assert!(
+        failed[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("(cron_wake)"),
+        "{}",
+        failed[0]["message"]
+    );
+
+    // The scheduled close: a running worker started for a due minute whose
+    // window ended long ago, with a (rare) schedule that plans no new window
+    // and nothing running, stops as `scheduled` — not on the idle timeout.
+    let closer = seed_running(&h, "closer").await;
+    {
+        let mut c = closer.cron.lock().unwrap();
+        c.discovery = Some(discovery(
+            "1",
+            &[("yearly", "0 0 1 1 *")],
+            cron::Status::Scheduled,
+        ));
+        c.due = None;
+        c.window_start = Some(time::OffsetDateTime::now_utc() - time::Duration::seconds(120));
+        c.running = 0;
+    }
+    h.p.reconcile_once().await;
+    assert_eq!(closer.runtime_name(), "stopped");
+    assert!(closer.worker.lock().await.is_none());
+    let entries = lifecycle_entries(&h, "closer").await;
+    let stopped = entries_named(&entries, "app.worker_stopped");
+    assert_eq!(stopped.len(), 1, "{entries:?}");
+    assert_eq!(
+        stopped[0]["fields"]["reason"], "scheduled",
+        "{}",
+        stopped[0]
+    );
+    assert_eq!(stopped[0]["message"], "worker stopped (scheduled)");
+}
+
 #[tokio::test]
 async fn egress_and_memory_settings_default_off_validate_and_are_host_only() {
     let h = Harness::new().await;

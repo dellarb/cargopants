@@ -1030,7 +1030,11 @@ paths:
         database is separate and not read. `level` means "at least this
         severity" (entries whose level is unknown only appear without the
         filter). `since` is inclusive, `until` exclusive. `next_cursor`
-        continues the listing and is `null` at the end.
+        continues the listing and is `null` at the end. Worker lifecycle
+        entries (`app.worker_started`, `app.worker_stopped`,
+        `app.start_failed`, `app.crashed`) carry `fields.reason`, a short
+        stable token naming the initiator of the transition (D55); the
+        same token appears in the message.
       x-status: implemented
       x-phase: 3
       x-scopes: [host, app]

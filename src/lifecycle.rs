@@ -326,6 +326,68 @@ fn output_reader<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
     });
 }
 
+/// D55: why a worker was started — the initiator of the transition, carried as
+/// `fields.reason` on `app.worker_started` and `app.start_failed` and named in
+/// the message. The caller that owns the transition fixes it; a start that
+/// finds a worker already running is a no-op and logs nothing. Stop reasons
+/// stay the existing `&'static str` values passed to `stop_worker` (D30, D55).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartReason {
+    /// An incoming routed request woke the app.
+    Request,
+    /// The same request respawned the worker after its first attempt could
+    /// not connect (`recover_connect`).
+    RequestRecovery,
+    /// The reconciler's scheduled-job wake window (D36, sleep on).
+    CronWake,
+    /// The reconciler keeping a scheduled app awake (D36, sleep off/fallback).
+    CronKeepAwake,
+    /// The always-on reconciler, including the first pass after boot.
+    AlwaysOn,
+    /// The transient start operation (D53; UI and API call the same endpoint).
+    StartNow,
+    /// The explicit restart operation (D30).
+    Restart,
+    /// An activation launching its target release.
+    Activation,
+    /// An activation relaunching the previous release after a failed target.
+    Rollback,
+    /// A variable/settings change restarting a running worker (D11).
+    SettingsRestart,
+    /// The relaunch after an export snapshot (D17).
+    ExportRestore,
+}
+impl StartReason {
+    pub const ALL: [StartReason; 11] = [
+        StartReason::Request,
+        StartReason::RequestRecovery,
+        StartReason::CronWake,
+        StartReason::CronKeepAwake,
+        StartReason::AlwaysOn,
+        StartReason::StartNow,
+        StartReason::Restart,
+        StartReason::Activation,
+        StartReason::Rollback,
+        StartReason::SettingsRestart,
+        StartReason::ExportRestore,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StartReason::Request => "request",
+            StartReason::RequestRecovery => "request_recovery",
+            StartReason::CronWake => "cron_wake",
+            StartReason::CronKeepAwake => "cron_keep_awake",
+            StartReason::AlwaysOn => "always_on",
+            StartReason::StartNow => "start_now",
+            StartReason::Restart => "restart",
+            StartReason::Activation => "activation",
+            StartReason::Rollback => "rollback",
+            StartReason::SettingsRestart => "settings_restart",
+            StartReason::ExportRestore => "export_restore",
+        }
+    }
+}
+
 /// One failed start attempt (D14 `errors[]`).
 #[derive(Debug, Clone)]
 pub struct StartError {
@@ -433,7 +495,13 @@ impl Platform {
     }
 
     /// Wake path: start the active release for a routed request or the always-on reconciler.
-    pub async fn start_worker(&self, route: &AppRoute, slot: &mut Option<Worker>) -> Result<()> {
+    /// `reason` names the initiator and is logged on the outcome (D55).
+    pub async fn start_worker(
+        &self,
+        route: &AppRoute,
+        slot: &mut Option<Worker>,
+        reason: StartReason,
+    ) -> Result<()> {
         let rt = &route.runtime;
         ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
         let version = route.active_version.clone().context("no active release")?;
@@ -450,7 +518,7 @@ impl Platform {
                 .context("active worker cap reached")?,
         };
         let id = route.id.clone();
-        match self.launch(rt, &route.id, &version, capacity).await {
+        match self.launch(rt, &route.id, &version, capacity, reason).await {
             Ok(worker) => {
                 *slot = Some(worker);
                 let _ = self.db.run(move |c| db::set_health(c, &id, "ok")).await;
@@ -497,7 +565,7 @@ impl Platform {
             Event::Crashed,
             Level::Error,
             format!("worker exited on its own ({status}) after {} s", uptime.as_secs()),
-            serde_json::json!({"status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
+            serde_json::json!({"reason": "crashed", "status": status.to_string(), "uptime_seconds": uptime.as_secs(), "generation": w.generation, "signal": status.signal()}),
         );
         rt.cron.lock().expect("cron").running = 0;
         rt.cron.lock().expect("cron").ready = None;
@@ -578,7 +646,7 @@ impl Platform {
                 Event::Evicted,
                 Level::Info,
                 format!("worker evicted to free a slot for {}", requester.id),
-                serde_json::json!({"for_app": requester.id}),
+                serde_json::json!({"reason": "evicted", "for_app": requester.id}),
             );
             return Some(freed);
         }
@@ -613,6 +681,7 @@ impl Platform {
         id: &str,
         version: &str,
         capacity: CapacityGuard,
+        reason: StartReason,
     ) -> Result<Worker, (StartError, CapacityGuard)> {
         rt.state.store(RT_STARTING, Ordering::Release);
         let prepared = async {
@@ -659,8 +728,8 @@ impl Platform {
                     id,
                     Event::StartFailed,
                     Level::Error,
-                    format!("start of {version} refused: {e:#}"),
-                    serde_json::json!({"version": version, "stage": "start"}),
+                    format!("start of {version} refused ({}): {e:#}", reason.as_str()),
+                    serde_json::json!({"version": version, "stage": "start", "reason": reason.as_str()}),
                 );
                 return Err((
                     StartError {
@@ -717,8 +786,8 @@ impl Platform {
                     id,
                     Event::WorkerStarted,
                     Level::Info,
-                    format!("worker started on release {version}"),
-                    serde_json::json!({"version": version, "generation": generation}),
+                    format!("worker started on release {version} ({})", reason.as_str()),
+                    serde_json::json!({"version": version, "generation": generation, "reason": reason.as_str()}),
                 );
                 // D36: the readiness check was the worker's first request, so its report exists.
                 self.collect_cron(rt, version, &tmp).await;
@@ -744,8 +813,8 @@ impl Platform {
                     id,
                     Event::StartFailed,
                     Level::Error,
-                    format!("start of {version} failed ({}): {}", e.stage, e.message),
-                    serde_json::json!({"version": version, "stage": e.stage, "spawned": e.spawned}),
+                    format!("start of {version} failed ({}; {}): {}", reason.as_str(), e.stage, e.message),
+                    serde_json::json!({"version": version, "stage": e.stage, "spawned": e.spawned, "reason": reason.as_str()}),
                 );
                 Err((e, capacity))
             }
@@ -1102,7 +1171,12 @@ impl Platform {
         capacity
     }
 
-    pub async fn ensure_worker(&self, route: &AppRoute, slot: &mut Option<Worker>) -> Result<()> {
+    pub async fn ensure_worker(
+        &self,
+        route: &AppRoute,
+        slot: &mut Option<Worker>,
+        reason: StartReason,
+    ) -> Result<()> {
         ensure!(
             self.route_snapshot()
                 .get(&route.hostname)
@@ -1122,7 +1196,7 @@ impl Platform {
             *slot = None;
             route.runtime.state.store(RT_STOPPED, Ordering::Release);
         }
-        self.start_worker(route, slot).await
+        self.start_worker(route, slot, reason).await
     }
 
     /// D53: start the app right now, exactly as an ordinary request would, but without a
@@ -1144,7 +1218,7 @@ impl Platform {
             rt.touched.store(true, Ordering::Release);
             return Ok(());
         }
-        self.ensure_worker(&route, &mut slot)
+        self.ensure_worker(&route, &mut slot, StartReason::StartNow)
             .await
             .map_err(|e| start_failure(&e))
     }
@@ -1218,7 +1292,8 @@ impl Platform {
     ) -> Result<Lease> {
         let rt = route.runtime.clone();
         let mut slot = rt.worker.lock().await;
-        self.ensure_worker(&route, &mut slot).await?;
+        self.ensure_worker(&route, &mut slot, StartReason::Request)
+            .await?;
         let generation = slot.as_ref().context("worker unavailable")?.generation;
         rt.inflight.fetch_add(1, Ordering::AcqRel);
         rt.ordinary_inflight.fetch_add(1, Ordering::AcqRel);
@@ -1249,7 +1324,8 @@ impl Platform {
             *slot = None;
             rt.state.store(RT_STOPPED, Ordering::Release);
         }
-        self.ensure_worker(&lease.route, &mut slot).await
+        self.ensure_worker(&lease.route, &mut slot, StartReason::RequestRecovery)
+            .await
     }
 
     /// Always-on starts, idle stops and cleanup of dead or no-longer-routable workers.
@@ -1332,7 +1408,9 @@ impl Platform {
                 rt.scheduled.store(false, Ordering::Release);
                 if slot.is_none() && !rt.manually_stopped.load(Ordering::Acquire) {
                     // Errors are already counted (cooldown) or are a full host; try again later.
-                    let _ = self.ensure_worker(route, &mut slot).await;
+                    let _ = self
+                        .ensure_worker(route, &mut slot, StartReason::AlwaysOn)
+                        .await;
                 }
                 continue;
             }
@@ -1353,8 +1431,15 @@ impl Platform {
             if wanted && slot.is_none() {
                 // D36: a start made from the wake window records that due minute
                 // first, so the worker it starts is known to be a schedule start.
+                // D55: the window start is a `cron_wake`; a keep-awake start
+                // (sleep off, or the fallback) is a `cron_keep_awake`.
                 rt.cron.lock().expect("cron").window_start = window;
-                if let Err(e) = self.ensure_worker(route, &mut slot).await {
+                let reason = if window.is_some() {
+                    StartReason::CronWake
+                } else {
+                    StartReason::CronKeepAwake
+                };
+                if let Err(e) = self.ensure_worker(route, &mut slot, reason).await {
                     self.note_wake_failure(route, window, &e);
                 }
             } else if !scheduled
@@ -1832,6 +1917,7 @@ impl Platform {
         let mut fields = fields;
         fields["resource"] = resource.into();
         fields["enforcement"] = "reactive".into();
+        fields["reason"] = format!("{resource}_limit").into();
         self.log_event(
             &rt.id,
             Event::ResourceLimitExceeded,
@@ -2446,6 +2532,22 @@ mod tests {
         // Idempotent: applying it twice changes nothing.
         let again = worker_address_env(env.clone());
         assert_eq!(again, env);
+    }
+
+    /// D55: the start-reason vocabulary is a published log contract, like the
+    /// D34 event names — every value is documented and none repeats.
+    #[test]
+    fn start_reasons_are_stable_and_documented() {
+        let decisions = include_str!("../docs/contract-decisions.md");
+        let mut seen = std::collections::HashSet::new();
+        for r in StartReason::ALL {
+            assert!(seen.insert(r.as_str()), "duplicate {}", r.as_str());
+            assert!(
+                decisions.contains(&format!("`{}`", r.as_str())),
+                "{} is not documented in D55",
+                r.as_str()
+            );
+        }
     }
 
     #[test]

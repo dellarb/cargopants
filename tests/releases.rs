@@ -7,7 +7,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{db, release};
+use platform_gateway::{db, lifecycle::StartReason, release};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::atomic::Ordering};
 
@@ -1015,7 +1015,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         .unwrap()
         .clear();
     let mut slot = None;
-    h.p.start_worker(&route, &mut slot)
+    h.p.start_worker(&route, &mut slot, StartReason::Request)
         .await
         .expect_err("an incompatible release is not started");
     assert!(slot.is_none(), "no worker was started");
@@ -1060,7 +1060,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         .unwrap()
         .clear();
     let mut slot = None;
-    h.p.start_worker(&route, &mut slot)
+    h.p.start_worker(&route, &mut slot, StartReason::Request)
         .await
         .expect_err("an unreadable manifest is not started");
     assert!(slot.is_none());
@@ -1083,7 +1083,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         .clear();
     let mut slot = None;
     let e =
-        h.p.start_worker(&route, &mut slot)
+        h.p.start_worker(&route, &mut slot, StartReason::Request)
             .await
             .expect_err("no launcher in this harness")
             .to_string();

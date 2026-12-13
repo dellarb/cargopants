@@ -883,9 +883,10 @@ routing) depends on it.
   auditable. A worker that stays up ≥ 60 s, or any explicit restart,
   activation or variable restart, clears the cooldown. Cooldown starts and
   clears are lifecycle log entries (`app.cooldown_started`).
-- Worker stops always say why (`idle`, `evicted`, `mode_disabled`,
-  `restart`, `activation`, `export`, `deleted`, `shutdown`, `crashed`,
-  `not_routable`) in the lifecycle log.
+- Worker stops always say why in the lifecycle log, and starts now do too:
+  `fields.reason` names the initiator of the actual transition (D55). A
+  worker that exits on its own is `app.crashed` with `reason: crashed`,
+  never a graceful `app.worker_stopped`.
 
 ### D31 — Logs: what is retained and counted (I14)
 
@@ -1006,7 +1007,7 @@ routing) depends on it.
 
 Stable `type` strings, carried as `fields.event` in lifecycle log entries and
 defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
-(`reason`), `app.start_failed`, `app.crashed`, `app.evicted`,
+(both `reason`, D55), `app.start_failed`, `app.crashed`, `app.evicted`,
 `app.restarted`, `app.mode_changed`, `app.cooldown_started`,
 `app.activated`, `app.activation_failed`, `app.logs_cleared`,
 `app.output_dropped`, `app.storage_allowance_exceeded`,
@@ -2041,3 +2042,71 @@ the layer that hides what UID separation cannot.
 - *Rationale*: a cap the operator never asked for silently refusing the
   eleventh app is worse than a host that runs until its real resources say
   no; operators who want admission control can still set one explicitly.
+
+### D55 — Lifecycle reasons name the initiator of the transition
+
+- **Choice**: logging only. `app.worker_started`, `app.worker_stopped`,
+  `app.start_failed`, `app.crashed`, `app.evicted`, `app.restarted` and
+  `app.resource_limit_exceeded` carry `fields.reason`, a short stable token
+  naming who initiated that transition, and the human-readable message names
+  it too (a start reads `worker started on release <v> (<reason>)`, mirroring
+  `worker stopped (<reason>)`). Event names are unchanged and the field is
+  additive, so existing consumers keep working. Exactly one entry is logged
+  per actual transition: a start that finds a worker already running, a stop
+  of an already-stopped app, and a wake refused by cooldown/capacity before
+  any launch log nothing as a start or stop. Nothing about lifecycle
+  behaviour, timing, retries, redaction, retention or notifications changes.
+- **Start reasons** (fixed by the caller that owns the transition):
+  `request` (an incoming routed request woke the app), `request_recovery`
+  (the same request respawned the worker after its first attempt could not
+  connect), `cron_wake` (the reconciler's scheduled-job wake window, D36
+  with scheduled sleep on), `cron_keep_awake` (the reconciler keeping a
+  scheduled app awake, D36 with sleep off or the fallback), `always_on`
+  (the always-on reconciler — this is also the reason a boot-time start
+  carries, since the first reconcile pass is that same path, not a separate
+  boot action), `start_now` (the transient start operation, D53), `restart`
+  (the explicit restart operation), `activation` (an activation launching
+  its target release), `rollback` (an activation relaunching the previous
+  release after the target failed), `settings_restart` (a variable or
+  runtime-setting change restarting a running worker, D11) and
+  `export_restore` (the relaunch after an export snapshot, D17).
+- **Stop reasons** keep their existing values: `idle`, `scheduled`,
+  `evicted`, `stop_now`, `restart`, `activation`, `export`, `deleted`,
+  `shutdown`, `mode_disabled`, `not_routable`, `pocketbase_identity`,
+  `superuser_provisioning`, `memory_limit`, `storage_limit`. Three
+  refinements make the recorded initiator the true one: a
+  settings-triggered restart now stops (and starts) as `settings_restart`
+  instead of sharing `restart` with the explicit operation; an activation's
+  rollback validation stop is `rollback` instead of `activation`; and an
+  explicit restart's validation stop is `restart` instead of `activation`.
+- **`scheduled` does not claim a job finished.** It means only: this worker
+  was started for a due minute (`cron_wake`), that minute's window has
+  ended, and no job marker is running — the conditions under which D36
+  closes the worker. No specific job is attributed to a worker start or
+  stop. A request that reaches the worker in the meantime makes
+  it an ordinary worker, which then closes on `idle`, not `scheduled`.
+- **Crashes stay crashes.** A worker that exits on its own logs
+  `app.crashed` with `reason: crashed` and the existing `status`/`signal`/
+  `uptime_seconds` cause fields, and is never rewritten as a graceful
+  `app.worker_stopped`. A failed start logs `app.start_failed` with the
+  same reason the successful start would have carried, plus its `stage`.
+- **UI versus API is not distinguished.** The dashboard and an API client
+  call the same management endpoints with the same host credential; nothing
+  reliably separates them (a user-agent or referer guess would be forgeable
+  noise), so both are the operator reasons above (`start_now`/`stop_now`,
+  `restart`). If a future caller needs attribution, it must be added as an
+  authenticated fact at that endpoint, not inferred.
+- **Reason values are literals, never caller or worker text.** They are
+  fixed tokens chosen by platform code (the `StartReason` enum; the stop
+  tokens above), so they need no redaction and cannot smuggle secrets into
+  the retained log. Two pre-existing exceptions keep their documented
+  meaning: `app.egress_broker_failed`'s `reason` is the broker's
+  non-secret failure text (D39) and `app.cron_wake_failed`'s `reason` is
+  the start error (D36); neither is an initiator token.
+- *Rationale*: "worker stopped (idle)" told an operator how a worker left
+  but starts said nothing, so the log could not answer the first question
+  anyone asks of it — why did this start, and why did that stop? Naming the
+  initiator at the one place each transition is logged answers it without
+  a second log system, and fixing the token at the owning caller keeps the
+  answer true under races: whichever path actually starts or stops the
+  worker is the one whose reason is recorded, once, for that generation.

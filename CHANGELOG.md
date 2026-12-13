@@ -5,6 +5,15 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Worker lifecycle log entries now name why a worker started, not only why
+  it stopped (D55, logging only): `app.worker_started` and
+  `app.start_failed` carry `fields.reason` (`request`, `cron_wake`,
+  `cron_keep_awake`, `always_on`, `start_now`, `restart`, `activation`,
+  `rollback`, `settings_restart`, `export_restore`, …) and the message says
+  it in parentheses, like stops already did. `app.crashed` carries
+  `reason: crashed` with its existing cause fields and is never logged as a
+  graceful stop. No lifecycle behaviour changed.
+
 - Starting and stopping an app from the dashboard is now a transient runtime
   action (D53): `POST /api/v1/apps/{id}/start` and `/stop` start and stop the
   running worker and change no setting. Start is the ordinary wake with no

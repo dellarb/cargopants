@@ -706,9 +706,18 @@ impl Platform {
         };
         let keep = |m: Mode| m == Mode::AlwaysOn || (m == Mode::OnDemand && running);
         let mut errors = Vec::new();
-        match self.launch(&rt, id, version, capacity).await {
+        match self
+            .launch(
+                &rt,
+                id,
+                version,
+                capacity,
+                crate::lifecycle::StartReason::Activation,
+            )
+            .await
+        {
             Ok(w) => {
-                let w = self.keep_or_stop(&rt, w, keep(mode)).await;
+                let w = self.keep_or_stop(&rt, w, keep(mode), "activation").await;
                 let record = attempt.record("activated", Some("not_needed"), true, &[]);
                 if let Err(e) = self
                     .finish(id, Some(version), Some("ok"), Some(&record), None)
@@ -752,9 +761,18 @@ impl Platform {
         }
         let data_changed = errors[0].spawned;
         let (outcome, recovery, active, health, new_mode, worker) = match revert_to.as_deref() {
-            Some(prev) => match self.launch(&rt, id, prev, capacity).await {
+            Some(prev) => match self
+                .launch(
+                    &rt,
+                    id,
+                    prev,
+                    capacity,
+                    crate::lifecycle::StartReason::Rollback,
+                )
+                .await
+            {
                 Ok(w) => {
-                    let w = self.keep_or_stop(&rt, w, keep(mode)).await;
+                    let w = self.keep_or_stop(&rt, w, keep(mode), "rollback").await;
                     ("reverted", "reverted", Some(prev), "ok", None, w)
                 }
                 Err((e, _)) => {
@@ -870,9 +888,17 @@ impl Platform {
         }
         self.drain(rt).await;
         let capacity = self
-            .stop_worker(rt, slot.take().expect("running worker"), "restart")
+            .stop_worker(rt, slot.take().expect("running worker"), "settings_restart")
             .await;
-        let result = self.launch(rt, id, &version, capacity).await;
+        let result = self
+            .launch(
+                rt,
+                id,
+                &version,
+                capacity,
+                crate::lifecycle::StartReason::SettingsRestart,
+            )
+            .await;
         let (health, worker, outcome) = match result {
             Ok(w) => ("ok", Some(w), Ok("restarted")),
             Err((e, _)) => ("start_failed", None, Err(vec![e])),
@@ -883,7 +909,7 @@ impl Platform {
         {
             eprintln!("app {id}: persisting the restart outcome: {}", e.message);
             if let Some(w) = worker {
-                self.stop_worker(rt, w, "restart").await;
+                self.stop_worker(rt, w, "settings_restart").await;
             }
             return Err(vec![StartError {
                 version,
@@ -1006,11 +1032,19 @@ impl Platform {
             (None, Some(g)) => g,
             (None, None) => unreachable!("a running worker or a reserved slot"),
         };
-        let result = self.launch(&rt, id, &version, capacity).await;
+        let result = self
+            .launch(
+                &rt,
+                id,
+                &version,
+                capacity,
+                crate::lifecycle::StartReason::Restart,
+            )
+            .await;
         let (health, worker, outcome) = match result {
             Ok(w) => {
                 let keep = mode == Mode::AlwaysOn;
-                let w = self.keep_or_stop(&rt, w, keep).await;
+                let w = self.keep_or_stop(&rt, w, keep, "restart").await;
                 ("ok", w, Ok(()))
             }
             Err((e, _)) => ("start_failed", None, Err(e)),
@@ -1035,7 +1069,7 @@ impl Platform {
                     Event::Restarted,
                     Level::Info,
                     format!("release {version} restarted"),
-                    json!({"version": version, "attempt_id": attempt_id}),
+                    json!({"version": version, "attempt_id": attempt_id, "reason": "restart"}),
                 );
                 Ok(state)
             }
@@ -1098,11 +1132,19 @@ impl Platform {
         .await;
     }
 
-    async fn keep_or_stop(&self, rt: &AppRuntime, w: Worker, keep: bool) -> Option<Worker> {
+    /// Stop a just-started validation worker under the caller's own reason
+    /// (D55): the operation that started it is the initiator of this stop.
+    async fn keep_or_stop(
+        &self,
+        rt: &AppRuntime,
+        w: Worker,
+        keep: bool,
+        stop_reason: &'static str,
+    ) -> Option<Worker> {
         if keep {
             Some(w)
         } else {
-            drop(self.stop_worker(rt, w, "activation").await);
+            drop(self.stop_worker(rt, w, stop_reason).await);
             None
         }
     }
