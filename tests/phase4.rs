@@ -1322,6 +1322,71 @@ async fn the_wake_monitor_is_silent_when_the_worker_was_ready_before_due() {
     );
 }
 
+#[tokio::test]
+async fn the_wake_monitor_rearms_a_pending_due_when_the_schedule_changes() {
+    // D40: a first-discovered yearly schedule tracked 2027-01-01; once the
+    // discovery says every minute, the next pass re-arms to the current due.
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "jobs").await;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    rt.cron.lock().unwrap().wake = Some(cron::WakeRecord::new(
+        "1".into(),
+        at("2027-01-01T00:00:00Z"),
+    ));
+    rt.cron.lock().unwrap().ready = Some(cron::ReadyStamp {
+        generation: 1,
+        version: "1".into(),
+        at: at("2026-12-11T04:29:30Z"),
+    });
+    h.p.cron_monitor_once(at("2026-12-11T04:30:05Z"));
+    let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+    assert_eq!(rec.due, at("2026-12-11T04:30:00Z"), "{rec:?}");
+    assert_eq!(rec.outcome, cron::WakeOutcome::ReadyBeforeDue, "{rec:?}");
+    assert_eq!(rec.lead_seconds(), Some(30));
+}
+
+#[tokio::test]
+async fn the_wake_monitor_lead_for_a_long_lived_worker_is_its_age_at_each_due() {
+    // D40: lead_seconds = due - live stamp. A worker ready long before any
+    // wake was needed reports its age at each due minute; every settled due
+    // is re-armed promptly after due+hold, so minute N+2 uses its own due
+    // against the same stamp (lead(N+2) == lead(N) + 120) and never lags.
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "jobs").await;
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    let t0 = at("2026-12-11T00:00:00Z");
+    rt.cron.lock().unwrap().ready = Some(cron::ReadyStamp {
+        generation: 1,
+        version: "1".into(),
+        at: t0,
+    });
+    let mut leads = Vec::new();
+    for due in ["04:30:00Z", "04:31:00Z", "04:32:00Z"] {
+        let d = at(&format!("2026-12-11T{due}"));
+        h.p.cron_monitor_once(d + time::Duration::seconds(1));
+        let rec = rt.cron.lock().unwrap().wake.clone().expect("a record");
+        assert_eq!(rec.due, d, "{rec:?}");
+        assert_eq!(rec.outcome, cron::WakeOutcome::ReadyBeforeDue, "{rec:?}");
+        assert_eq!(rec.lead_seconds(), Some((d - t0).whole_seconds()));
+        leads.push(rec.lead_seconds().unwrap());
+        // Past due+hold: re-armed to the next minute, not held on the old one.
+        h.p.cron_monitor_once(d + time::Duration::seconds(30));
+        let next = rt.cron.lock().unwrap().wake.clone().expect("a record");
+        assert_eq!(next.due, d + time::Duration::minutes(1), "{next:?}");
+    }
+    assert_eq!(leads[2] - leads[0], 120, "{leads:?}");
+}
+
 impl Harness {
     async fn create_app_with_base(&self, id: &str) {
         self.set_base_domain("apps.test").await;

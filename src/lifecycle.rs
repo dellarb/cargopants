@@ -1774,7 +1774,16 @@ impl Platform {
                 let needs_arm = match &c.wake {
                     None => true,
                     Some(w) => {
-                        w.version != d.version || (w.outcome.terminal() && now > w.due + hold)
+                        w.version != d.version
+                            || (w.outcome.terminal() && now > w.due + hold)
+                            // A still-pending record must track the discovery's
+                            // current due minute: a changed schedule re-arms it (a
+                            // far-future stale due is judged from `now`), while a
+                            // matching due is left alone so ready/outcome are not
+                            // reset. A minute that passes unsettled classifies as
+                            // Missed (terminal) and re-arms after due + hold.
+                            || (!w.outcome.terminal()
+                                && d.next_due(w.due.min(now) - hold) != Some(w.due))
                     }
                 };
                 if needs_arm {

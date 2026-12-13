@@ -456,7 +456,11 @@ impl WakeRecord {
         }
     }
     /// Signed whole seconds from readiness to the due minute: positive
-    /// when the worker was ready before the job was due.
+    /// when the worker was ready before the job was due. The stamp is the
+    /// live generation's, so for a long-lived worker (ready long before any
+    /// wake was needed) this is its age at that due minute: each due minute
+    /// is armed afresh, so it tracks real uptime and never exceeds it by
+    /// more than the hold.
     pub fn lead_seconds(&self) -> Option<i64> {
         self.ready_at.map(|r| (self.due - r).whole_seconds())
     }

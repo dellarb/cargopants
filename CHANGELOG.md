@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Wake monitor (D40) fix: a still-pending tracked due minute now re-arms to the
+  discovery's current due when the schedule changes (a first-discovered yearly
+  schedule no longer pins `last_wake.due_at` after the job becomes every
+  minute). `lead_seconds` is unchanged in meaning (due minus the live ready
+  stamp); for a long-lived worker it is its age at that due minute. Still
+  report-only; no contract change.
 - Key rotation (D65): `POST /api/v1/keys/{key_id}/rotate` replaces one key's
   token in place — id, name, scope, permissions and expiry are unchanged and
   the new token is shown once — and `DELETE /api/v1/keys/{key_id}` accepts
