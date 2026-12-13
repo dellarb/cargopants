@@ -2735,6 +2735,97 @@
     return on.length ? on.join(", ") : "none";
   }
 
+  /* D63: a key that is revoked or past its expiry cannot authenticate, so it belongs in
+     the collapsed stub table rather than beside the working keys. */
+  function isDeadKey(key) {
+    if (key.revoked_at) return true;
+    if (!key.expires_at) return false;
+    var at = Date.parse(key.expires_at);
+    return isFinite(at) && at <= Date.now();
+  }
+
+  /* One table renderer for both lists: `stubs` adds the deletion action and the
+     dead-key wording, so the two tables cannot drift apart. */
+  function buildKeysTable(rows, stubs) {
+    var table = el("table", null);
+    table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
+    rows.forEach(function (key) {
+      var scope = key.scope || {};
+      var scopeCell = el("td", null);
+      if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
+      else if (scope.type === "apps") {
+        // D60: the whole credential is this explicit list; show every app beside
+        // the permissions chosen for it so a review needs no second request.
+        scopeCell.appendChild(badge("apps: " + (scope.apps || []).length, "info"));
+        (scope.apps || []).forEach(function (entry) {
+          scopeCell.appendChild(el("div", { class: "small" },
+            el("span", { class: "mono" }, entry.app),
+            el("span", { class: "muted" }, " — " + permissionSummary(entry.permissions))));
+        });
+      } else scopeCell.appendChild(badge("app: " + (scope.app || "?")));
+      var actionCell = el("td", { "data-label": "" });
+      if (stubs) {
+        actionCell.appendChild(key.revoked_at ? badge("revoked", "bad") : badge("expired", "warn"));
+        // D63: the environment-owned row comes back on the next start, so it has no delete.
+        if (!key.supplied) {
+          var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");
+          deleteBtn.addEventListener("click", function () {
+            confirmDialog({
+              title: "Delete the key row \"" + key.name + "\" (" + key.id + ")?",
+              body: "The row is removed from the key list permanently; there is no undo. The key already cannot authenticate, so nothing changes for any client. Its name, scope and dates are no longer listed here.",
+              confirmLabel: "Delete row",
+              danger: true,
+              action: async function () {
+                await transport.request("/api/v1/keys/" + encodeURIComponent(key.id) + "?purge=true", { method: "DELETE" });
+                toast("success", "Key row deleted.");
+              },
+            }).then(function (done) {
+              if (done) renderKeys();
+            });
+          });
+          actionCell.appendChild(deleteBtn);
+        }
+      } else if (key.supplied) {
+        // The token comes from the operator's environment, so the API refuses a
+        // revoke (409 supplied_key) and the next start would re-apply it anyway.
+        actionCell.appendChild(
+          el("span", {
+            class: "badge supplied",
+            title: "Supplied by the environment (the configured management key). Change or remove that variable and restart the platform instead of revoking it here.",
+          }, "Docker supplied")
+        );
+      } else {
+        var revokeBtn = el("button", { type: "button", class: "button danger small" }, "Revoke");
+        revokeBtn.addEventListener("click", function () {
+          confirmDialog({
+            title: "Revoke key \"" + key.name + "\" (" + key.id + ")?",
+            body: "Requests with this key stop working immediately and its sessions end. The row moves to the collapsed list below, where it can be deleted permanently. The platform refuses to revoke the last non-expiring host key, so create a replacement first if needed.",
+            confirmLabel: "Revoke key",
+            danger: true,
+            action: async function () {
+              await transport.request("/api/v1/keys/" + encodeURIComponent(key.id), { method: "DELETE" });
+              toast("success", "Key revoked.");
+            },
+          }).then(function (done) {
+            if (done) renderKeys();
+          });
+        });
+        actionCell.appendChild(revokeBtn);
+      }
+      table.appendChild(
+        el("tr", null,
+          el("td", null, el("strong", null, key.name)),
+          el("td", { class: "mono small" }, key.id),
+          scopeCell,
+          el("td", { class: "small" }, api.formatDateTime(key.created_at)),
+          el("td", { class: "small" }, key.expires_at ? api.formatDateTime(key.expires_at) : "never"),
+          el("td", { class: "small" }, key.last_used_at ? api.formatDateTime(key.last_used_at) : "—"),
+          actionCell)
+      );
+    });
+    return table;
+  }
+
   async function renderKeys() {
     markNav("keys");
     var page = el("div", null);
@@ -2767,73 +2858,38 @@
       return { value: a.id, label: a.id };
     });
 
+    // D63: a dead key (revoked or past its expiry) can no longer authenticate, so it is
+    // noise in the working table. It moves to a collapsed table at the bottom, which is
+    // also where a stub can be permanently deleted.
+    var liveKeys = keys.filter(function (k) { return !isDeadKey(k); });
+    var deadKeys = keys.filter(isDeadKey);
     var listCard = el("div", { class: "card" });
     listCard.appendChild(el("h2", null, "Existing keys"));
-    if (keys.length === 0) {
-      listCard.appendChild(el("p", { class: "muted" }, "No keys listed."));
+    listCard.appendChild(el("p", { class: "muted small" }, liveKeys.length
+      ? liveKeys.length + (liveKeys.length === 1 ? " key can still authenticate." : " keys can still authenticate.")
+      : "No key can authenticate right now."));
+    if (liveKeys.length === 0) {
+      listCard.appendChild(el("p", { class: "muted" }, "No active keys."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
-      var table = el("table", null);
-      table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
-      keys.forEach(function (key) {
-        var scope = key.scope || {};
-        var scopeCell = el("td", null);
-        if (scope.type === "host") scopeCell.appendChild(badge("host", "info"));
-        else if (scope.type === "apps") {
-          // D60: the whole credential is this explicit list; show every app beside
-          // the permissions chosen for it so a review needs no second request.
-          scopeCell.appendChild(badge("apps: " + (scope.apps || []).length, "info"));
-          (scope.apps || []).forEach(function (entry) {
-            scopeCell.appendChild(el("div", { class: "small" },
-              el("span", { class: "mono" }, entry.app),
-              el("span", { class: "muted" }, " — " + permissionSummary(entry.permissions))));
-          });
-        } else scopeCell.appendChild(badge("app: " + (scope.app || "?"), ""));
-        var actionCell = el("td", { "data-label": "" });
-        if (key.supplied) {
-          // The token comes from the operator's environment, so the API refuses a
-          // revoke (409 supplied_key) and the next start would re-apply it anyway.
-          actionCell.appendChild(
-            el("span", {
-              class: "badge supplied",
-              title: "Supplied by the environment (the configured management key). Change or remove that variable and restart the platform instead of revoking it here.",
-            }, "Docker supplied")
-          );
-        } else if (key.revoked_at) {
-          actionCell.appendChild(badge("revoked", "bad"));
-        } else {
-          var revokeBtn = el("button", { type: "button", class: "button danger small" }, "Revoke");
-          revokeBtn.addEventListener("click", function () {
-            confirmDialog({
-              title: "Revoke key \"" + key.name + "\" (" + key.id + ")?",
-              body: "Requests with this key stop working immediately. The row remains as an audit stub. The platform refuses to revoke the last non-expiring host key, so create a replacement first if needed.",
-              confirmLabel: "Revoke key",
-              danger: true,
-              action: async function () {
-                await transport.request("/api/v1/keys/" + encodeURIComponent(key.id), { method: "DELETE" });
-                toast("success", "Key revoked.");
-              },
-            }).then(function (done) {
-              if (done) renderKeys();
-            });
-          });
-          actionCell.appendChild(revokeBtn);
-        }
-        table.appendChild(
-          el("tr", null,
-            el("td", null, el("strong", null, key.name)),
-            el("td", { class: "mono small" }, key.id),
-            scopeCell,
-            el("td", { class: "small" }, api.formatDateTime(key.created_at)),
-            el("td", { class: "small" }, key.expires_at ? api.formatDateTime(key.expires_at) : "never"),
-            el("td", { class: "small" }, key.last_used_at ? api.formatDateTime(key.last_used_at) : "—"),
-            actionCell)
-        );
-      });
-      tableWrap.appendChild(table);
+      tableWrap.appendChild(buildKeysTable(liveKeys, false));
       listCard.appendChild(tableWrap);
     }
     wrap.appendChild(listCard);
+
+    if (deadKeys.length) {
+      var deadCard = el("details", { class: "card", id: "revoked-keys" });
+      deadCard.appendChild(el("summary", null, el("span", { class: "summary-text" },
+        el("strong", null, "Revoked and expired keys (" + deadKeys.length + ")"),
+        el("span", null, "These keys cannot authenticate. Expand to delete a row permanently."))));
+      var deadBody = el("div", null,
+        el("p", { class: "muted small" }, "A revoked or expired row is kept as an audit stub. Deleting one removes it from this list for good; the key stays invalid either way. Deleting an app removes its keys too."));
+      var deadWrap = el("div", { class: "table-wrap" });
+      deadWrap.appendChild(buildKeysTable(deadKeys, true));
+      deadBody.appendChild(deadWrap);
+      deadCard.appendChild(deadBody);
+      wrap.appendChild(deadCard);
+    }
 
     newKey.addEventListener("click", function () { openKeyDialog(appOptions); });
     newKey.disabled = false;

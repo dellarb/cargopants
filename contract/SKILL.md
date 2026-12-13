@@ -129,6 +129,15 @@ never combine across apps. Nothing is implied for apps created later. Revoke
 it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
 from every set, and a later app that reuses the ID inherits nothing.
 
+Once a key is revoked or past its `expires_at` it can no longer authenticate,
+and its row (the audit stub) can be deleted for good with
+`DELETE /api/v1/keys/{key_id}?purge=true`; that answers
+`{"id":..., "deleted":true}`. A key that is neither revoked nor expired is
+refused (`409 key_not_revoked`), so revocation is always a separate step and
+the configured management key is never removable (`409 supplied_key`). The
+dashboard shows those dead rows in a collapsed list at the bottom of the keys
+page, with a Delete action per row.
+
 ## 2. Package a release
 
 A release is a ZIP of a normal PocketBase project **without `pb_data`**. An ordinary compatible bundle needs no platform-specific app code or docs: use standard PocketBase configuration and layout, and zip the same tree you run locally (same PocketBase version; `manifest.json` below is the only addition):
@@ -696,7 +705,8 @@ ignored on every later start and never re-enabled by revoking all keys) or
 `<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to
 revoke the last non-expiring host key (`409 last_host_key`), so create a
-second one before rotating.
+second one before rotating. A revoked or expired row can be deleted outright
+with `?purge=true` on that same URL; a live key cannot.
 Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
 directory. If you supply it, it must encode a 32-byte key in base64url. An
 invalid value prevents startup, as does a key that does not match the

@@ -40,7 +40,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | | |
 | GET | /api/v1/keys | – | ✓ | – | 1 | | |
 | POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4); a key may name one app or an explicit app set (D60) | |
-| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape | |
+| DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
 | POST | /api/v1/apps | – | ✓ | – | 1 | optional human superuser, otherwise managed identity (D6) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |

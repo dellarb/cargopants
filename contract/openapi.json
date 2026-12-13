@@ -659,7 +659,8 @@
           "keys"
         ],
         "operationId": "revokeKey",
-        "summary": "Revoke a key immediately (idempotent; lockout rule D3). Not for a supplied key (D45).",
+        "summary": "Revoke a key immediately (idempotent; lockout rule D3). Not for a supplied key (D45). `purge=true` deletes an already dead row instead (D63).",
+        "description": "Without `purge`, the key stops authenticating immediately, its sessions end and\nthe row stays as an audit stub (D4). With `purge=true` the stub itself is removed\nfor good: this is refused for a key that is neither revoked nor expired\n(`409 key_not_revoked`) and for the supplied key (`409 supplied_key`), so removal is\nalways a second, deliberate step after revocation.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -667,16 +668,33 @@
         ],
         "parameters": [
           {
+            "name": "purge",
+            "in": "query",
+            "required": false,
+            "description": "`true` permanently deletes an already revoked or expired key row (D63). Absent or `false` revokes.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
             "$ref": "#/components/parameters/CsrfToken"
           }
         ],
         "responses": {
           "200": {
-            "description": "Revoked key metadata.",
+            "description": "Revoked key metadata, or `{\"id\", \"deleted\": true}` when purged.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Key"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Key"
+                    },
+                    {
+                      "$ref": "#/components/schemas/KeyDeleted"
+                    }
+                  ]
                 }
               }
             }
@@ -3494,7 +3512,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -4751,6 +4769,25 @@
             }
           }
         ]
+      },
+      "KeyDeleted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "description": "D63 result of `DELETE /api/v1/keys/{key_id}?purge=true`.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^k_[a-z0-9]{16}$"
+          },
+          "deleted": {
+            "type": "boolean",
+            "const": true
+          }
+        }
       },
       "SessionCreate": {
         "type": "object",

@@ -1600,6 +1600,7 @@ async fn create_key(
 async fn revoke_key(
     State(p): State<Arc<Platform>>,
     Path(key_id): Path<String>,
+    Query(q): Query<PurgeQuery>,
 ) -> Result<Response, ApiError> {
     if !keys::valid_key_id(&key_id) {
         return Err(ApiError::new(
@@ -1607,6 +1608,12 @@ async fn revoke_key(
             "key_not_found",
             "no such key",
         ));
+    }
+    // D63: `purge=true` removes an already dead row instead of revoking a live one. It is
+    // the same authority and the same URL, so a caller that forgets the flag can only ever
+    // revoke, never lose a row it meant to keep.
+    if q.purge.unwrap_or(false) {
+        return purge_key(p, &key_id).await;
     }
     // D56: revoking an already-revoked key is an idempotent no-op and
     // notifies nothing; only the actual transition does.
@@ -1648,6 +1655,40 @@ async fn revoke_key(
             StatusCode::CONFLICT,
             "last_host_key",
             "this is the last active host key without an expiry; create another non-expiring host key first",
+        )),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PurgeQuery {
+    purge: Option<bool>,
+}
+
+/// D63: permanently remove a revoked (or expired) key row: the audit stub is dropped, so a
+/// later listing no longer shows it. Live keys are refused (`409 key_not_revoked`), which
+/// keeps revocation and permanent removal as two separate, deliberate steps.
+async fn purge_key(p: Arc<Platform>, key_id: &str) -> Result<Response, ApiError> {
+    let now = db::now_string();
+    let id = key_id.to_string();
+    match p.db.run(move |c| db::purge_key(c, &id, &now)).await? {
+        db::PurgeOutcome::Purged(_) => Ok(ok(json!({
+            "id": key_id,
+            "deleted": true,
+        }))),
+        db::PurgeOutcome::NotFound => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "key_not_found",
+            "no such key",
+        )),
+        db::PurgeOutcome::Supplied => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "supplied_key",
+            "this key is supplied by the environment (the configured management key); change or remove that variable and restart the platform instead",
+        )),
+        db::PurgeOutcome::Live => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "key_not_revoked",
+            "only a revoked or expired key may be deleted; revoke this key first",
         )),
     }
 }

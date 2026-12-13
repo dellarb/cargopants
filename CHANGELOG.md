@@ -5,6 +5,15 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Key cleanup (D63): `DELETE /api/v1/keys/{key_id}?purge=true` permanently
+  deletes a revoked or expired key row, so an audit stub can be removed once it
+  is no longer wanted. It is refused for a live key (`409 key_not_revoked`) and
+  for the configured management key (`409 supplied_key`), so revocation stays
+  its own immediate step (D3, D4, D45). The keys page now lists revoked and
+  expired rows in a collapsed "Revoked and expired keys" panel at the bottom
+  instead of mixing them into the working table, and each row there offers
+  Delete. `GET /api/v1/keys` is unchanged and still lists every row.
+
 - Agent onboarding (D61, D62): `GET /api/v1/info` now returns
   `caller.effective_permissions` for a single-app key, so a legacy key (no
   `scope.permissions`) can see it holds `deploy` only before it tries the

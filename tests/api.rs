@@ -1070,6 +1070,153 @@ async fn key_lifecycle_and_lockout_rule() {
     assert_eq!(n, 1);
 }
 
+/// D63: a revoked or expired row can be deleted outright, a live one cannot, and the
+/// supplied key (D45) is refused on this path too.
+#[tokio::test]
+async fn dead_key_rows_can_be_deleted_but_live_ones_cannot() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    let (_, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "agent", "scope": {"type": "host"}}),
+        )
+        .await;
+    let id = made["id"].as_str().unwrap().to_string();
+
+    // A live key is never deleted in one step: revoke first, then delete the stub.
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}?purge=true"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "key_not_revoked"));
+    let still: i64 = h.p.db.with(|c| {
+        c.query_row("SELECT COUNT(*) FROM keys WHERE id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    });
+    assert_eq!(still, 1, "a refused delete leaves the row alone");
+
+    // Unknown and malformed IDs are 404 before anything is touched.
+    for bad in ["k_zzzzzzzzzzzzzzzz", "not-an-id"] {
+        let (s, _, b) = h
+            .api(
+                "DELETE",
+                "/api/v1/keys/{key_id}",
+                &format!("/api/v1/keys/{bad}?purge=true"),
+                Some(BOOTSTRAP),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "key_not_found"),
+            "{bad}"
+        );
+    }
+
+    // Revoked: the stub is now deletable, and the key stays invalid either way.
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}?purge=true"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b, json!({"id": id, "deleted": true}));
+    let (_, listed) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    assert!(
+        !listed["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["id"] == json!(id)),
+        "a deleted row is gone from the listing: {listed}"
+    );
+    // The same URL still answers 404, so a repeated delete cannot resurrect anything.
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}?purge=true"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "key_not_found"));
+
+    // Expired rows are dead too, so they can be deleted without a revoke. The API
+    // refuses a past `expires_at`, so age a valid key in the DB.
+    let (_, expiring) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "aged", "scope": {"type": "host"}, "expires_at": in_days(1)}),
+        )
+        .await;
+    let aged = expiring["id"].as_str().unwrap().to_string();
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE keys SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?1",
+            [&aged],
+        )
+        .unwrap()
+    });
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{aged}?purge=true"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // The one live host key still protects itself: revoking it stays refused (D3), so
+    // the delete path can never empty the platform of its last administrator.
+    let boot_id: String = h.p.db.with(|c| {
+        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    });
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot_id}?purge=true"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "key_not_revoked"));
+}
+
 #[tokio::test]
 async fn app_provisioning_listing_isolation_and_503() {
     let h = Harness::new().await;
@@ -2595,7 +2742,19 @@ async fn the_configured_management_key_is_marked_supplied_and_cannot_be_revoked(
     )
     .await;
     assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"), "{b}");
-    // Still authenticates after the refused revoke.
+    // D63: the same holds when the row is dead and the caller asks to delete it; the
+    // environment would recreate the row at the next start.
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        &format!("/api/v1/keys/{management}?purge=true"),
+        Some(CONFIGURED),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"), "{b}");
+    // Still authenticates after the refused revoke and delete.
     let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(CONFIGURED), None).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     drop((p, router));

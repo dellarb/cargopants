@@ -124,7 +124,9 @@ Rules an operator should know before handing one out:
   or issue or revoke keys. It cannot open a dashboard session.
 - **Revocation** is the existing `DELETE /api/v1/keys/{key_id}` and is
   immediate; create the replacement before revoking the old key, and keep
-  `expires_at` bounded for anything that runs unattended.
+  `expires_at` bounded for anything that runs unattended. A revoked or expired
+  row can be deleted outright afterwards (`?purge=true`, D63); the dashboard
+  keeps those rows in a collapsed list at the bottom of the keys page.
 - **Deleting an app removes it from every set** in the same transaction. If an
   app with the same ID is created later it is a new identity: the old key does
   not regain access, and a fresh key must be issued. Delete or rotate the key

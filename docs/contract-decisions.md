@@ -100,6 +100,7 @@ no second auth system and makes lockout through the API impossible.
   years out, or `null` for never. Checked on every request; no grace period.
 - **Revocation** is immediate (`DELETE /keys/{key_id}`), keeps the row as an
   audit stub (`revoked_at`), invalidates its sessions, and is idempotent.
+  The stub can later be deleted outright with `?purge=true` (D63).
 - **Errors**: `401 invalid_key` (unknown or malformed), `401 key_expired`,
   `401 key_revoked`. Revealing expiry to the holder of the token leaks
   nothing to anyone else.
@@ -2487,3 +2488,28 @@ the layer that hides what UID separation cannot.
   Upstream's site is a single-page app that answers any path with `200`, so
   the tag URL follows upstream's own `releases` and download URL layout and is
   not something a server-side check can prove.
+
+### D63 — A dead key row can be deleted, and the dashboard keeps stubs out of the way
+
+- **Choice: `DELETE /api/v1/keys/{key_id}?purge=true` permanently removes an
+  already dead key row** — revoked, or past its `expires_at`. That is the same
+  URL, scope (host only) and CSRF rule as revocation (D4); the parameter only
+  chooses between "stop the key working" and "stop listing the stub". The
+  response is `{"id", "deleted": true}` (`KeyDeleted`).
+- **Two deliberate steps, never one.** Purge is refused for a key that is
+  neither revoked nor expired (`409 key_not_revoked`), so a delete can never
+  double as an unlogged revocation, and a caller that omits the flag can only
+  ever revoke. The supplied key (D45) is refused as before (`409 supplied_key`):
+  the next start would recreate its row. Removing a stub changes no
+  authentication outcome — the key already fails with `401 key_revoked` or
+  `401 key_expired` — and its sessions are already gone (D10).
+- **What it costs: the audit stub.** The row is the only record in the platform
+  of that key's name, scope and dates; deleting it is the operator explicitly
+  giving that up. Notifications already emitted for `key.created` /
+  `key.revoked` are unaffected, and `key.revoked` is not re-emitted. Deleting an
+  app still removes its keys (D4) without needing this parameter.
+- **The dashboard splits the list.** `GET /api/v1/keys` still returns every row
+  (D4), unchanged; the keys page renders the live rows as before and puts
+  revoked and expired rows in a collapsed "Revoked and expired keys" panel at
+  the bottom, with a Delete action per row. Only the presentation moved, so the
+  API's audit view is still complete for any client that asks for it.

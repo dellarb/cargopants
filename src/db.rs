@@ -729,6 +729,39 @@ pub enum RevokeOutcome {
     Supplied,
 }
 
+pub enum PurgeOutcome {
+    /// The audit stub is gone; the returned row is what it held before removal.
+    Purged(Box<KeyRow>),
+    NotFound,
+    /// D45: the configured management key's row comes back on the next start.
+    Supplied,
+    /// D63: only a revoked or expired row may be purged; a live key is refused so
+    /// a delete can never double as an unlogged revocation.
+    Live,
+}
+
+/// D63: permanently remove an already-dead key row (revoked or expired), together with
+/// its app-set entries and sessions. The row is the audit stub, so this is the operator
+/// explicitly giving up that record; a live key must be revoked first.
+pub fn purge_key(c: &mut Connection, id: &str, now: &str) -> rusqlite::Result<PurgeOutcome> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(key) = key_by_id(&tx, id)? else {
+        return Ok(PurgeOutcome::NotFound);
+    };
+    if is_supplied_key(&tx, &key.id)? {
+        return Ok(PurgeOutcome::Supplied);
+    }
+    let expired = key.expires_at.as_deref().is_some_and(|at| at <= now);
+    if key.revoked_at.is_none() && !expired {
+        return Ok(PurgeOutcome::Live);
+    }
+    tx.execute("DELETE FROM sessions WHERE key_id = ?1", [id])?;
+    tx.execute("DELETE FROM key_app_scopes WHERE key_id = ?1", [id])?;
+    tx.execute("DELETE FROM keys WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(PurgeOutcome::Purged(Box::new(key)))
+}
+
 /// D3/D4: immediate, idempotent, and never the last live non-expiring host key.
 pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcome> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;

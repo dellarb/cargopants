@@ -623,11 +623,25 @@ async function main() {
     await page.getByRole("heading", { name: "API keys" }).waitFor();
     const after = await page.locator("body").innerText();
     assert.equal(after.includes(token), false, "token reappeared after dismiss/navigation");
-    // Revoke it from the list.
+    // Revoke it from the list. D63: the revoked row leaves the working table and
+    // appears in the collapsed stub panel at the bottom of the page.
     const row = page.locator("tr", { hasText: "browser agent" });
     await row.getByRole("button", { name: "Revoke" }).click();
     await page.locator(".modal .button.danger").click();
-    await page.locator("tr", { hasText: "browser agent" }).filter({ hasText: "revoked" }).waitFor();
+    const stubPanel = page.locator("details#revoked-keys");
+    await stubPanel.locator("summary").filter({ hasText: "Revoked and expired keys" }).waitFor();
+    await page.locator("details#revoked-keys").evaluate((d) => { d.open = true; });
+    await stubPanel.locator("tr", { hasText: "browser agent" }).filter({ hasText: "revoked" }).waitFor();
+    assert.equal(
+      await page.locator(".card", { hasText: "Existing keys" }).locator("tr", { hasText: "browser agent" }).count(),
+      0,
+      "a revoked key must not stay in the working table"
+    );
+    await page.screenshot({ path: path.join(evidenceDir, "keys-revoked-panel.png") });
+    // D63: the stub can be deleted outright, and then it is gone from the page.
+    await stubPanel.locator("tr", { hasText: "browser agent" }).getByRole("button", { name: "Delete" }).click();
+    await page.locator(".modal .button.danger").click();
+    await page.locator("tr", { hasText: "browser agent" }).waitFor({ state: "detached" });
   });
 
   if (process.env.SUPPLIED_KEY_NAME) {
@@ -881,7 +895,11 @@ async function main() {
       const row = page.locator("tr", { hasText: "second operator" });
       await row.getByRole("button", { name: "Revoke" }).click();
       await page.locator(".modal .button.danger").click();
-      await page.locator("tr", { hasText: "second operator" }).filter({ hasText: "revoked" }).waitFor();
+      // D63: the revoked stub lives in the collapsed panel, not the working table.
+      const stubs = page.locator("details#revoked-keys");
+      await stubs.locator("summary").waitFor();
+      await stubs.evaluate((d) => { d.open = true; });
+      await stubs.locator("tr", { hasText: "second operator" }).filter({ hasText: "revoked" }).waitFor();
       // The other browser's next request finds its session gone and shows the login page.
       await other.locator('[data-nav="host"]').click();
       await other.locator('input[type="password"]').first().waitFor();
