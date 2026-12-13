@@ -186,6 +186,17 @@ and each app's permissions, and the usual Revoke and Rotate controls apply.
 Rotate asks for confirmation, states that the current token stops working at
 once, and shows the new token once for you to copy.
 
+**Edit** changes what a key may do without touching its token: the same wizard
+opens pre-filled with the key's name, expiry, duties, apps and per-app
+permissions, and **Finish and save** replaces the stored scope. A client already
+using the key keeps its token and gets the new permissions on its next request.
+The whole scope is replaced, so anything you untick is gone; the cap is
+re-checked, and a set larger than the cap is refused rather than trimmed.
+Revoke and reissue instead when the credential itself must change. The
+environment-supplied management key and already revoked or expired rows have no
+Edit button, because their settings cannot change (`409 supplied_key` /
+`409 key_not_revoked`).
+
 ## Compose and env-file setup
 
 Both Compose files already load an optional env file (`.env` by default,

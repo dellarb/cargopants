@@ -5,6 +5,14 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- Edit a key's settings in place (D67): `PATCH /api/v1/keys/{key_id}` changes a
+  live key's name, expiry and whole scope — including moving between host, one-app
+  and app-set shapes and changing the app duties and cap — without issuing a new
+  token, so clients already holding the key keep working and simply get the new
+  permissions. The configured management key (`409 supplied_key`) and revoked or
+  expired rows (`409 key_not_revoked`) are refused, and the D64 cap still counts
+  every app the key reaches. The keys page gains an **Edit** button that opens the
+  same two-step wizard, pre-filled from the row and saving with **Finish and save**.
 - Optional LAN egress (D66): a per-app `PLATFORM_LAN_EGRESS` (`off`, default,
   or `on`; host keys only) lets the existing egress broker also admit RFC 1918
   and IPv6 unique-local destinations, and only while `PLATFORM_EGRESS` is on

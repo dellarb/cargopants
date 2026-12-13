@@ -135,6 +135,19 @@ key created them. Revoke
 it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
 from every set, and a later app that reuses the ID inherits nothing.
 
+To change what a key may do without changing its credential, call
+`PATCH /api/v1/keys/{key_id}` with a host key (D67): `name`, `expires_at`
+(`null` clears it) and `scope`, each validated exactly as on create. A `scope`
+you send is the key's **whole** new scope, not a merge, and it may move the key
+between host, `app` and `apps` shapes, including its `app_management` duties and
+cap. The token, id and `created_at` stay, so a client already holding the key
+keeps working and sees the new permissions on its next request. An absent field
+is left alone and an empty body is `422`. The configured management key is
+`409 supplied_key`, a revoked or expired row is `409 key_not_revoked` (use
+`rotate` or issue a new key), and the D64 cap still counts every app the key
+reaches, so a set larger than `max_apps` is `422`. An app key gets
+`403 forbidden_scope`.
+
 To replace a key's token without recreating it (a leaked or shared
 credential), call `POST /api/v1/keys/{key_id}/rotate` with a host key (D65).
 The key keeps its id, name, scope, permissions and expiry; the response is the
@@ -686,7 +699,7 @@ restart), releases (upload ZIP, activate with timeout polling, delete
 inactive), variables and `PLATFORM_*` settings (secrets masked and
 write-only), logs (filter, page, clear), export/import, backups (opt-in triggers, retention and restore), host settings and
 status (with each limit's true enforcement kind), and keys (token shown
-once at creation, with Revoke and Rotate controls per row). Permanent app deletion lives in a danger zone that
+once at creation, with Edit, Revoke and Rotate controls per row). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. Notification
 settings and per-channel test buttons are on the Host page.
 

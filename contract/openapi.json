@@ -728,6 +728,64 @@
             "$ref": "#/components/responses/Conflict"
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "keys"
+        ],
+        "operationId": "updateKey",
+        "summary": "Change a live key's name, expiry and scope in place (D67). The token never changes.",
+        "description": "Edit a key's settings without issuing a new credential: a client that already holds\nthe token keeps working and sees the new scope on its next request. `scope`, when\nsent, is the key's **whole** new scope, never a merge: `apps` omitted means an empty\nset, and `app_management` omitted means no duties. The same validation as creation\napplies (an `apps` scope needs at least one app unless it may create apps; the cap\ncounts every app the key reaches, and naming more apps than the cap is `422`).\n\n`name` is validated like a create; `expires_at` must be in the future and at most ten\nyears out, or `null` to clear it. An absent field is left unchanged, so an empty body\nis `422`. A scope may freely move between `host`, `app` and `apps`; the D3 lockout\nrule is unaffected because editing never creates or revives a key.\n\nRefused: the configured management key (`409 supplied_key`, D45), and a revoked or\nexpired row (`409 key_not_revoked`), because giving a dead credential a scope would\ncreate access nobody asked for. Creating an app is not part of an edit: the dashboard\ncreates the app first, then adds it to the set in the same save.\n",
+        "x-status": "implemented",
+        "x-phase": 1,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated key metadata (never a token).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
       }
     },
     "/api/v1/keys/{key_id}/rotate": {
@@ -3587,7 +3645,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -4852,6 +4910,29 @@
           "supplied": {
             "type": "boolean",
             "description": "True for the one row the configured management key owns (D45): its token comes\nfrom the operator environment, so it cannot be revoked through the API\n(`409 supplied_key`) and the next start re-applies it.\n"
+          }
+        }
+      },
+      "KeyUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "D67 body of `PATCH /api/v1/keys/{key_id}`. Every field is optional, but each one sent\nis a full statement; an absent field is left as it is and an empty object is `422`.\n",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Future and ≤ 10 years, or null for never. Absent leaves the current expiry."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/KeyScope"
           }
         }
       },

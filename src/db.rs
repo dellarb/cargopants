@@ -895,6 +895,82 @@ pub fn rotate_key(
     })
 }
 
+/// D67: the outcome of rewriting one key's settings in place.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Updated,
+    NotFound,
+    /// D45: the environment re-applies this credential's row on every start, so an edit
+    /// would silently revert; refused like a rotation.
+    Supplied,
+    /// D4/D63: a revoked or expired row cannot authenticate, so giving it a scope would
+    /// create access nobody asked for through a dead credential.
+    Dead,
+}
+
+/// D67: rewrite one live key's name, expiry and scope in a single transaction, so the
+/// key can never hold a scope that does not match its scope rows. The token, id and
+/// creation time are untouched: editing settings never issues a credential.
+///
+/// `key` carries the new name, expiry, scope type and app id; `scopes` and `management`
+/// are the new app-set rows (empty and default for a host or single-app key), replacing
+/// whatever the key held before.
+pub fn update_key_scope(
+    c: &mut Connection,
+    id: &str,
+    key: &KeyRow,
+    scopes: &[KeyAppScope],
+    management: &KeyAppManagement,
+) -> rusqlite::Result<UpdateOutcome> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(current) = key_by_id(&tx, id)? else {
+        return Ok(UpdateOutcome::NotFound);
+    };
+    if is_supplied_key(&tx, &current.id)? {
+        return Ok(UpdateOutcome::Supplied);
+    }
+    let expired = current
+        .expires_at
+        .as_deref()
+        .is_some_and(|at| at <= now_string().as_str());
+    if current.revoked_at.is_some() || expired {
+        return Ok(UpdateOutcome::Dead);
+    }
+    tx.execute(
+        "UPDATE keys SET name = ?2, expires_at = ?3, scope_type = ?4, app_id = ?5, app_permissions = ?6 WHERE id = ?1",
+        params![
+            current.id,
+            key.name,
+            key.expires_at,
+            key.scope_type,
+            key.app_id,
+            key.app_permissions
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM key_app_scopes WHERE key_id = ?1",
+        [&current.id],
+    )?;
+    tx.execute(
+        "DELETE FROM key_app_management WHERE key_id = ?1",
+        [&current.id],
+    )?;
+    if !management.is_none() {
+        tx.execute(
+            "INSERT INTO key_app_management(key_id,can_create,max_apps,can_delete) VALUES(?1,?2,?3,?4)",
+            params![current.id, management.create, management.max_apps, management.delete],
+        )?;
+    }
+    for s in scopes {
+        tx.execute(
+            "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,?3)",
+            params![current.id, s.app, s.permissions],
+        )?;
+    }
+    tx.commit()?;
+    Ok(UpdateOutcome::Updated)
+}
+
 pub enum PurgeOutcome {
     /// The audit stub is gone; the returned row is what it held before removal.
     Purged(Box<KeyRow>),

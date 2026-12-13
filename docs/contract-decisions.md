@@ -2693,3 +2693,47 @@ the layer that hides what UID separation cannot.
   existing mock-resolver success case and by the unit test that completes a
   real connect on a broker socket. Native validation on a real private network
   remains to be recorded by the operator.
+
+### D67 — A live key's settings can be edited in place, without a new token
+
+- **Problem.** D60 and D64 told operators to "revoke and reissue" when a key's
+  scope or duties changed. That is correct for a leaked credential and wrong
+  for a routine change: adding one app to a set or raising a cap forced a new
+  token, so every client using the key had to be reconfigured. The dashboard
+  had no way to fix a key issued with the wrong duties.
+- **Decision.** `PATCH /api/v1/keys/{key_id}` replaces a live key's `name`,
+  `expires_at` and `scope`. The token, the id and `created_at` never change, so
+  a holder keeps authenticating and simply sees the new scope on its next
+  request. Rotation (D65) remains the operation for "this credential is
+  compromised"; editing is the operation for "this key should do something
+  else".
+- **Whole scope, never a merge.** `scope`, when sent, is validated and stored
+  exactly as on create (the same parser), replacing the key's scope rows and
+  its `app_management` row in one transaction. An omitted `apps` list is an
+  empty set and an omitted `app_management` is no duties, so an operator cannot
+  accidentally keep a duty they meant to drop. An absent top-level field is
+  left unchanged; an empty body is `422`, because it can only be a mistake.
+- **Scope may change type.** A key can move between `host`, `app` and `apps`,
+  including to and from host. Editing never creates or revives a key, so the
+  D3 last-host-key rule is unaffected; the only thing that could remove host
+  authority here is making the last live host key an app key, which is the same
+  deliberate act as rotating that key's scope and is reported to the caller.
+- **Refusals.** The configured management key is `409 supplied_key` (D45: the
+  variable re-applies its value at every start, so an edit would revert). A
+  revoked or expired row is `409 key_not_revoked` (D63's code and spirit):
+  giving a dead credential a scope would create access nobody asked for. A
+  named app that does not exist or is mid-deletion is `404 app_not_found`, as
+  on create.
+- **Cap.** The D64 cap still counts every app the key reaches, so a set larger
+  than `max_apps` is `422` — editing cannot be used to exceed the limit the
+  key was given, and lowering the cap below the current set is refused rather
+  than silently dropping apps.
+- **Inline creation.** The edit wizard keeps the create step's "create a new
+  app now" control, but the app is made by `POST /apps` (as on creation) and
+  then named in the saved scope; the edit request itself never creates an app,
+  so it cannot smuggle one in outside the cap or skip app provisioning.
+- **Dashboard.** Every live non-supplied row gains **Edit**, which opens the
+  same two-step wizard used for creation, pre-filled with the key's name,
+  expiry, duties, apps and per-app grants. The only new control is the Save
+  button; step 1 is unchanged in shape, so an operator who knows the creation
+  flow already knows this one.

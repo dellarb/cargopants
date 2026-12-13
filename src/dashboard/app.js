@@ -2768,7 +2768,8 @@
 
   /* One table renderer for both lists: `stubs` adds the deletion action and the
      dead-key wording, so the two tables cannot drift apart. */
-  function buildKeysTable(rows, stubs, canRotate) {
+  function buildKeysTable(rows, stubs, canRotate, appOptions) {
+    appOptions = appOptions || [];
     var table = el("table", null);
     table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
     rows.forEach(function (key) {
@@ -2838,6 +2839,15 @@
             if (done) renderKeys();
           });
         });
+        // D67: change what this key may do without issuing a new token, through the same
+        // wizard used to create one, pre-filled from the row.
+        if (canRotate) {
+          var editBtn = el("button", { type: "button", class: "button small" }, "Edit");
+          editBtn.addEventListener("click", function () {
+            openKeyDialog(appOptions, key);
+          });
+          actionCell.appendChild(editBtn);
+        }
         // D65: replace the token in place; the key keeps its id, name, scope and
         // expiry, so nothing else has to be re-entered. Only a host key or
         // session can rotate, so the button appears only for a host caller.
@@ -2961,7 +2971,7 @@
       listCard.appendChild(el("p", { class: "muted" }, "No active keys."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
-      tableWrap.appendChild(buildKeysTable(liveKeys, false, canRotate));
+      tableWrap.appendChild(buildKeysTable(liveKeys, false, canRotate, appOptions));
       listCard.appendChild(tableWrap);
     }
     wrap.appendChild(listCard);
@@ -2974,7 +2984,7 @@
       var deadBody = el("div", null,
         el("p", { class: "muted small" }, "A revoked or expired row is kept as an audit stub. Deleting one removes it from this list for good; the key stays invalid either way. Deleting an app removes its keys too."));
       var deadWrap = el("div", { class: "table-wrap" });
-      deadWrap.appendChild(buildKeysTable(deadKeys, true, canRotate));
+      deadWrap.appendChild(buildKeysTable(deadKeys, true, canRotate, appOptions));
       deadBody.appendChild(deadWrap);
       deadCard.appendChild(deadBody);
       wrap.appendChild(deadCard);
@@ -2984,15 +2994,31 @@
     newKey.disabled = false;
   }
 
-  function openKeyDialog(appOptions) {
+  /* An RFC 3339 timestamp as a `datetime-local` value in the browser's own zone. */
+  function toLocalInput(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  function openKeyDialog(appOptions, editing) {
     closeModal();
-    var dialog = el("dialog", { class: "modal", "aria-label": "New key" });
+    // D67: `editing` is a key from the list; the same wizard then saves its settings in
+    // place instead of issuing a new credential. The token is never part of an edit.
+    var dialog = el("dialog", { class: "modal", "aria-label": editing ? "Edit key" : "New key" });
     var alertSlot = el("div", null);
     var nameInput = textInput({ placeholder: "e.g. notes agent", maxlength: 64, required: true });
+    var initialScope = editing ? (editing.scope || {}) : { type: "apps" };
+    // A key made before D60 (or by the API directly) may still be a single-app key; the
+    // dashboard cannot express that shape, so it edits the same app as a one-app set.
+    var legacyApp = (initialScope.apps || []).length ? null : initialScope.app || null;
+    var initialApps = editing ? (initialScope.apps || []) : [];
     var scopeSelect = selectInput([
       { value: "host", label: "Host key (full access) — explicit choice" },
       { value: "apps", label: "Scoped app key (one or more apps, own permissions)" },
-    ], "apps", updateFields);
+    ], initialScope.type === "host" ? "host" : "apps", updateFields);
     // D60: the explicit set. Each app is a row with an include checkbox and the five
     // existing app permissions beside it; nothing is selected by default and no app is
     // implied later, so the operator names exactly what the credential reaches.
@@ -3050,6 +3076,7 @@
     inlineInput.setAttribute("aria-label", "New app ID");
     var inlineBtn = el("button", { type: "button", class: "button small" }, "Create app");
     var inlineCreated = false;
+    var savedSettings = false;
     var appsWrap = el("div", { class: "stack" },
       el("strong", null, "Step 2 of 2 — which existing apps may this scoped app key reach?"),
       appRowsStack,
@@ -3058,6 +3085,34 @@
         field("Or create a new app now", el("div", { class: "row" }, inlineInput, inlineBtn),
           "Creates a real, empty app on this host immediately and adds it here with Deploy only. It stays on the host even if you cancel this wizard or never issue the key; cancelling does not delete it.")));
     appsWrap.hidden = true;
+    if (editing) {
+      nameInput.value = editing.name || "";
+      var mgmt = initialScope.app_management || {};
+      createAppsBox.checked = !!mgmt.create_apps;
+      deleteAppsBox.checked = !!mgmt.delete_apps;
+      unlimitedBox.checked = !!mgmt.unlimited;
+      if (mgmt.max_apps) maxInput.value = String(mgmt.max_apps);
+      if (editing.expires_at) {
+        expirySelect.value = "at";
+        expiryInput.value = toLocalInput(editing.expires_at);
+        expiryWrap.hidden = false;
+      }
+      initialApps.forEach(function (entry) {
+        var row = appScopeRows.filter(function (r) { return r.app === entry.app; })[0];
+        if (!row) {
+          appOptions.push({ value: entry.app, label: entry.app });
+          row = makeAppRow({ value: entry.app, label: entry.app }, false);
+          appScopeRows.push(row);
+          appRowsStack.appendChild(row.row);
+        }
+        row.include.checked = true;
+        var perms = entry.permissions || {};
+        KEY_PERMISSION_LABELS.forEach(function (p) {
+          row.permissions[p[0]].checked = !!perms[p[0]];
+          row.permissions[p[0]].disabled = false;
+        });
+      });
+    }
     var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one below, or go back to step 1 and allow this key to create apps itself.");
     appsEmpty.hidden = !!appScopeRows.length;
     appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
@@ -3101,7 +3156,9 @@
       scopeField.hidden = nameField.hidden = expiryField.hidden = step === 2;
       expiryWrap.hidden = step === 2 || expirySelect.value !== "at";
       backBtn.hidden = !(isSet && step === 2);
-      createBtn.textContent = isSet ? (step === 1 ? "Next" : "Finish and create key") : "Create key";
+      createBtn.textContent = isSet
+        ? (step === 1 ? "Next" : editing ? "Finish and save" : "Finish and create key")
+        : editing ? "Save changes" : "Create key";
     }
     var expirySelect = selectInput([
       { value: "never", label: "Never expires" },
@@ -3134,10 +3191,12 @@
     });
     dialog.addEventListener("close", function () {
       dialog.remove();
-      // An app made in the wizard is real; show it even when no key was issued.
-      if (inlineCreated && state.authenticated && api.parseRoute(location.hash).view === "keys") renderKeys();
+      // An app made in the wizard is real; show it even when no key was issued. A saved
+      // edit must refresh the table too, so the row shows the settings that were stored.
+      if ((inlineCreated || (editing && savedSettings)) &&
+          state.authenticated && api.parseRoute(location.hash).view === "keys") renderKeys();
     });
-    dialog.append(el("h2", null, "New key"), form);
+    dialog.append(el("h2", null, editing ? "Edit key settings" : "New key"), form);
     modalRoot.appendChild(dialog);
     dialog.showModal();
     form.addEventListener("submit", async function (event) {
@@ -3186,22 +3245,38 @@
         }
         scope = built.scope;
       }
-      var payload = { name: nameInput.value.trim(), scope: scope, expires_at: null };
-      if (!payload.name) {
-        alertSlot.appendChild(alertBox("error", null, "Give the key a name."));
-        return;
-      }
+      // An expiry is only ever sent when one was chosen; on an edit, "never" clears it.
+      var expiry = null;
       if (expirySelect.value === "at") {
         if (!expiryInput.value) {
           alertSlot.appendChild(alertBox("error", null, "Pick an expiry date/time, or choose “never”."));
           return;
         }
-        payload.expires_at = new Date(expiryInput.value).toISOString();
+        expiry = new Date(expiryInput.value).toISOString();
       }
-      setBusy(createBtn, true, "Creating…");
+      var name = nameInput.value.trim();
+      if (!name) {
+        alertSlot.appendChild(alertBox("error", null, "Give the key a name."));
+        return;
+      }
+      setBusy(createBtn, true, editing ? "Saving…" : "Creating…");
       fields.inert = true;
       cancel.disabled = true;
       try {
+        if (editing) {
+          // D67: the whole new scope replaces the old one; the token is untouched, so
+          // whoever already holds this key simply gets the new permissions.
+          var saved = await transport.request("/api/v1/keys/" + encodeURIComponent(editing.id), {
+            method: "PATCH",
+            body: { name: name, scope: scope, expires_at: expiry },
+          });
+          if (!dialog.isConnected) return;
+          savedSettings = true;
+          dialog.close();
+          toast("success", "Key settings saved. Its token is unchanged.");
+          return;
+        }
+        var payload = { name: name, scope: scope, expires_at: expiry };
         var created = await transport.request("/api/v1/keys", { method: "POST", body: payload });
         if (!dialog.isConnected) return;
         showTokenOnce(created.token);

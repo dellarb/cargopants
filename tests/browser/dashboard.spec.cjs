@@ -979,6 +979,45 @@ async function main() {
     await page.locator("tr", { hasText: "explicit host" }).getByText(/host/).first().waitFor();
   });
 
+  await step("Edit a key's settings in place through the same wizard; its token is unchanged (D67)", async () => {
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("heading", { name: "API keys" }).waitFor();
+    const row = page.locator("tr", { hasText: "nothing agent" });
+    await row.getByRole("button", { name: "Edit" }).click();
+    const dialog = page.locator("dialog");
+    // The wizard opens pre-filled from the row, not empty.
+    assert.equal(await dialog.getByLabel("Key name", { exact: true }).inputValue(), "nothing agent");
+    assert.equal(await dialog.getByLabel("Scope").inputValue(), "apps");
+    assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
+    assert.equal(await dialog.getByLabel("Include wizardapp").isChecked(), true);
+    assert.equal(await dialog.getByLabel("Include notes").isChecked(), true);
+    // Step 1: grant the duties and a cap, then go on to the apps.
+    await dialog.getByLabel("Create apps").check();
+    await dialog.getByLabel("Maximum number of apps", { exact: true }).fill("3");
+    await dialog.getByLabel("Delete apps").check();
+    await dialog.getByRole("button", { name: "Next" }).click();
+    // Step 2: drop one app and narrow the other's permissions.
+    await dialog.getByLabel("Include notes").uncheck();
+    await dialog.getByLabel("read on wizardapp").check();
+    await page.screenshot({ path: path.join(evidenceDir, "key-edit-wizard.png") });
+    await dialog.getByRole("button", { name: "Finish and save" }).click();
+    // An edit never shows a token; it saves and returns to the list.
+    assert.equal(await page.getByLabel(/New key token/).count(), 0, "an edit must not issue a token");
+    await page.getByText(/Key settings saved\./).first().waitFor();
+    const after = page.locator("tr", { hasText: "nothing agent" });
+    await after.getByText("apps: 1").waitFor();
+    await after.getByText(/can create apps \(max 3\)/).waitFor();
+    await after.getByText(/can delete its apps/).waitFor();
+    await after.locator("span.mono", { hasText: "notes" }).count().then(n => assert.equal(n, 0, "the dropped app is gone"));
+    // Nothing else changed: the row is the same key and it can still edit.
+    assert.equal(await after.getByRole("button", { name: "Edit" }).count(), 1);
+    // A revoked row has no Edit, and the supplied row has none either.
+    const stubs = page.locator("details#revoked-keys");
+    if (await stubs.count()) {
+      assert.equal(await stubs.getByRole("button", { name: "Edit" }).count(), 0);
+    }
+  });
+
   await step("revoking a host key ends its browser session at once", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();

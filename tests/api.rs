@@ -3529,3 +3529,204 @@ async fn delete_needs_the_duty_and_lifecycle_follows_the_addressed_apps_deploy_g
     .await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
 }
+
+/// D67: a live key's settings change in place, the token never does, and the shapes the
+/// dashboard can produce stay within what creation would allow.
+#[tokio::test]
+async fn key_settings_edit_in_place_without_changing_the_token() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("bravo").await;
+    h.create_app("other").await;
+    let (token, created) = issue_ok(&h, json!({"type": "apps", "apps": [{"app": "alpha"}]})).await;
+    let id = created["id"].as_str().unwrap().to_string();
+    async fn patch(h: &Harness, id: &str, body: Value) -> (StatusCode, Value) {
+        h.send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            BOOTSTRAP,
+            body,
+        )
+        .await
+    }
+
+    // An empty body changes nothing, so it is a mistake, not a no-op.
+    let (s, b) = patch(&h, &id, json!({})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    // A bad name is the create rule, not a relaxed one.
+    let (s, b) = patch(&h, &id, json!({"name": ""})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+
+    // The dashboard's edit: more apps, per-app grants and both duties, all at once.
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({
+            "name": "renamed operator",
+            "expires_at": null,
+            "scope": {"type": "apps",
+                "apps": [{"app": "alpha", "permissions": {"deploy": true, "read_records": true}},
+                         {"app": "bravo", "permissions": {"deploy": true}}],
+                "app_management": {"create_apps": true, "max_apps": 5, "delete_apps": true}},
+        }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["name"], "renamed operator");
+    assert_eq!(b["scope"]["apps"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        b["scope"]["apps"][0]["permissions"]["read_records"],
+        json!(true)
+    );
+    assert_eq!(b["scope"]["app_management"]["create_apps"], json!(true));
+    assert_eq!(b["scope"]["app_management"]["delete_apps"], json!(true));
+    assert!(
+        b.get("token").is_none(),
+        "an edit never returns a token: {b}"
+    );
+
+    // The caller's existing token still works and sees exactly the new reach.
+    assert_eq!(app_ids(&h, &token).await, vec!["alpha", "bravo"]);
+    let (s, _) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/other", Some(&token))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&token)).await;
+    assert_eq!(info["caller"]["scope"], b["scope"]);
+
+    // Removing an app takes its reach away, and the removed duty really is gone: the old
+    // cap no longer applies but a create now needs the duty it was just stripped of.
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "apps", "apps": [{"app": "bravo"}]}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(app_ids(&h, &token).await, vec!["bravo"]);
+    assert!(b["scope"].get("app_management").is_none(), "{b}");
+    let (s, _) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            &token,
+            json!({"id": "made-by-key"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "the create duty was removed");
+
+    // The cap still counts what the key reaches: more apps than max_apps is refused.
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "apps",
+        "apps": [{"app": "alpha"}, {"app": "bravo"}, {"app": "other"}],
+        "app_management": {"create_apps": true, "max_apps": 2}}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    // And an empty set still needs the create duty.
+    let (s, b) = patch(&h, &id, json!({"scope": {"type": "apps", "apps": []}})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+
+    // A missing app is a 404, exactly as on create.
+    let (s, _) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "apps", "apps": [{"app": "nope"}]}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // The dashboard's inline creation makes the app first, then adds it in the edit; the
+    // key then holds exactly the grants the operator ticked, nothing implied.
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            BOOTSTRAP,
+            json!({"id": "fresh", "mode": "on-demand"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "apps",
+        "apps": [{"app": "bravo"}, {"app": "fresh", "permissions": {"deploy": true}}]}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(app_ids(&h, &token).await, vec!["bravo", "fresh"]);
+    // `create_app` is not part of an edit: an unknown field is refused, not ignored.
+    let (s, b) = patch(&h, &id, json!({"create_app": "sneaky"})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+
+    // A key can become a host key and back again; the expiry can be set and cleared.
+    // A far-future expiry is refused by the same rule as on create (≤ 10 years).
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "host"}, "expires_at": "2999-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let soon = "2030-01-01T00:00:00Z";
+    let (s, b) = patch(
+        &h,
+        &id,
+        json!({"scope": {"type": "host"}, "expires_at": soon}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["scope"], json!({"type": "host"}));
+    assert!(b["expires_at"].is_string(), "{b}");
+    let (s, b) = patch(&h, &id, json!({"expires_at": null})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["expires_at"], Value::Null);
+    // The token still authenticates after each change.
+    let (_, apps) = h.get("/api/v1/apps", "/api/v1/apps", Some(&token)).await;
+    assert_eq!(apps["apps"].as_array().unwrap().len(), 4);
+
+    // A revoked key cannot be edited into reach: it is dead, and 409 says so.
+    let (s, _) = h
+        .send(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            BOOTSTRAP,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = patch(&h, &id, json!({"scope": {"type": "host"}})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["error"]["code"], "key_not_revoked");
+    // An unknown key is a 404, not a create.
+    let (s, _) = h
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            "/api/v1/keys/k_aaaaaaaaaaaaaaaa",
+            BOOTSTRAP,
+            json!({"name": "x"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // An app key cannot edit anything: this is host authority.
+    let (app_token, _) = issue_ok(&h, json!({"type": "app", "app": "alpha"})).await;
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            &app_token,
+            json!({"name": "mine now"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}

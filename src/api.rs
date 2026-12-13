@@ -269,6 +269,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         delete(revoke_key).with_state(p.clone()),
     );
+    // D67: change a live key's settings in place; the credential itself never changes.
+    r.add(
+        "PATCH",
+        "/api/v1/keys/{key_id}",
+        &[Host],
+        patch(update_key).with_state(p.clone()),
+    );
     // D65: the same URL, a different operation (rotate the credential in place).
     r.add(
         "POST",
@@ -1576,34 +1583,39 @@ struct KeyCreateReq {
     expires_at: Option<String>,
 }
 
-async fn create_key(
-    State(p): State<Arc<Platform>>,
-    JsonBody(req): JsonBody<KeyCreateReq>,
-) -> Result<Response, ApiError> {
-    validate::key_name(&req.name)
-        .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
+/// A validated scope, ready to be stored on a key row. Shared by create and the D67
+/// in-place update so the two can never accept different shapes.
+struct ParsedScope {
+    kind: String,
+    app_id: Option<String>,
+    app_permissions: u8,
+    scopes: Vec<db::KeyAppScope>,
+    management: db::KeyAppManagement,
+}
+
+fn parse_key_scope(scope: KeyScopeReq) -> Result<ParsedScope, ApiError> {
     let field = |name: &str| json!({"field": name});
-    if req.scope.kind != "apps" && req.scope.apps.is_some() {
+    if scope.kind != "apps" && scope.apps.is_some() {
         return Err(
             ApiError::validation("scope.apps requires scope.type `apps`")
                 .details(field("scope.apps")),
         );
     }
-    if req.scope.kind != "apps" && req.scope.app_management.is_some() {
+    if scope.kind != "apps" && scope.app_management.is_some() {
         return Err(
             ApiError::validation("scope.app_management requires scope.type `apps`")
                 .details(field("scope.app_management")),
         );
     }
-    let management = app_management_from(req.scope.app_management)?;
-    if req.scope.kind == "apps" && (req.scope.app.is_some() || req.scope.permissions.is_some()) {
+    let management = app_management_from(scope.app_management)?;
+    if scope.kind == "apps" && (scope.app.is_some() || scope.permissions.is_some()) {
         return Err(
             ApiError::validation("an apps key takes scope.apps only, not scope.app")
                 .details(field("scope.apps")),
         );
     }
     let mut app_scopes: Vec<db::KeyAppScope> = Vec::new();
-    if let Some(list) = req.scope.apps {
+    if let Some(list) = scope.apps {
         // D64: there is no fixed ceiling; a key that may create apps may also start empty.
         if list.is_empty() && !management.create {
             return Err(ApiError::validation(
@@ -1642,7 +1654,7 @@ async fn create_key(
         ))
         .details(field("scope.app_management.max_apps")));
     }
-    let app_id = match (req.scope.kind.as_str(), req.scope.app) {
+    let app_id = match (scope.kind.as_str(), scope.app) {
         ("host", None) => None,
         ("host", Some(_)) => {
             return Err(ApiError::validation("a host key has no app").details(field("scope.app")));
@@ -1671,14 +1683,26 @@ async fn create_key(
             );
         }
     };
-    let app_permissions = match (app_id.is_some(), req.scope.permissions) {
+    let app_permissions = match (app_id.is_some(), scope.permissions) {
         (true, Some(permissions)) => permissions.bits() | AppPermissions::GRANULAR,
         (true, None) => AppPermission::Deploy as u8,
         (false, None) => 0,
         (false, Some(_)) => return Err(ApiError::validation("permissions require an app key")),
     };
-    let expires_at = match req.expires_at {
-        None => None,
+    Ok(ParsedScope {
+        kind: scope.kind,
+        app_id,
+        app_permissions,
+        scopes: app_scopes,
+        management,
+    })
+}
+
+/// Shared by create and update: an absent expiry means no expiry; a present one must be
+/// in the future and at most ten years out.
+fn parse_expiry(expires_at: Option<String>) -> Result<Option<String>, ApiError> {
+    match expires_at {
+        None => Ok(None),
         Some(text) => {
             let t = db::parse_time(&text).ok_or_else(|| {
                 ApiError::validation("expires_at must be an RFC 3339 timestamp")
@@ -1689,29 +1713,53 @@ async fn create_key(
                 return Err(ApiError::validation("expires_at must be in the future and at most 10 years away; omit it or use null for no expiry")
                     .details(json!({"field": "expires_at"})));
             }
-            Some(db::fmt(t.to_offset(time::UtcOffset::UTC)))
+            Ok(Some(db::fmt(t.to_offset(time::UtcOffset::UTC))))
         }
-    };
-    let token = keys::new_token();
-    let row = db::KeyRow {
-        id: keys::new_key_id(),
+    }
+}
+
+/// D67: the shared body of a settings change, used by both create and the in-place update.
+fn apply_parsed_scope(
+    row: &mut db::KeyRow,
+    parsed: ParsedScope,
+) -> (Vec<db::KeyAppScope>, db::KeyAppManagement) {
+    row.scope_type = if parsed.kind == "apps" {
+        "apps"
+    } else if parsed.app_id.is_some() {
+        "app"
+    } else {
+        "host"
+    }
+    .into();
+    row.app_id = parsed.app_id;
+    row.app_permissions = parsed.app_permissions;
+    (parsed.scopes, parsed.management)
+}
+
+async fn create_key(
+    State(p): State<Arc<Platform>>,
+    JsonBody(req): JsonBody<KeyCreateReq>,
+) -> Result<Response, ApiError> {
+    validate::key_name(&req.name)
+        .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
+    let parsed = parse_key_scope(req.scope)?;
+    let expires_at = parse_expiry(req.expires_at)?;
+    let mut row = db::KeyRow {
+        id: String::new(),
         name: req.name,
-        token_hash: keys::hash(&token),
-        scope_type: if req.scope.kind == "apps" {
-            "apps"
-        } else if app_id.is_some() {
-            "app"
-        } else {
-            "host"
-        }
-        .into(),
-        app_id,
+        token_hash: String::new(),
+        scope_type: String::new(),
+        app_id: None,
         created_at: db::now_string(),
         expires_at,
         revoked_at: None,
         last_used_at: None,
-        app_permissions,
+        app_permissions: 0,
     };
+    let (app_scopes, management) = apply_parsed_scope(&mut row, parsed);
+    row.id = keys::new_key_id();
+    let token = keys::new_token();
+    row.token_hash = keys::hash(&token);
     let r = row.clone();
     let scopes = app_scopes.clone();
     let mgmt = management;
@@ -1930,6 +1978,166 @@ struct KeyChangeReq {
     /// D65: replace the credential while revoking, so the retired token is unusable.
     #[serde(default)]
     rotate: bool,
+}
+
+/// D67: `PATCH /api/v1/keys/{key_id}` replaces a live key's settings. Every field is
+/// optional, but the body is a full statement where present: `scope`, once sent, is the
+/// key's whole scope (an omitted `apps` list means an empty set), never a merge. Nothing
+/// here changes the token, the id or the creation time.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyUpdateReq {
+    name: Option<String>,
+    /// `null` clears the expiry; absent leaves it as it is.
+    #[serde(default, deserialize_with = "double_option")]
+    expires_at: Option<Option<String>>,
+    scope: Option<KeyScopeReq>,
+}
+
+/// Distinguishes `"expires_at": null` (`Some(None)`: clear it) from the key being absent
+/// (`None`: leave it as it is).
+fn double_option<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    use serde::Deserialize as _;
+    // An explicit `null` arrives as a present field whose value is none: `Some(None)`
+    // clears the expiry. An absent field never reaches this function and stays `None`.
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// D67: change one live key's name, expiry and scope in place. Host authority only, like
+/// every other key operation; the credential itself never changes, so a client keeps
+/// authenticating with the token it already has.
+async fn update_key(
+    State(p): State<Arc<Platform>>,
+    Path(key_id): Path<String>,
+    JsonBody(req): JsonBody<KeyUpdateReq>,
+) -> Result<Response, ApiError> {
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "key_not_found", "no such key");
+    if !keys::valid_key_id(&key_id) {
+        return Err(not_found());
+    }
+    let idc = key_id.clone();
+    let existing =
+        p.db.run(move |c| db::key_by_id(c, &idc))
+            .await?
+            .ok_or_else(not_found)?;
+    // D45: the environment re-applies this row on every start, so an edit would revert.
+    {
+        let idc = existing.id.clone();
+        if p.db.run(move |c| db::is_supplied_key(c, &idc)).await? {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "supplied_key",
+                format!(
+                    "key {} ({:?}) is supplied by the environment (the configured management key); change that variable and restart the platform instead of editing it here",
+                    existing.id, existing.name
+                ),
+            ));
+        }
+    }
+    if let Some(name) = &req.name {
+        validate::key_name(name)
+            .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
+    }
+    if req.name.is_none() && req.expires_at.is_none() && req.scope.is_none() {
+        return Err(ApiError::validation(
+            "send name, expires_at or scope to change; an empty body changes nothing",
+        ));
+    }
+    let parsed = match req.scope {
+        Some(scope) => Some(parse_key_scope(scope)?),
+        None => None,
+    };
+    // An unchanged expiry is re-validated by the parser only when sent, so a key edited
+    // after its expiry was set to "never" keeps its own value either way.
+    let mut row = existing.clone();
+    if let Some(name) = req.name {
+        row.name = name;
+    }
+    if let Some(expires_at) = req.expires_at {
+        row.expires_at = parse_expiry(expires_at)?;
+    }
+    let (scopes, management) = match parsed {
+        Some(parsed) => apply_parsed_scope(&mut row, parsed),
+        None => {
+            let idc = existing.id.clone();
+            let (scopes, management) =
+                p.db.run(move |c| {
+                    Ok::<_, rusqlite::Error>(if existing.scope_type == "apps" {
+                        (
+                            db::key_app_scopes(c, &idc)?,
+                            db::key_app_management(c, &idc)?,
+                        )
+                    } else {
+                        Default::default()
+                    })
+                })
+                .await?;
+            (scopes, management)
+        }
+    };
+    let target = row.clone();
+    let scopes_c = scopes.clone();
+    let mgmt = management;
+    let outcome =
+        p.db.run(move |c| {
+            // D60: a named app must exist and not be mid-deletion, exactly as on create.
+            let named: Vec<&String> = match &target.app_id {
+                Some(app) => vec![app],
+                None => scopes_c.iter().map(|s| &s.app).collect(),
+            };
+            for app in named {
+                match db::get_app(c, app)? {
+                    Some(a) if a.lifecycle != "deleting" => {}
+                    _ => return Ok(db::UpdateOutcome::NotFound),
+                }
+            }
+            db::update_key_scope(c, &target.id, &target, &scopes_c, &mgmt)
+        })
+        .await?;
+    match outcome {
+        db::UpdateOutcome::Updated => {}
+        db::UpdateOutcome::NotFound => return Err(ApiError::app_not_found()),
+        db::UpdateOutcome::Supplied => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "supplied_key",
+                format!(
+                    "key {} ({:?}) is supplied by the environment (the configured management key); change that variable and restart the platform instead of editing it here",
+                    existing.id, existing.name
+                ),
+            ));
+        }
+        db::UpdateOutcome::Dead => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "key_not_revoked",
+                format!(
+                    "key {} ({:?}) is revoked or expired, so its settings cannot change; issue a new key instead",
+                    existing.id, existing.name
+                ),
+            ));
+        }
+    }
+    // The saved row, read back: what the dashboard shows is what was stored.
+    let idc = existing.id.clone();
+    let (saved, supplied, scopes, management) =
+        p.db.run(move |c| {
+            let saved = db::key_by_id(c, &idc)?;
+            let supplied = db::is_supplied_key(c, &idc)?;
+            let (scopes, management) = match saved.as_ref().map(|k| k.scope_type.as_str()) {
+                Some("apps") => (
+                    db::key_app_scopes(c, &idc)?,
+                    db::key_app_management(c, &idc)?,
+                ),
+                _ => Default::default(),
+            };
+            Ok::<_, rusqlite::Error>((saved, supplied, scopes, management))
+        })
+        .await?;
+    let saved = saved.ok_or_else(not_found)?;
+    Ok(ok(key_json(&saved, &scopes, &management, supplied)))
 }
 
 #[derive(serde::Deserialize)]
