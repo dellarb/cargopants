@@ -441,7 +441,6 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
   max-width: 120rem;
   padding-inline: clamp(1.25rem, 2vw, 2.5rem);
 }
-.apps-page .panel-group { max-width: var(--page-w); }
 .apps-page .toolbar { flex-wrap: wrap; }
 .apps-page .toolbar [role="status"]:empty { display: none; }
 
@@ -598,7 +597,6 @@ details.card > summary .summary-text span { font-weight: 400; color: var(--muted
 details.card[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
 details.card > div { padding: 1.25rem 1.375rem; }
 details.card > div > p:first-child { margin-top: 0; }
-.panel-group { display: grid; gap: 0.75rem; margin-top: 2rem; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; }
 .form-grid > .full { grid-column: 1 / -1; }
 

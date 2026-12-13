@@ -490,6 +490,7 @@
   function renderApps() {
     markNav("apps");
     var page = el("div", { class: "apps-page" });
+    var importBtn = el("button", { type: "button", class: "button" }, "Import app");
     var newAppBtn = el("button", { type: "button", class: "button primary" }, "New app");
     page.appendChild(pageHeader("Apps", null));
     var statusSlot = el("div", null);
@@ -502,7 +503,7 @@
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
     var countEl = el("span", { class: "small muted count" });
     var liveNote = el("span", { class: "small muted", role: "status" });
-    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, newAppBtn));
+    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, importBtn, newAppBtn));
 
     var columns = ["App", "Status", "Mode", "Release", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
@@ -515,14 +516,10 @@
     var empty = el("p", { class: "muted app-list-empty" }, "Loading apps…");
     page.appendChild(table);
     page.appendChild(empty);
-    var createCard = buildCreateAppCard(function () { refreshApps(false); });
-    page.appendChild(el("div", { class: "panel-group" }, createCard, buildImportCard()));
     newAppBtn.addEventListener("click", function () {
-      createCard.open = true;
-      createCard.scrollIntoView({ behavior: "smooth", block: "start" });
-      var first = createCard.querySelector("input");
-      if (first) first.focus({ preventScroll: true });
+      openCreateAppDialog(function () { refreshApps(false); });
     });
+    importBtn.addEventListener("click", openImportDialog);
     replaceMain(page);
 
     var rows = new Map();
@@ -784,11 +781,7 @@
     return row;
   }
 
-  function buildCreateAppCard(onCreated) {
-    var details = el("details", { class: "card", id: "create-app" });
-    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Provision a new empty app"), el("span", null, "Create an app, then deploy a release."))));
-    var body = el("div", null);
-    body.appendChild(el("p", { class: "muted small" }, "No worker runs afterwards; the hostname answers 503 until a release is activated. Optionally supply a PocketBase superuser for native dashboard access."));
+  function openCreateAppDialog(onCreated) {
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
     var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
@@ -800,57 +793,58 @@
     var emailInput = textInput({ type: "email", autocomplete: "off", placeholder: "admin@example.com" });
     var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
     var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
-    var submitBtn = el("button", { type: "submit", class: "button primary" }, "Create app");
-    var form = el(
-      "form",
-      null,
-      alertSlot,
-      el("div", { class: "form-grid" },
-        field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
-        field("Custom hostnames (optional)", hostInput, "The app always routes {id}.<app base>, its primary name. Add FQDNs you have pointed DNS at, separated by commas."),
-        el("div", { class: "full" }, field("Mode", modeSelect)),
-        el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
-        field("Initial superuser password", pwInput),
-        field("Repeat password", pw2Input)),
-      el("div", { class: "form-actions" }, submitBtn)
-    );
-    form.addEventListener("submit", async function (event) {
-      event.preventDefault();
-      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-      var password = pwInput.value;
-      var confirmPw = pw2Input.value;
-      pwInput.value = "";
-      pw2Input.value = "";
-      if ((emailInput.value.trim() || password || confirmPw) && (!emailInput.value.trim() || !password)) {
-        alertSlot.appendChild(alertBox("error", null, "Give both a superuser email and password, or leave them blank."));
-        return;
-      }
-      if (password !== confirmPw) {
-        alertSlot.appendChild(alertBox("error", null, "Passwords do not match."));
-        return;
-      }
-      var payload = {
-        id: idInput.value.trim(),
-        mode: modeSelect.value,
-      };
-      if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
-      var hostnames = splitHostnames(hostInput.value);
-      if (hostnames.length) payload.hostnames = hostnames;
-      setBusy(submitBtn, true, "Creating…");
-      try {
+    var modal = formDialog({
+      title: "Provision a new empty app",
+      saveLabel: "Create app",
+      busyLabel: "Creating…",
+      nodes: [
+        el("p", { class: "muted small" }, "No worker runs afterwards; the hostname answers 503 until a release is activated. Optionally supply a PocketBase superuser for native dashboard access."),
+        alertSlot,
+        el("div", { class: "form-grid" },
+          field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
+          field("Custom hostnames (optional)", hostInput, "The app always routes {id}.<app base>, its primary name. Add FQDNs you have pointed DNS at, separated by commas."),
+          el("div", { class: "full" }, field("Mode", modeSelect)),
+          el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
+          field("Initial superuser password", pwInput),
+          field("Repeat password", pw2Input)),
+      ],
+      action: async function () {
+        if (!idInput.value.trim()) {
+          alertSlot.appendChild(alertBox("error", null, "Give the app an ID."));
+          return false;
+        }
+        var password = pwInput.value;
+        var confirmPw = pw2Input.value;
+        pwInput.value = "";
+        pw2Input.value = "";
+        if ((emailInput.value.trim() || password || confirmPw) && (!emailInput.value.trim() || !password)) {
+          alertSlot.appendChild(alertBox("error", null, "Give both a superuser email and password, or leave them blank."));
+          return false;
+        }
+        if (password && password.length < 8) {
+          alertSlot.appendChild(alertBox("error", null, "The superuser password must be at least 8 characters."));
+          return false;
+        }
+        if (password !== confirmPw) {
+          alertSlot.appendChild(alertBox("error", null, "Passwords do not match."));
+          return false;
+        }
+        var payload = {
+          id: idInput.value.trim(),
+          mode: modeSelect.value,
+        };
+        if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
+        var hostnames = splitHostnames(hostInput.value);
+        if (hostnames.length) payload.hostnames = hostnames;
         var app = await transport.request("/api/v1/apps", { method: "POST", body: payload });
         toast("success", "App " + app.id + " created (undeployed). Upload and activate a release to serve it.");
         location.hash = "#/apps/" + encodeURIComponent(app.id);
         if (onCreated) onCreated();
-      } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
-      } finally {
-        setBusy(submitBtn, false);
-      }
+      },
     });
-    body.appendChild(form);
-    details.appendChild(body);
-    return details;
+    var first = modal.querySelector("input");
+    if (first) first.focus();
+    return modal;
   }
 
   function splitHostnames(text) {
@@ -860,11 +854,7 @@
       .filter(Boolean);
   }
 
-  function buildImportCard() {
-    var details = el("details", { class: "card", id: "import-app" });
-    details.appendChild(el("summary", null, el("span", { class: "summary-text" }, el("strong", null, "Import an exported app"), el("span", null, "Restore a portable export ZIP as a new, undeployed app."))));
-    var body = el("div", null);
-    body.appendChild(el("p", { class: "muted small" }, "Imports a portable export ZIP produced by this platform (host only). The app is published undeployed with fresh keys to issue; activate its stored release when ready. Import never overwrites an existing app."));
+  function openImportDialog() {
     var alertSlot = el("div", null);
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
     var passInput = textInput({ type: "password", autocomplete: "off", placeholder: "export passphrase" });
@@ -872,69 +862,62 @@
     var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
     var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional additional superuser email" });
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
-    var submitBtn = el("button", { type: "submit", class: "button primary" }, "Import app");
-    var form = el(
-      "form",
-      null,
-      alertSlot,
-      field("Export archive (.zip)", fileInput),
-      field("Export passphrase", passInput, "16–1024 UTF-8 bytes, as used at export. Sent in the JSON options part, never in a URL."),
-      el("div", { class: "form-grid" },
-        field("New app ID (optional)", idInput),
-        field("Custom hostnames (optional)", hostInput),
-        field("Additional superuser email (optional)", suEmail),
-        field("Additional superuser password (optional)", suPw)),
-      el("p", { class: "small muted" }, "Give both superuser fields or neither. The exported native superusers are preserved; this adds one more."),
-      el("div", { class: "form-actions" }, submitBtn)
-    );
-    form.addEventListener("submit", async function (event) {
-      event.preventDefault();
-      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-      var file = fileInput.files && fileInput.files[0];
-      var passphrase = passInput.value;
-      passInput.value = "";
-      var newPw = suPw.value;
-      suPw.value = "";
-      if (!file) {
-        alertSlot.appendChild(alertBox("error", null, "Choose an export archive first."));
-        suPw.value = newPw;
-        return;
-      }
-      if (api.utf8ByteLength(passphrase) < 16 || api.utf8ByteLength(passphrase) > 1024) {
-        alertSlot.appendChild(alertBox("error", null, "The passphrase must be 16–1024 UTF-8 bytes."));
-        suPw.value = newPw;
-        return;
-      }
-      var options = { passphrase: passphrase };
-      if (idInput.value.trim()) options.id = idInput.value.trim();
-      var importNames = splitHostnames(hostInput.value);
-      if (importNames.length) options.hostnames = importNames;
-      var email = suEmail.value.trim();
-      if (email || newPw) {
-        if (!email || !newPw) {
-          alertSlot.appendChild(alertBox("error", null, "Give both the additional superuser email and password, or neither."));
+    var modal = formDialog({
+      title: "Import an exported app",
+      saveLabel: "Import app",
+      busyLabel: "Importing…",
+      nodes: [
+        el("p", { class: "muted small" }, "Imports a portable export ZIP produced by this platform (host only). The app is published undeployed with fresh keys to issue; activate its stored release when ready. Import never overwrites an existing app."),
+        alertSlot,
+        field("Export archive (.zip)", fileInput),
+        field("Export passphrase", passInput, "16–1024 UTF-8 bytes, as used at export. Sent in the JSON options part, never in a URL."),
+        el("div", { class: "form-grid" },
+          field("New app ID (optional)", idInput),
+          field("Custom hostnames (optional)", hostInput),
+          field("Additional superuser email (optional)", suEmail),
+          field("Additional superuser password (optional)", suPw)),
+        el("p", { class: "small muted" }, "Give both superuser fields or neither. The exported native superusers are preserved; this adds one more."),
+      ],
+      action: async function () {
+        var file = fileInput.files && fileInput.files[0];
+        var passphrase = passInput.value;
+        passInput.value = "";
+        var newPw = suPw.value;
+        suPw.value = "";
+        if (!file) {
+          alertSlot.appendChild(alertBox("error", null, "Choose an export archive first."));
           suPw.value = newPw;
-          return;
+          return false;
         }
-        options.superuser = { email: email, password: newPw };
-      }
-      var formData = new FormData();
-      formData.append("archive", new File([file], file.name || "export.zip", { type: "application/zip" }));
-      formData.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }));
-      setBusy(submitBtn, true, "Importing…");
-      try {
+        if (api.utf8ByteLength(passphrase) < 16 || api.utf8ByteLength(passphrase) > 1024) {
+          alertSlot.appendChild(alertBox("error", null, "The passphrase must be 16–1024 UTF-8 bytes."));
+          suPw.value = newPw;
+          return false;
+        }
+        var options = { passphrase: passphrase };
+        if (idInput.value.trim()) options.id = idInput.value.trim();
+        var importNames = splitHostnames(hostInput.value);
+        if (importNames.length) options.hostnames = importNames;
+        var email = suEmail.value.trim();
+        if (email || newPw) {
+          if (!email || !newPw) {
+            alertSlot.appendChild(alertBox("error", null, "Give both the additional superuser email and password, or neither."));
+            suPw.value = newPw;
+            return false;
+          }
+          options.superuser = { email: email, password: newPw };
+        }
+        var formData = new FormData();
+        formData.append("archive", new File([file], file.name || "export.zip", { type: "application/zip" }));
+        formData.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }));
         var app = await transport.request("/api/v1/imports", { method: "POST", body: formData });
         toast("success", "Imported app " + app.id + " (undeployed). Activate its stored release when ready.");
         location.hash = "#/apps/" + encodeURIComponent(app.id);
-      } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
-      } finally {
-        setBusy(submitBtn, false);
-      }
+      },
     });
-    body.appendChild(form);
-    details.appendChild(body);
-    return details;
+    var first = modal.querySelector("input");
+    if (first) first.focus();
+    return modal;
   }
 
   /* ---------- App detail ---------- */
@@ -2385,7 +2368,7 @@
     document.addEventListener("keydown", modalEscape, true);
     saveBtn.addEventListener("click", async function () {
       while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
-      setBusy(saveBtn, true, "Saving…");
+      setBusy(saveBtn, true, opts.busyLabel || "Saving…");
       try {
         var done = await opts.action();
         if (done === false) { setBusy(saveBtn, false); return; }

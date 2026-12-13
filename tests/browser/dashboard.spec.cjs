@@ -325,8 +325,9 @@ async function main() {
   });
 
   await step("provision an empty app through the UI", async () => {
-    await page.locator("#create-app summary").click();
-    const form = page.locator("#create-app form");
+    assert.equal(await page.locator("#create-app, #import-app").count(), 0);
+    await page.getByRole("button", { name: "New app" }).click();
+    const form = page.getByRole("dialog");
     await form.getByLabel(/App ID/).fill("notes");
     // A fresh install has no app base, so the generated name hangs off the management
     // hostname; add the name the rest of this run uses as a custom hostname.
@@ -867,12 +868,13 @@ async function main() {
   await step("import the export as a new app through the UI", async () => {
     await page.goto(baseUrl + "/#/apps");
     await page.getByRole("heading", { name: "Apps" }).waitFor();
-    await page.locator("#import-app summary").click();
-    await page.locator("#import-app input[type=file]").setInputFiles(exportedPath);
-    await page.locator("#import-app").getByPlaceholder(/export passphrase/).fill("browser-export-passphrase-1");
-    await page.locator("#import-app").getByPlaceholder(/optional new ID/).fill("notes-copy");
-    await page.locator("#import-app").getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");
-    await page.locator("#import-app").getByRole("button", { name: "Import app" }).click();
+    await page.getByRole("button", { name: "Import app" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("input[type=file]").setInputFiles(exportedPath);
+    await dialog.getByPlaceholder(/export passphrase/).fill("browser-export-passphrase-1");
+    await dialog.getByPlaceholder(/optional new ID/).fill("notes-copy");
+    await dialog.getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");
+    await dialog.getByRole("button", { name: "Import app" }).click();
     await page.getByRole("heading", { name: "notes-copy" }).waitFor({ timeout: 60000 });
     assert.match(await page.locator("body").innerText(), /undeployed/);
   });
