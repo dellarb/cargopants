@@ -128,9 +128,12 @@ Known gaps:
     with a separately chosen subset of the app permissions per app (D60). They
     can manage releases, activation, app variables/secrets, status and logs on
     the apps they name, and nothing else; an app outside the set is as
-    unreachable as a missing one, and no two apps' permissions combine. They
-    can never delete an app, change platform-admin settings, create apps or
-    manually restart.
+    unreachable as a missing one, and no two apps' permissions combine. With
+    Deploy on an app they may also start, stop or restart that app (D64). They
+    can never change platform-admin settings, hostnames, export/import,
+    backups or PocketBase delegation. An app-set key issued with the optional
+    app-management duties may create apps (capped, Deploy-only grant) or
+    delete apps already in its set (D64); a single-app key never can.
   - Only host keys issue and revoke keys (confirmed in Phase 0, D4).
   - Lockout rule and bootstrap details: D3.
 - **Dashboard sessions:** a host key is exchanged for a temporary, secure

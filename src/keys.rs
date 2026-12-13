@@ -83,7 +83,6 @@ mod tests {
 
 /// D60: the most apps one multi-app key may name. A bounded, explicit list keeps the
 /// credential reviewable and the scope response small; there is no wildcard.
-pub const MAX_APP_SCOPES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

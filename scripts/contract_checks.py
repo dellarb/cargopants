@@ -87,7 +87,12 @@ def check_operations(spec):
             problems.append(f"{where}: x-scopes must be a non-empty subset of {sorted(SCOPES)}")
             scopes = []
         permission = op.get("x-app-permission")
-        if "app" in scopes and path != "/api/v1/info":
+        capability = op.get("x-app-capability")
+        if capability is not None:
+            # D64: an app-management duty replaces the per-app permission on this route.
+            if capability not in ("create_apps", "delete_apps") or "app" not in scopes or permission is not None:
+                problems.append(f"{where}: invalid app capability")
+        elif "app" in scopes and path != "/api/v1/info":
             allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy"}
             if permission not in allowed:
                 problems.append(f"{where}: missing or invalid app permission")

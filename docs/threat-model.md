@@ -25,7 +25,7 @@ sandbox allows and never claims more.
 | --- | --- | --- |
 | Anonymous internet client | reach app hostnames; discovery on the management host | reach management operations, app inventory or config |
 | App end user | use the app via native PocketBase auth | reach `/_/` or the superuser APIs unless the app's policy allows their address (D29) |
-| App key holder (agent) | manage releases, activation, ordinary variables, logs of the apps its key names (one app, or an explicit set with per-app permissions, D60) | touch an app outside its scope, `PLATFORM_*`, keys, delete, restart, export |
+| App key holder (agent) | manage releases, activation, ordinary variables, logs of the apps its key names (one app, or an explicit set with per-app permissions, D60) | touch an app outside its scope, `PLATFORM_*`, keys, hostnames, export; delete or create apps unless an app-set key was issued that duty (D64) |
 | Host key holder (operator, admin agent) | everything through the API | read secret values or other keys' tokens |
 | App code (hooks, migrations) in a worker | its own `pb_data`, tmp, read its release | other apps' files, `platform.db`, the key file, management API, other workers' signals |
 | Someone with the whole `./data` mount | everything | — (out of scope, documented) |
@@ -216,6 +216,13 @@ outside its set gave `404 app_not_found` exactly like a missing one, an entry
 without the route's permission gave `403 forbidden_scope`, no duty from one
 entry reached another app, host-only routes stayed `403`, and no session could
 be minted from it.
+- **App-management duties (D64).** Creating and deleting apps is a separate,
+opt-in duty of an app-set key, default off. Creation is capped by one atomic
+check that counts every app the key reaches, publishes the app and a
+Deploy-only grant in one transaction and re-checks the key (live, duty held,
+slot free) at that moment; deletion needs the duty, the app in scope and the
+usual exact confirmation. Hostnames, superuser provisioning, host settings, key
+issuance, import/export, backups and PocketBase delegation stay host-only.
 - **Archive and migration paths held.** The hostile migration got the same
 permission and fork denials as hooks; a symlink/escape archive was refused
 `422 archive_invalid` and a compression-ratio bomb `413 payload_too_large`.

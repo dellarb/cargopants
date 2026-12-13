@@ -461,7 +461,52 @@
     return { view: "apps", query: query };
   }
 
+  /* D64: the app-set key wizard's rules, kept pure so they are unit-tested. `duties` is
+     {createApps, unlimited, max (text), deleteApps}; both duties default off, and Create
+     needs a positive maximum or an explicit Unlimited. The API enforces the same rules. */
+  var MAX_APP_CAP = 1000000;
+
+  function appSetDuties(duties) {
+    duties = duties || {};
+    if (!duties.createApps) {
+      return { ok: true, management: duties.deleteApps ? { delete_apps: true } : null };
+    }
+    var management = { create_apps: true };
+    if (duties.unlimited) {
+      management.unlimited = true;
+    } else {
+      var text = String(duties.max === undefined || duties.max === null ? "" : duties.max).trim();
+      var n = /^[0-9]+$/.test(text) ? Number(text) : NaN;
+      if (!(n >= 1 && n <= MAX_APP_CAP)) {
+        return { ok: false, error: "Enter a maximum number of apps (1 to " + MAX_APP_CAP + "), or choose Unlimited." };
+      }
+      management.max_apps = n;
+    }
+    if (duties.deleteApps) management.delete_apps = true;
+    return { ok: true, management: management };
+  }
+
+  /* `selected` is [{app, permissions}]. A key that may create apps can start with none;
+     the cap counts every app the key reaches, so the initial selection must fit it. */
+  function appSetScope(duties, selected) {
+    var d = appSetDuties(duties);
+    if (!d.ok) return d;
+    selected = selected || [];
+    var creating = !!(d.management && d.management.create_apps);
+    if (!selected.length && !creating) {
+      return { ok: false, error: "Choose at least one app, or allow this key to create apps." };
+    }
+    if (d.management && d.management.max_apps && selected.length > d.management.max_apps) {
+      return { ok: false, error: "You chose " + selected.length + " apps but the maximum is " + d.management.max_apps + "; the limit counts every app the key reaches." };
+    }
+    var scope = { type: "apps", apps: selected };
+    if (d.management) scope.app_management = d.management;
+    return { ok: true, scope: scope };
+  }
+
   return {
+    appSetDuties: appSetDuties,
+    appSetScope: appSetScope,
     ApiError: ApiError,
     BearerTransport: BearerTransport,
     SessionTransport: SessionTransport,

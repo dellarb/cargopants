@@ -2757,6 +2757,12 @@
         // D60: the whole credential is this explicit list; show every app beside
         // the permissions chosen for it so a review needs no second request.
         scopeCell.appendChild(badge("apps: " + (scope.apps || []).length, "info"));
+        // D64: the optional duties, stated plainly so a review needs no second request.
+        var duties = scope.app_management;
+        if (duties && duties.create_apps) {
+          scopeCell.appendChild(badge("can create apps (" + (duties.unlimited ? "unlimited" : "max " + duties.max_apps) + ")", "warn"));
+        }
+        if (duties && duties.delete_apps) scopeCell.appendChild(badge("can delete its apps", "warn"));
         (scope.apps || []).forEach(function (entry) {
           scopeCell.appendChild(el("div", { class: "small" },
             el("span", { class: "mono" }, entry.app),
@@ -2913,18 +2919,19 @@
     // D60: the explicit set. Each app is a row with an include checkbox and the five
     // existing app permissions beside it; nothing is selected by default and no app is
     // implied later, so the operator names exactly what the credential reaches.
-    var appScopeRows = appOptions.map(function (opt) {
+    function makeAppRow(opt, checked) {
       var include = el("input", { type: "checkbox" });
       include.setAttribute("aria-label", "Include " + opt.value);
       var permissions = {};
       var boxes = KEY_PERMISSION_LABELS.map(function (p) {
         var box = el("input", { type: "checkbox" });
         box.setAttribute("aria-label", p[1] + " on " + opt.value);
-        box.disabled = true;
+        box.disabled = !checked;
         box.checked = p[0] === "deploy";
         permissions[p[0]] = box;
         return el("label", { class: "checkbox-line small" }, box, document.createTextNode(" " + p[1]));
       });
+      include.checked = !!checked;
       include.addEventListener("change", function () {
         boxes.forEach(function (wrapper) { wrapper.firstChild.disabled = !include.checked; });
       });
@@ -2932,14 +2939,83 @@
         el("label", { class: "checkbox-line" }, include, document.createTextNode(" " + opt.value)),
         el("div", { class: "row" }, boxes));
       return { app: opt.value, include: include, permissions: permissions, row: row };
-    });
-    var appsWrap = el("div", null,
-      el("div", { class: "stack" }, appScopeRows.map(function (r) { return r.row; })),
-      el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included."));
-    appsWrap.hidden = true;
-    if (!appScopeRows.length) {
-      appsWrap.appendChild(el("p", { class: "muted small" }, "Create an app first; there is nothing to scope a set to."));
     }
+    var appScopeRows = appOptions.map(function (opt) { return makeAppRow(opt, false); });
+    var appRowsStack = el("div", { class: "stack" }, appScopeRows.map(function (r) { return r.row; }));
+    // D64 step 1: the optional duties. Both default off; Create needs a maximum or Unlimited.
+    var createAppsBox = el("input", { type: "checkbox" });
+    var deleteAppsBox = el("input", { type: "checkbox" });
+    var unlimitedBox = el("input", { type: "checkbox" });
+    var maxInput = textInput({ placeholder: "e.g. 5", maxlength: 7 });
+    maxInput.setAttribute("inputmode", "numeric");
+    maxInput.setAttribute("aria-label", "Maximum number of apps");
+    var limitWrap = el("div", { class: "stack" },
+      field("Maximum number of apps this key may reach", maxInput,
+        "Counts every app the key can reach: the ones you choose next plus any it creates. Deleting an app frees its slot."),
+      el("label", { class: "checkbox-line" }, unlimitedBox, document.createTextNode(" Unlimited (no maximum)")));
+    limitWrap.hidden = true;
+    var dutiesWrap = el("div", { class: "stack" },
+      el("strong", null, "Step 1 of 2 — what may this key do to apps?"),
+      el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
+      limitWrap,
+      el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")),
+      el("span", { class: "hint" }, "Both are off by default. A key that creates apps gets Deploy only on each app it creates; it never gets PocketBase record, user or settings access. Deleting applies only to apps in the key's own set, with the usual confirmation. Hostnames, host settings, key management, import/export and backups always stay host-only."));
+    dutiesWrap.hidden = true;
+    function syncDuties() {
+      limitWrap.hidden = !createAppsBox.checked;
+      maxInput.disabled = unlimitedBox.checked;
+    }
+    createAppsBox.addEventListener("change", syncDuties);
+    unlimitedBox.addEventListener("change", syncDuties);
+    // D64 step 2: pick existing apps or create one on the spot. An app made here is a real
+    // host app (the same call the Apps page makes) and stays even if the wizard is cancelled.
+    var inlineInput = textInput({ placeholder: "new-app-id", maxlength: 32 });
+    inlineInput.setAttribute("aria-label", "New app ID");
+    var inlineBtn = el("button", { type: "button", class: "button small" }, "Create app");
+    var inlineCreated = false;
+    var appsWrap = el("div", { class: "stack" },
+      el("strong", null, "Step 2 of 2 — which apps may this key reach?"),
+      appRowsStack,
+      el("span", { class: "hint" }, "Only these apps are reachable; an app not chosen answers 404, exactly like one that does not exist. Permissions never combine across apps, and apps created later are not included unless this key creates them."),
+      el("div", { class: "stack" },
+        field("Or create a new app now", el("div", { class: "row" }, inlineInput, inlineBtn),
+          "Creates a real, empty app on this host immediately and adds it here with Deploy only. It stays on the host even if you cancel this wizard or never issue the key; cancelling does not delete it.")));
+    appsWrap.hidden = true;
+    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one above, or go back and allow this key to create apps itself.");
+    appsEmpty.hidden = !!appScopeRows.length;
+    appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
+    var step = 1;
+    inlineBtn.addEventListener("click", async function () {
+      var id = inlineInput.value.trim();
+      alertSlot.replaceChildren();
+      if (!id) {
+        alertSlot.appendChild(alertBox("error", null, "Give the new app an ID."));
+        return;
+      }
+      setBusy(inlineBtn, true, "Creating…");
+      try {
+        var app = await transport.request("/api/v1/apps", { method: "POST", body: { id: id, mode: "on-demand" } });
+        if (!dialog.isConnected) return;
+        inlineCreated = true;
+        appOptions.push({ value: app.id, label: app.id });
+        var row = makeAppRow({ value: app.id, label: app.id }, true);
+        appScopeRows.push(row);
+        appRowsStack.appendChild(row.row);
+        appsEmpty.hidden = true;
+        inlineInput.value = "";
+        alertSlot.appendChild(alertBox("info", null, "App " + app.id + " was created on the host and added to this key (Deploy only). It remains even if you cancel."));
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+      } finally {
+        setBusy(inlineBtn, false);
+      }
+    });
+    inlineInput.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        inlineBtn.click();
+      }
+    });
     var customName = false;
     nameInput.addEventListener("input", function () { customName = !!nameInput.value; });
     appInput.addEventListener("input", updateFields);
@@ -2947,11 +3023,16 @@
       var isApp = scopeSelect.value === "app";
       var isSet = scopeSelect.value === "apps";
       var creating = isApp && !appSelect.value;
-      appFieldWrap.hidden = !isApp;
+      if (!isSet) step = 1;
+      appFieldWrap.hidden = !isApp || step === 2;
       appNameField.hidden = !creating;
-      appsWrap.hidden = !isSet;
+      dutiesWrap.hidden = !(isSet && step === 1);
+      appsWrap.hidden = !(isSet && step === 2);
+      scopeField.hidden = nameField.hidden = expiryField.hidden = step === 2;
+      expiryWrap.hidden = step === 2 || expirySelect.value !== "at";
+      backBtn.hidden = !(isSet && step === 2);
       appInput.required = creating;
-      createBtn.textContent = creating ? "Create app & key" : "Create key";
+      createBtn.textContent = isSet ? (step === 1 ? "Next" : "Finish and create key") : creating ? "Create app & key" : "Create key";
       if (!customName) {
         var id = creating && appInput.value.trim();
         nameInput.value = id ? id + " agent" : "";
@@ -2968,15 +3049,29 @@
     expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
-    var fields = el("div", { class: "stack" }, field("Scope", scopeSelect), appFieldWrap,
-      appNameField, appsWrap, field("Key name", nameInput), field("Expiry", expirySelect), expiryWrap);
-    var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
+    var backBtn = el("button", { type: "button", class: "button" }, "Back");
+    backBtn.hidden = true;
+    backBtn.addEventListener("click", function () {
+      step = 1;
+      alertSlot.replaceChildren();
+      updateFields();
+    });
+    var scopeField = field("Scope", scopeSelect);
+    var nameField = field("Key name", nameInput);
+    var expiryField = field("Expiry", expirySelect);
+    var fields = el("div", { class: "stack" }, scopeField, appFieldWrap,
+      appNameField, dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
+    var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, backBtn, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("cancel", function (event) {
       if (createBtn.disabled || !form.isConnected) event.preventDefault();
     });
-    dialog.addEventListener("close", function () { dialog.remove(); });
+    dialog.addEventListener("close", function () {
+      dialog.remove();
+      // An app made in the wizard is real; show it even when no key was issued.
+      if (inlineCreated && state.authenticated && api.parseRoute(location.hash).view === "keys") renderKeys();
+    });
     dialog.append(el("h2", null, "New key"), form);
     modalRoot.appendChild(dialog);
     dialog.showModal();
@@ -2988,21 +3083,44 @@
       if (scopeSelect.value === "app") {
         scope = { type: "app", app: appSelect.value };
       } else if (scopeSelect.value === "apps") {
-        var chosen = appScopeRows.filter(function (r) { return r.include.checked; });
-        if (!chosen.length) {
-          alertSlot.appendChild(alertBox("error", null, "Choose at least one app for the set."));
+        // D64: step 1 only validates the duties; nothing is issued until Finish.
+        var duties = {
+          createApps: createAppsBox.checked,
+          unlimited: unlimitedBox.checked,
+          max: maxInput.value,
+          deleteApps: deleteAppsBox.checked,
+        };
+        var checkedDuties = api.appSetDuties(duties);
+        if (!checkedDuties.ok) {
+          alertSlot.appendChild(alertBox("error", null, checkedDuties.error));
           return;
         }
-        scope = {
-          type: "apps",
-          apps: chosen.map(function (r) {
-            var permissions = {};
-            KEY_PERMISSION_LABELS.forEach(function (p) {
-              permissions[p[0]] = r.permissions[p[0]].checked;
-            });
-            return { app: r.app, permissions: permissions };
-          }),
-        };
+        if (step === 1) {
+          if (!nameInput.value.trim()) {
+            alertSlot.appendChild(alertBox("error", null, "Give the key a name."));
+            return;
+          }
+          if (expirySelect.value === "at" && !expiryInput.value) {
+            alertSlot.appendChild(alertBox("error", null, "Pick an expiry date/time, or choose “never”."));
+            return;
+          }
+          step = 2;
+          updateFields();
+          return;
+        }
+        var chosen = appScopeRows.filter(function (r) { return r.include.checked; }).map(function (r) {
+          var permissions = {};
+          KEY_PERMISSION_LABELS.forEach(function (p) {
+            permissions[p[0]] = r.permissions[p[0]].checked;
+          });
+          return { app: r.app, permissions: permissions };
+        });
+        var built = api.appSetScope(duties, chosen);
+        if (!built.ok) {
+          alertSlot.appendChild(alertBox("error", null, built.error));
+          return;
+        }
+        scope = built.scope;
       }
       var creating = scope.type === "app" && !scope.app;
       var id = appInput.value.trim();

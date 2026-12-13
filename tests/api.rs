@@ -26,6 +26,10 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
             .iter()
             .map(|s| format!("{s:?}").to_lowercase())
             .collect();
+        let capability = r.capability.map(|c| match c {
+            api::AppCapability::CreateApps => "create_apps",
+            api::AppCapability::DeleteApps => "delete_apps",
+        });
         let permission = r.app_permission.map(|permission| match permission {
             AppPermission::Deploy => "deploy",
             AppPermission::ReadRecords => "read_records",
@@ -33,7 +37,13 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
             AppPermission::ManageUsers => "manage_users",
             AppPermission::AdministerApp => "administer_app",
         });
-        served.insert((r.method.to_string(), r.path.to_string(), scopes, permission));
+        served.insert((
+            r.method.to_string(),
+            r.path.to_string(),
+            scopes,
+            permission,
+            capability,
+        ));
     }
     let mut implemented = BTreeSet::new();
     for (path, item) in h.spec["paths"].as_object().unwrap() {
@@ -50,6 +60,7 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
                     path.clone(),
                     scopes,
                     op["x-app-permission"].as_str(),
+                    op["x-app-capability"].as_str(),
                 ));
             }
         }
@@ -372,8 +383,10 @@ async fn scopes_are_enforced_centrally_for_every_route() {
         let host_ok = r.scopes.contains(&api::Scope::Host);
         let app_ok = r.scopes.contains(&api::Scope::App);
         let anon_ok = r.scopes.contains(&api::Scope::Anonymous);
-        let legacy_app_ok =
-            app_ok && matches!(r.app_permission, None | Some(AppPermission::Deploy));
+        // D64: create/delete need an app-set key's management duty; a single-app key never has it.
+        let legacy_app_ok = app_ok
+            && r.capability.is_none()
+            && matches!(r.app_permission, None | Some(AppPermission::Deploy));
         let path = r
             .path
             .replace("{id}", "alpha")
@@ -613,7 +626,6 @@ async fn app_set_keys_keep_each_app_duty_separate() {
         ("DELETE", "/api/v1/keys/k_aaaaaaaaaaaaaaaa", None),
         ("POST", "/api/v1/apps", Some(json!({"id": "echo"}))),
         ("DELETE", "/api/v1/apps/alpha?confirm=alpha", None),
-        ("POST", "/api/v1/apps/alpha/restart", Some(json!({}))),
         ("POST", "/api/v1/apps/alpha/export", Some(json!({}))),
         ("GET", "/api/v1/apps/alpha/backups", None),
         ("POST", "/api/v1/apps/alpha/restores", Some(json!({}))),
@@ -691,7 +703,9 @@ async fn app_set_keys_keep_each_app_duty_separate() {
             json!({"name": "n", "scope": {"type": "apps", "apps": too_many}}),
         )
         .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    // D64: the old 32-app ceiling is gone, so a long list is judged like any other (here the
+    // named apps do not exist).
+    assert_eq!(s, StatusCode::NOT_FOUND);
 
     // The key is listed with its whole set and filterable by any app it names.
     let (_, all) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
@@ -2861,4 +2875,395 @@ fn walk_bytes(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 fn base64_key(seed: u8) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([seed; 32])
+}
+
+// ---------------------------------------------------------------- D64: app-operator keys
+
+async fn issue_apps_key(h: &Harness, scope: Value) -> (StatusCode, Value) {
+    h.send(
+        "POST",
+        "/api/v1/keys",
+        "/api/v1/keys",
+        BOOTSTRAP,
+        json!({"name": "operator", "scope": scope, "expires_at": null}),
+    )
+    .await
+}
+
+async fn issue_ok(h: &Harness, scope: Value) -> (String, Value) {
+    let (s, b) = issue_apps_key(h, scope).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    (b["token"].as_str().unwrap().to_string(), b)
+}
+
+async fn app_ids(h: &Harness, token: &str) -> Vec<String> {
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(token)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn app_operator_keys_validate_their_duties_and_have_no_fixed_ceiling() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("bravo").await;
+    let invalid = |body: Value| async {
+        let (s, b) = issue_apps_key(&h, body).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    };
+    // Create needs a positive maximum or an explicit Unlimited, exactly one of them.
+    invalid(json!({"type": "apps", "apps": [], "app_management": {"create_apps": true}})).await;
+    invalid(
+        json!({"type": "apps", "apps": [], "app_management": {"create_apps": true, "max_apps": 0}}),
+    )
+    .await;
+    invalid(json!({"type": "apps", "apps": [], "app_management": {"create_apps": true, "max_apps": 3, "unlimited": true}})).await;
+    // The limits mean nothing while Create is off.
+    invalid(json!({"type": "apps", "apps": [{"app": "alpha"}], "app_management": {"max_apps": 3}}))
+        .await;
+    invalid(
+        json!({"type": "apps", "apps": [{"app": "alpha"}], "app_management": {"unlimited": true}}),
+    )
+    .await;
+    // The cap counts the initial grants too.
+    invalid(json!({"type": "apps", "apps": [{"app": "alpha"}, {"app": "bravo"}], "app_management": {"create_apps": true, "max_apps": 1}})).await;
+    // Only an apps key carries duties; an empty set needs the create duty.
+    invalid(json!({"type": "host", "app_management": {"delete_apps": true}})).await;
+    invalid(json!({"type": "apps", "apps": []})).await;
+    invalid(json!({"type": "apps", "apps": [], "app_management": {"delete_apps": true}})).await;
+
+    // A create-enabled key may start with zero apps and reports its duties.
+    let (token, created) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [], "app_management": {"create_apps": true, "max_apps": 2}}),
+    )
+    .await;
+    assert_eq!(
+        created["scope"],
+        json!({"type": "apps", "apps": [], "app_management": {
+            "create_apps": true, "max_apps": 2, "unlimited": false, "delete_apps": false}})
+    );
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&token)).await;
+    assert_eq!(info["caller"]["scope"], created["scope"]);
+    assert!(app_ids(&h, &token).await.is_empty());
+    // A pre-D64 apps key states no duties at all.
+    let (_, plain) = issue_ok(&h, json!({"type": "apps", "apps": [{"app": "alpha"}]})).await;
+    assert!(plain["scope"].get("app_management").is_none(), "{plain}");
+
+    // More than 32 apps in one set, with Unlimited creation, is fine.
+    let mut ids = Vec::new();
+    for i in 0..33 {
+        let id = format!("bulk{i:02}");
+        let (s, b) = h
+            .send(
+                "POST",
+                "/api/v1/apps",
+                "/api/v1/apps",
+                BOOTSTRAP,
+                json!({"id": id}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        ids.push(json!({"app": id}));
+    }
+    let (token, created) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": ids, "app_management": {"create_apps": true, "unlimited": true}}),
+    )
+    .await;
+    assert_eq!(created["scope"]["apps"].as_array().unwrap().len(), 33);
+    assert_eq!(created["scope"]["app_management"]["unlimited"], json!(true));
+    assert_eq!(created["scope"]["app_management"]["max_apps"], Value::Null);
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            &token,
+            json!({"id": "bulk-extra"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(app_ids(&h, &token).await.len(), 34);
+    let (_, keys) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    assert!(keys["keys"].as_array().unwrap().iter().any(|k| {
+        k["scope"]["app_management"]["unlimited"] == json!(true)
+            && k["scope"]["apps"].as_array().unwrap().len() == 34
+    }));
+}
+
+#[tokio::test]
+async fn app_operator_keys_create_atomically_within_one_cap_and_free_slots_on_delete() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    h.create_app("other").await;
+    // One initial grant plus one free slot, with both duties.
+    let (token, _) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [{"app": "alpha"}],
+               "app_management": {"create_apps": true, "max_apps": 2, "delete_apps": true}}),
+    )
+    .await;
+    let create = |id: &'static str, token: String| {
+        let h = &h;
+        async move {
+            h.send(
+                "POST",
+                "/api/v1/apps",
+                "/api/v1/apps",
+                &token,
+                json!({"id": id}),
+            )
+            .await
+        }
+    };
+    // Two creates race for the single remaining slot: exactly one wins.
+    let (a, b) = tokio::join!(
+        create("racer-a", token.clone()),
+        create("racer-b", token.clone())
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "{a:?} {b:?}"
+    );
+    let loser = if a.0 == StatusCode::CONFLICT {
+        &a.1
+    } else {
+        &b.1
+    };
+    assert_eq!(code(loser), "app_limit_reached");
+    let winner = if a.0 == StatusCode::CREATED {
+        "racer-a"
+    } else {
+        "racer-b"
+    };
+    let lost = if winner == "racer-a" {
+        "racer-b"
+    } else {
+        "racer-a"
+    };
+    // The loser left no app behind, and the winner's grant is Deploy only.
+    let (s, _) = h
+        .get(
+            "/api/v1/apps/{id}",
+            &format!("/api/v1/apps/{lost}"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&token)).await;
+    let entry = info["caller"]["scope"]["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["app"] == winner)
+        .cloned()
+        .expect("the created app is in the key's set");
+    assert_eq!(
+        entry["permissions"],
+        json!({"deploy": true, "read_records": false, "edit_records": false,
+               "manage_users": false, "administer_app": false})
+    );
+    // No PocketBase delegation came with it.
+    let (s, _, b) = h
+        .api(
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/records/{collection}",
+            &format!("/api/v1/apps/{winner}/pocketbase/records/posts"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    // Hostnames and superusers are host-only even for a creating key; ID and mode only.
+    for body in [
+        json!({"id": "nope1", "hostnames": ["x.example.org"]}),
+        json!({"id": "nope2", "superuser": {"email": "a@example.test", "password": "correct-horse-battery"}}),
+    ] {
+        let (s, b) = h
+            .send("POST", "/api/v1/apps", "/api/v1/apps", &token, body)
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "{b}"
+        );
+    }
+
+    // Delete: the key's own apps only, with the existing confirmation.
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            &format!("/api/v1/apps/{winner}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "no confirmation, nothing deleted"
+    );
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/other?confirm=other",
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/other", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::OK, "an app outside the scope survives");
+    // The slot is full until a deletion frees it.
+    let (s, b) = create("again", token.clone()).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "app_limit_reached"));
+    let (s, _, b) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            &format!("/api/v1/apps/{winner}?confirm={winner}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = create("again", token.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "deleting frees the slot: {b}");
+    assert_eq!(app_ids(&h, &token).await, vec!["again", "alpha"]);
+
+    // A revoked key creates nothing.
+    let (_, keys) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    let id = keys["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["scope"]["app_management"]["create_apps"] == json!(true))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, _, _) = h
+        .api(
+            "DELETE",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = create("late", token).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
+}
+
+#[tokio::test]
+async fn delete_needs_the_duty_and_lifecycle_follows_the_addressed_apps_deploy_grant() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    for id in ["alpha", "bravo", "charlie"] {
+        h.create_app(id).await;
+    }
+    // No delete duty: in-scope deletion is refused, outside scope is a plain 404.
+    let (token, _) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": {"deploy": true}},
+            {"app": "charlie", "permissions": {"read_records": true}}]}),
+    )
+    .await;
+    let call = |method: &'static str, path: String| {
+        let router = h.shared.clone();
+        let token = token.clone();
+        async move {
+            let (s, _, b) = raw(&router, method, MGMT, &path, Some(&token), None).await;
+            (s, b)
+        }
+    };
+    let (s, b) = call("DELETE", "/api/v1/apps/alpha?confirm=alpha".into()).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, b) = call("POST", "/api/v1/apps".into()).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    // start/stop/restart: Deploy on the addressed app only.
+    for action in ["start", "stop", "restart"] {
+        let (s, b) = call("POST", format!("/api/v1/apps/alpha/{action}")).await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "alpha {action}: {b}");
+        assert_ne!(s, StatusCode::NOT_FOUND, "alpha {action}: {b}");
+        let (s, b) = call("POST", format!("/api/v1/apps/charlie/{action}")).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "charlie {action}"
+        );
+        let (s, b) = call("POST", format!("/api/v1/apps/bravo/{action}")).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "app_not_found"),
+            "bravo {action}"
+        );
+    }
+    // Delete-only key: any app already in scope, never one outside it, never creation.
+    let (del, _) = issue_ok(
+        &h,
+        json!({"type": "apps", "apps": [{"app": "charlie", "permissions": {}}],
+               "app_management": {"delete_apps": true}}),
+    )
+    .await;
+    let router = h.shared.clone();
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        "/api/v1/apps/bravo?confirm=bravo",
+        Some(&del),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    let (s, _, b) = raw(
+        &router,
+        "POST",
+        MGMT,
+        "/api/v1/apps",
+        Some(&del),
+        Some(("application/json", br#"{"id":"zulu"}"#.to_vec())),
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        "/api/v1/apps/charlie?confirm=charlie",
+        Some(&del),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b:?}");
+    // With its only app gone the key has no scope, so nothing is left to delete.
+    assert!(app_ids(&h, &del).await.is_empty());
+    let (s, _, b) = raw(
+        &router,
+        "DELETE",
+        MGMT,
+        "/api/v1/apps/alpha?confirm=alpha",
+        Some(&del),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
 }

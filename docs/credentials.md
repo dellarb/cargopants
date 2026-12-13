@@ -119,9 +119,24 @@ Rules an operator should know before handing one out:
   authority for that request; naming ten apps does not let one duty on one
   app cover another.
 - **No future apps, no wildcard and no host powers.** Apps created later are
-  not included. The key cannot create or delete apps, change hostnames or
-  host settings, restart/start/stop, export/import, read or change backups,
-  or issue or revoke keys. It cannot open a dashboard session.
+  not included (unless the key itself creates them, below). It cannot change
+  hostnames or host settings, export/import, read or change backups, change
+  the PocketBase delegation policy, provision a superuser, or issue or revoke
+  keys. It cannot open a dashboard session. With Deploy on an app it can
+  start, stop or restart **that app** only (D64).
+- **Optional app management (D64).** Add
+  `"app_management":{"create_apps":true,"max_apps":5,"delete_apps":true}`
+  inside `scope`; both duties default off. `create_apps` needs exactly one of a
+  positive `max_apps` or `"unlimited":true`; there is no fixed ceiling, and a
+  creating key may be issued with no apps at all. The cap counts every distinct
+  app the key reaches, initial grants included, however it came to hold them;
+  at the cap `POST /api/v1/apps` answers `409 app_limit_reached`. The app the
+  key creates is an ordinary host app and the key gets **Deploy only** on it:
+  no PocketBase record, user or settings access is added. `delete_apps` lets
+  the key delete any app in its own set, with the usual `?confirm=<id>`;
+  without scope there is nothing to delete. Deleting an app frees its slot.
+  Creating via a key sends the ID (and optionally `mode`); hostnames and a
+  superuser stay host-only.
 - **Revocation** is the existing `DELETE /api/v1/keys/{key_id}` and is
   immediate; create the replacement before revoking the old key, and keep
   `expires_at` bounded for anything that runs unattended. A revoked or expired
@@ -135,9 +150,13 @@ Rules an operator should know before handing one out:
   scope, permissions, tokens, expiry and behaviour; the new scope is additive
   in the contract.
 
-The dashboard's keys page offers the same three scopes, with a checkbox per
-app and the app's permissions beside it; the key list shows the set, and the
-usual Revoke control applies.
+The dashboard's keys page offers the same three scopes. The app-set key is a
+two-step wizard: step 1 sets Create apps (with a maximum or Unlimited) and
+Delete apps; step 2 picks existing apps with their per-app permissions, or
+creates a new app on the spot. The key is issued only when you press Finish.
+An app created in step 2 is a real host app and **stays if you cancel the
+wizard**; it is never silently deleted. The key list shows the set, the duties
+and each app's permissions, and the usual Revoke control applies.
 
 ## Compose and env-file setup
 

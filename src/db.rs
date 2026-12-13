@@ -197,6 +197,17 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX key_app_scopes_app ON key_app_scopes(app_id);
     ",
+    // D64: what an app-set key may do to the app set itself. A separate table, so no
+    // existing key row is rewritten; a key without a row can neither create nor delete.
+    "
+    CREATE TABLE key_app_management (
+        key_id TEXT PRIMARY KEY REFERENCES keys(id) ON DELETE CASCADE,
+        can_create INTEGER NOT NULL CHECK (can_create IN (0,1)),
+        max_apps INTEGER CHECK (max_apps IS NULL OR max_apps >= 1),
+        can_delete INTEGER NOT NULL CHECK (can_delete IN (0,1)),
+        CHECK (can_create = 1 OR max_apps IS NULL)
+    ) STRICT;
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -375,6 +386,30 @@ pub struct KeyRow {
 pub struct KeyAppScope {
     pub app: String,
     pub permissions: u8,
+}
+
+/// D64: the optional app-management duties of an app-set key. `max_apps` is the cap on the
+/// number of distinct apps the key reaches (existing grants included) and is `None` only
+/// for an explicit "unlimited"; it has no meaning while `create` is off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyAppManagement {
+    pub create: bool,
+    pub max_apps: Option<u32>,
+    pub delete: bool,
+}
+
+impl KeyAppManagement {
+    pub fn is_none(&self) -> bool {
+        !self.create && !self.delete
+    }
+}
+
+/// Why a key cannot take another app right now (D64).
+#[derive(Debug, PartialEq, Eq)]
+pub enum SlotError {
+    Key(KeyError),
+    NotAllowed,
+    LimitReached(u32),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -571,9 +606,16 @@ pub fn insert_scoped_key(
     c: &mut Connection,
     k: &KeyRow,
     scopes: &[KeyAppScope],
+    management: &KeyAppManagement,
 ) -> rusqlite::Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     insert_key_row(&tx, k)?;
+    if !management.is_none() {
+        tx.execute(
+            "INSERT INTO key_app_management(key_id,can_create,max_apps,can_delete) VALUES(?1,?2,?3,?4)",
+            params![k.id, management.create, management.max_apps, management.delete],
+        )?;
+    }
     for s in scopes {
         tx.execute(
             "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,?3)",
@@ -581,6 +623,77 @@ pub fn insert_scoped_key(
         )?;
     }
     tx.commit()
+}
+
+/// D64: the key's app-management duties; a key without a row has none.
+pub fn key_app_management(c: &Connection, key_id: &str) -> rusqlite::Result<KeyAppManagement> {
+    Ok(c.query_row(
+        "SELECT can_create, max_apps, can_delete FROM key_app_management WHERE key_id = ?1",
+        [key_id],
+        |r| {
+            Ok(KeyAppManagement {
+                create: r.get::<_, i64>(0)? == 1,
+                max_apps: r.get(1)?,
+                delete: r.get::<_, i64>(2)? == 1,
+            })
+        },
+    )
+    .optional()?
+    .unwrap_or_default())
+}
+
+/// D64: may this key take one more app right now? Checked against the stored row, never a
+/// copy loaded earlier, so a revoked, expired, narrowed or full key is refused at the moment
+/// of use. The count is every distinct app the key reaches, however it came to hold it.
+pub fn check_app_slot(c: &Connection, key_id: &str) -> Result<(), SlotError> {
+    let key = key_by_id(c, key_id)
+        .map_err(|_| SlotError::NotAllowed)?
+        .ok_or(SlotError::Key(KeyError::Invalid))?;
+    key.check_active().map_err(SlotError::Key)?;
+    let m = key_app_management(c, key_id).map_err(|_| SlotError::NotAllowed)?;
+    if key.scope_type != "apps" || !m.create {
+        return Err(SlotError::NotAllowed);
+    }
+    if let Some(max) = m.max_apps {
+        let held: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM key_app_scopes WHERE key_id = ?1",
+                [key_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| SlotError::NotAllowed)?;
+        if held >= i64::from(max) {
+            return Err(SlotError::LimitReached(max));
+        }
+    }
+    Ok(())
+}
+
+/// D64: publish a newly created app to the creating key in the creation transaction: the
+/// slot is re-checked, and the grant is deploy-only (no PocketBase delegation).
+pub fn grant_created_app(tx: &Transaction, key_id: &str, app_id: &str) -> Result<(), SlotError> {
+    check_app_slot(tx, key_id)?;
+    tx.execute(
+        "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,?3)",
+        params![key_id, app_id, 1],
+    )
+    .map_err(|_| SlotError::NotAllowed)?;
+    Ok(())
+}
+
+/// D64: may this key delete this app right now? The key must be live, hold the delete duty,
+/// and still reach the app.
+pub fn check_app_delete(c: &Connection, key_id: &str, app_id: &str) -> Result<(), SlotError> {
+    let key = key_by_id(c, key_id)
+        .map_err(|_| SlotError::NotAllowed)?
+        .ok_or(SlotError::Key(KeyError::Invalid))?;
+    key.check_active().map_err(SlotError::Key)?;
+    let m = key_app_management(c, key_id).map_err(|_| SlotError::NotAllowed)?;
+    let reaches = matches!(key_app_permission(c, &key, app_id), Ok(Some(_)));
+    if key.scope_type != "apps" || !m.delete || !reaches {
+        return Err(SlotError::NotAllowed);
+    }
+    Ok(())
 }
 
 /// D60: the explicit scope list, ordered by app ID. Empty for a host or single-app key.
@@ -2702,6 +2815,126 @@ mod tests {
     }
 
     #[test]
+    fn app_management_upgrade_is_lossless_and_the_slot_follows_the_stored_row() {
+        // A schema-10 database with a pre-D64 app-set key upgrades to 11 with that key
+        // untouched and holding neither duty.
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..10].iter().enumerate() {
+            c.execute_batch(sql).unwrap();
+            c.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        for (id, port) in [("alpha", 20001), ("bravo", 20002)] {
+            c.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES(?1,?2,?3,'undeployed','t')",
+                params![id, format!("{id}.example.test"), port],
+            )
+            .unwrap();
+        }
+        let set = |id: &str, hash: &str| {
+            let mut k = host_key(id, hash, None);
+            k.scope_type = "apps".into();
+            k
+        };
+        let grant = |app: &str| KeyAppScope {
+            app: app.into(),
+            permissions: 1,
+        };
+        insert_scoped_key(
+            &mut c,
+            &set("k_old0000000000000", "h1"),
+            &[grant("alpha")],
+            &KeyAppManagement::default(),
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        let v: usize = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, MIGRATIONS.len());
+        assert_eq!(
+            key_app_management(&c, "k_old0000000000000").unwrap(),
+            KeyAppManagement::default()
+        );
+        assert_eq!(
+            key_app_scopes(&c, "k_old0000000000000").unwrap(),
+            vec![grant("alpha")]
+        );
+        assert_eq!(
+            check_app_slot(&c, "k_old0000000000000"),
+            Err(SlotError::NotAllowed)
+        );
+        assert_eq!(
+            check_app_delete(&c, "k_old0000000000000", "alpha"),
+            Err(SlotError::NotAllowed)
+        );
+
+        // Capped key: the initial grant counts, the slot is checked against stored rows.
+        let capped = KeyAppManagement {
+            create: true,
+            max_apps: Some(2),
+            delete: true,
+        };
+        insert_scoped_key(
+            &mut c,
+            &set("k_cap0000000000000", "h2"),
+            &[grant("alpha")],
+            &capped,
+        )
+        .unwrap();
+        assert_eq!(
+            key_app_management(&c, "k_cap0000000000000").unwrap(),
+            capped
+        );
+        assert_eq!(check_app_slot(&c, "k_cap0000000000000"), Ok(()));
+        assert_eq!(check_app_delete(&c, "k_cap0000000000000", "alpha"), Ok(()));
+        assert_eq!(
+            check_app_delete(&c, "k_cap0000000000000", "bravo"),
+            Err(SlotError::NotAllowed)
+        );
+        {
+            let tx = c.transaction().unwrap();
+            grant_created_app(&tx, "k_cap0000000000000", "bravo").unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(
+            check_app_slot(&c, "k_cap0000000000000"),
+            Err(SlotError::LimitReached(2))
+        );
+        // Deleting an app drops its entry and frees the slot.
+        delete_app_rows(&mut c, "bravo").unwrap();
+        assert_eq!(check_app_slot(&c, "k_cap0000000000000"), Ok(()));
+        // Unlimited never fills; a revoked key is refused at the moment of use.
+        let unlimited = KeyAppManagement {
+            create: true,
+            max_apps: None,
+            delete: false,
+        };
+        insert_scoped_key(&mut c, &set("k_unl0000000000000", "h3"), &[], &unlimited).unwrap();
+        assert_eq!(check_app_slot(&c, "k_unl0000000000000"), Ok(()));
+        c.execute(
+            "UPDATE keys SET revoked_at='2020-01-01T00:00:00Z' WHERE id='k_unl0000000000000'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            check_app_slot(&c, "k_unl0000000000000"),
+            Err(SlotError::Key(KeyError::Revoked))
+        );
+        // Removing the key removes its duties with it.
+        c.execute("DELETE FROM keys WHERE id='k_cap0000000000000'", [])
+            .unwrap();
+        let rows: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM key_app_management WHERE key_id='k_cap0000000000000'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
     fn multi_app_scopes_survive_upgrade_and_follow_their_apps() {
         // A schema-9 database with a host key and a legacy single-app key upgrades without
         // losing either; migration 10 only widens the scope CHECK.
@@ -2767,6 +3000,7 @@ mod tests {
                     permissions: 1,
                 },
             ],
+            &KeyAppManagement::default(),
         )
         .unwrap();
         let key = key_by_id(&old, "k_set0000000000000").unwrap().unwrap();

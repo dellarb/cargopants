@@ -264,3 +264,43 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.match(api.formatDateTime("2999-01-01T00:00:00Z"), /2999/);
   assert.equal(api.formatDateTime(null), "—");
 });
+
+test("app-set wizard duties: both default off, Create needs a positive maximum or Unlimited (D64)", () => {
+  assert.deepEqual(api.appSetDuties({}), { ok: true, management: null });
+  assert.deepEqual(api.appSetDuties({ deleteApps: true }), { ok: true, management: { delete_apps: true } });
+  assert.deepEqual(api.appSetDuties({ createApps: true, max: "5" }), { ok: true, management: { create_apps: true, max_apps: 5 } });
+  assert.deepEqual(api.appSetDuties({ createApps: true, unlimited: true, deleteApps: true }), {
+    ok: true,
+    management: { create_apps: true, unlimited: true, delete_apps: true },
+  });
+  // Create alone is not enough, and a bad maximum is refused with a message.
+  for (const max of ["", "  ", "0", "-3", "2.5", "abc", "1000001", undefined]) {
+    const r = api.appSetDuties({ createApps: true, max });
+    assert.equal(r.ok, false, `max=${max}`);
+    assert.match(r.error, /maximum/i);
+  }
+  // A stale maximum is ignored while Create is off.
+  assert.deepEqual(api.appSetDuties({ createApps: false, max: "9" }), { ok: true, management: null });
+});
+
+test("app-set wizard scope: zero apps only for a creating key; the cap counts the initial apps; no 32 ceiling", () => {
+  const entry = (n) => ({ app: `app${n}`, permissions: { deploy: true } });
+  assert.equal(api.appSetScope({}, []).ok, false);
+  assert.equal(api.appSetScope({ deleteApps: true }, []).ok, false, "delete with no scope is nothing");
+  assert.deepEqual(api.appSetScope({ createApps: true, max: "3" }, []), {
+    ok: true,
+    scope: { type: "apps", apps: [], app_management: { create_apps: true, max_apps: 3 } },
+  });
+  const over = api.appSetScope({ createApps: true, max: "2" }, [entry(1), entry(2), entry(3)]);
+  assert.equal(over.ok, false);
+  assert.match(over.error, /maximum is 2/);
+  // A plain set carries no management block, and 40 apps is fine.
+  const many = Array.from({ length: 40 }, (_, i) => entry(i));
+  const plain = api.appSetScope({}, many);
+  assert.equal(plain.ok, true);
+  assert.equal(plain.scope.apps.length, 40);
+  assert.equal("app_management" in plain.scope, false);
+  assert.equal(api.appSetScope({ createApps: true, unlimited: true }, many).scope.app_management.unlimited, true);
+  // Validation failures are reported before anything could be issued.
+  assert.equal(api.appSetScope({ createApps: true }, many).ok, false);
+});

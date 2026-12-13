@@ -42,16 +42,16 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4); a key may name one app or an explicit app set (D60) | |
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
-| POST | /api/v1/apps | – | ✓ | – | 1 | optional human superuser, otherwise managed identity (D6) | |
+| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser, otherwise managed identity (D6); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-only grant, capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
-| DELETE | /api/v1/apps/{id} | – | ✓ | – | 1 | `?confirm={id}` (D16) | |
+| DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | – | 11 | add a custom hostname (D51) | |
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | – | 11 | not the primary or generated name (D51) | |
 | PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | – | 11 | atomic, no restart (D51) | |
-| POST | /api/v1/apps/{id}/restart | – | ✓ | – | 3 | explicit restart is admin-only | |
-| POST | /api/v1/apps/{id}/start | – | ✓ | – | 3 | transient start, mode unchanged (D53) | |
-| POST | /api/v1/apps/{id}/stop | – | ✓ | – | 3 | transient stop including always-on, mode unchanged (D53) | |
+| POST | /api/v1/apps/{id}/restart | – | ✓ | ✓ | 3 | an app key with Deploy on this app only (D64) | deploy |
+| POST | /api/v1/apps/{id}/start | – | ✓ | ✓ | 3 | transient start, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
+| POST | /api/v1/apps/{id}/stop | – | ✓ | ✓ | 3 | transient stop including always-on, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only | deploy |
@@ -92,7 +92,9 @@ required key switch. App-key discovery is independent of switches.
 | Write `PLATFORM_*` (mode, timeouts, egress, native dashboard, notify, limits) | host |
 | Choose which client addresses may access native administration and batches carrying superuser or unclassifiable credentials on an app hostname (D29) | host, via `PLATFORM_ADMIN_UI` |
 | Read and clear one app's logs | host, app with Deploy (own app only, D24) |
-| Restart an app, read host status, change the free-space floor and log bounds | host |
+| Restart, start or stop an app | host, app with Deploy (own app only, D64) |
+| Read host status, change the free-space floor and log bounds | host |
+| Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host |
 | Write ordinary variables and secrets | host, app with Deploy |
 | Read secret values | nobody (write-only) |
 | Add, remove or make primary a hostname; change the app base (D51) | host |

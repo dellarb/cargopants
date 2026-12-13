@@ -95,16 +95,30 @@ class RealFilesPass(unittest.TestCase):
         confirm = [p for p in op["parameters"] if p.get("name") == "confirm"]
         self.assertEqual(len(confirm), 1)
         self.assertTrue(confirm[0]["required"])
-        self.assertEqual(op["x-scopes"], ["host"])
+        # D64: only an app-set key issued the delete duty reaches it, never by a permission bit.
+        self.assertEqual(op["x-scopes"], ["host", "app"])
+        self.assertEqual(op["x-app-capability"], "delete_apps")
+        self.assertNotIn("x-app-permission", op)
 
-    def test_app_keys_never_manage_keys_delete_restart_or_export(self):
+    def test_app_keys_never_manage_keys_hostnames_or_export(self):
         host_only = [("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/{key_id}"),
-                     ("GET", "/api/v1/keys"), ("DELETE", "/api/v1/apps/{id}"),
-                     ("POST", "/api/v1/apps/{id}/restart"), ("POST", "/api/v1/apps/{id}/export"),
-                     ("POST", "/api/v1/apps"), ("PATCH", "/api/v1/host/settings")]
+                     ("GET", "/api/v1/keys"), ("POST", "/api/v1/apps/{id}/export"),
+                     ("POST", "/api/v1/imports"), ("POST", "/api/v1/apps/{id}/hostnames"),
+                     ("POST", "/api/v1/apps/{id}/superusers"), ("POST", "/api/v1/apps/{id}/restores"),
+                     ("PUT", "/api/v1/apps/{id}/pocketbase/policy"), ("PATCH", "/api/v1/host/settings")]
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in host_only:
             self.assertNotIn("app", ops[key]["x-scopes"], key)
+
+    def test_app_management_and_lifecycle_routes_are_declared_for_app_keys(self):
+        # D64: create is a capability, start/stop/restart ride the Deploy permission.
+        ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
+        self.assertEqual(ops[("POST", "/api/v1/apps")]["x-app-capability"], "create_apps")
+        for action in ("restart", "start", "stop"):
+            op = ops[("POST", f"/api/v1/apps/{{id}}/{action}")]
+            self.assertEqual((op["x-scopes"], op["x-app-permission"]), (["host", "app"], "deploy"))
+        schema = SPEC["components"]["schemas"]["KeyScope"]["properties"]["apps"]
+        self.assertNotIn("maxItems", schema)
 
 
 class ComposeNativeBootstrap(unittest.TestCase):
@@ -193,7 +207,7 @@ class ChecksCatchDefects(unittest.TestCase):
 
     def test_detects_matrix_scope_drift(self):
         spec = self.mutated()
-        spec["paths"]["/api/v1/apps/{id}"]["delete"]["x-scopes"] = ["host", "app"]
+        spec["paths"]["/api/v1/apps/{id}/export"]["post"]["x-scopes"] = ["host", "app"]
         self.assertTrue(cc.check_permission_matrix(spec, DOCS["permissions.md"]))
 
     def test_detects_undocumented_endpoint(self):

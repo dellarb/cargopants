@@ -776,12 +776,14 @@
         ],
         "operationId": "createApp",
         "summary": "Provision an empty app (D1, D6).",
-        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. A supplied superuser creates a human account. When\nomitted, a private managed identity is created and its credentials are\nencrypted in the platform database. No worker runs afterwards. On failure\nthe app is not created. Supplied passwords are never stored, logged or echoed.\n",
+        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. A supplied superuser creates a human account. When\nomitted, a private managed identity is created and its credentials are\nencrypted in the platform database. No worker runs afterwards. On failure\nthe app is not created. Supplied passwords are never stored, logged or echoed.\n\nAn app-set key (D64) may call this only when it was issued with\n`scope.app_management.create_apps`. It sends the ID (and optionally `mode`) and nothing\nelse: custom `hostnames` and a `superuser` are host-only (`403 forbidden_scope`). The\nnew app and the key's grant to it publish in one transaction; the grant is Deploy\nonly, never PocketBase records, users or settings. The key's `max_apps` counts every\ndistinct app it reaches; at the limit the answer is `409 app_limit_reached` and\nnothing is created. A single-app key never creates apps.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-capability": "create_apps",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -876,12 +878,14 @@
         ],
         "operationId": "deleteApp",
         "summary": "Permanently delete an app (exact ID confirmation, D16).",
-        "description": "`confirm` must equal the path ID byte-for-byte; a missing or different\nvalue is `422 confirmation_mismatch` and nothing is touched. The app is\nmarked `deleting` (its hostname answers 404 from then on), the worker\nis stopped, and the app directory is renamed aside. Rows and keys are\nremoved in one transaction, then the renamed directory is removed. A failure after the first step\nis `500 deletion_incomplete`; the rest is finished at the next start.\n",
+        "description": "`confirm` must equal the path ID byte-for-byte; a missing or different\nvalue is `422 confirmation_mismatch` and nothing is touched. The app is\nmarked `deleting` (its hostname answers 404 from then on), the worker\nis stopped, and the app directory is renamed aside. Rows and keys are\nremoved in one transaction, then the renamed directory is removed. A failure after the first step\nis `500 deletion_incomplete`; the rest is finished at the next start.\n\nAn app-set key (D64) may delete an app in its own scope when it was issued with\n`scope.app_management.delete_apps`; the same exact confirmation applies. An app outside\nits scope is `404 app_not_found`; without the duty, `403 forbidden_scope`. A deleted app\nleaves the key's set, which frees its slot under `max_apps`.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-capability": "delete_apps",
         "parameters": [
           {
             "name": "confirm",
@@ -1124,13 +1128,15 @@
           "apps"
         ],
         "operationId": "restartApp",
-        "summary": "Explicit restart of the active release (host only, ≤ 60 s).",
+        "summary": "Explicit restart of the active release (host, or an app key with Deploy on this app; ≤ 60 s).",
         "description": "D30. Enters `maintenance`, drains ordinary requests for at most 5 s,\nstops the worker and starts the active release again. `always-on`\nkeeps the new worker; `on-demand` and `disabled` validate and stop\nit. `409 operation_in_progress` when busy, `409 app_undeployed`\nwithout an active release, `503 capacity` when no slot is free (and\nnone can be freed by idle eviction), `422 restart_failed` when the\nrelease does not start (`health: start_failed`, mode and code\nunchanged, cooldown applies afterwards). A release that no longer\nmatches the bundled PocketBase version (D9) fails this restart the\nsame way any other start of it does; the app is left unchanged.\n",
         "x-status": "implemented",
         "x-phase": 3,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1179,13 +1185,15 @@
           "apps"
         ],
         "operationId": "startApp",
-        "summary": "Start the active release now, as an ordinary request would (host only, D53).",
+        "summary": "Start the active release now, as an ordinary request would (host, or an app key with Deploy on this app; D53).",
         "description": "D53. A transient runtime action: the worker is started exactly as the\nfirst ordinary request would start it (same capacity reservation, idle\neviction, cooldown and readiness rules) but without a request to proxy.\nNothing is persisted except the outcome of the start (`health`), so the\napp resumes its normal lifecycle immediately: an `on-demand` app still\nidle-stops after `PLATFORM_IDLE_TIMEOUT`, an `always-on` app keeps\nrunning, and `mode` is unchanged either way. A worker that is already\nrunning is left alone (no restart).\n`409 app_not_startable` when the app has no active release or its mode\nis `disabled` (a disabled app never starts); `409\noperation_in_progress` when another operation holds the app; `503\ncapacity` when no slot is free; `503 app_unavailable` + `Retry-After`\nduring a start cooldown, or when the release does not start.\n",
         "x-status": "implemented",
         "x-phase": 3,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1231,13 +1239,15 @@
           "apps"
         ],
         "operationId": "stopApp",
-        "summary": "Stop the active release's worker now (host only, D53).",
+        "summary": "Stop the active release's worker now (host, or an app key with Deploy on this app; D53).",
         "description": "D53. A transient runtime action: ordinary requests drain for at most 5 s\nand the worker is stopped. `mode`, `health` and every other persisted\nfield are unchanged, so the next ordinary request wakes the app again\nunder its normal rules. For a deployed always-on app, Stop suspends\nautomatic recovery even when no worker is present. A successful launch,\nmode change or platform restart clears the suspension. Scheduled jobs\nmay be missed while stopped. Repeated Stop returns `200`.\n`409 operation_in_progress` when another operation holds the app.\n",
         "x-status": "implemented",
         "x-phase": 3,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -3512,7 +3522,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
         "content": {
           "application/json": {
             "schema": {
@@ -4483,12 +4493,41 @@
             "$ref": "#/components/schemas/AppKeyPermissions"
           },
           "apps": {
-            "description": "Only with `type: apps`: 1–32 distinct app IDs at creation, each with its own\npermissions (an omitted object keeps the legacy Deploy bundle, an explicit\nempty object is a deliberate no-duty entry). Deleting an app removes its entry,\nso a returned list can shrink to empty — that key then reaches no app at all.\nReturned sorted by app ID.\n",
+            "description": "Only with `type: apps`: distinct app IDs, each with its own permissions (an\nomitted object keeps the legacy Deploy bundle, an explicit empty object is a\ndeliberate no-duty entry). There is no fixed ceiling (D64). At least one app is\nrequired at creation unless `app_management.create_apps` is true. Deleting an app\nremoves its entry, so a returned list can shrink to empty — that key then reaches\nno app, except to create one if it holds that duty. Returned sorted by app ID.\n",
             "type": "array",
-            "maxItems": 32,
             "items": {
               "$ref": "#/components/schemas/KeyAppScope"
             }
+          },
+          "app_management": {
+            "$ref": "#/components/schemas/KeyAppManagement"
+          }
+        }
+      },
+      "KeyAppManagement": {
+        "description": "D64. Optional app-set duties, only with `type: apps`. Both default off; omitted on\na response when neither is held. `create_apps` needs exactly one of a positive\n`max_apps` or `unlimited: true`; the cap counts every distinct app the key reaches\n(initial grants included), and more initial apps than the cap is `422`. A created app\nis granted Deploy only. `delete_apps` lets the key delete any app already in its set\n(with the usual confirmation). Responses always carry the resolved `unlimited`.\n",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "create_apps": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_apps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "unlimited": {
+            "type": "boolean",
+            "default": false
+          },
+          "delete_apps": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

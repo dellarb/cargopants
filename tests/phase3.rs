@@ -791,14 +791,35 @@ async fn upload_is_refused_past_the_allowance_and_floor_headroom_is_counted() {
 }
 
 #[tokio::test]
-async fn explicit_restart_is_host_only_and_needs_an_active_release() {
+async fn explicit_restart_needs_deploy_on_the_app_and_an_active_release() {
     let h = Harness::new().await;
     h.create_app_with_base("notes").await;
     let t = "/api/v1/apps/{id}/restart";
     let u = "/api/v1/apps/notes/restart";
+    // D64: an app key restarts only an app on which it holds Deploy; an explicit
+    // no-duty entry is refused, and the legacy Deploy bundle reaches the same handler a
+    // host key does (this app has no active release).
+    let (s, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "no duty", "scope": {"type": "app", "app": "notes", "permissions": {}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let (s, _, b) = h
+        .api("POST", t, u, Some(made["token"].as_str().unwrap()), None)
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
     let akey = h.app_key("notes").await;
     let (s, _, b) = h.api("POST", t, u, Some(&akey), None).await;
-    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "app_undeployed"),
+        "{b}"
+    );
     let (s, _, b) = h
         .api(
             "POST",
@@ -928,8 +949,18 @@ async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
     assert_eq!(always.runtime_name(), "stopped");
     assert_eq!(always.cooldown.lock().unwrap().remaining(), None);
 
-    // Both operations are host-only, like the explicit restart they sit beside.
-    let akey = h.app_key("live").await;
+    // D64: both need Deploy on this app; a key with an explicit no-duty entry is refused.
+    let (s, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "no duty", "scope": {"type": "app", "app": "live", "permissions": {}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let akey = made["token"].as_str().unwrap().to_string();
     for verb in ["start", "stop"] {
         let template = if verb == "start" {
             "/api/v1/apps/{id}/start"
@@ -948,7 +979,7 @@ async fn transient_start_and_stop_act_on_the_worker_and_leave_the_mode_alone() {
         assert_eq!(
             (s, code(&b)),
             (StatusCode::FORBIDDEN, "forbidden_scope"),
-            "an app key cannot {verb} its app"
+            "a key without Deploy cannot {verb} its app"
         );
     }
 }

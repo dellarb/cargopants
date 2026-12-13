@@ -2513,3 +2513,50 @@ the layer that hides what UID separation cannot.
   revoked and expired rows in a collapsed "Revoked and expired keys" panel at
   the bottom, with a Delete action per row. Only the presentation moved, so the
   API's audit view is still complete for any client that asks for it.
+
+### D64 — App-set keys may be issued app-management duties
+
+- **Choice: `scope.app_management` on an `apps` key** carries two independent
+  duties, both off by default: `create_apps` and `delete_apps`. Creating needs
+  exactly one of a positive `max_apps` (1–1,000,000) or `unlimited: true`;
+  the other fields are refused when `create_apps` is off. The 32-app ceiling of
+  D60 is removed everywhere (API, storage, dashboard, contract); a key that may
+  create apps can be issued with an empty `apps` list, any other `apps` key
+  still needs at least one app. More initial apps than `max_apps` is `422`.
+- **One count, no provenance.** `max_apps` bounds the number of distinct apps
+  the key reaches, whether granted at issuance or created later. There is no
+  separate "created by this key" counter. A deleted app's entry cascades away,
+  so a successful deletion frees its slot; an app stuck in `deleting` still
+  holds it.
+- **Atomic.** `POST /api/v1/apps` from such a key is checked twice under the
+  creation lock: before any provisioning work, and again in the transaction that
+  inserts the app, where the key must still be live, still hold the duty, and
+  have a free slot. The app row, its managed identity and the key's grant commit
+  together or not at all, so concurrent creates against one remaining slot
+  yield one `201` and one `409 app_limit_reached`.
+- **What a created app grants.** The key receives **Deploy only** on it (bit
+  `deploy`; the other four are off). Nothing is delegated automatically for
+  PocketBase records, users or settings, and the host's delegation policy
+  stays host-only. A key-created app is an ordinary host app.
+- **What creation may set.** The ID and optionally `mode`. Custom `hostnames`
+  and a `superuser` are `403 forbidden_scope` for a key caller; host settings,
+  hostnames, import/export, backups/restores and key issuance and revocation
+  stay host-only. A single-app key never has these duties.
+- **Deletion.** `delete_apps` permits deleting an app already in the key's own
+  set, with the same exact `?confirm=<id>` as D16. An app outside the set is
+  `404 app_not_found` as everywhere (D60); in the set without the duty,
+  `403 forbidden_scope`. The key is re-read from storage in the step that marks
+  the app `deleting`.
+- **Lifecycle.** Deploy on an app now also allows `start`, `stop` and `restart`
+  of that app only (D30, D53); the addressed app's own entry decides, and the
+  permissions of other apps never apply. This applies to single-app keys with
+  Deploy as well.
+- **Upgrade is lossless.** Migration 11 adds a new table, `key_app_management`,
+  keyed by the key (cascade on delete). No existing row changes; a key without a
+  row holds neither duty. `scope.app_management` is reported only when a duty is
+  held.
+- **Dashboard.** Issuing an app-set key is a two-step wizard: step 1 chooses
+  the duties (and a maximum or Unlimited), step 2 chooses existing apps with
+  their permissions, or creates an app through the normal host flow and adds it
+  to the selection. The key is issued only at Finish. An app created in step 2
+  is a real host app and remains if the wizard is cancelled.

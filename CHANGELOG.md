@@ -5,6 +5,16 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (Phases 0-7, 6 and 10 add-ons, closeout fixes)
 
+- App-operator keys (D64): an app-set key can carry optional
+  `scope.app_management` duties. `create_apps` (with a positive `max_apps` or
+  `unlimited`) lets it create apps, each granted Deploy only, under one atomic
+  cap that counts every app the key reaches; `delete_apps` lets it delete apps
+  in its own set with the usual confirmation. The fixed 32-app ceiling is gone
+  and a creating key may start with no apps. Deploy on an app now also allows
+  start, stop and restart of that app. Hostnames, superusers, host settings,
+  key issuance, import/export, backups and PocketBase delegation stay
+  host-only. The dashboard issues app-set keys through a two-step wizard.
+
 - Key cleanup (D63): `DELETE /api/v1/keys/{key_id}?purge=true` permanently
   deletes a revoked or expired key row, so an audit stub can be removed once it
   is no longer wanted. It is refused for a live key (`409 key_not_revoked`) and

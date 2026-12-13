@@ -160,6 +160,7 @@ class Hostnames(unittest.TestCase):
             # is what migration assumes.
             c.execute("DROP TABLE IF EXISTS app_backups")
             c.execute("DROP TABLE IF EXISTS app_backup_settings")
+            c.execute("DROP TABLE IF EXISTS key_app_management")
             c.execute("DROP TABLE IF EXISTS key_app_scopes")
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))

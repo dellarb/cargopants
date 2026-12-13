@@ -410,7 +410,6 @@ async function main() {
   });
 
   await step("activate the release through the UI", async () => {
-    await page.locator(".modal-backdrop").waitFor({ state: "detached" }).catch(() => {});
     await page.getByRole("button", { name: "Activate" }).first().click();
     await page.locator(".modal").waitFor();
     await page.locator(".modal .button.primary").click();
@@ -868,6 +867,44 @@ async function main() {
     assert.ok(overflow <= 1, "horizontal overflow " + overflow + "px at 390px");
     await page.screenshot({ path: path.join(evidenceDir, "apps-mobile.png") });
     await page.setViewportSize({ width: 1280, height: 800 });
+  });
+
+  await step("app-set key wizard: duties first, optional inline app, key issued only at Finish (D64)", async () => {
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("heading", { name: "API keys" }).waitFor();
+    await page.getByRole("button", { name: "+ New key" }).click();
+    let dialog = page.locator("dialog");
+    await dialog.getByLabel("Key name", { exact: true }).fill("operator agent");
+    await dialog.getByLabel("Scope").selectOption("apps");
+    // Step 1: both duties default off; Create needs a maximum or Unlimited.
+    assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
+    assert.equal(await dialog.getByLabel("Delete apps").isChecked(), false);
+    await dialog.getByLabel("Create apps").check();
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.getByText(/Enter a maximum number of apps/).waitFor();
+    await dialog.getByLabel("Maximum number of apps", { exact: true }).fill("2");
+    await dialog.getByRole("button", { name: "Next" }).click();
+    // Step 2: a real app can be created here, and it stays if the wizard is cancelled.
+    await dialog.getByText(/stays on the host even if you cancel/).waitFor();
+    await dialog.getByLabel("New app ID").fill("wizardapp");
+    await dialog.getByRole("button", { name: "Create app", exact: true }).click();
+    await dialog.getByText(/App wizardapp was created on the host/).waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.goto(baseUrl + "/#/apps");
+    await page.getByText("wizardapp").first().waitFor();
+    // A create-enabled key may be finished with no apps chosen.
+    await page.goto(baseUrl + "/#/keys");
+    await page.getByRole("button", { name: "+ New key" }).click();
+    dialog = page.locator("dialog");
+    await dialog.getByLabel("Key name", { exact: true }).fill("empty operator");
+    await dialog.getByLabel("Scope").selectOption("apps");
+    await dialog.getByLabel("Create apps").check();
+    await dialog.getByLabel(/Unlimited/).check();
+    await dialog.getByRole("button", { name: "Next" }).click();
+    await dialog.getByRole("button", { name: "Finish and create key" }).click();
+    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByRole("button", { name: /Dismiss/ }).click();
+    await page.locator("tr", { hasText: "empty operator" }).getByText(/can create apps \(unlimited\)/).waitFor();
   });
 
   await step("revoking a host key ends its browser session at once", async () => {

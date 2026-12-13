@@ -94,8 +94,13 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 `caller.scope.app`), or `apps` (an explicit set: `caller.scope.apps`, one
 `{app, permissions}` entry each). App keys can upload releases, activate them,
 set ordinary variables and secrets, and read/clear logs for the apps they
-name. They cannot create apps, issue keys, change `PLATFORM_*` settings,
-restart, start or stop an app, export or delete.
+name; with Deploy on an app they may also start, stop or restart it. They
+cannot issue keys, change `PLATFORM_*` settings or hostnames, export or import.
+An app-set key issued with `scope.app_management` (D64) may also
+`POST /api/v1/apps` (`{"id": "..."}` only, up to its `max_apps`, answering
+`409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
+for an app in its set; read `caller.scope.app_management` before relying on it.
+The created app is yours with Deploy only.
 
 An app key reports what it can do in `caller.effective_permissions` (D61): five
 booleans (`deploy`, `read_records`, `edit_records`, `manage_users`,
@@ -125,7 +130,8 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 Only the addressed app's entry counts. An app outside the set answers
 `404 app_not_found` (like an app that does not exist); an app in the set
 without the route's permission answers `403 forbidden_scope`; and permissions
-never combine across apps. Nothing is implied for apps created later. Revoke
+never combine across apps. Nothing is implied for apps created later unless the
+key created them. Revoke
 it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
 from every set, and a later app that reuses the ID inherits nothing.
 

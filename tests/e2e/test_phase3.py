@@ -381,7 +381,8 @@ class LifecycleAndResources(unittest.TestCase):
                 s, _, st = gw.api("POST", "/api/v1/apps/app-1/restart")
                 self.assertEqual((s, st["runtime"], st["health"]), (200, "stopped", "ok"), st)
                 self.assertEqual(gw.api("POST", "/api/v1/apps/app-0/restart", key=None)[0], 401)
-                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "a", "scope": {"type": "app", "app": "app-2"}})
+                # D64: restart needs Deploy on the app; an explicit no-duty entry is refused.
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "a", "scope": {"type": "app", "app": "app-2", "permissions": {}}})
                 self.assertEqual(gw.api("POST", "/api/v1/apps/app-2/restart", key=k["token"])[0], 403)
 
                 # A gateway crash: workers die with it, nothing is left behind.

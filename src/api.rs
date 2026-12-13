@@ -54,6 +54,8 @@ pub enum Caller {
     Apps {
         key_id: String,
         scopes: Vec<db::KeyAppScope>,
+        /// D64: whether this key may create or delete apps, loaded with the scope list.
+        management: db::KeyAppManagement,
         expires_at: Option<String>,
     },
 }
@@ -99,6 +101,16 @@ pub struct RouteInfo {
     pub path: &'static str,
     pub scopes: Vec<Scope>,
     pub app_permission: Option<AppPermission>,
+    /// D64: a route an app-set key reaches through an app-management duty instead of a
+    /// per-app permission.
+    pub capability: Option<AppCapability>,
+}
+
+/// D64: the two app-management duties of an app-set key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppCapability {
+    CreateApps,
+    DeleteApps,
 }
 
 #[derive(Clone)]
@@ -106,6 +118,7 @@ struct AuthState {
     p: Arc<Platform>,
     scopes: &'static [Scope],
     app_permission: Option<AppPermission>,
+    capability: Option<AppCapability>,
 }
 
 struct Routes {
@@ -123,7 +136,19 @@ impl Routes {
     ) {
         let permission =
             (scopes.contains(&App) && path != INFO_PATH).then_some(AppPermission::Deploy);
-        self.add_permission(method, path, scopes, permission, handler);
+        self.add_permission(method, path, scopes, permission, None, handler);
+    }
+
+    /// D64: a route open to app-set keys through an app-management duty (checked by the
+    /// handler against the stored duty), not through a per-app permission.
+    fn add_capability(
+        &mut self,
+        method: &'static str,
+        path: &'static str,
+        capability: AppCapability,
+        handler: MethodRouter,
+    ) {
+        self.add_permission(method, path, &[Host, App], None, Some(capability), handler);
     }
 
     fn add_permission(
@@ -132,12 +157,14 @@ impl Routes {
         path: &'static str,
         scopes: &'static [Scope],
         app_permission: Option<AppPermission>,
+        capability: Option<AppCapability>,
         handler: MethodRouter,
     ) {
         let st = AuthState {
             p: self.p.clone(),
             scopes,
             app_permission,
+            capability,
         };
         let guarded = handler.layer(middleware::from_fn_with_state(st, auth));
         self.router = std::mem::take(&mut self.router).route(path, guarded);
@@ -146,6 +173,7 @@ impl Routes {
             path,
             scopes: scopes.to_vec(),
             app_permission,
+            capability,
         });
     }
 }
@@ -247,10 +275,10 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         get(list_apps).with_state(p.clone()),
     );
-    r.add(
+    r.add_capability(
         "POST",
         "/api/v1/apps",
-        &[Host],
+        AppCapability::CreateApps,
         post(create_app).with_state(p.clone()),
     );
     r.add(
@@ -259,10 +287,10 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         get(get_app).with_state(p.clone()),
     );
-    r.add(
+    r.add_capability(
         "DELETE",
         "/api/v1/apps/{id}",
-        &[Host],
+        AppCapability::DeleteApps,
         delete(delete_app).with_state(p.clone()),
     );
     r.add(
@@ -286,19 +314,19 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     r.add(
         "POST",
         "/api/v1/apps/{id}/restart",
-        &[Host],
+        &[Host, App],
         post(restart_app).with_state(p.clone()),
     );
     r.add(
         "POST",
         "/api/v1/apps/{id}/start",
-        &[Host],
+        &[Host, App],
         post(start_app).with_state(p.clone()),
     );
     r.add(
         "POST",
         "/api/v1/apps/{id}/stop",
-        &[Host],
+        &[Host, App],
         post(stop_app).with_state(p.clone()),
     );
     r.add(
@@ -523,6 +551,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             path,
             &[Host, App],
             Some(permission),
+            None,
             axum::routing::on(filter, delegated::handle)
                 .layer(Extension(target))
                 .with_state(r.p.clone()),
@@ -635,6 +664,20 @@ async fn authorize(
                     return Err(ApiError::forbidden_scope());
                 }
             }
+            // D64: create/delete need the stored duty of an app-set key, checked before the
+            // body is read; the handler checks the stored row again when it acts.
+            if let Some(capability) = st.capability {
+                let held = match caller {
+                    Caller::Apps { management, .. } => match capability {
+                        AppCapability::CreateApps => management.create,
+                        AppCapability::DeleteApps => management.delete,
+                    },
+                    _ => false,
+                };
+                if !held {
+                    return Err(ApiError::forbidden_scope());
+                }
+            }
         }
         _ => {}
     }
@@ -685,10 +728,18 @@ async fn resolve_key(p: &Arc<Platform>, header_value: &str) -> Result<Caller, Ap
             // D60: the explicit set is loaded once per request; an empty set (every app
             // deleted) leaves the key with no authority at all.
             let id = row.id.clone();
-            let scopes = p.db.run(move |c| db::key_app_scopes(c, &id)).await?;
+            let (scopes, management) =
+                p.db.run(move |c| {
+                    Ok::<_, rusqlite::Error>((
+                        db::key_app_scopes(c, &id)?,
+                        db::key_app_management(c, &id)?,
+                    ))
+                })
+                .await?;
             Caller::Apps {
                 key_id: row.id,
                 scopes,
+                management,
                 expires_at: row.expires_at,
             }
         }
@@ -912,9 +963,10 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         Caller::Apps {
             key_id,
             scopes,
+            management,
             expires_at,
         } => {
-            v["caller"] = json!({"key_id": key_id, "scope": apps_key_scope(&scopes), "expires_at": expires_at, "via": "bearer"});
+            v["caller"] = json!({"key_id": key_id, "scope": apps_key_scope(&scopes, &management), "expires_at": expires_at, "via": "bearer"});
         }
     }
     ok(v)
@@ -1349,19 +1401,34 @@ fn app_key_scope(app: &str, permissions: u8) -> Value {
 
 /// D60: the explicit app set as the contract states it: one entry per app, each with the
 /// permissions chosen for that app alone.
-fn apps_key_scope(scopes: &[db::KeyAppScope]) -> Value {
-    json!({
+fn apps_key_scope(scopes: &[db::KeyAppScope], management: &db::KeyAppManagement) -> Value {
+    let mut scope = json!({
         "type": "apps",
         "apps": scopes
             .iter()
             .map(|s| json!({"app": s.app, "permissions": permissions_json(s.permissions)}))
             .collect::<Vec<_>>(),
-    })
+    });
+    // D64: stated only when the key holds a duty, so a pre-D64 key's scope is unchanged.
+    if !management.is_none() {
+        scope["app_management"] = json!({
+            "create_apps": management.create,
+            "max_apps": management.max_apps,
+            "unlimited": management.create && management.max_apps.is_none(),
+            "delete_apps": management.delete,
+        });
+    }
+    scope
 }
 
-fn key_json(k: &db::KeyRow, scopes: &[db::KeyAppScope], supplied: bool) -> Value {
+fn key_json(
+    k: &db::KeyRow,
+    scopes: &[db::KeyAppScope],
+    management: &db::KeyAppManagement,
+    supplied: bool,
+) -> Value {
     let scope = match k.scope_type.as_str() {
-        "apps" => apps_key_scope(scopes),
+        "apps" => apps_key_scope(scopes, management),
         _ => match &k.app_id {
             Some(a) => app_key_scope(a, k.app_permissions),
             None => json!({"type": "host"}),
@@ -1392,11 +1459,14 @@ async fn list_keys(
             let rows = db::list_keys(c, q.app.as_deref())?;
             let mut with_scopes = Vec::with_capacity(rows.len());
             for r in rows {
-                let scopes = match r.scope_type.as_str() {
-                    "apps" => db::key_app_scopes(c, &r.id)?,
-                    _ => Vec::new(),
+                let (scopes, management) = match r.scope_type.as_str() {
+                    "apps" => (
+                        db::key_app_scopes(c, &r.id)?,
+                        db::key_app_management(c, &r.id)?,
+                    ),
+                    _ => Default::default(),
                 };
-                with_scopes.push((r, scopes));
+                with_scopes.push((r, scopes, management));
             }
             Ok::<_, rusqlite::Error>((with_scopes, supplied))
         })
@@ -1404,7 +1474,9 @@ async fn list_keys(
     Ok(ok(json!({
         "keys": rows
             .iter()
-            .map(|(k, scopes)| key_json(k, scopes, supplied.as_deref() == Some(k.id.as_str())))
+            .map(|(k, scopes, management)| {
+                key_json(k, scopes, management, supplied.as_deref() == Some(k.id.as_str()))
+            })
             .collect::<Vec<_>>()
     })))
 }
@@ -1427,6 +1499,60 @@ struct KeyScopeReq {
     permissions: Option<AppPermissions>,
     /// D60: the explicit app set. Present only on an `apps` key; nothing is implied.
     apps: Option<Vec<KeyScopeAppReq>>,
+    /// D64: optional app creation and deletion duties; only on an `apps` key.
+    app_management: Option<AppManagementReq>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppManagementReq {
+    #[serde(default)]
+    create_apps: bool,
+    max_apps: Option<u64>,
+    #[serde(default)]
+    unlimited: bool,
+    #[serde(default)]
+    delete_apps: bool,
+}
+
+/// D64: the cap is a count of apps one key reaches; an absurd value is a typo, not a policy.
+const MAX_APP_CAP: u64 = 1_000_000;
+
+fn app_management_from(req: Option<AppManagementReq>) -> Result<db::KeyAppManagement, ApiError> {
+    let field = |name: &str| json!({"field": name});
+    let Some(m) = req else {
+        return Ok(db::KeyAppManagement::default());
+    };
+    let max_apps = if m.create_apps {
+        match (m.max_apps, m.unlimited) {
+            (Some(n), false) if (1..=MAX_APP_CAP).contains(&n) => Some(n as u32),
+            (None, true) => None,
+            (Some(_), false) => {
+                return Err(ApiError::validation(format!(
+                    "max_apps must be between 1 and {MAX_APP_CAP}"
+                ))
+                .details(field("scope.app_management.max_apps")));
+            }
+            _ => {
+                return Err(ApiError::validation(
+                    "create_apps needs exactly one of a positive max_apps or unlimited: true",
+                )
+                .details(field("scope.app_management.max_apps")));
+            }
+        }
+    } else if m.max_apps.is_some() || m.unlimited {
+        return Err(ApiError::validation(
+            "max_apps and unlimited apply only when create_apps is true",
+        )
+        .details(field("scope.app_management.create_apps")));
+    } else {
+        None
+    };
+    Ok(db::KeyAppManagement {
+        create: m.create_apps,
+        max_apps,
+        delete: m.delete_apps,
+    })
 }
 fn app_permissions_object<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -1456,6 +1582,13 @@ async fn create_key(
                 .details(field("scope.apps")),
         );
     }
+    if req.scope.kind != "apps" && req.scope.app_management.is_some() {
+        return Err(
+            ApiError::validation("scope.app_management requires scope.type `apps`")
+                .details(field("scope.app_management")),
+        );
+    }
+    let management = app_management_from(req.scope.app_management)?;
     if req.scope.kind == "apps" && (req.scope.app.is_some() || req.scope.permissions.is_some()) {
         return Err(
             ApiError::validation("an apps key takes scope.apps only, not scope.app")
@@ -1464,11 +1597,11 @@ async fn create_key(
     }
     let mut app_scopes: Vec<db::KeyAppScope> = Vec::new();
     if let Some(list) = req.scope.apps {
-        if list.is_empty() || list.len() > keys::MAX_APP_SCOPES {
-            return Err(ApiError::validation(format!(
-                "scope.apps must hold between 1 and {} apps",
-                keys::MAX_APP_SCOPES
-            ))
+        // D64: there is no fixed ceiling; a key that may create apps may also start empty.
+        if list.is_empty() && !management.create {
+            return Err(ApiError::validation(
+                "scope.apps must name at least one app unless the key may create apps",
+            )
             .details(field("scope.apps")));
         }
         for entry in &list {
@@ -1493,6 +1626,15 @@ async fn create_key(
         }
         app_scopes.sort_by(|a, b| a.app.cmp(&b.app));
     }
+    if let Some(max) = management.max_apps
+        && app_scopes.len() as u64 > u64::from(max)
+    {
+        return Err(ApiError::validation(format!(
+            "scope.apps names {} apps but max_apps is {max}; the cap counts every app the key reaches",
+            app_scopes.len()
+        ))
+        .details(field("scope.app_management.max_apps")));
+    }
     let app_id = match (req.scope.kind.as_str(), req.scope.app) {
         ("host", None) => None,
         ("host", Some(_)) => {
@@ -1508,7 +1650,7 @@ async fn create_key(
                 ApiError::validation("an app key needs scope.app").details(field("scope.app"))
             );
         }
-        ("apps", None) if !app_scopes.is_empty() => None,
+        ("apps", None) if !app_scopes.is_empty() || management.create => None,
         ("apps", _) => {
             return Err(ApiError::validation(
                 "an apps key needs scope.apps: a non-empty list of {app, permissions} entries",
@@ -1548,7 +1690,7 @@ async fn create_key(
         id: keys::new_key_id(),
         name: req.name,
         token_hash: keys::hash(&token),
-        scope_type: if !app_scopes.is_empty() {
+        scope_type: if req.scope.kind == "apps" {
             "apps"
         } else if app_id.is_some() {
             "app"
@@ -1565,6 +1707,7 @@ async fn create_key(
     };
     let r = row.clone();
     let scopes = app_scopes.clone();
+    let mgmt = management;
     let inserted =
         p.db.run(move |c| {
             // D60: every named app must exist and not be mid-deletion; a missing one makes
@@ -1579,10 +1722,10 @@ async fn create_key(
                     _ => return Ok(false),
                 }
             }
-            if scopes.is_empty() {
-                db::insert_key(c, &r)?;
+            if r.scope_type == "apps" {
+                db::insert_scoped_key(c, &r, &scopes, &mgmt)?;
             } else {
-                db::insert_scoped_key(c, &r, &scopes)?;
+                db::insert_key(c, &r)?;
             }
             Ok::<_, rusqlite::Error>(true)
         })
@@ -1592,7 +1735,7 @@ async fn create_key(
     }
     // D56: the row is committed; notify with label/scope metadata only.
     p.notify_key_event(crate::notify::Category::KeyCreated, &row);
-    let mut v = key_json(&row, &app_scopes, false);
+    let mut v = key_json(&row, &app_scopes, &management, false);
     v["token"] = Value::String(token);
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
@@ -1633,13 +1776,19 @@ async fn revoke_key(
             if !already_revoked {
                 p.notify_key_event(crate::notify::Category::KeyRevoked, &k);
             }
-            let scopes = if k.scope_type == "apps" {
+            let (scopes, management) = if k.scope_type == "apps" {
                 let id = k.id.clone();
-                p.db.run(move |c| db::key_app_scopes(c, &id)).await?
+                p.db.run(move |c| {
+                    Ok::<_, rusqlite::Error>((
+                        db::key_app_scopes(c, &id)?,
+                        db::key_app_management(c, &id)?,
+                    ))
+                })
+                .await?
             } else {
-                Vec::new()
+                Default::default()
             };
-            Ok(ok(key_json(&k, &scopes, false)))
+            Ok(ok(key_json(&k, &scopes, &management, false)))
         }
         db::RevokeOutcome::NotFound => Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -1819,10 +1968,44 @@ pub(crate) fn hostname_conflict_error(conflicts: &[db::NameConflict]) -> ApiErro
     .details(conflicts_json(conflicts))
 }
 
+/// D64: a slot or delete refusal as the API states it.
+fn slot_error(e: db::SlotError) -> ApiError {
+    match e {
+        db::SlotError::Key(k) => key_error(k),
+        db::SlotError::NotAllowed => ApiError::forbidden_scope(),
+        db::SlotError::LimitReached(max) => ApiError::new(
+            StatusCode::CONFLICT,
+            "app_limit_reached",
+            format!(
+                "this key already reaches its limit of {max} apps; delete one it may delete, or ask a host key holder to raise the limit by issuing a new key"
+            ),
+        ),
+    }
+}
+
 async fn create_app(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     JsonBody(req): JsonBody<AppCreateReq>,
 ) -> Result<Response, ApiError> {
+    // D64: host keys create as before. An app-set key needs the create duty, and even then
+    // custom hostnames and direct superuser provisioning stay host-only.
+    let creator = match &caller {
+        Caller::Host { .. } => None,
+        Caller::Apps {
+            key_id, management, ..
+        } if management.create => {
+            if req.superuser.is_some() || req.hostnames.is_some() {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "forbidden_scope",
+                    "an app-creating key cannot set hostnames or provision a superuser; those are host-only",
+                ));
+            }
+            Some(key_id.clone())
+        }
+        _ => return Err(ApiError::forbidden_scope()),
+    };
     validate::app_id(&req.id)
         .map_err(|m| ApiError::validation(m).details(json!({"field": "id"})))?;
     let mode = req.mode.unwrap_or_else(|| "on-demand".into());
@@ -1839,10 +2022,9 @@ async fn create_app(
     }
     // Creation is detached: a dropped client connection must not leave a half-built app.
     let hostnames = custom_hostnames(&req.hostnames.unwrap_or_default())?;
-    let created =
-        tokio::spawn(
-            async move { create_app_inner(p, req.id, hostnames, mode, req.superuser).await },
-        );
+    let created = tokio::spawn(async move {
+        create_app_inner(p, req.id, hostnames, mode, req.superuser, creator).await
+    });
     created
         .await
         .map_err(|e| ApiError::internal("create app task", e))?
@@ -1874,8 +2056,16 @@ async fn create_app_inner(
     hostnames: Vec<String>,
     mode: String,
     su: Option<SuperuserReq>,
+    creator: Option<String>,
 ) -> Result<Response, ApiError> {
     let _serial = p.create_lock.lock().await;
+    // D64: refuse a full or revoked key before any provisioning work is spent; the same
+    // check runs again in the publishing transaction.
+    if let Some(key) = creator.clone() {
+        p.db.run(move |c| Ok::<_, ApiError>(db::check_app_slot(c, &key)))
+            .await?
+            .map_err(slot_error)?;
+    }
     let uid = reserve_new_app_uid(&p, &id, &hostnames).await?;
     // Nothing owns this directory: no DB row exists (checked above, under the creation lock),
     // so a leftover is debris of a crashed creation and is moved aside.
@@ -1940,6 +2130,10 @@ async fn create_app_inner(
                 .map_err(create_error)?;
             if let Some(sealed) = managed {
                 crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
+            }
+            // D64: the app and the creating key's grant publish together or not at all.
+            if let Some(key) = &creator {
+                db::grant_created_app(&tx, key, &idc).map_err(slot_error)?;
             }
             tx.commit()?;
             Ok::<_, ApiError>(row)
@@ -2205,9 +2399,18 @@ struct DeleteQuery {
 
 async fn delete_app(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Query(q): Query<DeleteQuery>,
 ) -> Result<Response, ApiError> {
+    // D64: an app-set key deletes only an app it reaches and only with the delete duty.
+    let deleter = match &caller {
+        Caller::Host { .. } => None,
+        Caller::Apps {
+            key_id, management, ..
+        } if management.delete => Some(key_id.clone()),
+        _ => return Err(ApiError::forbidden_scope()),
+    };
     let idc = id.clone();
     if p.db.run(move |c| db::get_app(c, &idc)).await?.is_none() {
         return Err(ApiError::app_not_found());
@@ -2235,7 +2438,15 @@ async fn delete_app(
             ));
         };
         let idc = id.clone();
-        p.db.run(move |c| db::mark_deleting(c, &idc)).await?;
+        // D64: re-check the key against the stored row in the same step that starts deletion.
+        p.db.run(move |c| {
+            if let Some(key) = &deleter {
+                db::check_app_delete(c, key, &idc).map_err(slot_error)?;
+            }
+            db::mark_deleting(c, &idc)?;
+            Ok::<_, ApiError>(())
+        })
+        .await?;
         p.reload_routes().await?;
         let done = p.finish_deletion(&id).await?;
         Ok(ok(
