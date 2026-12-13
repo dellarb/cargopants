@@ -24,7 +24,19 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # equality of the shard partition with the module is what keeps coverage
 # unchanged: every phase4 test runs exactly once across the shards.
 # Shards are deliberately excluded from the default all-groups run above:
-# including both `phase4` and its shards there would run each test twice.
+# including both a group and its shards there would run tests twice.
+#
+# The gateway/notifications/phase3/releases shards (fan-out packing,
+# 2026-12-13) split out each module's one long test from its remainder:
+# `test_pb2_regressions_through_the_api` (~19 s of the gateway group's ~32 s),
+# the notifications delivery mega-test (~24 s of ~25 s), the phase3 eviction
+# test (~10 s of ~23 s) and the releases interrupted-client test (~8.5 s of
+# ~14 s), measured in `build/test-logs/run-20261213T132042-3630820/tests.txt`.
+# As single-test containers they start at t=0 under the fan-out's
+# longest-first launch order instead of queueing behind the scheduled shards,
+# and the remainder containers pack into the slots the minute-boundary waits
+# leave idle. Like the phase4 shards, each module's shards partition it
+# exactly once; the whole group stays selectable for direct runs.
 SHARDS = {
     "phase4-egress": ("test_phase4", ["Egress"]),
     "phase4-scheduled-default": ("test_phase4", ["ScheduledJobs.test_default_off_known_schedule_stays_awake_and_runs_unscheduled_sleeps"]),
@@ -32,6 +44,28 @@ SHARDS = {
     "phase4-scheduled-gated": ("test_phase4", ["ScheduledJobs.test_sleep_allowed_discovery_wake_completion_restart_and_fallback"]),
     "phase4-scheduled-close": ("test_phase4", ["ScheduledJobs.test_a_schedule_started_worker_closes_when_its_job_ends_not_on_the_idle_timeout"]),
     "phase4-memory": ("test_phase4", ["MemoryLimit"]),
+    "gateway-pb2": ("test_gateway", ["GatewayLifecycle.test_pb2_regressions_through_the_api"]),
+    "gateway-rest": ("test_gateway", [
+        "GatewayLifecycle.test_app_boundaries",
+        "GatewayLifecycle.test_provisioning_logs_launcher_failure_before_fifo_open",
+        "GatewayCapacityAndEviction",
+    ]),
+    "notifications-delivery": ("test_notifications", ["Notifications.test_delivery_cooldown_toggle_failure_isolation_and_no_leaks"]),
+    "notifications-rest": ("test_notifications", ["Notifications.test_granular_kinds_reach_loopback_webhook"]),
+    "phase3-eviction": ("test_phase3", ["LifecycleAndResources.test_eviction_modes_durability_restart_and_resources"]),
+    "phase3-rest": ("test_phase3", [
+        "DashboardPolicy",
+        "Logs",
+        "LifecycleAndResources.test_disabling_drains_an_in_flight_request_and_the_exec_timeout_applies",
+        "LifecycleAndResources.test_storage_protections_reactive_flag_and_the_raised_file_cap",
+    ]),
+    "releases-interrupted": ("test_releases", ["ReleaseFlows.test_interrupted_client_reads_the_outcome_from_get_active"]),
+    "releases-rest": ("test_releases", [
+        "ReleaseFlows.test_agent_drives_an_app_end_to_end_and_recovers_code",
+        "ReleaseFlows.test_activation_under_concurrent_traffic_drains_and_never_replays",
+        "ReleaseFlows.test_activation_stops_sse_without_waiting_for_the_drain_deadline",
+        "ReleaseFlows.test_gateway_crash_mid_activation_and_restarts_keep_state",
+    ]),
 }
 
 SELECTABLE = {**GROUPS, **SHARDS}

@@ -58,12 +58,15 @@
 # its four scheduled-job tests each wait out a wall-clock minute boundary,
 # so serially they cost ~300 s of e2e wall; as separate containers those
 # waits overlap and the group's cost becomes its longest single test.
-# Every phase4 test still runs exactly once. Groups are launched
-# longest-first (the due-minute shards first) so the semaphore fan-out
-# approximates longest-processing-time scheduling instead of starting the
-# longest test only after a slot frees. Selecting `phase4` explicitly, or
-# TEST_PARALLEL=0 / TEST_E2E_JOBS=1 serial fallbacks, still runs the whole
-# module serially in one container through the unchanged wrappers.
+# The gateway, notifications, phase3 and releases groups are likewise
+# fanned out as long-test + remainder shard pairs (see E2E_GROUPS_ALL).
+# Every test still runs exactly once. Groups/shards are launched
+# longest-first (the due-minute shards and the long backups group first)
+# so the semaphore fan-out approximates longest-processing-time scheduling
+# instead of starting the longest test only after a slot frees. Selecting a
+# whole group (e.g. `phase4`, `gateway`) explicitly, or TEST_PARALLEL=0 /
+# TEST_E2E_JOBS=1 serial fallbacks, still runs the whole module serially in
+# one container through the unchanged wrappers.
 # Each suite writes a fragment that is appended to raw.log in canonical
 # suite order afterwards, so the parser sees exactly the serial byte
 # layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
@@ -297,10 +300,18 @@ run_one() {
 # --- execution step start (offline harness replaces between these markers) ---
 # Launch order for the fan-out (also the order fragments are concatenated
 # into raw.log; the parser is order-insensitive within the segment).
-# Longest predicted groups first: the phase4-* shard names are from
-# run.py SHARDS; together they partition test_phase4 exactly once, which
-# the per-run test count in summary.txt verifies.
-E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard notifications phase10 clientaddress stockcompat hostnames backups)
+# Longest predicted groups/shards first (longest-processing-time packing
+# against the E2E_JOBS semaphore), from the measured group seconds in
+# build/test-logs/run-20261213T132042-3630820 (total e2e engine ~508 s):
+# the three minute-boundary shards lead (~105 s, ~104 s, backups ~80 s),
+# then the ~15-32 s groups/shards, then the seconds-long tail. The previous
+# order launched `backups` last, so its 80 s wait (~minute boundary plus a
+# second interval) started only when a slot freed and alone set the
+# makespan; launching it third overlaps that wait with everything else.
+# Shard names are from run.py SHARDS; the shards of each module (phase4,
+# gateway, notifications, phase3, releases) partition that module exactly
+# once, which the per-run test count in summary.txt verifies.
+E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close backups notifications-delivery phase4-scheduled-default gateway-pb2 phase4-scheduled-monitor phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

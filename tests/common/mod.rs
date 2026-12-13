@@ -12,9 +12,10 @@ use futures_util::future::BoxFuture;
 use platform_gateway::{api, config::Config, naming, platform::*, server, startup};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -23,6 +24,21 @@ use tower::ServiceExt;
 pub const MGMT: &str = "manage.example.test";
 pub const BOOTSTRAP: &str = "bootstrap-key-0123456789-0123456789-abcdef";
 pub const OPENAPI: &str = include_str!("../../contract/openapi.json");
+
+/// Compiled contract validators, cached process-wide by schema document.
+/// `validator_for` recompiles the schema on every call, and `validate` runs
+/// for every response of every in-process test, so an uncached check with an
+/// identical schema paid full compilation repeatedly. The cache key is the
+/// schema alone because the other half of the validated root — `components`
+/// — comes from the embedded `OPENAPI` for every `Harness` (`Harness::with`
+/// is the only constructor); if a second spec source is ever added, the key
+/// must gain a spec discriminator. First compiles serialise on the cache
+/// lock (a handful of schemas), later hits clone the `Arc` and validate
+/// outside the lock.
+fn validator_cache() -> &'static Mutex<HashMap<String, Arc<jsonschema::Validator>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<jsonschema::Validator>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Records provisioning calls and fails on demand; never stores the password.
 #[derive(Default)]
@@ -284,14 +300,24 @@ impl Harness {
     }
 
     pub fn validate(&self, schema: &Value, instance: &Value, what: &str) {
-        let mut root = json!({"components": self.spec["components"]});
-        if let (Some(o), Some(s)) = (root.as_object_mut(), schema.as_object()) {
-            for (k, v) in s {
-                o.insert(k.clone(), v.clone());
-            }
-        }
-        let validator =
-            jsonschema::validator_for(&root).unwrap_or_else(|e| panic!("{what}: bad schema: {e}"));
+        let validator = {
+            let mut cache = validator_cache().lock().unwrap();
+            cache
+                .entry(schema.to_string())
+                .or_insert_with(|| {
+                    let mut root = json!({"components": self.spec["components"]});
+                    if let (Some(o), Some(s)) = (root.as_object_mut(), schema.as_object()) {
+                        for (k, v) in s {
+                            o.insert(k.clone(), v.clone());
+                        }
+                    }
+                    Arc::new(
+                        jsonschema::validator_for(&root)
+                            .unwrap_or_else(|e| panic!("{what}: bad schema: {e}")),
+                    )
+                })
+                .clone()
+        };
         let errors: Vec<String> = validator
             .iter_errors(instance)
             .map(|e| format!("{e} at {}", e.instance_path))

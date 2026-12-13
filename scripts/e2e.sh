@@ -5,8 +5,11 @@
 # supervisor capabilities and every worker runs as its app's own uid). The resolver config
 # points at a loopback mock the phase4 group serves (D35 DNS tests).
 # Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups;
-#                       plus the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
-#                       phase4-scheduled-gated phase4-memory that scripts/test.sh fans out to separate containers)
+#                       plus the fan-out shards that scripts/test.sh runs in separate containers:
+#                       the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
+#                       phase4-scheduled-gated phase4-scheduled-close phase4-memory, and
+#                       gateway-pb2 gateway-rest notifications-delivery notifications-rest
+#                       phase3-eviction phase3-rest releases-interrupted releases-rest)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
 #   E2E_SKIP_BUILD=1   skip fetch+build when the image already exists (the
 #                      runner builds once, then fans groups out to containers)
