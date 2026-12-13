@@ -387,11 +387,23 @@
     return api.isHostCaller({ caller: state.caller });
   }
 
-  /* The app's stock PocketBase admin path, on the name the app answers to, using the
-   * scheme this dashboard was loaded with. Nothing is proxied: this is a plain link. */
-  function adminUrl(app) {
+  /* App URLs, on the name the app answers to, using the scheme this dashboard was
+   * loaded with. Nothing is proxied: these are plain links, opened in a new window. */
+  function appUrl(hostname) {
     var scheme = location.protocol === "http:" ? "http:" : "https:";
-    return scheme + "//" + app.hostname + "/_/";
+    return scheme + "//" + hostname + "/";
+  }
+
+  function appHostnameLink(hostname, className) {
+    return el("a", {
+      href: appUrl(hostname), target: "_blank", rel: "noopener noreferrer",
+      class: className || "app-url",
+    }, hostname);
+  }
+
+  /* The app's stock PocketBase admin path, on the name the app answers to. */
+  function adminUrl(app) {
+    return appUrl(app.hostname) + "_/";
   }
 
   /* The app's current native-admin policy, read from the effective settings (host-only
@@ -752,6 +764,8 @@
   function buildAppRow(id, refresh) {
     var href = "#/apps/" + encodeURIComponent(id);
     var host = el("span", { class: "mono app-host" });
+    var hostLink = el("a", { class: "app-url", href: "#", target: "_blank", rel: "noopener noreferrer" });
+    host.appendChild(hostLink);
     var runtime = badge("", "dot");
     var status = el("span", { class: "app-status-detail" });
     var mode = el("span", null);
@@ -798,7 +812,9 @@
       row.app = app;
       var st = app.state;
       var res = fresh && st.runtime === "running" && app.resources ? app.resources : {};
-      updateText(host, app.hostname);
+      var hostUrl = appUrl(app.hostname);
+      if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
+      updateText(hostLink, app.hostname);
       updateText(runtime, st.runtime);
       runtime.classList.toggle("ok", st.runtime === "running" && st.health === "ok");
       var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
@@ -1138,7 +1154,7 @@
     }
     loadingNote.remove();
     while (bodySlot.firstChild) bodySlot.removeChild(bodySlot.firstChild);
-    hostLine.textContent = app.hostname;
+    hostLine.appendChild(appHostnameLink(app.hostname));
     stateBadges(app.state).forEach(function (b) {
       badgeRow.appendChild(b);
     });
@@ -1234,7 +1250,7 @@
         ["Health of last start", st.health || "—"],
         ["Runtime", st.runtime || "—"],
         ["Active release", st.active_version ? "v" + st.active_version : "none (undeployed — hostname answers 503)"],
-        ["Primary hostname", el("span", { class: "mono" }, app.hostname)],
+        ["Primary hostname", appHostnameLink(app.hostname, "mono app-url")],
         ["Created", api.formatDateTime(app.created_at)],
       ])
     );
@@ -1923,7 +1939,7 @@
       }
       var kind = badge(h.kind, h.kind === "generated" ? "info" : h.kind === "retained" ? "warn" : "");
       kind.title = HOSTNAME_KIND_HELP[h.kind] || h.kind;
-      var nameCell = el("td", { class: "mono" }, h.hostname);
+      var nameCell = el("td", { class: "mono" }, appHostnameLink(h.hostname));
       if (h.primary) nameCell.appendChild(document.createTextNode(" "));
       if (h.primary) nameCell.appendChild(badge("primary", "info"));
       tbody.appendChild(el("tr", null, nameCell, el("td", null, kind), el("td", null, actions)));
