@@ -147,3 +147,13 @@ product name is a working title (see `docs/naming.md`).
   platform list and the launcher's own list diverge. A notification
   destination on the platform's loopback port stays accepted operator
   behaviour (D41); no destination filtering was added.
+
+- Documentation only: `examples/github-actions/` adds two inert, copyable
+  GitHub Actions templates for deploying a normal PocketBase app with an
+  app key — on a `v*` release tag (recommended for live) or on every green
+  push to `main` — using the existing `GET /api/v1/info`, release upload,
+  activation and `/active` verification endpoints. They test the exact
+  trigger commit with the app's own command, build the supported bundle
+  layout, serialize per app without cancelling an in-flight activation, and
+  explain code rollback versus data restore. No workflow runs in this
+  repository, no platform behaviour changed.

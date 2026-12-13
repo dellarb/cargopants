@@ -1,0 +1,301 @@
+# Template — copy to .github/workflows/deploy.yml in YOUR app repository.
+# Inert here on purpose (the .template suffix keeps GitHub from running it).
+#
+# Live deployment of a normal PocketBase app when a v* release tag is pushed.
+# See ./README.md for the one-time setup (pre-created app, deploy-only app
+# key, secrets, protected refs), the exact API calls, concurrency behaviour
+# and code-rollback-vs-data-restore.
+#
+# Repository secrets (store in an environment for an approval gate):
+#   PLATFORM_API_URL      https://manage.example.com   (HTTPS, no trailing slash)
+#   PLATFORM_APP_KEY      deploy-only app key scoped to PLATFORM_APP_ID
+#   PLATFORM_APP_ID       the pre-created app, e.g. notes
+#   PLATFORM_APP_HOSTNAME notes.apps.example.com
+name: Deploy on release tag
+on:
+  push:
+    tags: ['v*']
+# Least privilege: the job only reads its own commit. No issue/PR/packages
+# write, no token to push with.
+permissions:
+  contents: read
+# One deploy at a time for this app, and never cancel an activation that is
+# already in flight (see README section 5).
+concurrency:
+  group: app-deploy-${{ github.repository_id }}-notes
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    env:
+      PLATFORM_API_URL: ${{ secrets.PLATFORM_API_URL }}
+      PLATFORM_APP_KEY: ${{ secrets.PLATFORM_APP_KEY }}
+      PLATFORM_APP_ID: ${{ secrets.PLATFORM_APP_ID }}
+      PLATFORM_APP_HOSTNAME: ${{ secrets.PLATFORM_APP_HOSTNAME }}
+    steps:
+      # The tag commit, never the branch tip: the release is built and tested
+      # from exactly the object the event refers to.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The release version for this run: v1.4.0 -> 1.4.0. Safe tag charset,
+      # ≤ 64 chars, no "..". Bump the tag for every change.
+      - name: Derive the release version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if ! [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] || [[ "$version" == *".."* ]]; then
+            echo "::error::tag '$tag' does not yield a valid release version ('$version')"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Deploying release version: $version"
+      # ---- APP: test command -------------------------------------------------
+      # Replace with your app's own test command. Must exit non-zero on
+      # failure and must not need the platform.
+      - name: Test
+        run: |
+          echo "::error::APP test command is still the placeholder; edit this step (README section 3)"
+          exit 1
+      # ---- end APP: test command ---------------------------------------------
+      - name: Build the release ZIP
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/release.zip"
+          # ---- APP: package command ------------------------------------------
+          # Produce a ZIP at $out with manifest.json at its root and only the
+          # supported entries (pb_hooks/, pb_migrations/, pb_public/). No
+          # pb_data, no node_modules, no symlinks, no native binaries.
+          #
+          # Variant A — copy-and-zip, with the version written into the
+          # manifest (standard library only, deterministic):
+          #
+          #   python3 - "$out" "$RELEASE_VERSION" <<'PY'
+          #   import json, sys, zipfile
+          #   from pathlib import Path
+          #   out, version = Path(sys.argv[1]), sys.argv[2]
+          #   root = Path(".")
+          #   manifest = json.loads((root / "manifest.json").read_text())
+          #   manifest["version"] = version
+          #   allowed = {"manifest.json", "pb_hooks", "pb_migrations", "pb_public"}
+          #   files = [p for p in sorted(root.rglob("*"))
+          #            if p.is_file() and p.parts[0] in allowed]
+          #   with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+          #       z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+          #       for p in files:
+          #           if p.as_posix() != "manifest.json":
+          #               z.write(p, p.as_posix())
+          #   PY
+          #
+          # Variant B — a frontend build first: `npm ci && npm run build`
+          # writing into pb_public/, then the same zip.
+          # Variant C — pre-built assets: fetch them with
+          # actions/download-artifact@v4 into pb_public/, then the same zip.
+          echo "::error::APP package command is still the placeholder; edit this step (README section 3)"
+          exit 1
+          # ---- end APP: package command --------------------------------------
+          python3 -m zipfile -l "$out" | head -5
+          echo "Built $out ($(stat -c%s "$out") bytes)"
+      # Every network call from here on goes through this one wrapper: HTTPS
+      # only, no redirects to another host, key from the environment, and never
+      # a trace of it on stdout. Nothing in these steps may echo the key.
+      - name: Deploy to the platform
+        run: |
+          set -euo pipefail
+          case "${PLATFORM_API_URL:?PLATFORM_API_URL secret is not set}" in
+            https://*)
+              api="${PLATFORM_API_URL%/}" ;;
+            *)
+              echo "::error::PLATFORM_API_URL must start with https://"
+              exit 1 ;;
+          esac
+          app="${PLATFORM_APP_ID:?PLATFORM_APP_ID secret is not set}"
+          key="${PLATFORM_APP_KEY:?PLATFORM_APP_KEY secret is not set}"
+          host="${PLATFORM_APP_HOSTNAME:?PLATFORM_APP_HOSTNAME secret is not set}"
+          version="${RELEASE_VERSION:?RELEASE_VERSION is not set}"
+          zip_path="$RUNNER_TEMP/release.zip"
+
+          # call METHOD PATH [BODY_FILE] -> response body; fails on 4xx/5xx.
+          # The response is captured apart so an error can be reported by code
+          # and details only, never by echoing anything else.
+          call() {
+            local method="$1" path="$2" body="${3:-}" out status
+            out="$(mktemp)"
+            if [ -n "$body" ]; then
+              status="$(curl -sS --proto '=https' --max-time 120 -o "$out" -w '%{http_code}' \
+                -X "$method" -H "Authorization: Bearer $key" \
+                -H "Content-Type: application/json" --data-binary "@$body" "$api$path" || echo 000)"
+            else
+              status="$(curl -sS --proto '=https' --max-time 120 -o "$out" -w '%{http_code}' \
+                -X "$method" -H "Authorization: Bearer $key" "$api$path" || echo 000)"
+            fi
+            RESPONSE="$out"
+            LAST_STATUS="$status"
+            case "$status" in
+              2??) return 0 ;;
+              000) echo "::error::$method $path: no response (network, DNS or TLS failure)"; exit 1 ;;
+              *)   return 1 ;;
+            esac
+          }
+
+          # show_error FILE PREFIX — the platform's error envelope: code, a
+          # human message, details. Never contains secrets.
+          show_error() {
+            python3 - "$1" "$2" <<'PY' || echo "  (response body was not JSON)"
+          import json, sys
+          try:
+              body = json.load(open(sys.argv[1]))
+              err = body.get("error", {})
+          except Exception:
+              print(f"{sys.argv[2]}: unparseable response"); raise SystemExit(0)
+          print(f"{sys.argv[2]}: {err.get('code')}: {err.get('message')}")
+          details = err.get("details") or {}
+          if details:
+              print("  details:", json.dumps(details)[:2000])
+          errors = details.get("errors") or []
+          for e in errors[:5]:
+              print(f"  start {e.get('version')} failed at {e.get('stage')}: {str(e.get('message'))[:400]}")
+          PY
+          }
+
+          # 1. Identity: the key must be an app key for this very app,
+          #    otherwise stop before touching anything.
+          if ! call GET /api/v1/info; then
+            show_error "$RESPONSE" "identity check failed"
+            exit 1
+          fi
+          bundle="$(python3 - "$RESPONSE" "$app" <<'PY'
+          import json, sys
+          body = json.load(open(sys.argv[1]))
+          caller = body.get("caller") or {}
+          scope = caller.get("scope") or {}
+          kind, owner = scope.get("type"), scope.get("app")
+          if kind != "app" or owner != sys.argv[2]:
+              print(f"::error::key is {kind!r} scoped to {owner!r}, expected an app key for '{sys.argv[2]}'")
+              raise SystemExit(3)
+          print(body.get("pocketbase_version") or "")
+          PY
+          )"
+          if printf '%s' "$bundle" | grep -q '^::error::'; then
+            printf '%s\n' "$bundle"
+            exit 1
+          fi
+          echo "Deploying to $api as app $app (platform PocketBase $bundle)"
+
+          # 2. The bundle's runtime must match the platform's, or upload would
+          #    answer 422 incompatible_runtime with a less obvious message.
+                    manifest_rt="$(python3 - "$zip_path" <<'PLATMANIFEST'
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              print(json.loads(z.read("manifest.json"))["pocketbase"].lstrip("v"))
+          PLATMANIFEST
+          )"
+          if [ "${bundle#v}" != "$manifest_rt" ]; then
+            echo "::error::manifest specifies PocketBase $manifest_rt but the platform bundles $bundle"
+            exit 1
+          fi
+
+          # 3. Upload (stores, never activates). 201 stored, 200 identical
+          #    release already present, 409 version_conflict, 413 too large,
+          #    422 invalid archive/manifest, 503 capacity.
+          printf '{"version":"%s"}\n' "$version" > "$RUNNER_TEMP/activate.json"
+          out="$RUNNER_TEMP/upload.json"
+          status="$(curl -sS --proto '=https' --max-time 180 -o "$out" -w '%{http_code}' \
+            -X POST -H "Authorization: Bearer $key" -H "Content-Type: application/zip" \
+            --data-binary "@$zip_path" "$api/api/v1/apps/$app/releases" || echo 000)"
+          case "$status" in
+            200|201) echo "Release $version stored (created=$([ "$status" = 201 ] && echo true || echo false))" ;;
+            000) echo "::error::upload: no response"; exit 1 ;;
+            *) show_error "$out" "upload refused ($status)"; exit 1 ;;
+          esac
+
+          # 4. Activate. 58 s deadline; on 504 poll GET /active and match the
+          #    attempt_id — never retry the PUT blindly.
+          attempt=""
+          if ! call PUT "/api/v1/apps/$app/active" "$RUNNER_TEMP/activate.json"; then
+            if [ "$LAST_STATUS" = 504 ]; then
+              attempt="$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); print((b.get("error") or {}).get("details",{}).get("attempt_id",""))' "$RESPONSE")"
+              echo "Activation has not answered within the API deadline; polling /active for attempt ${attempt:-<unknown>}"
+            else
+              show_error "$RESPONSE" "activation refused ($LAST_STATUS)"
+              exit 1
+            fi
+          fi
+
+          # 5. Bounded verification: active_version must be the version we
+          #    asked for, no attempt in flight, and a finished outcome.
+          final=""
+          for i in $(seq 1 12); do
+            if ! call GET "/api/v1/apps/$app/active"; then
+              show_error "$RESPONSE" "cannot read /active ($LAST_STATUS)"; exit 1
+            fi
+            verdict="$(python3 - "$RESPONSE" "$version" "$attempt" <<'PY'
+          import json, sys
+          view = json.load(open(sys.argv[1]))
+          want, attempt = sys.argv[2], sys.argv[3]
+          intent, last = view.get("intent"), view.get("last")
+          # Pending while an attempt is in flight, and until the outcome of
+          # ours (or, without a 504 to match, a finished one) has appeared.
+          if view.get("in_progress"):
+              print("pending"); raise SystemExit(0)
+          if attempt and intent and intent.get("attempt_id") == attempt:
+              print("pending"); raise SystemExit(0)
+          if not last or (attempt and last.get("attempt_id") != attempt):
+              print("pending"); raise SystemExit(0)
+          if view.get("active_version") != want:
+              print(f"inactive:{view.get('active_version')}"); raise SystemExit(0)
+          print(f"done:{last.get('outcome')}")
+          PY
+          )"
+            case "$verdict" in
+              done:*)            final="${verdict#done:}"; break ;;
+              inactive:*)        final="inactive:${verdict#inactive:}"; break ;;
+              *)                 sleep 5 ;;
+            esac
+          done
+          if [ -z "$final" ]; then
+            final="pending"
+          fi
+          echo "Activation result for $version: $final"
+
+          if [ "$final" != "activated" ] && [ "$final" != "unchanged" ]; then
+            # Diagnostics: app state, the redacted start errors, recent logs.
+            call GET "/api/v1/apps/$app" || true
+            python3 - "$RESPONSE" <<'PY' || true
+          import json, sys
+          body = json.load(open(sys.argv[1]))
+          print("app state:", json.dumps(body.get("state", {})))
+          PY
+            call GET "/api/v1/apps/$app/active" || true
+            show_error "$RESPONSE" "activation"
+            call GET "/api/v1/apps/$app/logs?limit=50" || true
+            python3 - "$RESPONSE" <<'PY' || true
+          import json, sys
+          try:
+              entries = json.load(open(sys.argv[1])).get("entries", [])
+          except Exception:
+              entries = []
+          for e in reversed(entries):
+              print(f"  [{e.get('source')}] {e.get('time')} {e.get('message')}")
+          PY
+            case "$final" in
+              reverted)     echo "::error::release $version failed; the previous code was restarted (data may have changed)" ;;
+              revert_failed) echo "::error::release $version and the previous code both failed; the app is disabled and needs a host key" ;;
+              inactive:*)   echo "::error::active version is ${final#inactive:}, not $version" ;;
+              *)            echo "::error::release $version is not live ($final)" ;;
+            esac
+            exit 1
+          fi
+
+          # 6. Smoke test through the app's own hostname (routing included).
+          status="$(curl -sS --proto '=https' --max-time 30 -o /dev/null -w '%{http_code}' \
+            "https://$host/" || echo 000)"
+          case "$status" in
+            2??|3??) echo "$host answers $status" ;;
+            503)     echo "::error::$host is not serving yet (503); the app is unavailable or still activating" ; exit 1 ;;
+            *)       echo "::error::$host answered $status" ; exit 1 ;;
+          esac
+          echo "Deployed $version to $app at $host"

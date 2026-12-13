@@ -8,6 +8,7 @@ You need only the management URL and a host key — no CLI or MCP.
 | [`curl-workflow.sh`](curl-workflow.sh) | The full agent flow: identity check, optional base domain, app provisioning, variables (including a write-only secret), release upload, activation, status and logs, plus export and delete commands to run deliberately. |
 | [`package-release.sh`](package-release.sh) | Packages [`example-app/`](example-app/) into a release ZIP with `manifest.json` at the root. |
 | [`example-app/`](example-app/) | A minimal stock PocketBase app: manifest, one hook (`/api/hello` reads `EXAMPLE_GREETING`), one static page. |
+| [`github-actions/`](github-actions/README.md) | Inert, copyable GitHub Actions templates: deploy on a `v*` release tag (recommended for live) or on every green push to `main`, using a deploy-only app key. |
 
 ## Try it
 
