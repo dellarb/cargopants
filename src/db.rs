@@ -575,12 +575,13 @@ pub fn revoke_key(c: &mut Connection, id: &str) -> rusqlite::Result<RevokeOutcom
 
 // ---------------------------------------------------------------- host settings
 
-pub const DEFAULT_MAX_WORKERS: i64 = 10;
-
+/// D54: `None` means the operator has configured no worker cap (no
+/// platform-imposed limit); `Some(n)` is an explicit cap (1-256) as
+/// persisted. An absent setting is unset, never a default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSettings {
     pub base_domain: Option<String>,
-    pub max_active_workers: i64,
+    pub max_active_workers: Option<i64>,
     /// D32: free bytes that uploads and activations must leave on the data filesystem.
     pub storage_floor_bytes: u64,
     /// D31: per-app log bounds.
@@ -603,9 +604,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
     };
     Ok(HostSettings {
         base_domain: get("base_domain")?,
-        max_active_workers: get("max_active_workers")?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_MAX_WORKERS),
+        max_active_workers: get("max_active_workers")?.and_then(|v| v.parse().ok()),
         storage_floor_bytes: get("storage_floor_bytes")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::platform::DEFAULT_STORAGE_FLOOR_BYTES),
@@ -634,7 +633,8 @@ fn put_setting(tx: &Transaction, name: &str, value: Option<&str>) -> rusqlite::R
 pub struct SettingsPatch {
     /// `Some(None)` unsets, `Some(Some(d))` sets (already normalised).
     pub base_domain: Option<Option<String>>,
-    pub max_active_workers: Option<i64>,
+    /// D54: `Some(None)` unsets the cap, `Some(Some(n))` sets it, `None` leaves it.
+    pub max_active_workers: Option<Option<i64>>,
     pub storage_floor_bytes: Option<u64>,
     pub log_max_bytes: Option<u64>,
     pub log_max_age_days: Option<u64>,
@@ -668,8 +668,12 @@ pub fn update_host_settings(
         apply_generated(&tx, &plan.steps)?;
         put_setting(&tx, "base_domain", new_base.as_deref())?;
     }
-    if let Some(n) = patch.max_active_workers {
-        put_setting(&tx, "max_active_workers", Some(&n.to_string()))?;
+    if let Some(n) = &patch.max_active_workers {
+        put_setting(
+            &tx,
+            "max_active_workers",
+            n.map(|n| n.to_string()).as_deref(),
+        )?;
     }
     for (name, v) in [
         ("storage_floor_bytes", patch.storage_floor_bytes),
@@ -2452,6 +2456,8 @@ mod tests {
     #[test]
     fn base_domain_change_is_atomic_preserves_routes_and_reports_offenders() {
         let mut c = mem();
+        // D54: nothing configured yet means no worker cap, not a default.
+        assert_eq!(host_settings(&c).unwrap().max_active_workers, None);
         app_with(&mut c, "alpha", &["alpha.custom.test"]);
         app(&mut c, "beta");
         app_with(&mut c, "fixed", &["alpha.other.test"]);
@@ -2459,13 +2465,13 @@ mod tests {
             .ok()
             .unwrap();
         let mut patch = patch_base(Some("new.test"));
-        patch.max_active_workers = Some(4);
+        patch.max_active_workers = Some(Some(4));
         let ok = update_host_settings(&mut c, &patch, "manage.new.test")
             .ok()
             .unwrap();
         assert_eq!(
             (ok.base_domain.as_deref(), ok.max_active_workers),
-            (Some("new.test"), 4)
+            (Some("new.test"), Some(4))
         );
         // The new generated name routes; the old one is kept as `retained`; the primary
         // (a custom name here) did not move.
@@ -2514,7 +2520,7 @@ mod tests {
         );
         // Management host collision: the whole patch rolls back.
         let mut bad = patch_base(Some("x.test"));
-        bad.max_active_workers = Some(9);
+        bad.max_active_workers = Some(Some(9));
         let err = update_host_settings(&mut c, &bad, "alpha.x.test");
         let Err(SettingsError::HostnameConflict(v)) = err else {
             panic!("expected conflict")
@@ -2524,7 +2530,12 @@ mod tests {
             (v[0].app.as_str(), &v[0].reason),
             ("alpha", &ConflictReason::Management)
         );
-        assert_eq!(host_settings(&c).unwrap().max_active_workers, 4);
+        assert_eq!(host_settings(&c).unwrap().max_active_workers, Some(4));
+        // D54: unsetting removes the stored row; an explicit value was preserved above.
+        let mut unset = patch_base(None);
+        unset.max_active_workers = Some(None);
+        let ok = update_host_settings(&mut c, &unset, MGMT).ok().unwrap();
+        assert_eq!(ok.max_active_workers, None);
         // Unsetting falls back to the management host as the base.
         update_host_settings(&mut c, &patch_base(None), "manage.test")
             .ok()

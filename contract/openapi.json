@@ -289,7 +289,7 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (app-base moves per D51).",
-        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31) and `scheduled_jobs_may_sleep` (D36) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base.\n",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31) and `scheduled_jobs_may_sleep` (D36) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -4652,9 +4652,13 @@
             "description": "The optional app base (D51). When null the management hostname is the base."
           },
           "max_active_workers": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 1,
-            "maximum": 256
+            "maximum": 256,
+            "description": "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."
           },
           "storage_floor_bytes": {
             "type": "integer",
@@ -4690,9 +4694,13 @@
             ]
           },
           "max_active_workers": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 1,
-            "maximum": 256
+            "maximum": 256,
+            "description": "Null unsets the cap (D54): no platform-imposed worker limit."
           },
           "storage_floor_bytes": {
             "type": "integer",
@@ -4742,7 +4750,11 @@
             "type": "integer"
           },
           "max_active_workers": {
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The configured worker cap, or null when none is configured (D54)."
           },
           "apps": {
             "type": "integer"

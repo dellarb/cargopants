@@ -71,7 +71,8 @@ and before any wake (D29).
 
 ## Capacity and eviction (D30)
 
-When a wake finds `max_active_workers` taken, the least recently used worker
+When a cap is configured (D54; unset means no platform limit, so this
+section does not apply) and a wake finds `max_active_workers` taken, the least recently used worker
 that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
 in-flight request or SSE stream and has been quiet for at least 1 s is stopped
 (reason `evicted`) and its slot is reused. Always-on, `disabled`,

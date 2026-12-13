@@ -357,7 +357,10 @@ GET    /api/v1/apps/{id}/logs
   counts, active release, runtime status, next wake (gated branch only;
   null by default), and storage for data/releases/logs. No history charts.
 - **Resource limits:**
-  - Host worker cap.
+  - Host worker cap: none unless the operator configures one (D54;
+    `max_active_workers` null = no platform-imposed limit, container/host
+    resources still constrain workers). With a cap configured and
+    saturated, a scheduled wake can miss its run and is not replayed.
   - Per-app allowance (unlimited allowed).
   - A free-space floor for upload, deploy and import, with storage accounting
     that includes staging and decompression.

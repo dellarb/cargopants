@@ -271,9 +271,13 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 - `POST /api/v1/apps/$APP/restart` (host key only) restarts the active
   release; it answers `409 app_undeployed` without one and `422
   restart_failed` if it does not start.
-- When the host's worker cap is full, a wake evicts the least recently used
-  *genuinely idle* on-demand worker. If nothing is idle you get `503
-  capacity`; nothing is queued, retry later.
+- When a worker cap is configured and full, a wake evicts the least recently
+  used *genuinely idle* on-demand worker. If nothing is idle you get `503
+  capacity`; nothing is queued, retry later. With no cap configured
+  (`max_active_workers` is `null`, the default until a host key sets one),
+  there is no platform limit on worker count — container and host resources
+  still constrain workers, and a saturated configured cap can make a
+  scheduled wake miss its run (no replay).
 - After repeated failed starts the app **cools down** (5 s doubling to 5 min):
   its hostname answers `503 app_unavailable` with `Retry-After` and nothing
   is started. A restart, activation or variable change by you clears it.

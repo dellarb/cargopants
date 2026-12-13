@@ -686,10 +686,9 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
         b["free_bytes"].as_u64().unwrap() > 0
             && b["total_bytes"].as_u64().unwrap() >= b["free_bytes"].as_u64().unwrap()
     );
-    assert_eq!(
-        (b["apps"].as_u64(), b["max_active_workers"].as_u64()),
-        (Some(1), Some(10))
-    );
+    // D54: no cap configured on a fresh host, so the status reports null.
+    assert_eq!(b["apps"].as_u64(), Some(1));
+    assert!(b["max_active_workers"].is_null(), "{b}");
     let kinds: std::collections::HashMap<&str, &str> = b["limits"]
         .as_array()
         .unwrap()
@@ -699,7 +698,7 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
     assert_eq!(kinds["memory"], "reactive");
     assert_eq!(kinds["cpu"], "unsupported");
     assert_eq!(kinds["oom_preference"], "hard");
-    assert_eq!(kinds["max_active_workers"], "hard");
+    assert_eq!(kinds["max_active_workers"], "unsupported");
     assert_eq!(
         kinds["storage_allowance"],
         "hard-at-upload-reactive-otherwise"

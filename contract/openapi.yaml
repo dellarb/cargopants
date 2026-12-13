@@ -216,7 +216,8 @@ paths:
         `409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,
         `reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,
         and `owner`); nothing is changed and every current route is kept.
-        Null unsets the app base.
+        Null unsets the app base. Null `max_active_workers` unsets the worker cap (D54):
+        no platform-imposed worker limit until a cap is set again.
       x-status: implemented
       x-phase: 1
       x-scopes: [host]
@@ -2232,7 +2233,7 @@ components:
       required: [base_domain, max_active_workers, storage_floor_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep]
       properties:
         base_domain: {type: [string, "null"], description: "The optional app base (D51). When null the management hostname is the base."}
-        max_active_workers: {type: integer, minimum: 1, maximum: 256}
+        max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
         log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: "Per-app log age (D31); default 14."}
@@ -2243,7 +2244,7 @@ components:
       minProperties: 1
       properties:
         base_domain: {type: [string, "null"]}
-        max_active_workers: {type: integer, minimum: 1, maximum: 256}
+        max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Null unsets the cap (D54): no platform-imposed worker limit."}
         storage_floor_bytes: {type: integer, minimum: 0}
         log_max_bytes: {type: integer, minimum: 1048576}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650}
@@ -2257,7 +2258,7 @@ components:
         storage_floor_bytes: {type: integer}
         below_floor: {type: boolean}
         active_workers: {type: integer}
-        max_active_workers: {type: integer}
+        max_active_workers: {type: [integer, "null"], description: "The configured worker cap, or null when none is configured (D54)."}
         apps: {type: integer}
         limits:
           type: array

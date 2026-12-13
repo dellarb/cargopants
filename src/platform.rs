@@ -310,14 +310,21 @@ pub fn app_routes(routes: &Routes) -> impl Iterator<Item = &Arc<AppRoute>> {
 
 pub struct Capacity {
     pub active: AtomicUsize,
+    /// 0 is the unlimited sentinel (D54): no cap configured. Explicit caps
+    /// validate to 1-256, so 0 can never be an operator value.
     pub max: AtomicUsize,
+}
+/// Stored `max_active_workers` -> the capacity counter's `max` (0 = no cap).
+pub fn capacity_limit(max_active_workers: Option<i64>) -> usize {
+    max_active_workers.map_or(0, |n| n.max(0) as usize)
 }
 pub struct CapacityGuard(Arc<Capacity>);
 impl Capacity {
     pub fn try_acquire(self: &Arc<Self>) -> Option<CapacityGuard> {
         self.active
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |a| {
-                (a < self.max.load(Ordering::Acquire)).then_some(a + 1)
+                let max = self.max.load(Ordering::Acquire);
+                (max == 0 || a < max).then_some(a + 1)
             })
             .ok()
             .map(|_| CapacityGuard(self.clone()))
@@ -505,7 +512,7 @@ impl Platform {
         }
         self.capacity
             .max
-            .store(host.max_active_workers as usize, Ordering::Release);
+            .store(capacity_limit(host.max_active_workers), Ordering::Release);
         self.storage_floor
             .store(host.storage_floor_bytes, Ordering::Release);
         self.scheduled_sleep
@@ -633,6 +640,30 @@ mod tests {
         assert!(!c.take_signal_retry());
         c.clear();
         assert!(c.take_signal_retry());
+    }
+
+    #[test]
+    fn an_unset_worker_cap_never_refuses_while_an_explicit_cap_does() {
+        // D54: unset (0 sentinel) admits past the old default of 10 without
+        // spawning any worker; an explicit cap refuses at its value.
+        let uncapped = Arc::new(Capacity {
+            active: AtomicUsize::new(0),
+            max: AtomicUsize::new(capacity_limit(None)),
+        });
+        let guards: Vec<_> = (0..25)
+            .map(|_| uncapped.try_acquire().expect("no cap configured"))
+            .collect();
+        assert_eq!(uncapped.active.load(Ordering::SeqCst), 25);
+        drop(guards);
+        assert_eq!(capacity_limit(Some(3)), 3);
+        let capped = Arc::new(Capacity {
+            active: AtomicUsize::new(0),
+            max: AtomicUsize::new(capacity_limit(Some(3))),
+        });
+        let _guards: Vec<_> = (0..3)
+            .map(|_| capped.try_acquire().expect("under the cap"))
+            .collect();
+        assert!(capped.try_acquire().is_none(), "explicit cap still refuses");
     }
 
     #[test]

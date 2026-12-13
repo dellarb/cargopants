@@ -658,7 +658,7 @@
         workersStat = el("span", null, "—");
         appsStat = el("span", null, "—");
         var strip = el("dl", { class: "stats", "aria-label": "Host summary" },
-          stat("Running workers", workersStat, "of " + status.max_active_workers + " slots"),
+          stat("Running workers", workersStat, status.max_active_workers == null ? "(no cap)" : "of " + status.max_active_workers + " slots"),
           stat("Apps", appsStat),
           stat("Free space", api.formatBytes(status.free_bytes), "of " + api.formatBytes(status.total_bytes), status.below_floor ? "bad" : null),
           stat("Storage floor", api.formatBytes(status.storage_floor_bytes), status.below_floor ? "below" : null, status.below_floor ? "bad" : null)
@@ -2218,7 +2218,7 @@
     var settingsCard = el("div", { class: "card" });
     settingsCard.appendChild(el("h2", null, "Host settings"));
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "example.com (blank = management hostname)" });
-    var workersInput = textInput({ type: "number", value: String(settings.max_active_workers) });
+    var workersInput = textInput({ type: "number", placeholder: "No cap (blank = unlimited)", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
@@ -2227,7 +2227,7 @@
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
     var initial = {
       base_domain: settings.base_domain,
-      max_active_workers: String(settings.max_active_workers),
+      max_active_workers: settings.max_active_workers == null ? "" : String(settings.max_active_workers),
       storage_floor_bytes: toMibString(settings.storage_floor_bytes),
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
@@ -2235,7 +2235,7 @@
     };
     settingsCard.appendChild(el("div", { class: "form-grid" },
       el("div", { class: "full" }, field("App base", baseInput, "Apps route {id}.<app base>; blank uses the management hostname as the base. Old generated names keep routing as retained. A base that would derive a name another app already routes is refused wholesale (409) and every current route is kept.")),
-      field("Max active workers (1–256)", workersInput),
+      field("Max active workers (1–256, blank = no cap)", workersInput, "Blank means no platform-imposed cap: container and host resources still constrain how many workers can run. With a cap set and saturated, a scheduled wake can miss its run (no replay)."),
       field("Storage floor (MiB free to preserve, 0 disables)", floorInput, mibHint(settings.storage_floor_bytes, "Uploads, activations and portability operations must leave at least this much free space.")),
       field("Per-app retained logs (MiB)", logBytesInput, mibHint(settings.log_max_bytes, "Older log data is pruned once an app exceeds this.")),
       field("Log retention (days)", logAgeInput),
@@ -2254,6 +2254,10 @@
       if (formState.base_domain !== initial.base_domain) patch.base_domain = formState.base_domain;
       ["max_active_workers", "storage_floor_bytes", "log_max_bytes", "log_max_age_days"].forEach(function (key) {
         if (formState[key] !== initial[key]) {
+          if (key === "max_active_workers" && formState[key] === "") {
+            patch[key] = null; // D54: blank unsets the cap; the API stores no value
+            return;
+          }
           var n = Number(formState[key]);
           if (!/^\d+$/.test(formState[key]) || !isFinite(n)) {
             patch[key] = formState[key]; // let the API produce the authoritative error
@@ -2289,7 +2293,7 @@
           ["Free space", api.formatBytes(status.free_bytes) + (status.below_floor ? " — BELOW FLOOR" : "")],
           ["Total space", api.formatBytes(status.total_bytes)],
           ["Storage floor", api.formatBytes(status.storage_floor_bytes)],
-          ["Active workers", status.active_workers + " / " + status.max_active_workers],
+          ["Active workers", status.max_active_workers == null ? status.active_workers + " (no cap)" : status.active_workers + " / " + status.max_active_workers],
           ["Apps", String(status.apps)],
         ])
       );

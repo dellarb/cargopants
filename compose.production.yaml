@@ -51,13 +51,15 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
     security_opt: [no-new-privileges:true]
-    # Conservative outer bounds for the single container (gateway plus up
-    # to the host worker cap; default 10 workers). Size these with the
-    # worker cap you actually configure — see docs/production.md. The
-    # memory defaults cover roughly 512 MiB of gateway overhead plus
-    # 256 MiB per default worker slot (3 GiB total); raise
-    # PLATFORM_MEM_LIMIT together with the worker cap. Setting the swap
-    # bound equal to the memory bound disables swap growth beyond it.
+    # Conservative outer bounds for the single container (gateway plus
+    # every worker it runs). There is no default worker cap: unless you
+    # configure max_active_workers via the host settings API, these
+    # container bounds are what constrain worker count — see
+    # docs/production.md. The memory defaults cover roughly 512 MiB of
+    # gateway overhead plus 256 MiB per worker slot (3 GiB total, about
+    # ten slots); raise PLATFORM_MEM_LIMIT for larger fleets, or set a
+    # worker cap this bound can hold. Setting the swap bound equal to
+    # the memory bound disables swap growth beyond it.
     mem_limit: ${PLATFORM_MEM_LIMIT:-3g}
     memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
     cpus: ${PLATFORM_CPUS:-2}

@@ -908,16 +908,21 @@ async fn patch_host_settings(
                 })
             }
             "max_active_workers" => {
-                let n = v.as_i64().ok_or_else(|| {
-                    ApiError::bad_request("max_active_workers must be an integer")
-                })?;
-                if !(1..=256).contains(&n) {
-                    return Err(ApiError::validation(
-                        "max_active_workers must be between 1 and 256",
-                    )
-                    .details(json!({"field": k})));
+                // D54: null unsets the cap (no platform-imposed limit).
+                if v.is_null() {
+                    patch.max_active_workers = Some(None);
+                } else {
+                    let n = v.as_i64().ok_or_else(|| {
+                        ApiError::bad_request("max_active_workers must be an integer")
+                    })?;
+                    if !(1..=256).contains(&n) {
+                        return Err(ApiError::validation(
+                            "max_active_workers must be between 1 and 256",
+                        )
+                        .details(json!({"field": k})));
+                    }
+                    patch.max_active_workers = Some(Some(n));
                 }
-                patch.max_active_workers = Some(n);
             }
             "storage_floor_bytes" => {
                 patch.storage_floor_bytes = Some(bounded(k, v, 0, 1 << 50)?);

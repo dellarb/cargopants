@@ -338,17 +338,20 @@ fits every workload:
 
 | Setting | Compose field | Default | Sizing guidance |
 | --- | --- | --- | --- |
-| Memory | `mem_limit`, `memswap_limit` (equal: no swap beyond the bound) | `3g` (`PLATFORM_MEM_LIMIT`) | The host worker cap defaults to 10 active workers. Budget roughly 512 MiB of gateway overhead plus 256 MiB per active worker slot: `512 MiB + 256 MiB × max_active_workers`. The 3 GiB default matches the default cap of 10. Raise `PLATFORM_MEM_LIMIT` together with the worker cap, or lower the cap — an outer bound below the workers' combined demand lets the kernel OOM-kill the whole container, gateway included. Per-app `PLATFORM_MEMORY_LIMIT` (reactive, via the host/app settings in the API) is the finer-grained control inside this bound. |
+| Memory | `mem_limit`, `memswap_limit` (equal: no swap beyond the bound) | `3g` (`PLATFORM_MEM_LIMIT`) | There is no default worker cap (D54): unless the operator configures `max_active_workers`, the platform imposes no worker-count limit and this container bound is what constrains workers. When a cap is configured, budget roughly 512 MiB of gateway overhead plus 256 MiB per active worker slot: `512 MiB + 256 MiB × max_active_workers`; size `PLATFORM_MEM_LIMIT` for the workers you actually expect (or set a cap the bound can hold) — an outer bound below the workers' combined demand lets the kernel OOM-kill the whole container, gateway included. Per-app `PLATFORM_MEMORY_LIMIT` (reactive, via the host/app settings in the API) is the finer-grained control inside this bound. |
 | CPU | `cpus` | `2` (`PLATFORM_CPUS`) | A starting throttle covering gateway plus workers; raise it on larger hosts or with higher worker caps. |
-| Processes/threads | `pids_limit` | `512` (`PLATFORM_PIDS_LIMIT`) | Each Go worker carries multiple OS threads, which count against the PID limit. Budget at least roughly `128 + 32 × max_active_workers`; raise it together with the worker cap on busy hosts. |
+| Processes/threads | `pids_limit` | `512` (`PLATFORM_PIDS_LIMIT`) | Each Go worker carries multiple OS threads, which count against the PID limit. Budget at least roughly `128 + 32 ×` the workers you expect (`max_active_workers` when a cap is configured); raise it on busy hosts, since with no cap configured the PID limit is one of the real bounds on worker count. |
 
 Four concurrent release uploads can hold up to 256 MiB of ZIP bodies
 plus parsing and extraction overhead. A fifth receives HTTP 503. Include
 this traffic when sizing the gateway. Shutdown signals workers in parallel.
 
-Changing the worker cap happens through the management API host
-settings; Compose cannot see that value, which is why the formula above
-ties the two together manually. Check the live effect with
+Setting or unsetting the worker cap happens through the management API
+host settings (`PATCH /api/v1/host/settings` with `max_active_workers`
+or `null`); Compose cannot see that value, which is why the formula above
+ties the two together manually. With a cap set and saturated, a scheduled
+wake can miss its run (no replay); with no cap, only container/host
+resources (this table) limit how many workers run. Check the live effect with
 `docker compose -f compose.production.yaml ps` and the container's
 inspected limits rather than assuming an override landed.
 

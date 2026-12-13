@@ -269,7 +269,7 @@ pub async fn build(
         bootstrapped,
         capacity: Arc::new(Capacity {
             active: AtomicUsize::new(0),
-            max: AtomicUsize::new(host.max_active_workers as usize),
+            max: AtomicUsize::new(crate::platform::capacity_limit(host.max_active_workers)),
         }),
         requests: Arc::new(Semaphore::new(128)),
         upload_slots: Arc::new(Semaphore::new(4)),

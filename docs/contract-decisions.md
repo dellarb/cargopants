@@ -426,7 +426,8 @@ backup and restore are in [credentials.md](credentials.md).
 
 Host-level state is a closed set of typed settings stored in the host
 variables table and exposed at `/api/v1/host/settings`: `base_domain`
-(Phase 1), `max_active_workers` (Phase 1, default 10), and the Phase 3
+(Phase 1), `max_active_workers` (Phase 1, default 10 — superseded by D54),
+and the Phase 3
 settings `storage_floor_bytes`, `log_max_bytes`, `log_max_age_days`. There is no free-form host variable API because nothing consumes it:
 host values never reach workers and there is no inheritance; a host
 setting added by a later decision joins this same closed set and schema.
@@ -2013,3 +2014,30 @@ the layer that hides what UID separation cannot.
 - *Rationale*: operators need to start and stop an app for a moment, and the
   platform already knows how to do both correctly; exposing those two existing
   paths as themselves keeps the persisted policy out of a momentary action.
+
+### D54 — No worker cap unless the operator configures one
+
+- **Choice**: `max_active_workers` is unset by default. An absent stored
+  setting means **no platform-imposed worker-count limit** (reported as
+  `null` in `HostSettings` and `HostStatus`); it does not fall back to the
+  old default of 10 (D21). An explicitly configured value (1–256) is
+  persisted exactly as before and keeps the existing admission behaviour:
+  idle eviction under D30, else `503 capacity`. Patching
+  `max_active_workers` to `null` unsets the cap again. There is no
+  environment variable for this setting; the host-settings API (and the
+  dashboard page backed by it) is the only way to set or unset it, and the
+  value applies live without a restart.
+- **Upgrade safety**: the stored row is the explicit value. Hosts that set
+  a cap keep that exact value; hosts that never set one had no row and now
+  correctly read as unset instead of a default the operator never chose.
+  Nothing is written by an upgrade to migrate either state.
+- **Unbounded is not unresourced**: with no cap, container and host
+  resources (memory, CPU, PID limits, per-app reactive limits) are what
+  constrain how many workers can run. Conversely, a configured cap that
+  stays saturated can make a scheduled wake miss its minute under D36;
+  missed runs are not replayed. Cron cadence, the scheduled-sleep
+  defaults and eviction eligibility are unchanged. The `limits` table
+  labels `max_active_workers` `hard` only while a cap is configured.
+- *Rationale*: a cap the operator never asked for silently refusing the
+  eleventh app is worse than a host that runs until its real resources say
+  no; operators who want admission control can still set one explicitly.

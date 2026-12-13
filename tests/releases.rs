@@ -595,6 +595,20 @@ async fn operations_are_serialised_and_capacity_is_checked_before_maintenance() 
         );
     }
     // Every worker slot taken: the activation is refused before anything changes.
+    // D54: with no cap configured there are no slots to take, so set one explicitly.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/host/settings",
+            "/api/v1/host/settings",
+            BOOTSTRAP,
+            json!({"max_active_workers": 1}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["max_active_workers"].as_i64()),
+        (StatusCode::OK, Some(1))
+    );
     let mut held = Vec::new();
     while let Some(g) = h.p.capacity.try_acquire() {
         held.push(g);

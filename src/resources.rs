@@ -212,15 +212,17 @@ impl Platform {
         let free = crate::activation::free_bytes(&self.paths.data).unwrap_or(0);
         let total = fs_total_bytes(&self.paths.data).unwrap_or(0);
         let floor = self.storage_floor.load(Ordering::Acquire);
+        let max_workers = self.capacity.max.load(Ordering::Acquire);
         json!({
             "free_bytes": free,
             "total_bytes": total,
             "storage_floor_bytes": floor,
             "below_floor": free < floor,
             "active_workers": self.capacity.active.load(Ordering::Acquire),
-            "max_active_workers": self.capacity.max.load(Ordering::Acquire),
+            // D54: null when no cap is configured (counter sentinel 0).
+            "max_active_workers": (max_workers != 0).then_some(max_workers),
             "apps": apps,
-            "limits": limits_json(),
+            "limits": limits_json(max_workers != 0),
             "capabilities": capabilities_json(self.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),
         })
     }
@@ -412,10 +414,17 @@ pub fn capabilities_json(
     })
 }
 
-/// D33/D37: every limit with its honest kind.
-pub fn limits_json() -> Value {
+/// D33/D37: every limit with its honest kind. `capped` is false when the
+/// operator has configured no worker cap (D54): then no platform limit is
+/// enforced on workers, so the entry says so instead of claiming `hard`.
+pub fn limits_json(capped: bool) -> Value {
+    let worker_cap = if capped {
+        json!({"name": "max_active_workers", "kind": "hard", "note": "admission: idle eviction, else 503 capacity"})
+    } else {
+        json!({"name": "max_active_workers", "kind": "unsupported", "note": "no cap configured: no platform-imposed worker limit; container and host resources still constrain workers. If a cap is set and saturated, a scheduled wake can miss its run (no replay)"})
+    };
     json!([
-        {"name": "max_active_workers", "kind": "hard", "note": "admission: idle eviction, else 503 capacity"},
+        worker_cap,
         {"name": "concurrent_requests", "kind": "hard", "note": "admission: 16 per app, 128 per host, else 503 capacity"},
         {"name": "exec_timeout", "kind": "hard", "note": "gateway response deadline; does not stop app code"},
         {"name": "open_files", "kind": "hard", "note": "kernel RLIMIT_NOFILE 512 per worker"},

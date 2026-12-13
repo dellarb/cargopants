@@ -236,6 +236,8 @@ routerAdd("GET", "/api/check", e => {
                     self.assertNotEqual(worker_pid(ports[0]), old)
                 report["immediate_crash_read_successes_of_5"] = immediate
                 # Ten SSE workers hold the cap; the eleventh app gets 503 capacity without queueing.
+                # D54: no cap is imposed by default, so configure one explicitly first.
+                self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 10})[0], 200)
                 streams = []
                 try:
                     for i in range(10):

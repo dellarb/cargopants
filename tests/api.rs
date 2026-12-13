@@ -1547,10 +1547,15 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     let h = Harness::new().await;
     let t = "/api/v1/host/settings";
     let (_, b) = h.get(t, t, Some(BOOTSTRAP)).await;
+    // D54: nothing configured yet, so no worker cap (null), not a default.
     assert_eq!(
         b,
-        json!({"base_domain": null, "max_active_workers": 10, "storage_floor_bytes": 268435456u64,
+        json!({"base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
                "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false})
+    );
+    assert_eq!(
+        h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
     h.set_base_domain("Old.Test").await;
     h.create_app("alpha").await;
@@ -1614,6 +1619,68 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (s, code(&b)),
         (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
     );
+    // D54: null unsets an explicit cap; the stored value is gone, not reset.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            t,
+            t,
+            BOOTSTRAP,
+            json!({"max_active_workers": null}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["max_active_workers"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(
+        h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let (_, b) = h
+        .get(
+            "/api/v1/host/status",
+            "/api/v1/host/status",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert!(b["max_active_workers"].is_null(), "{b}");
+    let kind = b["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "max_active_workers")
+        .map(|l| l["kind"].as_str().unwrap().to_string())
+        .expect("worker-cap limit entry");
+    assert_eq!(kind, "unsupported", "no cap configured: {b}");
+    // ... and setting one again applies immediately.
+    let (s, b) = h
+        .send("PATCH", t, t, BOOTSTRAP, json!({"max_active_workers": 3}))
+        .await;
+    assert_eq!(
+        (s, b["max_active_workers"].as_i64()),
+        (StatusCode::OK, Some(3))
+    );
+    assert_eq!(
+        h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    let (_, b) = h
+        .get(
+            "/api/v1/host/status",
+            "/api/v1/host/status",
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(b["max_active_workers"], json!(3), "{b}");
+    let kind = b["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "max_active_workers")
+        .map(|l| l["kind"].as_str().unwrap().to_string())
+        .expect("worker-cap limit entry");
+    assert_eq!(kind, "hard", "explicit cap configured: {b}");
     // Unsetting the app base makes the management hostname the base again.
     let (s, _) = h
         .send("PATCH", t, t, BOOTSTRAP, json!({"base_domain": null}))
