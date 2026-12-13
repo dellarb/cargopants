@@ -577,9 +577,7 @@
      * list (not on every poll); a failed read is retried on a later poll. */
     var adminPoliciesRequested = new Set();
     var loaded = false;
-    var summaryRequested = false;
-    var workersStat;
-    var appsStat;
+    var floorRequested = false;
     var controller = null;
     var timer;
 
@@ -616,7 +614,6 @@
       loaded = true;
       ensureAdminPolicies(apps);
       applyFilter();
-      updateSummaryCounts();
     }
 
     function ensureAdminPolicies(apps) {
@@ -630,18 +627,6 @@
           if (row && row.node.isConnected) row.setAdminPolicy(policy);
         });
       });
-    }
-
-    function updateSummaryCounts() {
-      if (!loaded || !workersStat) return;
-      var running = 0;
-      var apps = 0;
-      rows.forEach(function (row) {
-        if (row.app.state.runtime === "running") running++;
-        if (row.app.state.lifecycle !== "deleting") apps++;
-      });
-      updateText(workersStat, String(running));
-      updateText(appsStat, String(apps));
     }
 
     function canRefresh() {
@@ -658,9 +643,9 @@
 
     async function refreshApps(passive) {
       if (!canRefresh()) return;
-      if (!summaryRequested) {
-        summaryRequested = true;
-        loadStatusStrip();
+      if (!floorRequested) {
+        floorRequested = true;
+        checkStorageFloor();
       }
       cancelRefresh();
       var request = new AbortController();
@@ -719,30 +704,16 @@
       window.removeEventListener("pageshow", restorePage);
     };
 
-    async function loadStatusStrip() {
+    /* No summary strip on this page (the Host page carries those figures);
+     * the only status worth interrupting the list for is the storage floor. */
+    async function checkStorageFloor() {
       try {
         var status = await transport.request("/api/v1/host/status");
-        function stat(label, value, of, kind) {
-          return el("div", { class: kind ? "is-" + kind : null },
-            el("dt", null, label),
-            el("dd", null, value, of ? el("span", { class: "of" }, " " + of) : null));
-        }
-        workersStat = el("span", null, "—");
-        appsStat = el("span", null, "—");
-        var strip = el("dl", { class: "stats", "aria-label": "Host summary" },
-          stat("Running workers", workersStat, status.max_active_workers == null ? "(no cap)" : "of " + status.max_active_workers + " slots"),
-          stat("Apps", appsStat),
-          stat("Free space", api.formatBytes(status.free_bytes), "of " + api.formatBytes(status.total_bytes), status.below_floor ? "bad" : null),
-          stat("Storage floor", api.formatBytes(status.storage_floor_bytes), status.below_floor ? "below" : null, status.below_floor ? "bad" : null)
-        );
-        statusSlot.appendChild(strip);
-        updateSummaryCounts();
         if (status.below_floor) {
-          statusSlot.appendChild(el("div", { class: "spacer-07" }));
           statusSlot.appendChild(alertBox("error", "Below the storage floor", "Uploads and activations may be refused until free space recovers."));
         }
       } catch (err) {
-        statusSlot.appendChild(alertBox("warning", "Host summary unavailable", api.messageOf(err)));
+        /* A failed read only skips the alert; the apps list itself is unaffected. */
       }
     }
     refreshApps(false);
@@ -853,6 +824,15 @@
       toggle.title = info.disabled ? info.reason : info.label + " " + id;
       applyAdminLink();
     };
+
+    /* Clicking anywhere on the row except its own controls opens the app page
+     * (the name and gear links remain the keyboard/screen-reader path). */
+    row.node.addEventListener("click", function (event) {
+      if (event.target.closest("a, button")) return;
+      var selection = window.getSelection();
+      if (selection && !selection.isCollapsed) return;
+      location.hash = href;
+    });
 
     toggle.addEventListener("click", function () {
       var info = api.lifecycleActions(row.app.state).toggle;

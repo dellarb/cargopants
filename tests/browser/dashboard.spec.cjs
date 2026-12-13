@@ -231,13 +231,13 @@ async function main() {
     assert.match(await page.locator(".alert.error").innerText(), /invalid_key/);
   });
 
-  await step("host key signs in to the apps home with a host summary", async () => {
+  await step("host key signs in to the apps home, with no summary strip", async () => {
     await page.locator('input[type="password"]').first().fill(hostKey);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("heading", { name: "Apps" }).waitFor();
     await page.locator("#caller-summary").filter({ hasText: "host key" }).waitFor();
-    await page.getByText(/Running workers/).waitFor();
-    assert.match(await page.locator("body").innerText(), /workers/);
+    assert.equal(await page.locator(".stats").count(), 0, "no summary strip on Apps home");
+    assert.doesNotMatch(await page.locator("body").innerText(), /Running workers/);
     await assertNoPersistentCredentials();
     await page.screenshot({ path: path.join(evidenceDir, "apps-desktop.png") });
   });
@@ -495,6 +495,12 @@ async function main() {
     assert.equal(await start.isEnabled(), true);
     assert.equal(await row.locator('[data-label="CPU"]').innerText(), "—");
     assert.equal(await row.locator('[data-label="Memory"]').innerText(), "—");
+    assert.equal(await page.locator(".stats").count(), 0, "no summary strip on Apps home");
+    // Clicking anywhere on the row except its controls opens the app page.
+    await row.locator('[data-label="Mode"]').click();
+    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await row.waitFor();
     await row.getByRole("link", { name: "Manage notes" }).click();
     await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
     const before = pollCount;
