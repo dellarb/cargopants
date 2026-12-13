@@ -286,7 +286,11 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   discovered jobs sleeps normally; `resources.scheduled_jobs` shows the
   status and the kept-awake reason, and `resources.next_wake_at` is null.
   With it on, such an app may sleep and a wake is planned 30 s before the
-  due minute and held through it.
+  due minute and held through it. A worker started by that wake is stopped
+  when its job has finished, at the end of the due window (due + 20 s) at
+  the earliest, so a nightly job does not hold the app for a full idle
+  timeout; if a request reached the app in the meantime, the ordinary idle
+  timeout applies to it instead.
   Jobs registered or changed later (from a request or another job) switch
   the app to `always-on-fallback`: it is kept awake, as before, with
   `PLATFORM_MODE` unchanged either way. Schedules the host cannot reliably

@@ -321,6 +321,86 @@ async fn a_known_schedule_is_kept_awake_by_default_and_unscheduled_apps_sleep() 
 }
 
 #[tokio::test]
+async fn a_schedule_started_worker_closes_at_the_end_of_its_window_not_the_idle_timeout() {
+    // D36: a worker the wake window started stops at the end of that window
+    // (due + hold) even though the idle timeout has not elapsed; a worker a
+    // request reached keeps the ordinary idle timeout, and a job still running
+    // holds the worker past the window. Instants are fixed; the worker's
+    // activity is the 120 s-old `last` stamp `seed_running` leaves.
+    let h = sleep_allowed_harness().await;
+    let rt = seed_running(&h, "jobs").await;
+    let (s, _) = set_var(
+        &h,
+        BOOTSTRAP,
+        "jobs",
+        "PLATFORM_IDLE_TIMEOUT",
+        json!({"value": "300"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    h.p.record_cron(
+        "jobs",
+        &rt,
+        discovery("1", &[("tick", "* * * * *")], cron::Status::Scheduled),
+    )
+    .await;
+    let route = route_of(&h, "jobs");
+    // Not a schedule start yet: the idle timeout governs, and it has not elapsed.
+    let now = time::OffsetDateTime::now_utc();
+    assert!(h.p.schedule_started_worker_may_close(&route, now).is_none());
+    // The wake start at 04:29:31 records the due minute it is starting for.
+    let due = at("2026-12-11T04:30:00Z");
+    rt.cron.lock().unwrap().window_start = Some(due);
+    // Inside the window nothing closes it on the schedule's strength...
+    assert!(
+        h.p.schedule_started_worker_may_close(&route, at("2026-12-11T04:30:19Z"))
+            .is_none()
+    );
+    // ...and the plan still reports the window open, so idle stop and eviction
+    // both leave it alone.
+    assert_eq!(
+        h.p.cron_plan(&route, at("2026-12-11T04:30:19Z")).0,
+        Some(due)
+    );
+    assert!(h.p.cron_protected(&route, at("2026-12-11T04:30:19Z")));
+    // A job still running holds it past the window.
+    rt.cron.lock().unwrap().running = 1;
+    assert!(
+        h.p.schedule_started_worker_may_close(&route, at("2026-12-11T04:31:00Z"))
+            .is_none(),
+        "a running job keeps the worker up"
+    );
+    assert!(h.p.cron_protected(&route, at("2026-12-11T04:31:00Z")));
+    // Window ended and no job running: it may close at once, long before the
+    // 300 s idle timeout.
+    rt.cron.lock().unwrap().running = 0;
+    assert_eq!(
+        h.p.schedule_started_worker_may_close(&route, at("2026-12-11T04:30:21Z")),
+        Some(due)
+    );
+    assert!(!h.p.cron_protected(&route, at("2026-12-11T04:30:21Z")));
+    // A request wakes the app, so the worker stops being a schedule start and
+    // the idle timeout governs again: 120 s of activity is not 300 s.
+    rt.cron.lock().unwrap().window_start = None;
+    assert!(
+        h.p.schedule_started_worker_may_close(&route, at("2026-12-11T04:30:21Z"))
+            .is_none()
+    );
+    // With scheduled sleep off the worker is kept awake regardless, and the
+    // plan reports no window at all.
+    let (s, _) = set_host_settings(&h, json!({"scheduled_jobs_may_sleep": false})).await;
+    assert_eq!(s, StatusCode::OK);
+    rt.cron.lock().unwrap().window_start = Some(due);
+    assert!(
+        h.p.schedule_started_worker_may_close(&route, at("2026-12-11T04:30:21Z"))
+            .is_none()
+    );
+    let (window, keep_awake, _) = h.p.cron_plan(&route, at("2026-12-11T04:30:21Z"));
+    assert_eq!(window, None);
+    assert!(keep_awake);
+}
+
+#[tokio::test]
 async fn a_known_schedule_protects_against_eviction_before_the_next_reconcile_tick() {
     // The reported eviction bug: protection came only from the reconciler's
     // cached `scheduled` flag, so a worker whose known schedule had been

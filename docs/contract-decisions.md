@@ -1134,11 +1134,25 @@ its agreed fallback; D38 is the capability matrix.
   targets *D − 30 s* for startup (through the ordinary wake path: capacity,
   eviction, cooldown, maintenance all apply) and treats the app as
   *scheduled* until *D + 20 s*. PocketBase's ticker fires at second 0 of
-  each minute and a run's marker is written as it starts.
+  each minute and a run's marker is written as it starts. A start made from
+  the window records its due minute on the app runtime before the worker is
+  spawned, so the worker it starts is known to be a *schedule start*; that
+  record is cleared when the worker stops or exits and never survives a
+  request wake, a transient start, a restart or an activation.
 - **Completion.** The hook wraps each app job (same id and expression) so a
   run leaves a `run-*` marker for as long as it executes; while any marker
   exists the app is *scheduled*. A scheduled app is never idle-stopped or
-  evicted (D30). After that the normal idle timeout applies.
+  evicted (D30).
+  A *schedule start* closes when the job is done rather than on the idle
+  timeout: with no request in flight, no marker, and its due minute's window
+  over (*D + 20 s*), the reconciler stops it at once (stop reason
+  `scheduled`), so a nightly job does not hold a worker for a full
+  `PLATFORM_IDLE_TIMEOUT`. A request that reaches the worker while it is up
+  makes it an ordinary worker (the schedule record is dropped) and the idle
+  timeout applies from that request in the usual way. Eviction never closes
+  a schedule start — it hands the slot to another app, and a worker past its
+  window may still be wanted; only the reconciler closes it, and only with
+  no request in flight.
 - **Fallback to always-on (both gate states).** If a later report shows an app job that the
   first report did not have (registered from a request, another job or a
   timer), or an expression cannot be evaluated, the app's status becomes

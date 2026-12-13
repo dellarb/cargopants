@@ -31,6 +31,14 @@ product name is a working title (see `docs/naming.md`).
   the platform DB, and never reaches workers. The env variable is removed
   (an unknown `<ENV>_*` variable still fails startup loudly).
 
+- A scheduled wake's worker now closes when its job is done (D36): once the
+  due window has ended and no run marker remains, the reconciler stops it at
+  once (reason `scheduled`) instead of leaving it up for a full
+  `PLATFORM_IDLE_TIMEOUT`. A job that runs past the window holds the worker on
+  its marker; a request reaching the worker in the meantime makes it an
+  ordinary worker, whose idle timeout is unchanged. Nothing changes with
+  `scheduled_jobs_may_sleep` off, where the app is kept awake anyway.
+
 - Phase 0-5: contract, sandboxed per-app PocketBase workers behind a hostname
   gateway, immutable release upload and transactional activation, per-app
   variables with write-only secrets, proxy trust and native-admin policy,

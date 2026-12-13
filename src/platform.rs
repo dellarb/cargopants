@@ -179,6 +179,11 @@ pub struct CronRuntime {
     pub discovery: Option<crate::cron::Discovery>,
     /// The due minute of the current or next wake window.
     pub due: Option<time::OffsetDateTime>,
+    /// D36: the due minute whose wake window started the live worker (`None` for
+    /// a worker started by a request, a transient start, a restart or always-on).
+    /// Stamped when a start in the window succeeds and cleared when that worker
+    /// stops or exits, so it only ever describes the live generation.
+    pub window_start: Option<time::OffsetDateTime>,
     /// Jobs running now (markers left by the hook).
     pub running: usize,
     pub observed: Option<Instant>,

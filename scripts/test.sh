@@ -54,8 +54,8 @@
 # in its own container concurrently (own PID/network/data namespaces,
 # dynamically allocated ports, fresh temp dirs — the isolation the groups
 # already had as separate run.py invocations, now also across containers).
-# The phase4 group is fanned out as five shards (see tests/e2e/run.py):
-# its three scheduled-job tests each wait out a wall-clock minute boundary,
+# The phase4 group is fanned out as six shards (see tests/e2e/run.py):
+# its four scheduled-job tests each wait out a wall-clock minute boundary,
 # so serially they cost ~300 s of e2e wall; as separate containers those
 # waits overlap and the group's cost becomes its longest single test.
 # Every phase4 test still runs exactly once. Groups are launched
@@ -300,7 +300,7 @@ run_one() {
 # Longest predicted groups first: the phase4-* shard names are from
 # run.py SHARDS; together they partition test_phase4 exactly once, which
 # the per-run test count in summary.txt verifies.
-E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard notifications phase10 clientaddress stockcompat hostnames)
+E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-default phase4-scheduled-monitor gateway phase3 phase4-egress releases phase5 platform phase4-memory launcher dashboard notifications phase10 clientaddress stockcompat hostnames)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

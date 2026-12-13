@@ -15,7 +15,7 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # container holding only the listed tests from the module. `phase4` stays a
 # single selectable group (direct e2e.sh runs, `--suite e2e phase4`, and the
 # TEST_PARALLEL=0 / TEST_E2E_JOBS=1 serial fallback run every phase4 test in
-# one container), but the three scheduled-job tests each wait out a
+# one container), but the four scheduled-job tests each wait out a
 # wall-clock minute boundary (40-105 s, by each test's setup budget in
 # test_phase4.due_after) plus a real PocketBase job run, so back-to-back
 # they cost ~300 s of e2e wall — nearly the whole suite.
@@ -30,6 +30,7 @@ SHARDS = {
     "phase4-scheduled-default": ("test_phase4", ["ScheduledJobs.test_default_off_known_schedule_stays_awake_and_runs_unscheduled_sleeps"]),
     "phase4-scheduled-monitor": ("test_phase4", ["ScheduledJobs.test_wake_monitor_reports_readiness_lead_and_changes_nothing"]),
     "phase4-scheduled-gated": ("test_phase4", ["ScheduledJobs.test_sleep_allowed_discovery_wake_completion_restart_and_fallback"]),
+    "phase4-scheduled-close": ("test_phase4", ["ScheduledJobs.test_a_schedule_started_worker_closes_when_its_job_ends_not_on_the_idle_timeout"]),
     "phase4-memory": ("test_phase4", ["MemoryLimit"]),
 }
 

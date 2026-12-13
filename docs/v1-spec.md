@@ -340,7 +340,11 @@ GET    /api/v1/apps/{id}/logs
   reliably detected (unknown discovery, a hook-name collision, an
   unobservable timezone/interval change) are not pinned: set the existing
   per-app `always-on` mode for those, and for critical jobs generally.
-  Missed runs have no catch-up and no replay. A report-only wake monitor
+  Missed runs have no catch-up and no replay. With it on, such an app may
+  sleep and is woken shortly before a due job; the worker that wake starts
+  is stopped once that job has finished and its due window has ended, not
+  on the idle timeout, while a request reaching it in the meantime keeps
+  the ordinary idle timeout. A report-only wake monitor
   (D40) records each due minute's readiness outcome (readiness lead time
   versus the due minute, `late`, `missed`, and separately whether a job run
   was observed) in `resources.scheduled_jobs.last_wake` and logs it, without

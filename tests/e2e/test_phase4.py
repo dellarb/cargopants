@@ -581,22 +581,22 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertTrue(25 <= lead <= 31, lead)
                 self.assertIn("app.worker_started", events(gw, "jobs"))
 
-                # PocketBase runs the job at the due minute (30 s long here:
-                # still running at due+26, past the 20 s hold window).
+                # PocketBase runs the job at the due minute (10 s long here:
+                # still running at due+5, inside the 20 s hold).
                 start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
                                  45, "the job start")
                 ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
                 note(self, f"job_start_offset_seconds={(ran - due).total_seconds():.2f}")
                 self.assertTrue(0 <= (ran - due).total_seconds() < 3, ran)
-                # Past the 20 s hold window only the running job's marker keeps it up.
-                time.sleep(max(0.0, (due + dt.timedelta(seconds=26) - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+                time.sleep(max(0.0, (due + dt.timedelta(seconds=5) - dt.datetime.now(dt.timezone.utc)).total_seconds()))
                 res = app_state(gw, "jobs")["resources"]
                 self.assertEqual(res["scheduled_jobs"]["running"], 1, res)
                 self.assertEqual(worker_pid(port), pid, "kept up while the job runs (idle timeout is 1 s)")
                 wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
                          45, "the job end")
                 self.assertEqual(worker_pid(port), pid, "the same worker finished the job")
-                # After the hold window and the job's end, the idle timeout applies again.
+                # D36: after the hold window and the job's end the idle timeout
+                # applies again (1 s here).
                 wait_for(lambda: worker_pid(port) is None, 40, "idle stop after the job")
                 starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
                 self.assertEqual(len(starts), 1, "exactly one run for the due minute")
@@ -610,6 +610,61 @@ class ScheduledJobs(unittest.TestCase):
                 dyn_pid = worker_pid(dyn_port)
                 self.assertTrue(dyn_pid, "kept running despite a 1 s idle timeout")
                 assert_stays_up(self, dyn_port, dyn_pid)
+            finally:
+                gw.stop()
+
+    def test_a_schedule_started_worker_closes_when_its_job_ends_not_on_the_idle_timeout(self):
+        # D36: the worker the wake window starts is closed when the job it was
+        # started for has finished and the due window has ended — the markers
+        # are watched, so the default 300 s idle timeout is not what keeps it
+        # up (PLATFORM_IDLE_TIMEOUT=300 here, never reached). A job running past
+        # due+20 keeps it up on its marker alone.
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"scheduled_jobs_may_sleep": True})
+                self.assertEqual(s, 200, b)
+                t0 = time.monotonic()
+                due = due_after(33)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="30000")
+                res = app_state(gw, "jobs")["resources"]
+                self.assertEqual(res["scheduled_jobs"]["status"], "scheduled", res)
+                port = gw.app_port("jobs")
+                wait_for(lambda: worker_pid(port) is None, 15, "dormant after the activation's validation start")
+
+                note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
+                pid = wait_for(lambda: worker_pid(port), (due - dt.datetime.now(dt.timezone.utc)).total_seconds() + 5,
+                               "the scheduled wake")
+
+                # The 30 s job is still running past the 20 s hold, on its marker.
+                start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
+                                 45, "the job start")
+                ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
+                self.assertTrue(0 <= (ran - due).total_seconds() < 3, ran)
+                time.sleep(max(0.0, (due + dt.timedelta(seconds=26) - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+                self.assertEqual(worker_pid(port), pid, "held past the hold window by the running job")
+                self.assertEqual(app_state(gw, "jobs")["resources"]["scheduled_jobs"]["running"], 1)
+
+                # The job ends around due+30: the worker closes on that, not on
+                # the 300 s idle timeout it was configured with.
+                wait_for(lambda: any("JOB end" in e["message"] for e in logs(gw, "jobs", source="app")),
+                         45, "the job end")
+                closed_at = dt.datetime.now(dt.timezone.utc)
+                wait_for(lambda: worker_pid(port) is None, 15, "closed once the job ended")
+                since_end = (dt.datetime.now(dt.timezone.utc) - closed_at).total_seconds()
+                note(self, f"close_after_job_end_seconds={since_end:.1f}")
+                self.assertLess(since_end, 15, "well inside the 300 s idle timeout")
+                self.assertGreater((dt.datetime.now(dt.timezone.utc) - due).total_seconds(), 20)
+                # The close is the schedule start's own stop, not the activation's
+                # validation stop (reason `activation`, generation 1).
+                reason = wait_for(
+                    lambda: next((e["fields"]["reason"] for e in lifecycle(gw, "jobs", "app.worker_stopped")
+                                  if e["fields"]["reason"] == "scheduled"), None),
+                    10, "the scheduled stop reason")
+                self.assertEqual(reason, "scheduled")
+                starts = [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]]
+                self.assertEqual(len(starts), 1, "exactly one run; nothing replayed")
             finally:
                 gw.stop()
 

@@ -52,10 +52,14 @@ module.exports = {
 
   run(id) {
     const job = $app.store().get(PREFIX + id);
+    // The marker is written before the first statement of app code, so a run that is
+    // already underway always shows up before anything in it can return.
     const marker = dir() + "/run-" + $security.randomString(12);
     $os.writeFile(marker, JSON.stringify({ id: id }), 0o600);
     try {
-      job.run();
+      if (job) {
+        job.run();
+      }
     } finally {
       try {
         $os.remove(marker);

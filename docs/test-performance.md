@@ -76,9 +76,11 @@ Time buckets, from per-group seconds in the e2e JSON reports:
    0.4–0.5 s, default 3.9 s, under full parallel load): gated 40 s floor
    (10 s wake budget, >20x measured setup; overrun fails the
    lead/dormant assertions loudly), default/monitor 35 s. Job durations
-   trimmed inside their assertion margins (gated 35 s -> 30 s, still
-   running at the due+26 s check past the 20 s hold from D36; default
-   15 s -> 5 s; monitor 8 s -> 3 s). Fixed `sleep(3)` stay-awake checks
+   trimmed inside their assertion margins (gated 35 s -> 30 s -> 10 s, the
+   late-wake phase moved to the `close` shard; still running at that
+   shard's due+5 s check inside the 20 s hold from D36; `close` runs 30 s
+   to cross the hold on its marker; default 15 s -> 5 s; monitor 8 s ->
+   3 s). Fixed `sleep(3)` stay-awake checks
    became 2 s poll loops over the same worker pid (past the 1 s idle
    timeout these tests configure). The product constants behind these
    tests (30 s wake lead, 20 s hold) are pinned by D36 and were not
@@ -172,9 +174,11 @@ the floor for this suite as written.
   Parallelising built binaries would need a new output format for the
   report parser; with the lane overlapped under e2e it would save ~0 s
   of wall. Deferred, not forced.
-- **The three scheduled tests** remain wall-clock-bound: they prove a
+- **The four scheduled tests** remain wall-clock-bound: they prove a
   real PocketBase job fires at a real due minute, wake 30 s before it
-  (D36), and stay up past the 20 s hold only via the running marker.
+  (D36), stay up past the 20 s hold only via the running marker, and —
+  `phase4-scheduled-close` — close as soon as that job ends instead of on
+  a 300 s idle timeout.
   The waits overlap across shards; within one test they are the
   behaviour under test.
 - **`TEST_PARALLEL=0` / `TEST_E2E_JOBS=1`**: the previous fully serial

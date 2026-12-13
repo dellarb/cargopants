@@ -3717,7 +3717,7 @@
           },
           "scheduled_jobs": {
             "type": "object",
-            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. While the host setting scheduled_jobs_may_sleep is off (the default), a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null); with it on, the app may sleep and a wake is planned. An unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.",
+            "description": "Scheduled jobs PocketBase reported for the active release (D36). PocketBase runs them. While the host setting scheduled_jobs_may_sleep is off (the default), a known-scheduled on-demand app is kept awake (stored PLATFORM_MODE unchanged; the reason says so and next_wake_at is null); with it on, the app may sleep and a wake is planned. When a wake starts the worker, that worker runs the job and is stopped at the end of the due window as soon as no job is running (a request reached in the meantime keeps the ordinary idle timeout instead). An unscheduled app sleeps normally, and unknown discovery is not pinned — use explicit always-on for schedules that cannot be reliably detected.",
             "required": [
               "status",
               "reason",

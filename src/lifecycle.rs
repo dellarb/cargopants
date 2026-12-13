@@ -501,6 +501,7 @@ impl Platform {
         );
         rt.cron.lock().expect("cron").running = 0;
         rt.cron.lock().expect("cron").ready = None;
+        rt.cron.lock().expect("cron").window_start = None;
         // D37: Go reports an allocation refused by the RLIMIT_DATA backstop as "out of memory";
         // that is a resource breach and always earns the cooldown, however long it ran.
         let out_of_memory = w.memory_limit.is_some_and(|limit| {
@@ -1088,6 +1089,8 @@ impl Platform {
         rt.egress_degraded.store(false, Ordering::Release);
         rt.cron.lock().expect("cron").running = 0;
         rt.cron.lock().expect("cron").ready = None;
+        // D36: the due minute that started this worker dies with it.
+        rt.cron.lock().expect("cron").window_start = None;
         self.log_event(
             &rt.id,
             Event::WorkerStopped,
@@ -1344,22 +1347,39 @@ impl Platform {
             // with it on, the app may sleep and is woken shortly before a due
             // job instead. Either way a running job and the due window protect
             // it from idle stop and eviction, and the ordinary cap/cooldown
-            // path starts it.
+            // path starts it. A start made from the window is remembered for
+            // the worker it starts, which then closes at the end of the window
+            // instead of serving out a full idle timeout.
             let (window, keep_awake, running) =
                 self.cron_plan(route, time::OffsetDateTime::now_utc());
             let wanted = window.is_some() || keep_awake;
             let scheduled = wanted || (running > 0 && slot.is_some());
             rt.scheduled.store(scheduled, Ordering::Release);
             if wanted && slot.is_none() {
+                // D36: a start made from the wake window records that due minute
+                // first, so the worker it starts is known to be a schedule start.
+                rt.cron.lock().expect("cron").window_start = window;
                 if let Err(e) = self.ensure_worker(route, &mut slot).await {
                     self.note_wake_failure(route, window, &e);
                 }
             } else if !scheduled
                 && rt.inflight.load(Ordering::Acquire) == 0
-                && rt.last.lock().expect("last activity").elapsed() >= route.idle
                 && let Some(w) = slot.take()
             {
-                self.stop_worker(rt, w, "idle").await;
+                // D36: a worker started for a due minute closes as soon as that
+                // minute's window has ended and no job is running (the markers
+                // above were read this tick); every other worker keeps the
+                // ordinary idle timeout.
+                let may_close = self
+                    .schedule_started_worker_may_close(route, time::OffsetDateTime::now_utc())
+                    .is_some();
+                if may_close {
+                    self.stop_worker(rt, w, "scheduled").await;
+                } else if rt.last.lock().expect("last activity").elapsed() >= route.idle {
+                    self.stop_worker(rt, w, "idle").await;
+                } else {
+                    *slot = Some(w);
+                }
             }
         }
     }
@@ -1494,24 +1514,50 @@ impl Platform {
         self.record_cron(&rt.id, rt, found).await;
     }
 
-    /// D36: whether a running worker is protected from idle stop/eviction
-    /// right now, derived live from `cron_plan` — the single policy source
-    /// for both the reconciler and eviction. With scheduled sleep off, a
-    /// known schedule (or the fallback) for the active release keeps the app
-    /// awake at every instant; with it on, only the fallback, the wake
-    /// window, or a running job protect it. Unknown/`none` discovery and
-    /// another release's schedule never protect. Judged from the discovery
-    /// already recorded in `rt.cron`, so it takes effect immediately,
-    /// independent of the next reconcile tick updating `rt.scheduled`.
+    /// D36: whether a running worker is protected from eviction right now,
+    /// derived live from `cron_plan` — the single policy source for both the
+    /// reconciler and eviction. With scheduled sleep off, a known schedule
+    /// (or the fallback) for the active release keeps the app awake at every
+    /// instant; with it on, only the fallback, the wake window, or a running
+    /// job protect it. Unknown/`none` discovery and another release's
+    /// schedule never protect. Judged from the discovery already recorded in
+    /// `rt.cron`, so it takes effect immediately, independent of the next
+    /// reconcile tick updating `rt.scheduled`.
+    ///
+    /// Closing a schedule-started worker is deliberately *not* part of this:
+    /// eviction hands the slot to another app, and a worker that merely
+    /// reached the end of its window may still be wanted by a request. Only
+    /// `reconcile_once` closes it, and only with no request in flight.
     pub fn cron_protected(&self, route: &AppRoute, now: time::OffsetDateTime) -> bool {
         let (window, keep_awake, running) = self.cron_plan(route, now);
         window.is_some() || keep_awake || running > 0
     }
 
-    /// D36: `(due minute if inside the wake window, keep-awake, running jobs)`.
+    /// The due minute of the wake window at `now`, advancing the stored due
+    /// minute past a window that has ended (D36). A `keep_awake` plan plans no
+    /// window, so a stale one never reads as open.
+    fn window_at(
+        &self,
+        d: &crate::cron::Discovery,
+        due: &mut Option<time::OffsetDateTime>,
+        now: time::OffsetDateTime,
+    ) -> Option<time::OffsetDateTime> {
+        let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
+        let lead = time::Duration::try_from(crate::cron::WAKE_LEAD).expect("lead");
+        if due.is_none_or(|due| now > due + hold) {
+            *due = d.next_due(now - hold);
+        }
+        due.filter(|due| now >= *due - lead && now <= *due + hold)
+    }
+
+    /// D36: the wake plan of one app at `now`: `(due minute if inside the wake
+    /// window, keep-awake, running jobs)`.
     /// With scheduled sleep off, a known schedule (or the always-on fallback)
-    /// is keep-awake and no window is planned; with it on, the
-    /// wake-before-due window below applies. Unknown/none never keep awake.
+    /// is keep-awake and no window is planned; with it on, the wake-before-due
+    /// window applies. Unknown/none never keep awake. `window_start` is the due
+    /// minute that started the live worker: its window is still reported as
+    /// open until it ends, so a schedule-started worker is never idle-stopped
+    /// out of its own window.
     pub fn cron_plan(
         &self,
         route: &AppRoute,
@@ -1536,16 +1582,38 @@ impl Platform {
         match d.status {
             crate::cron::Status::Fallback(_) => (None, true, running),
             crate::cron::Status::Scheduled => {
-                let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
-                let lead = time::Duration::try_from(crate::cron::WAKE_LEAD).expect("lead");
-                if c.due.is_none_or(|due| now > due + hold) {
-                    c.due = d.next_due(now - hold);
-                }
-                let window = c.due.filter(|due| now >= *due - lead && now <= *due + hold);
-                (window, false, running)
+                let window = self.window_at(&d, &mut c.due, now);
+                let held = c
+                    .window_start
+                    .filter(|due| !Self::schedule_window_ended(*due, now));
+                (window.or(held), false, running)
             }
             _ => (None, false, running),
         }
+    }
+
+    /// D36: has the wake window of the due minute `due` ended at `now` (due +
+    /// `WAKE_HOLD`, so a job that starts late in its minute is never cut off)?
+    pub fn schedule_window_ended(due: time::OffsetDateTime, now: time::OffsetDateTime) -> bool {
+        let hold = time::Duration::try_from(crate::cron::WAKE_HOLD).expect("hold");
+        now > due + hold
+    }
+
+    /// D36: the due minute of the worker that may close now on the strength of
+    /// its schedule alone, without waiting for `PLATFORM_IDLE_TIMEOUT` — it was
+    /// started for `due`, that window has ended, and nothing it was started for
+    /// is still running. `None` for any other worker, which keeps the ordinary
+    /// idle timeout. A job registered late makes the app a fallback (`keep_awake`)
+    /// and so also blocks this.
+    pub fn schedule_started_worker_may_close(
+        &self,
+        route: &AppRoute,
+        now: time::OffsetDateTime,
+    ) -> Option<time::OffsetDateTime> {
+        let (_, keep_awake, running) = self.cron_plan(route, now);
+        let c = route.runtime.cron.lock().expect("cron");
+        let due = c.window_start?;
+        (!keep_awake && running == 0 && Self::schedule_window_ended(due, now)).then_some(due)
     }
 
     /// D36: the planned wake time for status (`next_wake_at`), on-demand apps
@@ -1764,6 +1832,7 @@ impl Platform {
         rt.egress_degraded.store(false, Ordering::Release);
         rt.cron.lock().expect("cron").running = 0;
         rt.cron.lock().expect("cron").ready = None;
+        rt.cron.lock().expect("cron").window_start = None;
         drop(capacity);
         let mut fields = fields;
         fields["resource"] = resource.into();
