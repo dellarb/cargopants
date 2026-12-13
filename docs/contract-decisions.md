@@ -3084,3 +3084,27 @@ operator and to an agent.
   (narrow with `since`/`until`); a missing `auxiliary.db` or `_logs` table (an app
   that never started) is an empty page, not an error; the query is bounded at
   5 s like D23.
+
+### D75 — The managed identity's email names the platform
+
+**Choice.** A generated managed PocketBase identity (D42, D70) uses the email
+address `<BINARY_NAME>-managed-<32 lowercase hex chars>@<MANAGED_IDENTITY_DOMAIN>`,
+i.e. `esky-managed-…@platform.invalid` under the current working title. Before this
+it was `managed-<32 hex>@platform.invalid`, which said nothing about who created the
+account when an operator or agent meets the row in a native `_superusers` list.
+
+- **Derived, never spelled.** The local-part prefix is `BINARY_NAME` and the domain is
+  the fixed-spec constant `MANAGED_IDENTITY_DOMAIN`, both in the naming module
+  (`docs/naming.md`), so a rename of the product carries the prefix and no file but
+  the naming table spells the title.
+- **Generated identities only.** The format is decided when an identity is created:
+  a new app, an import (D70), the lazy first identity for an app that predates default
+  provisioning, and a rotation of an app that has none. Existing identities keep their
+  stored email exactly as sealed: a rotation changes only the password, and nothing
+  reads or parses the email's format, so no migration, re-provisioning or restart is
+  performed and no stored credential is rewritten.
+- **Unchanged properties.** The suffix stays 32 random hex characters, so identities
+  remain random and distinct and a collision still fails closed. The email is never
+  returned by the API (D69) and remains reserved: no human account may take it, in
+  either format, because the check compares against the stored identity's own email
+  rather than a pattern.

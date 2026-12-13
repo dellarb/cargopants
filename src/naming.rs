@@ -19,6 +19,9 @@ pub const SKILL_NAME: &str = "pocketbase-hosting";
 pub const PLATFORM_DB_FILE: &str = "platform.db";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const RESERVED_VAR_PREFIX: &str = "PLATFORM_";
+/// D74: the reserved domain of every app's managed PocketBase identity, whose
+/// local part is `<BINARY_NAME>-managed-<32 hex chars>`.
+pub const MANAGED_IDENTITY_DOMAIN: &str = "platform.invalid";
 pub const ENCRYPTION_KEY_FILE: &str = "platform.key";
 /// D59: the platform's private backup directory under the data dir (`<data>/backups`),
 /// outside every app directory and every backup input.

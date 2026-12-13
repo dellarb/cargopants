@@ -50,8 +50,13 @@ impl Identity {
         let mut id = random_hex::<8>();
         id.truncate(15);
         Self {
-            email: format!("managed-{}@platform.invalid", random_hex::<16>()),
             id,
+            email: format!(
+                "{}-managed-{}@{}",
+                crate::naming::BINARY_NAME,
+                random_hex::<16>(),
+                crate::naming::MANAGED_IDENTITY_DOMAIN
+            ),
             password: random_hex::<24>(),
             next: None,
             settings_key: random_hex::<16>(),
@@ -1138,4 +1143,38 @@ fn project_settings(settings: &Value) -> Value {
         })
         .collect();
     json!({"appName":settings["meta"]["appName"].as_str().unwrap_or(""),"smtp":smtp})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // D74: a generated identity is `<BINARY_NAME>-managed-<32 hex>@<domain>`, a 15
+    // character native record ID, and never repeats another identity's values.
+    #[test]
+    fn generated_identity_has_the_managed_email_shape() {
+        let identity = Identity::new();
+        let local = identity
+            .email
+            .strip_suffix(&format!("@{}", crate::naming::MANAGED_IDENTITY_DOMAIN))
+            .expect("managed domain");
+        let suffix = local
+            .strip_prefix(&format!("{}-managed-", crate::naming::BINARY_NAME))
+            .expect("managed prefix");
+        assert_eq!(suffix.len(), 32);
+        assert!(
+            suffix
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        crate::validate::email(&identity.email).expect("a valid email address");
+        assert_eq!(identity.id.len(), 15);
+        assert!(identifier(&identity.id));
+
+        let other = Identity::new();
+        assert_ne!(other.email, identity.email);
+        assert_ne!(other.id, identity.id);
+        assert_ne!(other.password, identity.password);
+        assert_ne!(other.settings_key, identity.settings_key);
+    }
 }

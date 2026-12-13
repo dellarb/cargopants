@@ -37,6 +37,7 @@ symbolic names below, never the literal values.
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
+| `MANAGED_IDENTITY_DOMAIN` | `platform.invalid` | Domain of every app's generated managed PocketBase identity, `<BINARY_NAME>-managed-<32 hex>@<domain>` (D42, D70, D75) | Spec (fixed) |
 | `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | D43 |
 | `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | D12 |
 | `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | D59 |
