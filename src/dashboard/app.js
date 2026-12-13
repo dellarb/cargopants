@@ -2345,18 +2345,26 @@
       if (level === "info") return "info";
       return "";
     }
+    /* One row per entry, never a stack: time, level, source and the message
+     * share a line so the log scans as a grid down the time column. Severity
+     * keeps its badge (error and warn must catch the eye); the source is a word
+     * in its own column, and unknown level is a dash rather than a wide pill. */
     function drawEntry(entry) {
-      var head = el("div", { class: "row" });
-      head.appendChild(el("span", { class: "small muted mono" }, api.formatDateTime(entry.time)));
-      if (entry.level) head.appendChild(badge(entry.level, entryLevelKind(entry.level)));
-      else head.appendChild(badge("level unknown", ""));
-      head.appendChild(badge(entry.source, "info"));
-      var node = el("div", { class: "log-entry" }, head, el("div", { class: "message" }, entry.message));
+      var levelCell = el("td", { class: "logs-level" });
+      if (entry.level) levelCell.appendChild(badge(entry.level, entryLevelKind(entry.level)));
+      else levelCell.appendChild(el("span", { class: "muted", title: "No level was recorded (worker output carries none)" }, "—"));
+      var fieldsCell = el("td", { class: "logs-fields" });
+      var row = el("tr", { class: "logs-row" },
+        el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
+        levelCell,
+        el("td", { class: "logs-source" }, el("span", { class: "mono" }, entry.source)),
+        el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message)),
+        fieldsCell);
       if (entry.fields && Object.keys(entry.fields).length) {
-        var det = el("details", null, el("summary", { class: "small" }, "fields"), detailsPre(entry.fields));
-        node.appendChild(det);
+        fieldsCell.appendChild(el("details", null,
+          el("summary", { class: "small" }, "fields"), detailsPre(entry.fields)));
       }
-      return node;
+      return row;
     }
     async function fetchLogs(append) {
       var params = [];
@@ -2380,10 +2388,30 @@
         if (!append && entries.length === 0) {
           results.appendChild(alertBox("warning", null, "No log entries match these filters."));
         }
-        var list = results.querySelector(".log-list") || el("div", { class: "log-list" });
-        if (!list.parentNode) results.appendChild(list);
+        /* Built once and kept across pages: "Load older entries" appends rows.
+           The header row labels every cell for the stacked layout on narrow
+           screens (labelTables reads it). */
+        var body = results.querySelector(".logs-table tbody");
+        if (!body) {
+          var table = el("table", { class: "logs-table", "aria-label": "Log entries, newest first" },
+            el("colgroup", null,
+              el("col", { class: "logs-col-time" }),
+              el("col", { class: "logs-col-level" }),
+              el("col", { class: "logs-col-source" }),
+              el("col", { class: "logs-col-message" }),
+              el("col", { class: "logs-col-fields" })),
+            el("thead", null, el("tr", null,
+              el("th", { scope: "col" }, "Time"),
+              el("th", { scope: "col" }, "Level"),
+              el("th", { scope: "col" }, "Source"),
+              el("th", { scope: "col" }, "Message"),
+              el("th", { scope: "col" }, "Fields"))),
+            el("tbody"));
+          body = table.querySelector("tbody");
+          results.appendChild(el("div", { class: "table-wrap" }, table));
+        }
         entries.forEach(function (entry) {
-          list.appendChild(drawEntry(entry));
+          body.appendChild(drawEntry(entry));
           shownCount++;
         });
         var moreSlot = results.querySelector(".logs-more");

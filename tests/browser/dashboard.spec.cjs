@@ -637,12 +637,35 @@ async function main() {
     });
   }
 
-  await step("logs tab renders retained entries", async () => {
+  await step("logs tab renders retained entries as one table row per entry", async () => {
     await page.locator('.tabs a[href*="tab=logs"]').click();
     await page.getByRole("button", { name: "Fetch logs" }).waitFor();
     await page.waitForTimeout(1500);
     const text = await page.locator("body").innerText();
-    assert.match(text, /Log entries|entries shown|No log entries/);
+    assert.match(text, /entries shown|No log entries/);
+    // One row per entry: the header names the columns and no entry is a stack of
+    // divs (the pre-table layout put the message on its own line under the badges).
+    const table = page.locator("table.logs-table");
+    assert.equal(await table.locator("thead th").allInnerTexts().then((h) => h.join("|")),
+      "Time|Level|Source|Message|Fields", "the log carries a named column per field");
+    assert.equal(await page.locator(".log-entry").count(), 0, "no stacked entry layout remains");
+    const rows = await table.locator("tbody tr.logs-row").count();
+    const shown = /(\d+) entries shown/.exec(text);
+    if (shown) assert.equal(rows, Number(shown[1]), "every entry shown is one table row");
+    // Each row holds exactly one message cell, not a nested block.
+    if (rows > 0) {
+      assert.equal(await table.locator("tbody tr.logs-row td.logs-message").count(), rows,
+        "one message cell per row");
+      // A lifecycle row carries its JSON under the `fields` summary, which opens
+      // over the rows below without adding a row of its own.
+      const fields = table.locator("tbody tr.logs-row td.logs-fields details").first();
+      assert.ok(await fields.count(), "a lifecycle row carries a fields disclosure");
+      await fields.locator("summary").click();
+      await page.waitForTimeout(150);
+      assert.equal(await table.locator("tbody tr.logs-row").count(), rows, "expanding fields adds no rows");
+      assert.match(await fields.innerText(), /app\.worker_started/, "expanded fields show the event JSON");
+    }
+    await page.screenshot({ path: path.join(evidenceDir, "logs-table.png"), fullPage: false });
   });
 
   await step("create app and key, retrying only the failed key request", async () => {
