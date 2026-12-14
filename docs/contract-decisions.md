@@ -1559,8 +1559,8 @@ nginx) work without one. What changes is only what a worker is told.
   runs only in the sandboxed `provision` step and never in a serving worker.
   The setting is outside the delegated settings interface (D42 projects only
   display name and SMTP fields), so no app key, app variable or host API
-  call can retarget it; imports carry a fresh identity and the hook re-applies
-  it on the next provision. The launcher admits exactly this channel name and
+  call can retarget it. Data imports preserve the native settings. The hook
+  applies this value on the next provision. The launcher admits exactly this channel name and
   refuses any other inherited `PB_TRUSTED_PROXY_HEADERS` value with exit 125,
   so a misconfigured channel fails closed and no worker runs.
 - The rightmost rule matches D28: if the header ever carried more than the
@@ -2342,7 +2342,7 @@ the layer that hides what UID separation cannot.
   skip** with the app left serving, or an **abort of the activation** with the
   old release and data intact. No quiet-window polling exists: after the
   bounded drain the worker stops and the copy is taken.
-- **Exclusions.** The platform DB, key material, credentials, logs, `tmp`,
+- **Exclusions.** The platform DB, host key material, host credentials, platform logs, `tmp`,
   other apps, inactive release versions, the
   `backups` directory itself and any external storage an app's own
   PocketBase settings point at are never part of an archive. App variables
@@ -2939,12 +2939,12 @@ deletion (D64 duties remain separate), hostnames, import or export.
 
 **Choice.** The private managed PocketBase superuser (D42) is default state, not
 delegation. Every new app, with or without a supplied human superuser and including
-scoped creation (D64), and every successful import gets its own freshly generated
+scoped creation (D64), and every import without Data gets its own freshly generated
 identity, sealed in the platform database exactly like an enrolled one. Existence is
 separate from policy: no policy, endpoint or grant is enabled by it, and
 delegated routes still answer `403` until a host enrolls the app (D42).
 
-- **Atomic.** The identity is provisioned before publication and its row commits in
+- **Atomic.** A new identity is provisioned before publication and its row commits in
   the same transaction as the app row. A failure at any step discards the staged
   directory and stores no credential.
 - **Imports.** D80 keeps the managed identity and policy with Data.
@@ -3150,7 +3150,7 @@ account when an operator or agent meets the row in a native `_superusers` list.
   (`docs/naming.md`), so a rename of the product carries the prefix and no file but
   the naming table spells the title.
 - **Generated identities only.** The format is decided when an identity is created:
-  a new app, an import (D70), the lazy first identity for an app that predates default
+  a new app, an import without Data (D80), the lazy first identity for an app that predates default
   provisioning, and a rotation of an app that has none. Existing identities keep their
   stored email exactly as sealed: a rotation changes only the password, and nothing
   reads or parses the email's format, so no migration, re-provisioning or restart is
