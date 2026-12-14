@@ -1109,6 +1109,15 @@ pub fn update_key_scope(
         // D10/D77: a session dies with the key being usable.
         tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&current.id])?;
     }
+    if current.scope_type == "host" && key.scope_type != "host" {
+        // D76: demotion ends this key's native-admin grants for good, so a later
+        // re-promotion cannot revive a code or grant cookie minted while it was a host
+        // key. Ordinary dashboard sessions stay.
+        tx.execute(
+            "DELETE FROM admin_grants WHERE session_id IN (SELECT id FROM sessions WHERE key_id = ?1)",
+            [&current.id],
+        )?;
+    }
     tx.execute(
         "DELETE FROM key_app_scopes WHERE key_id = ?1",
         [&current.id],
@@ -1202,7 +1211,7 @@ fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Res
     if is_supplied_key(&tx, &key.id)? {
         return Ok(RevokeOutcome::Supplied);
     }
-    if key.scope_type == "host" && key.expires_at.is_none() {
+    if key.scope_type == "host" && key.expires_at.is_none() && key.enabled {
         let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND enabled=1 AND expires_at IS NULL",
             [],
@@ -3455,6 +3464,98 @@ mod tests {
             revoke_key(&mut c, "k_dddddddddddddddd").unwrap(),
             RevokeOutcome::NotFound
         ));
+    }
+
+    #[test]
+    fn revoking_a_disabled_host_key_is_not_a_lockout() {
+        let mut c = mem();
+        insert_key(&mut c, &host_key("k_aaaaaaaaaaaaaaaa", "h1", None)).unwrap();
+        insert_key(&mut c, &host_key("k_bbbbbbbbbbbbbbbb", "h2", None)).unwrap();
+        c.execute(
+            "UPDATE keys SET enabled = 0 WHERE id = 'k_bbbbbbbbbbbbbbbb'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            revoke_key(&mut c, "k_bbbbbbbbbbbbbbbb").unwrap(),
+            RevokeOutcome::Revoked(_)
+        ));
+        // The only enabled host key is still protected.
+        assert!(matches!(
+            revoke_key(&mut c, "k_aaaaaaaaaaaaaaaa").unwrap(),
+            RevokeOutcome::LastHostKey
+        ));
+        // A disabled key alone does not make the last enabled one revocable either.
+        let mut c = mem();
+        insert_key(&mut c, &host_key("k_cccccccccccccccc", "h3", None)).unwrap();
+        c.execute(
+            "UPDATE keys SET enabled = 0 WHERE id = 'k_cccccccccccccccc'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            revoke_key(&mut c, "k_cccccccccccccccc").unwrap(),
+            RevokeOutcome::Revoked(_)
+        ));
+    }
+
+    #[test]
+    fn demotion_permanently_ends_native_admin_grants_but_not_sessions() {
+        let mut c = mem();
+        app(&mut c, "alpha");
+        insert_key(&mut c, &host_key("k_aaaaaaaaaaaaaaaa", "h1", None)).unwrap();
+        insert_key(&mut c, &host_key("k_bbbbbbbbbbbbbbbb", "h2", None)).unwrap();
+        let far = "2999-01-01T00:00:00Z";
+        insert_session(&c, "s1", "sh1", "k_aaaaaaaaaaaaaaaa", far).unwrap();
+        // One redeemed grant and one unredeemed code, both from the demoted key's session.
+        insert_admin_grant(&c, "g1", "code1", "alpha", "s1", far).unwrap();
+        insert_admin_grant(&c, "g2", "code2", "alpha", "s1", far).unwrap();
+        assert!(
+            consume_admin_grant(&mut c, "code1", "alpha", "cookie1", Duration::minutes(30))
+                .unwrap()
+                .is_some()
+        );
+        assert!(admin_grant_valid(&c, "cookie1", "alpha").unwrap());
+
+        let none = KeyAppManagement::default();
+        let mut demoted = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
+        demoted.scope_type = "apps".into();
+        assert!(matches!(
+            update_key_scope(&mut c, &demoted.id, &demoted, &[], &none).unwrap(),
+            UpdateOutcome::Updated
+        ));
+        assert!(!admin_grant_valid(&c, "cookie1", "alpha").unwrap());
+        // The ordinary session survives; only the grants went.
+        assert!(session_by_hash(&c, "sh1").unwrap().is_some());
+
+        // Re-promotion revives neither the code nor the cookie.
+        let host = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
+        assert!(matches!(
+            update_key_scope(&mut c, &host.id, &host, &[], &none).unwrap(),
+            UpdateOutcome::Updated
+        ));
+        assert!(!admin_grant_valid(&c, "cookie1", "alpha").unwrap());
+        assert!(
+            consume_admin_grant(&mut c, "code2", "alpha", "cookie2", Duration::minutes(30))
+                .unwrap()
+                .is_none()
+        );
+        let rows: i64 = c
+            .query_row("SELECT COUNT(*) FROM admin_grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        // A grant minted after re-promotion works, and an edit that keeps host scope
+        // leaves it alone.
+        insert_admin_grant(&c, "g3", "code3", "alpha", "s1", far).unwrap();
+        assert!(
+            consume_admin_grant(&mut c, "code3", "alpha", "cookie3", Duration::minutes(30))
+                .unwrap()
+                .is_some()
+        );
+        let mut renamed = host.clone();
+        renamed.name = "renamed".into();
+        update_key_scope(&mut c, &renamed.id, &renamed, &[], &none).unwrap();
+        assert!(admin_grant_valid(&c, "cookie3", "alpha").unwrap());
     }
 
     #[test]

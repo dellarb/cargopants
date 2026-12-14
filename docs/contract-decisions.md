@@ -3189,7 +3189,8 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
   dashboard request) and its key is still live **and still a host key**: redemption and
   every later validation re-check the key's current scope, so a key edited down from host
   scope (D67) after minting or redeeming stops backing its code and its grant cookie at
-  once. Sign-out, key revocation, expiry, disabling (D77), rotation (D65) and
+  once, and the demotion deletes that key's grant rows for good, so promoting it back
+  does not revive them (its ordinary sessions stay). Sign-out, key revocation, expiry, disabling (D77), rotation (D65) and
   deleting the app end every grant it issued at once. A grant on an idle session therefore
   lapses even if the admin tab is busy: the host keeps the dashboard open or reopens the
   admin from it.
@@ -3228,7 +3229,8 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
 - **Refusals.** The configured management key (D45) is always enabled: `PATCH` on it is
   `409 supplied_key`, as for every edit, and each start re-applies it as enabled. A
   disable that would leave no enabled, non-revoked, non-expiring host key is
-  `409 last_host_key`; the D3 lockout count now means enabled keys. A revoked or expired
+  `409 last_host_key`; the D3 lockout count now means enabled keys, so revoking an
+  already-disabled host key is never refused as a lockout. A revoked or expired
   row is `409 key_not_revoked`. The dashboard shows the toggle as a checkbox in the keys
   table, disabled for the supplied key.
 - **No notification.** Disabling is reversible and creates no audit stub, so it emits no
