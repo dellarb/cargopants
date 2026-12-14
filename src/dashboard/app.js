@@ -783,6 +783,18 @@
     return svgIcon("M14 4h6v6M20 4L11 13M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5");
   }
 
+  function powerIcon() {
+    return svgIcon("M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0");
+  }
+
+  /* The row's enable/disable switch shows the action that applies now: Disable
+   * for an app that is not disabled, Enable for one that is. Both come from the
+   * same api.lifecycleActions() rule as the app page's buttons. */
+  function switchEntry(st) {
+    var acts = api.lifecycleActions(st);
+    return st && st.mode === "disabled" ? acts.enable : acts.disable;
+  }
+
   function buildAppRow(id, refresh) {
     var href = "#/apps/" + encodeURIComponent(id);
     var host = el("span", { class: "mono app-host" });
@@ -806,6 +818,7 @@
     var manage = el("a", {
       class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
     }, gearIcon());
+    var switchBtn = el("button", { class: "button small app-switch", type: "button" }, powerIcon());
     var appCell = el("th", { scope: "row", role: "rowheader", class: "app-name" },
       el("a", { href: href }, id), host);
     function cell(label, value, className) {
@@ -814,7 +827,7 @@
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
       cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
       cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
-      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage))) };
+      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
 
     function applyAdminLink() {
       var vis = api.pocketBaseAdminLink({ caller: state.caller });
@@ -856,6 +869,10 @@
       toggle.setAttribute("aria-label", info.label + " " + id);
       toggle.disabled = info.disabled;
       toggle.title = info.disabled ? info.reason : info.label + " " + id;
+      var sw = switchEntry(st);
+      switchBtn.setAttribute("aria-label", sw.label + " " + id);
+      switchBtn.disabled = sw.disabled;
+      switchBtn.title = sw.disabled ? sw.reason : sw.label + " " + id;
       applyAdminLink();
     };
 
@@ -878,6 +895,18 @@
         }
       }).then(function () {
         if (toggle.isConnected) (toggle.disabled ? manage : toggle).focus();
+      });
+    });
+
+    /* Same single-click Enable/Disable as the app page (no prompt: both are reversible). */
+    switchBtn.addEventListener("click", function () {
+      var sw = switchEntry(row.app.state);
+      runLifecycleAction(id, sw.action, function (result) {
+        if (row.node.isConnected) {
+          row.update(Object.assign({}, row.app, { state: result }), false);
+          toast("success", sw.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          refresh();
+        }
       });
     });
     return row;
