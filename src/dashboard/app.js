@@ -252,6 +252,20 @@
     return select;
   }
 
+  // One row of a settings table: name | value | details. Each control carries the
+  // row's name as its aria-label, since the name cell is not a <label>. The host
+  // settings page and an app's platform settings share this so they cannot drift.
+  function settingRow(name, control, unit, details, note) {
+    control.setAttribute("aria-label", name);
+    var value = el("div", { class: "host-value" }, control);
+    if (unit) value.appendChild(el("span", { class: "host-unit" }, unit));
+    if (note) value.appendChild(el("span", { class: "host-note" }, note));
+    return el("tr", null,
+      el("td", { class: "host-var" }, el("strong", null, name)),
+      el("td", null, value),
+      el("td", { class: "small host-details" }, details));
+  }
+
   function downloadBlob(blob, filename) {
     var url = URL.createObjectURL(blob);
     var a = el("a", { href: url, download: filename });
@@ -2011,12 +2025,13 @@
 
   /* ---------- Variables & platform settings tab ---------- */
 
-  // `hint` is one short line under the row; `more` is the full rule, shown on
-  // hover (title) so a row stays one line tall.
+  // `label` is the short visible name and `details` is one sentence beside it; the
+  // PLATFORM_* name is the control's aria-label and the row's tooltip. `more` is the
+  // full rule, shown on hover (title) so a row stays one line tall.
   var PLATFORM_FIELDS = {
     PLATFORM_MODE: { label: "Mode", kind: "select", options: ["on-demand", "always-on", "disabled"], hint: "disabled drains and stops the worker; the hostname then answers 503.", more: "disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
-    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout (s)", kind: "number", min: 1, max: 86400, hint: "No activity for this long stops an on-demand worker.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
-    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout (s)", kind: "number", min: 1, max: 600, hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
+    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout", kind: "number", min: 1, max: 86400, unit: "s", hint: "No activity for this long stops an on-demand worker.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
+    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout", kind: "number", min: 1, max: 600, unit: "s", hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
     PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "text", hint: "off, on, or an IP/CIDR allow-list.", more: "off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart.", reset: "off" },
     PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "Bytes or unlimited; hard for uploads, reactive for app writes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
     PLATFORM_EGRESS: { label: "Outbound network", kind: "select", options: ["off", "on"], hint: "on: public TCP + DNS via container resolvers; LAN/metadata refused.", more: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
@@ -2210,47 +2225,46 @@
     /* --- Platform settings (host only; dashboard is host-only) --- */
     var platformCard = el("div", { class: "card" });
     platformCard.appendChild(el("h2", null, "Platform settings"));
-    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank/reset restores the documented default. No app restart, except egress, LAN-egress and memory-limit changes on a running worker."));
+    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank or unlimited restores the documented default. No app restart, except egress, LAN-egress and memory-limit changes on a running worker."));
     var editors = {};
-    var settingList = el("div", { class: "setting-list" });
-    platformCard.appendChild(settingList);
+    /* The platform-set public URL (D72) is shown, never writable: it follows the
+     * app's primary hostname and is republished at the next start. */
+    var platformTable = el("table", { class: "host-settings-table" },
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
     platformSet.forEach(function (variable) {
-      var input = textInput({ value: variable.value || "" });
+      var input = textInput({ value: variable.value || "", placeholder: "(not set: no valid primary hostname)" });
       input.disabled = true;
-      settingList.appendChild(el("div", { class: "setting is-disabled", title: "Read-only" },
-        el("label", { class: "field setting-label" }, el("span", { class: "var-name" }, "Public URL (primary hostname)", el("span", { class: "mono" }, variable.name)), input),
-        el("span", { class: "small muted setting-current" }, variable.value || "(not set)"),
-        el("span", { class: "hint" }, "Set by the platform from the primary hostname at each start; apps read it, nobody can change it. A primary-hostname change applies at the next start.")));
+      var row = settingRow("Public URL (primary hostname)", input, null,
+        "Set from the primary hostname at each start; a hostname change applies at the next start.");
+      row.classList.add("is-disabled");
+      row.title = variable.name;
+      platformTable.appendChild(row);
     });
     reserved.forEach(function (variable) {
       var spec = PLATFORM_FIELDS[variable.name];
       var current = variable.value === null || variable.value === undefined ? "" : String(variable.value);
       if (!spec) {
-        settingList.appendChild(el("div", { class: "row setting" }, el("span", { class: "mono" }, variable.name), badge("reserved", "info"), el("span", { class: "small" }, current || "(default)"), el("span", { class: "small muted" }, "No dashboard editor for this setting yet — use the API.")));
+        var shown = current || "(default)";
+        var readonly = el("span", { class: "small" }, shown);
+        platformTable.appendChild(settingRow(variable.name, readonly, null, "No dashboard editor for this setting yet — use the API."));
         return;
       }
       var control;
       if (spec.kind === "select") control = selectInput(spec.options.map(function (o) { return { value: o, label: o }; }), current || spec.reset);
       else if (spec.kind === "number") control = textInput({ type: "number", value: current || spec.reset });
       else control = textInput({ value: current });
-      var resetBtn = el("button", { type: "button", class: "button ghost small" }, "Reset");
-      resetBtn.title = "Restore the default: " + (spec.reset === "" ? "blank" : spec.reset);
-      resetBtn.addEventListener("click", function () {
-        control.value = spec.reset;
-      });
-      var shownCurrent = current;
-      if (spec.kind === "limit" && current && /^\d+$/.test(current)) shownCurrent = current + " bytes (" + api.formatBytes(Number(current)) + ")";
-      var nameSpan = el("span", { class: "var-name" }, spec.label, el("span", { class: "mono" }, variable.name));
-      var label = el("label", { class: "field setting-label" }, nameSpan, control);
-      var currentHint = el("span", { class: "small muted setting-current" }, shownCurrent || "(default)");
-      var rowBlock = el("div", { class: "setting", title: spec.more || spec.hint },
-        label, currentHint, resetBtn);
-      var hint = el("span", { class: "hint" }, spec.hint);
-      if (spec.warn) hint.appendChild(el("span", { class: "trust-note" }, " " + spec.warn));
-      rowBlock.appendChild(hint);
-      settingList.appendChild(rowBlock);
-      editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable, rowBlock: rowBlock, hint: hint };
+      var unit = spec.unit || null;
+      if (spec.kind === "limit" && current && /^\d+$/.test(current)) {
+        unit = current + " bytes (" + api.formatBytes(Number(current)) + ")";
+      }
+      var hint = spec.hint;
+      if (spec.warn) hint += " " + spec.warn;
+      var rowBlock = settingRow(spec.label, control, unit, hint);
+      rowBlock.title = spec.more || spec.hint;
+      platformTable.appendChild(rowBlock);
+      editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable, rowBlock: rowBlock, details: rowBlock.lastChild };
     });
+    platformCard.appendChild(el("div", { class: "table-wrap" }, platformTable));
     // D66: a dependent setting is disabled and says why, so LAN egress cannot even be staged
     // while ordinary egress is off. Clearing the parent leaves the stored value alone.
     function syncDependencies() {
@@ -2261,7 +2275,7 @@
         var enabled = !parent || String(parent.control.value) === "on";
         ed.control.disabled = !enabled;
         ed.rowBlock.classList.toggle("is-disabled", !enabled);
-        ed.hint.textContent = enabled ? ed.spec.hint : "Enable " + (parent ? parent.spec.label : "the permission it depends on") + " first: LAN egress only widens an existing outbound-network permission.";
+        ed.details.textContent = enabled ? ed.spec.hint : "Enable " + (parent ? parent.spec.label : "the permission it depends on") + " first: LAN egress only widens an existing outbound-network permission.";
       });
     }
     Object.keys(editors).forEach(function (name) {
@@ -3097,18 +3111,7 @@
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
     };
-    // One row per variable: Variable | Value | Details. Each control carries the
-    // row's name as its aria-label, since the name cell is not a <label>.
-    function hostRow(name, control, unit, details, note) {
-      control.setAttribute("aria-label", name);
-      var value = el("div", { class: "host-value" }, control);
-      if (unit) value.appendChild(el("span", { class: "host-unit" }, unit));
-      if (note) value.appendChild(el("span", { class: "host-note" }, note));
-      return el("tr", null,
-        el("td", { class: "host-var" }, el("strong", null, name)),
-        el("td", null, value),
-        el("td", { class: "small host-details" }, details));
-    }
+    var hostRow = settingRow;
     // Column widths are a CSS rule on .host-settings-table, not an inline
     // `col.style.width`: the dashboard's CSP allows style-src 'self' and no inline
     // style, so a style attribute is refused (the widths never applied) and logs

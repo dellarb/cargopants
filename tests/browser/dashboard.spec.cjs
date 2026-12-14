@@ -367,6 +367,19 @@ async function main() {
 
   await step("variables: staged save, secret stays masked after reload", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
+    // Platform settings are one table like Host settings: a short name, its
+    // control and one sentence of detail, with the PLATFORM_* name only as the
+    // control's accessible name and the row's tooltip. No Reset buttons.
+    const platformTable = page.locator(".host-settings-table").last();
+    await platformTable.getByRole("columnheader", { name: "Details" }).waitFor();
+    const platformDetails = await platformTable.locator(".host-details").allInnerTexts();
+    assert.equal(platformDetails.length, 10, "one detail line per platform setting and the public URL");
+    for (const d of platformDetails) {
+      assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
+    }
+    assert.equal(await platformTable.locator("button", { hasText: "Reset" }).count(), 0, "no Reset buttons");
+    assert.equal(await platformTable.getByText("PLATFORM_NOTIFY", { exact: true }).count(), 0,
+      "the variable name is not a second visible label");
     await page.getByRole("button", { name: "Add variable" }).click();
     const varDialog = page.getByRole("dialog");
     await varDialog.locator('input[placeholder="value"]').fill("hello-ui");
@@ -579,8 +592,8 @@ async function main() {
 
     const setAdminUi = async (value) => {
       await page.locator('.tabs a[href*="tab=variables"]').click();
-      await page.getByLabel(/PLATFORM_ADMIN_UI/).waitFor();
-      await page.getByLabel(/PLATFORM_ADMIN_UI/).fill(value);
+      await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
+      await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
       await page.getByRole("button", { name: "Save platform settings" }).click();
       await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
     };
@@ -630,8 +643,8 @@ async function main() {
       const probe = (addr) => execFileSync(process.env.CLIENT_IP_PROBE, [addr, "notes.example.test", "/_/"], { encoding: "utf8" }).trim();
       const setAdminUi = async (value) => {
         await page.locator('.tabs a[href*="tab=variables"]').click();
-        await page.getByLabel(/PLATFORM_ADMIN_UI/).waitFor();
-        await page.getByLabel(/PLATFORM_ADMIN_UI/).fill(value);
+        await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
+        await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
         await page.getByRole("button", { name: "Save platform settings" }).click();
         await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
       };
