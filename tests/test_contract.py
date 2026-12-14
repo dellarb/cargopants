@@ -68,7 +68,8 @@ class RealFilesPass(unittest.TestCase):
     def test_secrets_are_write_only_in_contract(self):
         s = SPEC["components"]["schemas"]
         self.assertTrue(s["Superuser"]["properties"]["password"]["writeOnly"])
-        self.assertTrue(s["ExportRequest"]["properties"]["passphrase"]["writeOnly"])
+        self.assertNotIn("ExportRequest", s)
+        self.assertNotIn("passphrase", s["ImportOptions"]["properties"])
         self.assertTrue(s["SessionCreate"]["properties"]["key"]["writeOnly"])
         # No key or secret ever travels as a query parameter.
         for m, p, op, pp in cc.operations(SPEC):
@@ -100,9 +101,11 @@ class RealFilesPass(unittest.TestCase):
         self.assertEqual(op["x-app-capability"], "delete_apps")
         self.assertNotIn("x-app-permission", op)
 
-    def test_app_keys_never_manage_keys_hostnames_or_export(self):
+    def test_app_keys_never_manage_keys_hostnames_or_backups(self):
         host_only = [("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/{key_id}"),
-                     ("GET", "/api/v1/keys"), ("POST", "/api/v1/apps/{id}/export"),
+                     ("GET", "/api/v1/keys"), ("POST", "/api/v1/apps/{id}/backups"),
+                     ("GET", "/api/v1/apps/{id}/backups/{backup}/download"),
+                     ("DELETE", "/api/v1/apps/{id}/backups/{backup}"),
                      ("POST", "/api/v1/imports"), ("POST", "/api/v1/apps/{id}/hostnames"),
                      ("POST", "/api/v1/apps/{id}/superusers"), ("POST", "/api/v1/apps/{id}/restores"),
                      ("PUT", "/api/v1/apps/{id}/pocketbase/policy"), ("PATCH", "/api/v1/host/settings")]
@@ -213,7 +216,7 @@ class ChecksCatchDefects(unittest.TestCase):
 
     def test_detects_matrix_scope_drift(self):
         spec = self.mutated()
-        spec["paths"]["/api/v1/apps/{id}/export"]["post"]["x-scopes"] = ["host", "app"]
+        spec["paths"]["/api/v1/apps/{id}/backups"]["post"]["x-scopes"] = ["host", "app"]
         self.assertTrue(cc.check_permission_matrix(spec, DOCS["permissions.md"]))
 
     def test_detects_undocumented_endpoint(self):

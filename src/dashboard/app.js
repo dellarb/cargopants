@@ -945,44 +945,35 @@
   function openImportDialog() {
     var alertSlot = el("div", null);
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
-    var passInput = textInput({ type: "password", autocomplete: "off", placeholder: "export passphrase" });
-    var idInput = textInput({ placeholder: "optional new ID (default: exported ID)" });
+    var idInput = textInput({ placeholder: "optional new ID (default: archived ID)" });
     var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
     var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional additional superuser email" });
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
     var modal = formDialog({
-      title: "Import an exported app",
+      title: "Import an app archive",
       saveLabel: "Import app",
       busyLabel: "Importing…",
       nodes: [
-        el("p", { class: "muted small" }, "Imports a portable export ZIP produced by this platform (host only). The app is published undeployed with fresh keys to issue; activate its stored release when ready. Import never overwrites an existing app."),
+        el("p", { class: "muted small" }, "Creates a new, undeployed app from a backup archive; it never overwrites an existing app. To put a backup back over an existing app, use Restore on its row."),
         alertSlot,
-        field("Export archive (.zip)", fileInput),
-        field("Export passphrase", passInput, "16–1024 UTF-8 bytes, as used at export. Sent in the JSON options part, never in a URL."),
+        field("Archive (.zip)", fileInput),
         el("div", { class: "form-grid" },
           field("New app ID (optional)", idInput),
           field("Custom hostnames (optional)", hostInput),
           field("Additional superuser email (optional)", suEmail),
           field("Additional superuser password (optional)", suPw)),
-        el("p", { class: "small muted" }, "Give both superuser fields or neither. The exported native superusers are preserved; this adds one more."),
+        el("p", { class: "small muted" }, "Give both superuser fields or neither. Superusers in the archive's data are kept; this adds one more."),
       ],
       action: async function () {
         var file = fileInput.files && fileInput.files[0];
-        var passphrase = passInput.value;
-        passInput.value = "";
         var newPw = suPw.value;
         suPw.value = "";
         if (!file) {
-          alertSlot.appendChild(alertBox("error", null, "Choose an export archive first."));
+          alertSlot.appendChild(alertBox("error", null, "Choose an archive first."));
           suPw.value = newPw;
           return false;
         }
-        if (api.utf8ByteLength(passphrase) < 16 || api.utf8ByteLength(passphrase) > 1024) {
-          alertSlot.appendChild(alertBox("error", null, "The passphrase must be 16–1024 UTF-8 bytes."));
-          suPw.value = newPw;
-          return false;
-        }
-        var options = { passphrase: passphrase };
+        var options = {};
         if (idInput.value.trim()) options.id = idInput.value.trim();
         var importNames = splitHostnames(hostInput.value);
         if (importNames.length) options.hostnames = importNames;
@@ -996,7 +987,7 @@
           options.superuser = { email: email, password: newPw };
         }
         var formData = new FormData();
-        formData.append("archive", new File([file], file.name || "export.zip", { type: "application/zip" }));
+        formData.append("archive", new File([file], file.name || "backup.zip", { type: "application/zip" }));
         formData.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }));
         var app = await transport.request("/api/v1/imports", { method: "POST", body: formData });
         toast("success", "Imported app " + app.id + " (undeployed). Activate its stored release when ready.");
@@ -1342,30 +1333,32 @@
     wrap.appendChild(actCard);
 
     wrap.appendChild(buildBackupsCard(app));
-    wrap.appendChild(buildExportCard(app));
     wrap.appendChild(buildDangerZone(app));
     slot.appendChild(wrap);
   }
 
-  /* ---------- Backups (D59) ---------- */
+  /* ---------- Backups (D59, D80) ---------- */
 
-  /* Local ZIP backups: opt-in triggers and count retention per app, a bounded
-   * history, and a deliberate restore. The card reads platform state only; a
-   * running backup cannot stall it because no archive is opened for a read. */
+  /* One table of app archives. An archive always holds the release and the app settings;
+   * variables (plaintext) and data (pb_data) are optional. The same file downloads, restores
+   * over this app and imports as a new one. The card reads platform state only; a running
+   * backup cannot stall it because no archive is opened for a read. */
   function buildBackupsCard(app) {
     var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Backups"));
+    var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/backups";
+    var settingsBtn = el("button", { type: "button", class: "button small", disabled: true }, "Backup settings");
+    var createBtn = el("button", { type: "button", class: "button primary small" }, "Create backup");
+    var importBtn = el("button", { type: "button", class: "button small" }, "Import");
     card.appendChild(
-      el("p", { class: "muted small" },
-        "Platform-owned local ZIP backups of this app's active release and native data (pb_data: PocketBase databases and local uploads). Stored under the data directory on the host, not downloadable, and not encrypted at rest — protect the data mount. A backup stops the worker briefly; both triggers are off until you enable them.")
+      el("div", { class: "row card-head" }, el("h2", null, "Backups"), el("div", { class: "card-head-actions" }, settingsBtn, createBtn, importBtn))
     );
     var alertSlot = el("div", null);
     var statusSlot = el("div", null);
-    var historySlot = el("div", null);
+    var tableSlot = el("div", null);
     card.appendChild(alertSlot);
     card.appendChild(statusSlot);
-    card.appendChild(historySlot);
-    var busy = false;
+    card.appendChild(tableSlot);
+    var current = null;
 
     function showError(err) {
       while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
@@ -1373,23 +1366,16 @@
     }
 
     function load() {
-      if (busy) return;
       while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-      statusSlot.textContent = "";
-      historySlot.textContent = "";
-      var note = el("p", { class: "muted small" }, "Loading backups…");
-      statusSlot.appendChild(note);
       transport
-        .request("/api/v1/apps/" + encodeURIComponent(app.id) + "/backups")
+        .request(base)
         .then(function (data) {
-          note.remove();
+          current = data;
+          settingsBtn.disabled = false;
           renderStatus(data);
-          renderHistory(data);
+          renderTable(data);
         })
-        .catch(function (err) {
-          note.remove();
-          showError(err);
-        });
+        .catch(showError);
     }
 
     function checkbox(labelText, checked) {
@@ -1398,190 +1384,217 @@
       return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
     }
 
-    function renderStatus(data) {
-      var s = data.settings;
-      var st = data.status || {};
-      var repo = data.store || {};
-      var scheduled = checkbox("Scheduled backups", s.scheduled);
-      var pre = checkbox("Require a backup before activation", s.pre_activation);
-      var interval = textInput({ type: "number", value: s.interval_minutes, minlength: 1 });
-      interval.min = "1";
-      interval.max = "10080";
-      var keepScheduled = textInput({ type: "number", value: s.keep_scheduled });
-      keepScheduled.min = "1";
-      keepScheduled.max = "100";
-      var keepPre = textInput({ type: "number", value: s.keep_pre_activation });
-      keepPre.min = "1";
-      keepPre.max = "100";
-      var saveBtn = el("button", { type: "submit", class: "button primary" }, "Save backup settings");
-      var form = el(
-        "form",
-        null,
-        el("div", { class: "stack" }, scheduled.label, pre.label),
-        el(
-          "div",
-          { class: "row backup-limits" },
-          field("Interval (minutes, 1–10080)", interval),
-          field("Scheduled archives kept", keepScheduled),
-          field("Pre-activation archives kept", keepPre)
-        ),
-        el("div", { class: "row" }, saveBtn)
-      );
-      form.addEventListener("submit", async function (event) {
-        event.preventDefault();
-        while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-        var toInt = function (input, field) {
-          var n = Number(input.value);
-          if (!Number.isInteger(n)) throw new Error(field + " must be a whole number");
-          return n;
-        };
-        try {
-          var body = {
-            scheduled: scheduled.input.checked,
-            pre_activation: pre.input.checked,
-            interval_minutes: toInt(interval, "Interval"),
-            keep_scheduled: toInt(keepScheduled, "Scheduled retention"),
-            keep_pre_activation: toInt(keepPre, "Pre-activation retention"),
-          };
-          setBusy(saveBtn, true, "Saving…");
-          busy = true;
-          await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/backups", { method: "PATCH", body: body });
-          toast("success", "Backup settings saved.");
-          busy = false;
-          load();
-        } catch (err) {
-          busy = false;
-          showError(err);
-        } finally {
-          setBusy(saveBtn, false);
-        }
-      });
-      statusSlot.appendChild(form);
-      var last = st.last_outcome
-        ? (st.last_outcome === "snapshot" ? "completed" : st.last_outcome) + " " + api.formatDateTime(st.last_attempt_at)
-        : "no attempt yet";
-      statusSlot.appendChild(
-        kvList([
-          ["Last attempt", last],
-          ["Last error", st.last_error || "—"],
-          ["Next scheduled", st.next_scheduled_at ? api.formatDateTime(st.next_scheduled_at) : "— (no scheduled trigger)"],
-          ["Archive store", el("span", { class: "mono" }, (repo.path || "backups") + " · " + (repo.initialized ? repo.backups + " recorded archive(s)" : "not created yet"))],
-        ])
-      );
+    function lensBoxes(variables, data) {
+      return {
+        variables: checkbox("Variables — every ordinary and secret value, in plaintext", variables),
+        data: checkbox("Data — pb_data: PocketBase databases and local uploads", data),
+      };
     }
 
-    function renderHistory(data) {
+    function intInput(value) {
+      var input = textInput({ type: "number", value: value });
+      input.min = "1";
+      return input;
+    }
+
+    function toInt(input, label, lo, hi) {
+      var n = Number(input.value);
+      if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(label + " must be a whole number from " + lo + " to " + hi + ".");
+      return n;
+    }
+
+    function renderStatus(data) {
+      statusSlot.textContent = "";
+      var st = data.status || {};
+      var parts = [];
+      parts.push(st.last_outcome ? "Last attempt " + (st.last_outcome === "snapshot" ? "completed" : st.last_outcome) + " " + api.formatDateTime(st.last_attempt_at) : "No attempt yet");
+      parts.push(st.next_scheduled_at ? "Next scheduled " + api.formatDateTime(st.next_scheduled_at) : "No scheduled trigger");
+      statusSlot.appendChild(el("p", { class: "muted small" }, parts.join(" · ")));
+      if (st.last_error) statusSlot.appendChild(alertBox("warning", null, "Last error: " + st.last_error));
+    }
+
+    function contents(row) {
+      var cell = el("td", null);
+      if (row.variables) cell.appendChild(badge("Variables", "warn"));
+      if (row.data) cell.appendChild(badge("Data", ""));
+      if (!row.variables && !row.data) cell.appendChild(el("span", { class: "small muted" }, "Release only"));
+      return cell;
+    }
+
+    function renderTable(data) {
+      tableSlot.textContent = "";
       var rows = data.backups || [];
-      var head = el("h3", null, "Backup history");
-      historySlot.appendChild(head);
-      if (!rows.length) {
-        historySlot.appendChild(el("p", { class: "muted small" }, "No completed backups yet. Enable a trigger above, or take one by activating a release with the pre-activation trigger on."));
-        return;
-      }
       var table = el("table", { class: "table" });
       table.appendChild(
-        el("thead", null, el("tr", null, ["Captured", "Trigger", "Release", "Size", "ID", ""].map(function (h) {
+        el("thead", null, el("tr", null, ["Created", "Trigger", "Contents", "Release", "Size", ""].map(function (h) {
           return el("th", null, h);
         })))
       );
       var body = el("tbody");
+      if (!rows.length) {
+        body.appendChild(el("tr", null, el("td", { colspan: "6", class: "muted" }, "No backups yet. Create one, or turn on a trigger in Backup settings.")));
+      }
       rows.forEach(function (row) {
+        var downloadBtn = el("button", { type: "button", class: "button small" }, "Download");
         var restoreBtn = el("button", { type: "button", class: "button small" }, "Restore…");
-        restoreBtn.addEventListener("click", function () {
-          confirmDialog({
-            title: "Restore backup from " + api.formatDateTime(row.created_at) + "?",
-            body: el(
-              "div",
-              null,
-              el("p", null, "This replaces the app's native data with the copy captured " + api.formatDateTime(row.created_at) + " of release v" + row.release + " (" + row.trigger.replace("_", "-") + " trigger)."),
-              el("p", null, "Anything written after that moment — records, uploads, PocketBase settings — is lost. The app stops briefly while the archive is verified and started; if the restored pair does not start, the previous data and release are put back. The platform DB, variables, keys and routing are not changed."),
-              el("p", { class: "mono small" }, "backup " + row.id)
-            ),
-            confirmLabel: "Restore this backup",
-            action: async function () {
-              var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/restores", {
-                method: "POST",
-                body: { id: row.id, confirm: true },
-              });
-              toast("success", "Restored backup " + row.short_id + " (v" + result.release + ") over v" + result.previous_release + ".");
-            },
-          }).then(function (done) {
-            if (done) renderApp(app.id, "overview");
-          });
-        });
+        var deleteBtn = el("button", { type: "button", class: "button small danger" }, "Delete…");
+        downloadBtn.addEventListener("click", function () { download(row, downloadBtn); });
+        restoreBtn.addEventListener("click", function () { openRestore(row); });
+        deleteBtn.addEventListener("click", function () { openDelete(row); });
         body.appendChild(
           el("tr", null,
             el("td", null, api.formatDateTime(row.created_at)),
             el("td", null, badge(row.trigger.replace("_", "-"), row.trigger === "pre_activation" ? "info" : "")),
+            contents(row),
             el("td", null, "v" + row.release),
             el("td", null, api.formatBytes(row.size_bytes)),
-            el("td", null, el("span", { class: "mono small" }, row.short_id)),
-            el("td", null, restoreBtn))
+            el("td", { class: "backup-actions" }, downloadBtn, restoreBtn, deleteBtn))
         );
       });
       table.appendChild(body);
-      var wrap = el("div", { class: "table-wrap" }, table);
-      historySlot.appendChild(wrap);
-      historySlot.appendChild(el("p", { class: "small muted" }, "Count rotation keeps the newest archives per trigger; older ones are deleted only after a new archive is complete. Archives are plain ZIPs: unencrypted, mode 0600 on the host."));
+      tableSlot.appendChild(el("div", { class: "table-wrap" }, table));
     }
 
-    load();
-    return card;
-  }
-
-  function buildExportCard(app) {
-    var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Export this app"));
-    card.appendChild(el("p", { class: "muted small" }, "Downloads a portable ZIP of the active release and native data. The worker stops briefly under maintenance for a consistent copy and the prior state is restored. Ordinary and secret variables are encrypted with the passphrase below (age scrypt); keys and host credentials are excluded. You'll need the same passphrase to import."));
-    var alertSlot = el("div", null);
-    var passInput = textInput({ type: "password", autocomplete: "off", placeholder: "export passphrase (16–1024 bytes)" });
-    var confirmInput = textInput({ type: "password", autocomplete: "off", placeholder: "repeat passphrase" });
-    var counter = el("span", { class: "small muted" }, "0 bytes");
-    [passInput, confirmInput].forEach(function (input) {
-      input.addEventListener("input", function () {
-        counter.textContent = api.utf8ByteLength(passInput.value) + " UTF-8 bytes";
-      });
-    });
-    var submitBtn = el("button", { type: "submit", class: "button primary" }, "Export app");
-    var form = el(
-      "form",
-      null,
-      alertSlot,
-      field("Export passphrase", passInput),
-      field("Repeat passphrase", confirmInput),
-      el("div", { class: "row" }, submitBtn, counter)
-    );
-    form.addEventListener("submit", async function (event) {
-      event.preventDefault();
-      while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-      if (passInput.value !== confirmInput.value) {
-        alertSlot.appendChild(alertBox("error", null, "Passphrases do not match."));
-        return;
-      }
-      if (api.utf8ByteLength(passInput.value) < 16 || api.utf8ByteLength(passInput.value) > 1024) {
-        alertSlot.appendChild(alertBox("error", null, "Passphrase must be 16–1024 UTF-8 bytes."));
-        return;
-      }
-      var passphrase = passInput.value;
-      passInput.value = "";
-      confirmInput.value = "";
-      counter.textContent = "0 bytes";
-      setBusy(submitBtn, true, "Exporting…");
+    async function download(row, button) {
+      setBusy(button, true, "Downloading…");
       try {
-        var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/export", {
-          method: "POST",
-          body: { passphrase: passphrase },
-          responseType: "blob",
-        });
-        downloadBlob(result.blob, result.filename || app.id + "-export.zip");
-        toast("success", "Export downloaded. Keep the passphrase safe — it cannot be recovered.");
+        var result = await transport.request(base + "/" + encodeURIComponent(row.id) + "/download", { responseType: "blob" });
+        downloadBlob(result.blob, result.filename || app.id + "-" + row.short_id + ".zip");
       } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
+        showError(err);
       } finally {
-        setBusy(submitBtn, false);
+        setBusy(button, false);
       }
-    });
-    card.appendChild(form);
+    }
+
+    function openDelete(row) {
+      confirmDialog({
+        title: "Delete the backup from " + api.formatDateTime(row.created_at) + "?",
+        body: el("div", null, el("p", null, "The archive file is removed from the host. This cannot be undone."), el("p", { class: "mono small" }, "backup " + row.id)),
+        confirmLabel: "Delete backup",
+        danger: true,
+        action: async function () {
+          await transport.request(base + "/" + encodeURIComponent(row.id), { method: "DELETE" });
+          toast("success", "Deleted backup " + row.short_id + ".");
+        },
+      }).then(function (done) {
+        if (done) load();
+      });
+    }
+
+    function openRestore(row) {
+      var boxes = {
+        variables: checkbox("Variables — replace this app's variables with the archive's", row.variables),
+        data: checkbox("Data — replace pb_data with the archive's copy", row.data),
+      };
+      boxes.variables.input.disabled = !row.variables;
+      boxes.data.input.disabled = !row.data;
+      confirmDialog({
+        title: "Restore backup from " + api.formatDateTime(row.created_at) + "?",
+        body: el(
+          "div",
+          null,
+          el("p", null, "Restores release v" + row.release + " (" + row.trigger.replace("_", "-") + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, data and variables are put back."),
+          el("div", { class: "stack" }, boxes.variables.label, boxes.data.label),
+          el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. Keys, routing and host settings are not changed."),
+          el("p", { class: "mono small" }, "backup " + row.id)
+        ),
+        confirmLabel: "Restore this backup",
+        action: async function () {
+          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/restores", {
+            method: "POST",
+            body: { id: row.id, confirm: true, variables: boxes.variables.input.checked, data: boxes.data.input.checked },
+          });
+          toast("success", "Restored backup " + row.short_id + " (v" + result.release + ") over v" + result.previous_release + ".");
+        },
+      }).then(function (done) {
+        if (done) renderApp(app.id, "overview");
+      });
+    }
+
+    function openCreate() {
+      var lens = lensBoxes(true, true);
+      var dl = checkbox("Download when done", true);
+      formDialog({
+        title: "Create backup",
+        saveLabel: "Create backup",
+        busyLabel: "Backing up…",
+        nodes: [
+          el("p", { class: "muted small" }, "Stops the app briefly, writes a verified archive on this host, and keeps it under the manual count. The release and app settings are always included."),
+          el("div", { class: "stack" }, lens.variables.label, lens.data.label),
+          alertBox("warning", null, "Archives are not encrypted. They contain password hashes and, with variables, every secret. Protect them yourself."),
+          el("div", { class: "stack" }, dl.label),
+        ],
+        action: async function () {
+          var created = await transport.request(base, { method: "POST", body: { variables: lens.variables.input.checked, data: lens.data.input.checked } });
+          toast("success", "Backup " + created.short_id + " created.");
+          if (dl.input.checked) {
+            var result = await transport.request(base + "/" + encodeURIComponent(created.id) + "/download", { responseType: "blob" });
+            downloadBlob(result.blob, result.filename || app.id + "-" + created.short_id + ".zip");
+          }
+          load();
+        },
+      });
+    }
+
+    function openSettings() {
+      if (!current) return;
+      var s = current.settings;
+      var scheduled = checkbox("Scheduled backups", s.scheduled);
+      var interval = intInput(s.interval_minutes);
+      var keepScheduled = intInput(s.keep_scheduled);
+      var schedLens = lensBoxes(s.scheduled_variables, s.scheduled_data);
+      var pre = checkbox("Require a backup before activation", s.pre_activation);
+      var keepPre = intInput(s.keep_pre_activation);
+      var preLens = lensBoxes(s.pre_activation_variables, s.pre_activation_data);
+      var keepManual = intInput(s.keep_manual);
+      var alertSlot2 = el("div", null);
+      formDialog({
+        title: "Backup settings",
+        saveLabel: "Save backup settings",
+        busyLabel: "Saving…",
+        nodes: [
+          alertSlot2,
+          el("h3", null, "Scheduled"),
+          el("div", { class: "stack" }, scheduled.label, schedLens.variables.label, schedLens.data.label),
+          el("div", { class: "form-grid" }, field("Interval (minutes, 1–10080)", interval), field("Archives kept", keepScheduled)),
+          el("h3", null, "Before activation"),
+          el("div", { class: "stack" }, pre.label, preLens.variables.label, preLens.data.label),
+          el("div", { class: "form-grid" }, field("Archives kept", keepPre)),
+          el("h3", null, "Manual"),
+          el("div", { class: "form-grid" }, field("Archives kept", keepManual)),
+        ],
+        action: async function () {
+          while (alertSlot2.firstChild) alertSlot2.removeChild(alertSlot2.firstChild);
+          var body;
+          try {
+            body = {
+              scheduled: scheduled.input.checked,
+              interval_minutes: toInt(interval, "Interval", 1, 10080),
+              keep_scheduled: toInt(keepScheduled, "Scheduled archives kept", 1, 100),
+              scheduled_variables: schedLens.variables.input.checked,
+              scheduled_data: schedLens.data.input.checked,
+              pre_activation: pre.input.checked,
+              keep_pre_activation: toInt(keepPre, "Pre-activation archives kept", 1, 100),
+              pre_activation_variables: preLens.variables.input.checked,
+              pre_activation_data: preLens.data.input.checked,
+              keep_manual: toInt(keepManual, "Manual archives kept", 1, 100),
+            };
+          } catch (err) {
+            alertSlot2.appendChild(alertBox("error", null, err.message));
+            return false;
+          }
+          await transport.request(base, { method: "PATCH", body: body });
+          toast("success", "Backup settings saved.");
+          load();
+        },
+      });
+    }
+
+    settingsBtn.addEventListener("click", openSettings);
+    createBtn.addEventListener("click", openCreate);
+    importBtn.addEventListener("click", openImportDialog);
+    load();
     return card;
   }
 
@@ -1589,7 +1602,7 @@
     var zone = el("section", { class: "danger-zone" });
     zone.appendChild(el("h2", null, "Danger zone — delete this app"));
     zone.appendChild(
-      el("p", null, "Permanent deletion removes the app's data, releases, logs, variables and keys. The worker is stopped first. This cannot be undone — export the app first if you might need it. A soft disable (mode: disabled) is not a delete.")
+      el("p", null, "Permanent deletion removes the app's data, releases, logs, variables and keys. The worker is stopped first. This cannot be undone — create a backup first if you might need it. A soft disable (mode: disabled) is not a delete.")
     );
     var alertSlot = el("div", null);
     zone.appendChild(alertSlot);

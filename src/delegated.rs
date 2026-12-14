@@ -283,26 +283,21 @@ pub async fn sanitize_snapshot(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Err(failed()),
     }
-    provision_managed(
-        p,
-        app,
-        uid,
-        stage,
-        enrolled.identity.request("export"),
-        Some(&enrolled.identity.settings_key),
-    )
-    .await
-    .map_err(|_| conflict())?;
-    provision_managed(
-        p,
-        app,
-        uid,
-        stage,
-        json!({"managed": "export_finish"}),
-        None,
-    )
-    .await
-    .map_err(|_| conflict())?;
+    p.provisioner
+        .provision_managed(
+            p,
+            app,
+            uid,
+            stage,
+            enrolled.identity.request("export"),
+            &enrolled.identity.settings_key,
+        )
+        .await
+        .map_err(|_| conflict())?;
+    p.provisioner
+        .provision_managed_unkeyed(p, app, uid, stage, json!({"managed": "export_finish"}))
+        .await
+        .map_err(|_| conflict())?;
     crate::release::remove_tree(&tmp).map_err(|_| failed())?;
     Ok(())
 }

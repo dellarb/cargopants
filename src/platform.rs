@@ -394,6 +394,20 @@ pub trait Provision: Send + Sync {
             Some(settings_key),
         ))
     }
+    /// The step of a portable snapshot that runs after its settings were stored readable:
+    /// the data no longer needs the app's settings key to open (D80).
+    fn provision_managed_unkeyed<'a>(
+        &'a self,
+        p: &'a Platform,
+        id: &'a str,
+        uid: u32,
+        path: &'a std::path::Path,
+        payload: serde_json::Value,
+    ) -> BoxFuture<'a, Result<(), ProvisionError>> {
+        Box::pin(crate::lifecycle::provision_managed(
+            p, id, uid, path, payload, None,
+        ))
+    }
 }
 
 pub struct Platform {

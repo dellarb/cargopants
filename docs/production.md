@@ -330,16 +330,19 @@ on for that app (dashboard **Backups** card, or `PATCH
 archive is a plain ZIP under `/data/backups` on the existing bind mount.
 
 - **Layout.** `/data/backups/<app>/<trigger>/<backup id>.zip`, with the trigger
-  `scheduled` or `pre_activation`. Directories are `0700`, archives `0600`,
-  owned by the platform user (`10001`). App workers run as their own identity
-  and cannot read them. There is no download endpoint: you reach the archives
-  through the platform's restore path, or by copying the data mount on the
-  host.
+  `scheduled`, `pre_activation` or `manual`. Directories are `0700`, archives
+  `0600`, owned by the platform user (`10001`). App workers run as their own
+  identity and cannot read them. A host key can download or delete an archive
+  (dashboard **Backups** card), and the same archive imports as a new app.
+- **What is in one (D80).** The active release and the app settings always;
+  the app's variables (plaintext, secret ones included) and its `pb_data` are
+  optional, chosen per manual archive and per automatic trigger, both on by
+  default.
 - **Storage cost is a full copy each time.** Archives are not deduplicated or
   compressed beyond ZIP's stored entries: a backup is roughly as large as that
   app's `pb_data` plus its active release tree. Count-based rotation keeps the
-  newest `keep_scheduled` (default 3) and `keep_pre_activation` (default 1)
-  archives per app and trigger; older ones are deleted only after a new archive
+  newest `keep_scheduled` (default 3), `keep_pre_activation` (default 1) and
+  `keep_manual` (default 3) archives per app and trigger; older ones are deleted only after a new archive
   has been written and verified. A never-attempted enabled app runs on the next
   scheduler tick (20 s); a scheduled trigger measures its interval from the
   last *attempt*, so a failing app does not retry faster than its interval.
@@ -348,7 +351,8 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
   bound fails the backup closed (recorded in the app's backup status and its
   lifecycle log) rather than producing an archive the platform cannot restore.
-- **Downtime.** A backup stops the app's worker for the copy: the app enters
+- **Downtime.** A backup stops the app's worker for the copy (an archive with data also makes a
+  private copy of `pb_data` portable, which adds a temporary copy and two short PocketBase runs): the app enters
   `maintenance` (new requests get `503`, deploys and restores get `409`),
   ordinary requests drain for at most 5 s, and the worker is stopped with its
   normal graceful signal. On-demand apps that were not running stay asleep;
@@ -356,19 +360,21 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   PocketBase cron job running at that moment is interrupted exactly as on any
   other stop (PocketBase does not catch up). Expect one pause per interval
   while the copy is written, longest for the largest `pb_data`.
-- **Encryption.** Archives are **not encrypted**: like the native `pb_data`
-  they contain account records and password hashes. Anyone who can read the
-  data mount (or a copy of it) can read them. Protect the mount and any
-  off-host copy with host permissions or your own encryption; the platform
+- **Encryption.** Archives are **not encrypted** and there is no passphrase:
+  like the native `pb_data` they contain account records and password hashes,
+  and with the variables part every secret in plaintext. Anyone who can read the
+  data mount, a downloaded file or a copy of either can read them. Protect the
+  mount and any copy with host permissions or your own encryption; the platform
   never uploads or copies them anywhere.
 - **Restore.** Restoring is manual and confirmed: `POST
   /api/v1/apps/<id>/restores` with the exact 64-character backup ID and
   `confirm: true` (the dashboard shows the capture time, release and a
-  newer-writes warning first). It verifies the archive, a consistent
-  PocketBase database and the release pair, keeps the original until the
-  restored pair starts, and rolls the pair back on failure. It does not roll
-  back the platform DB, variables, keys, notifications or host settings — an
-  app deleted or renamed since the backup is not recreated.
+  newer-writes warning first, and lets you choose the archive's variables and
+  data). It verifies the archive, a consistent PocketBase database and the
+  release pair, keeps the original until the restored pair starts, and rolls
+  the pair (and the variables) back on failure. It does not roll back the
+  platform DB, keys, notifications or host settings — an app deleted or renamed
+  since the backup is not recreated.
 - **Interruptions.** An interrupted restore is rolled back at the next start
   (a `.restore-old` directory is restored over the staged data), stale staging
   directories and incomplete `.incoming-*.zip` files are removed, and archives

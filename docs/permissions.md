@@ -74,11 +74,13 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | GET | /api/v1/apps/{id}/pocketbase-logs | – | ✓ | – | 3 | PocketBase's own `_logs`, read-only (D74), host only | |
-| POST | /api/v1/apps/{id}/export | – | ✓ | – | 5 | active release and app data (D17) | |
 | GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | local backup settings, status and history; app keys cannot read them (D59) | |
-| PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers and retention only; nothing runs implicitly (D59) | |
-| POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive; app keys refused (D59) | |
-| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app, names checked before provisioning and at publication (D18, D51) | |
+| PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers, retention and what each archive holds; nothing runs implicitly (D59, D80) | |
+| POST | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | manual archive now, variables and data optional; app keys refused (D80) | |
+| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the stored plain ZIP; app keys refused (D80) | |
+| DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | removes one archive of this app (D80) | |
+| POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive, data and variables optional; app keys refused (D59, D80) | |
+| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app from an archive, names checked before provisioning and at publication (D18, D51, D80) | |
 | PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
 | GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |

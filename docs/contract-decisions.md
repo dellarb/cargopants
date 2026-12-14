@@ -552,7 +552,75 @@ A failure after step 1 returns `500 deletion_incomplete` listing what remains.
 On start, the platform resumes any `deleting` row and removes leftover
 `.deleted-*` directories, logging each. A disabled app is not a deleted app.
 
-### D17 — Export passphrase and format
+### D80 — One archive: backup, download, restore and import (supersedes D17, amends D18 and D59)
+
+- **Problem.** An app could be copied out two ways: a passphrase-encrypted *export* and a
+  local *backup*, in two formats with two code paths and two dashboard cards. Neither could
+  do what the other did: a backup could not move to another host, an export could not be
+  kept and restored.
+- **Decision: one archive.** The archive D59 writes is the only app archive. It always holds
+  the active `release/` and `backup.json` (format version 1, app ID, release, PocketBase
+  version, the app's `PLATFORM_*` settings, the release note, a per-file digest list and the
+  two lens flags). Two optional parts are chosen per archive: **variables**
+  (`variables.json`, the app's ordinary and secret variables as a JSON array of
+  `{name, value, secret}`, **in plaintext**) and **data** (`pb_data/`). Both default to on.
+  An archive without data imports an app with an empty database; one without variables
+  imports an app with none. Archives written before D80 carry data and no variables and
+  still restore; they lack the settings an import needs and are refused there.
+- **No passphrase and no encryption.** Archives are plain ZIPs mode 0600 in 0700
+  directories, as in D59, and a downloaded copy is plain too. The operator owns its
+  security: the dashboard and docs say that an archive holds PocketBase account data and
+  password hashes and, with the variables part, every secret. The platform key is never in
+  an archive, so a plaintext secret is the one thing D80 adds to what the data mount holds
+  (before, secrets sat in `platform.db` sealed by the platform key).
+- **Triggers.** Scheduled, pre-activation and a new **manual** trigger, each with its own
+  count retention (`keep_manual`, default 3, 1–100) and, for the two automatic ones, its
+  own variables and data switches (default on). A manual archive is taken with
+  `POST /api/v1/apps/{id}/backups` (`variables`, `data`, both default true) under the same
+  operation lock, maintenance, 5 s drain, worker stop and verified publication as D59, and
+  puts the prior run behaviour back. A busy app is `409 operation_in_progress`, an app
+  without an active release `409 app_undeployed`.
+- **Download and delete.** `GET /api/v1/apps/{id}/backups/{backup}/download` streams the
+  stored file (host only; the exact 64-hex ID recorded for that app). It takes no lock and
+  does not touch the worker, because a stored archive is a finished file. `DELETE
+  /api/v1/apps/{id}/backups/{backup}` removes the row and then the file. A dashboard
+  "export" is therefore create, then download.
+- **Restore takes lenses.** `POST /api/v1/apps/{id}/restores` accepts optional `variables` and
+  `data` (default: whatever the archive holds; asking for a part it lacks is `400`). The release
+  and the validation are unchanged. Restoring data swaps `pb_data` as in D59. Restoring
+  variables replaces the app's ordinary variables (not `PLATFORM_*`) with the archive's
+  just before the restored pair starts, in one transaction; if the pair does not pass
+  readiness, the previous variables are put back with the data and the release.
+- **Data in an archive is portable.** What D17 did for an export is now done for every archive
+  that holds data, on a **private copy** taken while the worker is stopped (never the live
+  data): the app's managed PocketBase account is removed, the stored PocketBase settings are
+  rewritten readable without this host's per-app settings key, the delegated SMTP password
+  is dropped, and PocketBase's own `pb_data/backups` is left out. A failure of that step is a
+  failed backup (no archive is published). The cost is a temporary copy of `pb_data` under the
+  app's `tmp` and two short PocketBase runs per archive with data, inside the same bounded
+  maintenance; the copy is removed on every path and by the startup sweep.
+- **Restore puts the managed account back.** Because an archive's data has no managed
+  account, a restore that includes data runs the platform's own idempotent `ensure` on the
+  restored data before anything starts (then the variables, then the readiness check). If
+  that fails the previous data is put back and the restore fails. Archives written before D80
+  still hold the account and restore unchanged. After a restore the app's PocketBase SMTP
+  password must be entered again.
+- **Import.** `POST /api/v1/imports` reads the same archive with the same path, size and
+  digest checks and the same collision, hostname, safety-setting and managed-identity
+  rules as D18, minus the passphrase. The app arrives undeployed with a fresh managed
+  identity; nothing of the source's is carried.
+- **Removed.** `POST /api/v1/apps/{id}/export`, `ExportRequest`, the `passphrase` import
+  option, its error code, `export.json`, `variables.age` and the `age` dependency.
+  An in-flight export intent recorded by an older build is still recovered at start.
+- **Dashboard.** One Backups card: a table of archives (Created, Trigger, Contents,
+  Release, Size, Actions: Download, Restore, Delete), a status line, and Backup settings,
+  Create backup and Import buttons above it. The Export card is gone.
+
+### D17 — Export passphrase and format (superseded by D80)
+
+> **Superseded by D80.** There is no export endpoint, passphrase, `export.json` or
+> `variables.age` any more: one archive format serves backup, restore and import.
+> The record below is kept for the history of the format limits.
 
 - `POST /apps/{id}/export` with JSON `{"passphrase": "…"}` → `200
   application/zip` stream. The passphrase is 16–1024 UTF-8 bytes and never
@@ -586,7 +654,10 @@ On start, the platform resumes any `deleting` row and removes leftover
   and capped at 18 on import. The hashes detect damage, and age
   authenticates the encrypted variables.
 
-### D18 — Import collisions
+### D18 — Import collisions (amended by D80)
+
+> **Amended by D80.** Import reads the D80 archive and takes no passphrase, so the
+> passphrase error below no longer exists. Everything else stands.
 
 `POST /api/v1/imports`, `multipart/form-data` with parts `archive`
 (`application/zip`) and `options` (`application/json` with the export
@@ -606,7 +677,7 @@ issued separately. Native accounts are imported (D6). If none is a superuser,
 a fresh managed identity is provisioned before publication. Schedules are
 discovered at first activation under the existing D36 policy. Version 1
 always has an encrypted variable payload, so missing or incorrect
-passphrases return `422 passphrase_invalid`. Manifest and file digest
+passphrases returned a `422` (gone with D80). Manifest and file digest
 mismatches return `422 integrity_failed`.
 
 The host floor applies before and during archive staging and extraction
@@ -2328,11 +2399,11 @@ the layer that hides what UID separation cannot.
   skip** with the app left serving, or an **abort of the activation** with the
   old release and data intact. No quiet-window polling exists: after the
   bounded drain the worker stops and the copy is taken.
-- **Exclusions.** The platform DB, key material, credentials, app variables
-  and secrets, logs, `tmp`, other apps, inactive release versions, the
+- **Exclusions.** The platform DB, key material, credentials, logs, `tmp`,
+  other apps, inactive release versions, the
   `backups` directory itself and any external storage an app's own
-  PocketBase settings point at are never part of an archive. A backup is app
-  data and code only.
+  PocketBase settings point at are never part of an archive. App variables
+  were excluded here and are an optional part of an archive since D80.
 - **Atomic publication, incomplete writes fail closed.** The archive is
   written to a private `.incoming-<id>.zip` (mode 0600, `O_EXCL`) in the same
   directory, fully flushed, then **reopened and verified** with the same rules
@@ -2403,13 +2474,13 @@ the layer that hides what UID separation cannot.
 - **Scope of the API.** Three host-scope operations: read settings, history
   and status; patch settings (CSRF required); restore (CSRF required, explicit
   confirmation). App keys cannot read, configure or restore backups. There is
-  deliberately no manual "back up now", no download, no scheduling of
-  host-wide backups and no off-host integration. Backup outcomes are ordinary
+  deliberately no scheduling of host-wide backups and no off-host integration
+  (D80 added a manual "back up now", a download and a delete). Backup outcomes are ordinary
   lifecycle log entries (`operation: "backup"`), not new D34/D56 notification
   kinds, so the notification vocabulary is unchanged.
-- **Unchanged elsewhere.** Export/import (D17/D18) is untouched and a backup
-  archive is not a portable archive: it has no `export.json`, no variables and
-  no hostnames, and it is never served over HTTP.
+- **Unchanged elsewhere.** D80 later merged export/import into this archive
+  format; the statements above about a backup not being portable are replaced
+  by it.
 
 ## Keys
 

@@ -418,12 +418,6 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         put(activate).with_state(p.clone()),
     );
     r.add(
-        "POST",
-        "/api/v1/apps/{id}/export",
-        &[Host],
-        post(crate::portability::export).with_state(p.clone()),
-    );
-    r.add(
         "GET",
         "/api/v1/apps/{id}/backups",
         &[Host],
@@ -434,6 +428,24 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         "/api/v1/apps/{id}/backups",
         &[Host],
         patch(crate::backup::patch).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/backups",
+        &[Host],
+        post(crate::backup::create).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/backups/{backup}/download",
+        &[Host],
+        get(crate::backup::download).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/backups/{backup}",
+        &[Host],
+        delete(crate::backup::delete).with_state(p.clone()),
     );
     r.add(
         "POST",

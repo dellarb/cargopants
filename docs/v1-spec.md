@@ -132,7 +132,7 @@ Known gaps:
     the apps they name, and nothing else; an app outside the set is as
     unreachable as a missing one, and no two apps' permissions combine. With
     Deploy on an app they may also start, stop or restart that app (D64). They
-    can never change platform-admin settings, hostnames, export/import,
+    can never change platform-admin settings, hostnames, import,
     backups or PocketBase delegation. An app-set key issued with the optional
     app-management duties may create apps (capped, Deploy-only grant) or
     delete apps already in its set (D64); a single-app key never can.
@@ -173,7 +173,7 @@ GET    /api/v1/apps/{id}/logs
   - log clearing
   - resource status
   - notifications (settings and test)
-  - import/export
+  - import and backups (create, download, restore, delete)
   - sessions
 
   No action aliases and no equivalent alternative deployment flows.
@@ -395,25 +395,25 @@ GET    /api/v1/apps/{id}/logs
 
 ## 6. Portability, notifications and UI
 
-- **Export/import** of a whole app: the active release, a consistent
-  `pb_data` including files, app variables and settings, the manifest, and
-  runtime compatibility.
-  - Export stops the worker for the copy, respects maintenance and state, and
-    restores the prior mode afterwards.
+- **App archive** (D80), one format for backup, download, restore and import:
+  the active release, the manifest, the app settings and runtime
+  compatibility, plus two optional parts chosen per archive: the app's
+  variables and a consistent `pb_data` including files.
+  - Creating one stops the worker for the copy, respects maintenance and state,
+    and restores the prior mode afterwards.
   - Excluded: API keys and host credentials.
-  - Only app variables (`variables.age`) are passphrase-encrypted, with a
-    portable password/key mechanism — never solely with the host key. The ZIP
-    is not fully encrypted: native `pb_data` travels unencrypted in it,
-    including account records and password hashes, so an export file must be
-    handled as sensitive data.
+  - Nothing is encrypted and there is no passphrase: the ZIP carries native
+    `pb_data` (account records and password hashes) and, with the variables
+    part, every secret in plaintext, so an archive must be handled as
+    sensitive data by the operator.
   - Import verifies integrity, compatibility, paths and limits, and stages
     before publishing. A collision is rejected unless an explicit new ID or
-    custom hostnames are supplied; exported hostnames are never claimed.
+    custom hostnames are supplied; archived hostnames are never claimed.
   - Imported PocketBase credentials live in native data. Never overwrite them
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.
-    No cloning or full host backup. Per-app local backups are the D59 add-on
-    below; they are not a host backup and never leave the data mount.
+    No cloning or full host backup. Per-app archives (D59, D80) are not a host
+    backup: they hold one app and are stored on the data mount.
 - **Notifications:** host-level, through three channels (D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
@@ -448,7 +448,7 @@ GET    /api/v1/apps/{id}/logs
 - **Dashboard** runs on the same management API: host login; app list,
   status and resources; create; scoped keys; variables with secrets masked;
   platform settings; release upload/list/activate/delete;
-  logs/filter/clear; export/import; notification settings/test; host
+  logs/filter/clear; backups and import; notification settings/test; host
   settings.
   - No code or DB editing, and no duplicated app auth. The native PocketBase
     dashboard is reachable only per policy.

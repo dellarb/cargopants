@@ -3,7 +3,7 @@
 This group proves the served-asset contract (management host only, headers,
 error shape) and drives — over the same HTTP calls the browser UI makes — the
 full operator flow: host sign-in validation, provisioning, a secret/platform
-variable save, upload, activation, logs, export/import and exact-ID deletion.
+variable save, upload, activation, logs, backup/import and exact-ID deletion.
 
 It is not a browser test: executing the JS in a real browser is the
 Playwright spec in tests/browser/ (scripts/browser-test.sh), run separately
@@ -15,12 +15,10 @@ import unittest
 from harness import BOOTSTRAP, MGMT_HOST, NAMES, Gateway, Workdir, code, http, zip_release
 
 BASE = "apps.example.test"
-PASSPHRASE = "dashboard-e2e-synthetic-passphrase"
 SECRET = "dashboard-e2e-synthetic-secret"
 
 
 def import_body(data, **options):
-    options.setdefault("passphrase", PASSPHRASE)
     boundary = "dashboard-e2e-boundary"
     chunks = [
         f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
@@ -126,9 +124,11 @@ class DashboardServing(unittest.TestCase):
             s, _, b = gw.api("GET", "/api/v1/apps/notes/logs?limit=5")
             self.assertEqual(s, 200, b)
             self.assertIn("entries", b)
-            # Export -> import round trip with a fresh ID, as the UI downloads/uploads.
-            s, _, blob = http(gw.port, "POST", "/api/v1/apps/notes/export", MGMT_HOST,
-                              {"passphrase": PASSPHRASE}, BOOTSTRAP, timeout=60, raw=True)
+            # Backup -> download -> import round trip with a fresh ID, as the UI does.
+            s, _, created = http(gw.port, "POST", "/api/v1/apps/notes/backups", MGMT_HOST, {}, BOOTSTRAP, timeout=60)
+            self.assertEqual((s, created["trigger"], created["variables"], created["data"]), (201, "manual", True, True), created)
+            s, _, blob = http(gw.port, "GET", f"/api/v1/apps/notes/backups/{created['id']}/download", MGMT_HOST,
+                              None, BOOTSTRAP, timeout=60, raw=True)
             self.assertEqual((s, blob[:2]), (200, b"PK"))
             body, ctype = import_body(blob, id="notes-copy", hostnames=["notes-copy.apps.example.test"])
             s, _, b = http(gw.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,

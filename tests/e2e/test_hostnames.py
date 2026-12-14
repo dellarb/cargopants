@@ -18,7 +18,7 @@ import unittest
 from harness import (SUPERUSER_PASSWORD, Gateway, Workdir, code, free_port, http, note,
                      wait_for, worker_pid, zip_release)
 from test_client_address import CADDY, Procs, _Proc
-from test_phase5 import BASE, PASSPHRASE, import_app
+from test_phase5 import BASE, export, import_app
 
 HOST = f"notes.{BASE}"
 CUSTOM = "notes.custom.example.org"
@@ -118,8 +118,7 @@ class Hostnames(unittest.TestCase):
         gw, _ = self.deploy()
         s, _, other = gw.api("POST", "/api/v1/apps", {"id": "other", "hostnames": ["copy." + BASE, "other.example.org"]})
         self.assertEqual(s, 201, other)
-        s, _, blob = http(gw.port, "POST", "/api/v1/apps/notes/export", gw.mgmt_host,
-                          {"passphrase": PASSPHRASE}, gw.bootstrap, timeout=60, raw=True)
+        s, _, blob = export(gw, key=gw.bootstrap, host=gw.mgmt_host)
         self.assertEqual((s, blob[:2]), (200, b"PK"))
         before = gw.api("GET", "/api/v1/apps")[2]
         counter = "SELECT value FROM meta WHERE key = 'next_app_uid'"

@@ -3,7 +3,19 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D78)
+## V1 candidate (decisions D1–D80)
+
+- Export and backup are one thing (D80). The Backups card is a table of archives with
+  **Backup settings** (a dialog), **Create backup** and **Import** above it; each row has
+  **Download**, **Restore** and **Delete**, and the separate Export card is gone. An archive
+  always holds the active release and the app settings, plus two parts you choose per
+  archive and per automatic trigger: the **variables** (plaintext, secrets included) and the
+  **data** (`pb_data`), both on by default. There is no passphrase: archives are plain ZIPs
+  that you protect yourself. Restore can take the data, the variables or both, and import
+  reads the same archive as a new app. `POST /apps/{id}/export`, the passphrase import
+  option and the old export format are removed, and the `age` dependency with them; new:
+  `POST /apps/{id}/backups`, `GET …/backups/{backup}/download`, `DELETE …/backups/{backup}`,
+  a `manual` trigger with `keep_manual`, and per-trigger `…_variables` / `…_data` settings.
 
 - A request the native-admin gate blocks now gets the generic `403 forbidden` (D78) instead
   of a code that named the admin policy. The status and the gate's behaviour are unchanged.

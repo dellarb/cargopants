@@ -238,6 +238,34 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE keys ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1));
     ",
+    // 15: D80 one archive format. A manual trigger beside the scheduled and pre-activation
+    // ones (the `trigger` CHECK is widened by rebuilding `app_backups`, which no other table
+    // references), what each archive holds (`variables`, `data`) and per-trigger lens
+    // settings. Archives taken before this carry data and no variables.
+    "
+    CREATE TABLE app_backups_new (
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        snapshot TEXT NOT NULL CHECK (length(snapshot) = 64),
+        trigger TEXT NOT NULL CHECK (trigger IN ('scheduled','pre_activation','manual')),
+        release TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        files INTEGER NOT NULL CHECK (files >= 0),
+        variables INTEGER NOT NULL DEFAULT 0 CHECK (variables IN (0,1)),
+        data INTEGER NOT NULL DEFAULT 1 CHECK (data IN (0,1)),
+        PRIMARY KEY (app_id, snapshot)
+    ) STRICT;
+    INSERT INTO app_backups_new(app_id,snapshot,trigger,release,created_at,size_bytes,files)
+        SELECT app_id,snapshot,trigger,release,created_at,size_bytes,files FROM app_backups;
+    DROP TABLE app_backups;
+    ALTER TABLE app_backups_new RENAME TO app_backups;
+    CREATE INDEX app_backups_history ON app_backups(app_id, trigger, created_at DESC);
+    ALTER TABLE app_backup_settings ADD COLUMN keep_manual INTEGER NOT NULL DEFAULT 3 CHECK (keep_manual BETWEEN 1 AND 100);
+    ALTER TABLE app_backup_settings ADD COLUMN scheduled_variables INTEGER NOT NULL DEFAULT 1 CHECK (scheduled_variables IN (0,1));
+    ALTER TABLE app_backup_settings ADD COLUMN scheduled_data INTEGER NOT NULL DEFAULT 1 CHECK (scheduled_data IN (0,1));
+    ALTER TABLE app_backup_settings ADD COLUMN pre_variables INTEGER NOT NULL DEFAULT 1 CHECK (pre_variables IN (0,1));
+    ALTER TABLE app_backup_settings ADD COLUMN pre_data INTEGER NOT NULL DEFAULT 1 CHECK (pre_data IN (0,1));
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -2414,6 +2442,7 @@ pub const MIN_BACKUP_INTERVAL_MINUTES: u32 = 1;
 pub const MAX_BACKUP_INTERVAL_MINUTES: u32 = 10080;
 pub const DEFAULT_KEEP_SCHEDULED: u32 = 3;
 pub const DEFAULT_KEEP_PRE_ACTIVATION: u32 = 1;
+pub const DEFAULT_KEEP_MANUAL: u32 = 3;
 pub const MAX_BACKUP_KEEP: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2423,6 +2452,12 @@ pub struct BackupSettings {
     pub pre_activation: bool,
     pub keep_scheduled: u32,
     pub keep_pre_activation: u32,
+    pub keep_manual: u32,
+    /// D80: what each automatic trigger puts in its archive (the app itself is always in).
+    pub scheduled_variables: bool,
+    pub scheduled_data: bool,
+    pub pre_variables: bool,
+    pub pre_data: bool,
     /// The last attempt (success, failure or logged skip); drives the schedule and status.
     pub last_attempt_at: Option<String>,
     /// `snapshot`, `failed` or `skipped`.
@@ -2438,6 +2473,11 @@ impl Default for BackupSettings {
             pre_activation: false,
             keep_scheduled: DEFAULT_KEEP_SCHEDULED,
             keep_pre_activation: DEFAULT_KEEP_PRE_ACTIVATION,
+            keep_manual: DEFAULT_KEEP_MANUAL,
+            scheduled_variables: true,
+            scheduled_data: true,
+            pre_variables: true,
+            pre_data: true,
             last_attempt_at: None,
             last_outcome: None,
             last_error: None,
@@ -2455,10 +2495,15 @@ fn backup_settings_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSettings> {
         last_attempt_at: r.get(6)?,
         last_outcome: r.get(7)?,
         last_error: r.get(8)?,
+        keep_manual: r.get(9)?,
+        scheduled_variables: r.get::<_, i64>(10)? == 1,
+        scheduled_data: r.get::<_, i64>(11)? == 1,
+        pre_variables: r.get::<_, i64>(12)? == 1,
+        pre_data: r.get::<_, i64>(13)? == 1,
     })
 }
 
-const BACKUP_SETTINGS_COLS: &str = "app_id,scheduled,interval_minutes,pre_activation,keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error";
+const BACKUP_SETTINGS_COLS: &str = "app_id,scheduled,interval_minutes,pre_activation,keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error,keep_manual,scheduled_variables,scheduled_data,pre_variables,pre_data";
 
 /// The app's settings, or the documented defaults when it has no row yet.
 pub fn backup_settings(c: &Connection, app_id: &str) -> rusqlite::Result<BackupSettings> {
@@ -2492,12 +2537,17 @@ pub fn put_backup_settings(
 ) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO app_backup_settings(app_id,scheduled,interval_minutes,pre_activation,
-             keep_scheduled,keep_pre_activation,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)
+             keep_scheduled,keep_pre_activation,keep_manual,scheduled_variables,scheduled_data,
+             pre_variables,pre_data,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
          ON CONFLICT(app_id) DO UPDATE SET scheduled=excluded.scheduled,
              interval_minutes=excluded.interval_minutes, pre_activation=excluded.pre_activation,
              keep_scheduled=excluded.keep_scheduled,
-             keep_pre_activation=excluded.keep_pre_activation, updated_at=excluded.updated_at",
+             keep_pre_activation=excluded.keep_pre_activation,
+             keep_manual=excluded.keep_manual,
+             scheduled_variables=excluded.scheduled_variables,
+             scheduled_data=excluded.scheduled_data, pre_variables=excluded.pre_variables,
+             pre_data=excluded.pre_data, updated_at=excluded.updated_at",
         params![
             app_id,
             i64::from(s.scheduled),
@@ -2505,6 +2555,11 @@ pub fn put_backup_settings(
             i64::from(s.pre_activation),
             s.keep_scheduled,
             s.keep_pre_activation,
+            s.keep_manual,
+            i64::from(s.scheduled_variables),
+            i64::from(s.scheduled_data),
+            i64::from(s.pre_variables),
+            i64::from(s.pre_data),
             now_string()
         ],
     )?;
@@ -2523,8 +2578,9 @@ pub fn record_backup_attempt(
     let s = backup_settings(c, app_id)?;
     c.execute(
         "INSERT INTO app_backup_settings(app_id,scheduled,interval_minutes,pre_activation,
-             keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?7)
+             keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error,updated_at,
+             keep_manual,scheduled_variables,scheduled_data,pre_variables,pre_data)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?7,?10,?11,?12,?13,?14)
          ON CONFLICT(app_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
              last_outcome=excluded.last_outcome, last_error=excluded.last_error",
         params![
@@ -2536,7 +2592,12 @@ pub fn record_backup_attempt(
             s.keep_pre_activation,
             at,
             outcome,
-            error
+            error,
+            s.keep_manual,
+            i64::from(s.scheduled_variables),
+            i64::from(s.scheduled_data),
+            i64::from(s.pre_variables),
+            i64::from(s.pre_data)
         ],
     )?;
     Ok(())
@@ -2551,9 +2612,13 @@ pub struct BackupRow {
     pub created_at: String,
     pub size_bytes: i64,
     pub files: i64,
+    /// D80: the archive's lenses. `variables.json` is present / `pb_data/` is present.
+    pub variables: bool,
+    pub data: bool,
 }
 
-const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files";
+const BACKUP_COLS: &str =
+    "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -2564,14 +2629,16 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         created_at: r.get(4)?,
         size_bytes: r.get(5)?,
         files: r.get(6)?,
+        variables: r.get::<_, i64>(7)? == 1,
+        data: r.get::<_, i64>(8)? == 1,
     })
 }
 
 /// Record one successful snapshot. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files)
-         VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(app_id,snapshot) DO NOTHING",
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
             row.snapshot,
@@ -2579,7 +2646,9 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             row.release,
             row.created_at,
             row.size_bytes,
-            row.files
+            row.files,
+            i64::from(row.variables),
+            i64::from(row.data)
         ],
     )?;
     Ok(())

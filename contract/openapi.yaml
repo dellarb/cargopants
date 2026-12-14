@@ -43,7 +43,7 @@ info:
     upload (`422 incompatible_runtime`), at activation (`422
     incompatible_runtime`, before any state change) and at **every worker
     start** — including a routed wake, an explicit restart, an activation
-    revert and the restart after a portable export, which answer with their own
+    revert and the restart after a backup, which answer with their own
     failure shape (`503 app_unavailable`, `422 restart_failed`, `422
     activation_failed`) or simply do not serve and record `health: start_failed`.
     A worker is never started for a release that no longer matches, so an image
@@ -1323,55 +1323,20 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/Unavailable"}
-  /api/v1/apps/{id}/export:
-    parameters:
-      - $ref: "#/components/parameters/AppIdPath"
-    post:
-      tags: [portability]
-      operationId: exportApp
-      summary: Export a deployed app as a portable ZIP (D17). Host only.
-      description: >
-        Stops the worker under maintenance for a consistent snapshot, then
-        restores the source. An active release is required. Ordinary and
-        secret variables are encrypted together using age scrypt. Source
-        keys and host credentials are excluded. Copy and ZIP preparation
-        each have a 300 s bound.
-      x-status: implemented
-      x-phase: 5
-      x-scopes: [host]
-      parameters:
-        - $ref: "#/components/parameters/CsrfToken"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportRequest"}
-      responses:
-        "200":
-          description: Export archive stream.
-          content:
-            application/zip:
-              schema: {type: string, contentMediaType: application/zip}
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "413": {$ref: "#/components/responses/TooLarge"}
-        "415": {$ref: "#/components/responses/UnsupportedMedia"}
-        "422": {$ref: "#/components/responses/Unprocessable"}
-        "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/imports:
     post:
       tags: [portability]
       operationId: importApp
-      summary: Import an export archive as a new app (D18). Never overwrites.
+      summary: Import an app archive as a new app (D18, D80). Never overwrites.
       description: >
-        Supply the export passphrase in the options part. The ID defaults to
-        the exported value. The app routes its generated hostname
-        (`<id>.<app base>`) plus any `hostnames` given in the options; the
-        exported hostnames are never claimed. A name that is reserved or
-        routed to another app is `409 hostname_taken` with
+        Accepts the archive a backup writes (D80): its release and settings,
+        plus its variables and native data when it holds them. An archive
+        without data imports an app with an empty database. There is no
+        passphrase: the archive is plain, so it must be handled as sensitive
+        data. The ID defaults to the archived value. The app routes its
+        generated hostname (`<id>.<app base>`) plus any `hostnames` given in
+        the options; the archived hostnames are never claimed. A name that is
+        reserved or routed to another app is `409 hostname_taken` with
         `details.conflicts` listing every offender, and nothing is imported.
         Names are checked before provisioning and again at publication.
         Publishes an undeployed app
@@ -1423,8 +1388,9 @@ paths:
       summary: Local backup settings, last attempt, history and archive store (D59). Host only.
       description: |
         Reads platform state only; no archive is opened, so a running backup
-        cannot stall the read. Both triggers are off by default and retention is
-        separate per trigger. App keys cannot read or change backups.
+        cannot stall the read. The scheduled and pre-activation triggers are off
+        by default; retention and what an archive holds (variables, data) are
+        set per trigger. App keys cannot read or change backups.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1443,8 +1409,8 @@ paths:
       summary: Change opt-in backup settings (D59). Host only.
       description: |
         Settings are platform state: no worker is touched and no backup is taken
-        implicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled` and
-        `keep_pre_activation` 1–100.
+        implicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled`,
+        `keep_pre_activation` and `keep_manual` 1–100.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1467,13 +1433,101 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+    post:
+      tags: [backups]
+      operationId: createAppBackup
+      summary: Take one archive of this app now (D80). Host only.
+      description: |
+        The manual trigger. Enters the app's exclusive `maintenance`, drains
+        ordinary requests for at most 5 s, stops the worker, writes and verifies
+        one archive and restores the prior run behaviour, exactly as a scheduled
+        backup does. The archive always holds the active release and the app
+        settings; `variables` adds every ordinary and secret variable in
+        **plaintext** and `data` adds `pb_data`. Both default to true. An app
+        another operation holds is `409 operation_in_progress` and nothing is
+        touched; an app without an active release is `409 app_undeployed`.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BackupCreate"}
+      responses:
+        "201":
+          description: The recorded archive.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BackupEntry"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/backups/{backup}:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - $ref: "#/components/parameters/BackupIdPath"
+    delete:
+      tags: [backups]
+      operationId: deleteAppBackup
+      summary: Delete one archive before rotation would (D80). Host only.
+      description: |
+        Removes the history row, then the file, of the exact 64-character ID
+        recorded for **this** app. The app is not touched.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "204": {description: The archive is gone.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/apps/{id}/backups/{backup}/download:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - $ref: "#/components/parameters/BackupIdPath"
+    get:
+      tags: [backups]
+      operationId: downloadAppBackup
+      summary: Download one archive exactly as stored (D80). Host only.
+      description: |
+        Streams the stored ZIP. No worker is touched and no operation lock is
+        taken: an archive is a finished file. The ZIP is **not encrypted** and
+        holds PocketBase account data and password hashes (and plaintext
+        variables when it carries them), so it must be handled as sensitive
+        data. It imports as a new app (`POST /imports`) or restores over this
+        app (`POST /apps/{id}/restores`).
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: The archive.
+          content:
+            application/zip:
+              schema: {type: string, contentMediaType: application/zip}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
   /api/v1/apps/{id}/restores:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
     post:
       tags: [backups]
       operationId: restoreAppBackup
-      summary: Restore one recorded backup of this app (D59). Host only, manual and confirmed.
+      summary: Restore one recorded backup of this app (D59, D80). Host only, manual and confirmed.
       description: |
         Requires the exact 64-character backup ID recorded for **this** app and
         `confirm: true`; another app's archive, a short ID, `latest` or a path is
@@ -1482,11 +1536,14 @@ paths:
         the exact archive is extracted to a private staging directory and
         validated (metadata, per-file digests, the bundled PocketBase version,
         `pb_data/data.db` integrity, and the archived release hashing to the
-        stored release row) before `pb_data` is swapped. The original is kept as
-        `.restore-old` until the restored pair starts and passes readiness; any
-        failure or interruption puts the previous release and data back. No host
-        state, app secret, variable, routing setting or platform DB row is
-        changed, and data is never rolled back independently of its code.
+        stored release row) before `pb_data` is swapped. `data` and `variables`
+        choose which of the archive's optional parts are restored (default: all
+        it holds; asking for a part it lacks is `400`). The original data is kept
+        as `.restore-old`, and the app's previous variables in memory, until the
+        restored pair starts and passes readiness; any failure or interruption
+        puts the previous release, data and variables back. No host state, key,
+        routing setting or platform DB row is changed, and data is never rolled
+        back independently of its code.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -2205,6 +2262,12 @@ components:
       in: path
       required: true
       schema: {$ref: "#/components/schemas/AppId"}
+    BackupIdPath:
+      name: backup
+      in: path
+      required: true
+      description: The exact 64-character lowercase hexadecimal backup ID.
+      schema: {type: string, pattern: "^[0-9a-f]{64}$"}
     VersionPath:
       name: version
       in: path
@@ -2247,7 +2310,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59), `operation_in_progress` (a manual backup of an app another operation holds, D80)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -2263,7 +2326,7 @@ components:
         `manifest_invalid`, `incompatible_runtime` (also at activation and at
         every worker start, D9), `superuser_invalid`,
         `confirmation_mismatch`, `activation_failed`,
-        `restart_failed`, `passphrase_invalid`, `integrity_failed`,
+        `restart_failed`, `integrity_failed`,
         `undeployed`, `restore_failed` (the archive did not validate or the
         restored pair did not start; the previous pair was put back, D59).
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
@@ -3032,12 +3095,6 @@ components:
           items: {$ref: "#/components/schemas/PocketbaseLogEntry"}
         next_cursor: {type: [string, "null"]}
         retention: {$ref: "#/components/schemas/PocketbaseLogRetention"}
-    ExportRequest:
-      type: object
-      additionalProperties: false
-      required: [passphrase]
-      properties:
-        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: Length is measured in UTF-8 bytes.}
     ImportOptions:
       type: object
       additionalProperties: false
@@ -3047,15 +3104,16 @@ components:
           type: array
           maxItems: 16
           items: {$ref: "#/components/schemas/HostnameInput"}
-        passphrase: {type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: Required to open variables.age in a version 1 export. Length is measured in UTF-8 bytes.}
         superuser: {$ref: "#/components/schemas/Superuser"}
     BackupSettings:
       type: object
       additionalProperties: false
-      required: [scheduled, interval_minutes, pre_activation, keep_scheduled, keep_pre_activation]
+      required: [scheduled, interval_minutes, pre_activation, keep_scheduled, keep_pre_activation, keep_manual, scheduled_variables, scheduled_data, pre_activation_variables, pre_activation_data]
       description: |
-        D59. Independent per-app opt-in triggers, both off by default, with a
-        bounded interval and separate count-based retention per trigger.
+        D59, D80. Independent per-app opt-in triggers, both off by default, with
+        a bounded interval, separate count-based retention per trigger (the
+        manual trigger has one too) and, per automatic trigger, whether its
+        archive holds the app's variables and its native data (both default true).
       properties:
         scheduled:
           type: boolean
@@ -3078,6 +3136,15 @@ components:
           minimum: 1
           maximum: 100
           description: Pre-activation archives kept after a new one is published. Default 1.
+        keep_manual:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Manual archives kept after a new one is published. Default 3.
+        scheduled_variables: {type: boolean, description: "Scheduled archives hold the variables, secret ones in plaintext. Default true."}
+        scheduled_data: {type: boolean, description: "Scheduled archives hold pb_data. Default true."}
+        pre_activation_variables: {type: boolean, description: "Pre-activation archives hold the variables in plaintext. Default true."}
+        pre_activation_data: {type: boolean, description: "Pre-activation archives hold pb_data. Default true."}
     BackupStatus:
       type: object
       additionalProperties: false
@@ -3098,11 +3165,13 @@ components:
     BackupEntry:
       type: object
       additionalProperties: false
-      required: [id, short_id, trigger, release, created_at, size_bytes, files]
+      required: [id, short_id, trigger, release, created_at, size_bytes, files, variables, data]
       properties:
         id: {type: string, pattern: "^[0-9a-f]{64}$", description: The immutable backup ID; the archive is `<data>/backups/<app>/<trigger>/<id>.zip`.}
         short_id: {type: string, description: The first eight characters, for display only; never accepted by restore.}
-        trigger: {type: string, enum: [scheduled, pre_activation]}
+        trigger: {type: string, enum: [scheduled, pre_activation, manual]}
+        variables: {type: boolean, description: The archive holds the app's variables (plaintext).}
+        data: {type: boolean, description: The archive holds pb_data.}
         release: {$ref: "#/components/schemas/Version"}
         created_at: {type: string, format: date-time}
         size_bytes: {type: integer, minimum: 0, description: The complete ZIP on disk (full copy, no deduplication).}
@@ -3130,6 +3199,20 @@ components:
         pre_activation: {type: boolean}
         keep_scheduled: {type: integer, minimum: 1, maximum: 100}
         keep_pre_activation: {type: integer, minimum: 1, maximum: 100}
+        keep_manual: {type: integer, minimum: 1, maximum: 100}
+        scheduled_variables: {type: boolean}
+        scheduled_data: {type: boolean}
+        pre_activation_variables: {type: boolean}
+        pre_activation_data: {type: boolean}
+    BackupCreate:
+      type: object
+      additionalProperties: false
+      description: |
+        D80. What a manual archive holds beyond the active release and the app
+        settings, which are always in it. Both default to true.
+      properties:
+        variables: {type: boolean, description: "Include every variable, secret ones in plaintext."}
+        data: {type: boolean, description: "Include pb_data."}
     RestoreRequest:
       type: object
       additionalProperties: false
@@ -3141,14 +3224,18 @@ components:
       properties:
         id: {type: string, pattern: "^[0-9a-f]{64}$"}
         confirm: {type: boolean, description: Must be true; false is refused and changes nothing.}
+        variables: {type: boolean, description: "Restore the archive's variables over the app's own. Default: the archive holds them. true for an archive without them is 400."}
+        data: {type: boolean, description: "Restore the archive's pb_data. Default: the archive holds it. true for an archive without it is 400."}
     RestoreResult:
       type: object
       additionalProperties: false
-      required: [app_id, id, trigger, release, captured_at, previous_release, outcome, state]
+      required: [app_id, id, trigger, release, captured_at, previous_release, variables, data, outcome, state]
       properties:
         app_id: {$ref: "#/components/schemas/AppId"}
         id: {type: string, pattern: "^[0-9a-f]{64}$"}
-        trigger: {type: string, enum: [scheduled, pre_activation]}
+        trigger: {type: string, enum: [scheduled, pre_activation, manual]}
+        variables: {type: boolean, description: The variables were restored.}
+        data: {type: boolean, description: pb_data was restored.}
         release: {$ref: "#/components/schemas/Version"}
         captured_at: {type: string, format: date-time}
         previous_release: {$ref: "#/components/schemas/Version"}

@@ -648,7 +648,7 @@ async fn app_set_keys_keep_each_app_duty_separate() {
     }
 
     // Host-only paths stay out of reach: no app creation or deletion, hostnames, restart,
-    // export, backups, host settings, key issuing or revocation, and no session.
+    // backups, host settings, key issuing or revocation, and no session.
     for (method, path, body) in [
         ("GET", "/api/v1/keys", None),
         (
@@ -659,8 +659,18 @@ async fn app_set_keys_keep_each_app_duty_separate() {
         ("DELETE", "/api/v1/keys/k_aaaaaaaaaaaaaaaa", None),
         ("POST", "/api/v1/apps", Some(json!({"id": "echo"}))),
         ("DELETE", "/api/v1/apps/alpha?confirm=alpha", None),
-        ("POST", "/api/v1/apps/alpha/export", Some(json!({}))),
+        ("POST", "/api/v1/apps/alpha/backups", Some(json!({}))),
         ("GET", "/api/v1/apps/alpha/backups", None),
+        (
+            "GET",
+            "/api/v1/apps/alpha/backups/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/download",
+            None,
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/alpha/backups/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            None,
+        ),
         ("POST", "/api/v1/apps/alpha/restores", Some(json!({}))),
         (
             "POST",

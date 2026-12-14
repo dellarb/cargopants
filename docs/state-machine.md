@@ -22,7 +22,7 @@ Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
 - `undeployed`: no active release. Never runs a routed worker.
 - `deployed`: an active release is selected. Serving follows `mode`.
 - `maintenance`: a per-app operation (activation, variable restart, explicit
-  restart, export copy) holds the lock. Persisted with an intent so a crash
+  restart, backup copy) holds the lock. Persisted with an intent so a crash
   cannot leave it ambiguous.
 - `deleting`: deletion started (D16). Terminal; the row disappears.
 
@@ -108,7 +108,7 @@ deployed ── PATCH variables (running worker, runtime change) ──► maint
            (restart failed: health start_failed, settings stay committed, D11)
 deployed ── POST /restart (host) ──► maintenance ─► deployed (health per result)
 deployed ── PATCH mode=disabled (running worker) ──► maintenance ─► deployed (worker stopped)
-deployed ── POST /export ──► maintenance (copy) ──► deployed
+deployed ── POST /backups (manual archive) ──► maintenance (copy) ──► deployed
 absent ── POST /imports (validate + publish) ──► undeployed (inactive release)
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
@@ -166,7 +166,7 @@ wait, and any persisted intent remains pollable until the task finishes.
 
 ## Backups and restores (D59)
 
-A scheduled backup and a restore enter the same `maintenance` state as an
+A scheduled or manual backup and a restore enter the same `maintenance` state as an
 activation, under the same exclusive operation lock: new ordinary requests get
 `503 app_unavailable`, a second deploy or restore gets
 `409 operation_in_progress`, and the reconciler cannot wake or stop the app.
@@ -200,15 +200,14 @@ and is never reported as an activation.
   readiness) or `undeployed` otherwise, and `health` becomes `unknown`.
   Nothing is retried automatically. Always-on apps start their (previous)
   active release through the normal reconciler.
-- **Crash mid-mode-change / variable-restart / explicit restart / export**: same intent
+- **Crash mid-mode-change / variable-restart / explicit restart / backup**: same intent
   record (`kind` names the operation, D27); on start the lifecycle returns to
   `deployed`, the outcome is `interrupted`, and committed settings stay
   committed.
-- **Export** requires an active release. The copy holds the app operation lock,
-  drains and stops the worker, then restores the prior running or stopped
-  state and stored mode before preparing the ZIP. A worker that cannot
-  restart is reported with its actual state. A disconnected client does not
-  interrupt restoration.
+- **Manual backup** (D80) requires an active release. The capture holds the app
+  operation lock, drains and stops the worker, writes and verifies the archive,
+  then restores the prior running or stopped state and stored mode. A worker
+  that cannot restart is reported with its actual state.
 - **Import interruption**: an incomplete upload is removed. After upload, the
   accepted operation finishes independently of the connection. The directory
   becomes routable only after the app, variables and release transaction

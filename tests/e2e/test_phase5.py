@@ -1,4 +1,4 @@
-"""Local, synthetic D17/D18 portability with stock PocketBase and isolated hosts."""
+"""Local, synthetic D80 app archives (D18 import) with stock PocketBase and isolated hosts."""
 import concurrent.futures
 import http.client as httpc
 import io
@@ -20,12 +20,11 @@ HOST = f"notes.{BASE}"
 DEST_BASE = "restore.example.test"
 DEST = f"notes.{DEST_BASE}"
 DEST_KEY = "destination-host-key-for-tests-987654321"
-PASSPHRASE = "portable-synthetic-test-credential"
 NOTE = "Portable restore: migration + hook, note paging fixed"
 SECRET = "ordinary-synthetic-secret-e00f6a"
 USER_PASSWORD = "synthetic-native-user-12345"
 USER = "user@example.test"
-EXPORT = "/api/v1/apps/notes/export"
+BACKUPS = "/api/v1/apps/notes/backups"
 IMPORT = "/api/v1/imports"
 RECORDS = "/api/collections/notes/records"
 FORWARDED = {"X-Forwarded-Host": "foreign.example.test", "X-Forwarded-Proto": "https",
@@ -42,7 +41,6 @@ CRON_HOOK = 'cronAdd("portable-schedule", "0 0 1 1 *", () => {})'
 
 
 def import_body(data, **options):
-    options.setdefault("passphrase", PASSPHRASE)
     boundary = "local-phase5-boundary"
     chunks = [
         f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
@@ -56,8 +54,14 @@ def import_body(data, **options):
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
-def export(gw, key=BOOTSTRAP, host=MGMT_HOST):
-    return http(gw.port, "POST", EXPORT, host, {"passphrase": PASSPHRASE}, key, FORWARDED, timeout=30, raw=True)
+def export(gw, key=BOOTSTRAP, host=MGMT_HOST, app="notes", **parts):
+    """What the dashboard's export does: take one archive now, then download it. Answers the
+    download's (status, headers, bytes), or the failed backup's error as JSON bytes."""
+    s, h, b = http(gw.port, "POST", f"/api/v1/apps/{app}/backups", host, parts, key, FORWARDED, timeout=60)
+    if s != 201:
+        return s, h, json.dumps(b).encode()
+    return http(gw.port, "GET", f"/api/v1/apps/{app}/backups/{b['id']}/download", host, None, key,
+                FORWARDED, timeout=60, raw=True)
 
 
 def import_app(gw, blob, key=DEST_KEY, **options):
@@ -70,11 +74,11 @@ def rebuild_zip(blob, files=None, meta_patch=None, repair_hashes=False):
     from hashlib import sha256
     buf = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(blob)) as old, zipfile.ZipFile(buf, "w") as new:
-        metadata = json.loads(old.read("export.json"))
+        metadata = json.loads(old.read("backup.json"))
         metadata.update(meta_patch or {})
         files = dict(files or {})
         for name in old.namelist():
-            if name == "export.json":
+            if name == "backup.json":
                 continue
             data = files.pop(name, old.read(name))
             if data is not None:
@@ -85,7 +89,7 @@ def rebuild_zip(blob, files=None, meta_patch=None, repair_hashes=False):
         if repair_hashes:
             metadata["files"] = {name: sha256(new.read(name)).hexdigest()
                                  for name in new.namelist() if not name.endswith("/")}
-        new.writestr("export.json", json.dumps(metadata))
+        new.writestr("backup.json", json.dumps(metadata))
     return buf.getvalue()
 
 
@@ -174,13 +178,13 @@ class Portability(unittest.TestCase):
         with gw.db() as db:
             self.assertEqual({r[0] for r in db.execute("SELECT id FROM apps")}, set(ids))
 
-    def test_name_only_creation_export_and_import(self):
+    def test_name_only_creation_backup_download_and_import(self):
         with Workdir() as root:
             src = self.gateway(root / "source")
             status, _, created = src.api("POST", "/api/v1/apps", {"id": "notes"})
             self.assertEqual(status, 201, created)
             self.assertNotIn("superuser", created)
-            # D58: the active release carries a plain-text note into the portable archive.
+            # D58: the active release carries a plain-text note into the archive.
             status, _, uploaded = http(src.port, "POST", "/api/v1/apps/notes/releases", MGMT_HOST,
                                        zip_release("notes-v1"), BOOTSTRAP,
                                        {"Content-Type": "application/zip", "X-Release-Notes": NOTE})
@@ -193,7 +197,7 @@ class Portability(unittest.TestCase):
             status, _, blob = export(src)
             self.assertEqual(status, 200, (blob[:300], src.log_tail(30000)))
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                self.assertEqual(json.loads(z.read("export.json"))["release_notes"], NOTE)
+                self.assertEqual(json.loads(z.read("backup.json"))["release_notes"], NOTE)
                 database = root / "exported.db"
                 database.write_bytes(z.read("pb_data/data.db"))
             with sqlite3.connect(database) as db:
@@ -208,12 +212,12 @@ class Portability(unittest.TestCase):
             # key at all) imports exactly as it always did, with no note invented.
             legacy = rebuild_zip(blob)
             with zipfile.ZipFile(io.BytesIO(legacy)) as z:
-                meta = json.loads(z.read("export.json"))
+                meta = json.loads(z.read("backup.json"))
             meta.pop("release_notes")
             legacy_zip = io.BytesIO()
             with zipfile.ZipFile(io.BytesIO(blob)) as old, zipfile.ZipFile(legacy_zip, "w") as new:
                 for name in old.namelist():
-                    data = json.dumps(meta).encode() if name == "export.json" else old.read(name)
+                    data = json.dumps(meta).encode() if name == "backup.json" else old.read(name)
                     new.writestr(name, data)
             status, _, legacy_app = import_app(dst, legacy_zip.getvalue(), id="legacynote")
             self.assertEqual(status, 201, legacy_app)
@@ -250,7 +254,7 @@ class Portability(unittest.TestCase):
             src_sibling = self.setup_sibling(src)
             record = self.content(src.port, HOST)
             before = worker_pid(src.app_port("notes"))
-            for method, path in [("POST", EXPORT), ("POST", IMPORT)]:
+            for method, path in [("POST", BACKUPS), ("POST", IMPORT)]:
                 self.assertEqual(src.api(method, path, key=src_key)[0], 403)
                 self.assertEqual(src.api(method, path, key=None)[0], 401)
                 s, _, b = src.host(HOST, method, path, key=BOOTSTRAP, headers=FORWARDED)
@@ -259,26 +263,28 @@ class Portability(unittest.TestCase):
                 self.assertEqual((s, b.get("status")), (404, 404), "without a token the 404 comes from PocketBase")
             started = time.monotonic()
             s, h, blob = export(src)
-            note(self, f"export {len(blob)} bytes in {time.monotonic() - started:.3f} s")
+            note(self, f"backup and download {len(blob)} bytes in {time.monotonic() - started:.3f} s")
             self.assertEqual((s, h.get("content-type"), h.get("cache-control")), (200, "application/zip", "no-store"), blob[:300])
             self.assertNotEqual(worker_pid(src.app_port("notes")), before)
             self.assert_sibling(src, src_sibling)
             vanilla = root / "vanilla"
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                meta = json.loads(z.read("export.json"))
-                self.assertEqual(meta["manifest"]["version"], "1.0.0")
+                meta = json.loads(z.read("backup.json"))
+                self.assertEqual((meta["release"], meta["variables"], meta["data"]), ("1.0.0", True, True))
                 self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
                 self.assertEqual(meta["platform_settings"]["PLATFORM_LAN_EGRESS"], "on")
                 self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
-                                 {"export.json", *meta["files"]})
-                self.assertTrue(z.read("variables.age").startswith(b"age-encryption.org/v1\n"))
+                                 {"backup.json", *meta["files"]})
+                # D80: the variables part is plaintext by design; nothing is encrypted.
+                self.assertIn(SECRET, {v["value"] for v in json.loads(z.read("variables.json"))})
                 for name, digest in meta["files"].items():
                     self.assertEqual(sha256(z.read(name)).hexdigest(), digest)
                 for name in z.namelist():
-                    self.assertIn(name.split("/")[0], {"export.json", "release", "pb_data", "variables.age"})
+                    self.assertIn(name.split("/")[0], {"backup.json", "release", "pb_data", "variables.json"})
                 z.extractall(vanilla)
-            for sensitive in (SECRET, "portable hello", PASSPHRASE, src_key, BOOTSTRAP):
+            for sensitive in (src_key, BOOTSTRAP):
                 self.assertNotIn(sensitive.encode(), blob)
+            for sensitive in (SECRET, "portable hello", src_key, BOOTSTRAP):
                 self.assertNotIn(sensitive, src.log_tail(10**6))
             src.stop()
             dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
@@ -347,14 +353,14 @@ class Portability(unittest.TestCase):
         with Workdir() as root:
             src = self.gateway(root / "source")
             src.create_app("empty")
-            self.assertEqual(code(src.api("POST", "/api/v1/apps/empty/export", {"passphrase": PASSPHRASE})[2]), "app_undeployed")
+            self.assertEqual(code(src.api("POST", "/api/v1/apps/empty/backups", {})[2]), "app_undeployed")
             self.setup_notes(src)
             s, _, blob = export(src)
             self.assertEqual(s, 200, blob[:300])
             src.stop()
             dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
             sibling = self.setup_sibling(dst)
-            bad_settings = json.loads(zipfile.ZipFile(io.BytesIO(blob)).read("export.json"))["platform_settings"]
+            bad_settings = json.loads(zipfile.ZipFile(io.BytesIO(blob)).read("backup.json"))["platform_settings"]
             bad_settings["PLATFORM_IDLE_TIMEOUT"] = "no"
             small_allowance = {**bad_settings, "PLATFORM_IDLE_TIMEOUT": "2", "PLATFORM_STORAGE_ALLOWANCE": "1048576"}
             too_much = rebuild_zip(blob, {"pb_data/synthetic.bin": b"x" * (1024 * 1024)},
@@ -379,7 +385,10 @@ class Portability(unittest.TestCase):
                 (rebuild_zip(blob, {"release/pb_public/index.html": b"changed"}), {}, 422, "integrity_failed"),
                 (rebuild_zip(blob, meta_patch={"pocketbase": "0.0.1"}), {}, 422, "incompatible_runtime"),
                 (rebuild_zip(blob, meta_patch={"platform_settings": bad_settings}), {}, 422, "validation_failed"),
-                (blob, {"passphrase": "ordinary-incorrect-passphrase"}, 422, "passphrase_invalid"),
+                # The retired passphrase export format is not read any more.
+                (rebuild_zip(blob, {"export.json": b"{}", "variables.age": b"x"}), {}, 422, "archive_invalid"),
+                (rebuild_zip(blob, meta_patch={"variables": False}), {}, 422, "integrity_failed"),
+                (rebuild_zip(blob, meta_patch={"data": False}), {}, 422, "integrity_failed"),
                 (blob, {"id": "sibling"}, 409, "app_exists"),
                 (blob, {"hostnames": ["sibling.example.test"]}, 409, "hostname_taken"),
                 (blob, {"hostnames": [MGMT_HOST]}, 409, "hostname_taken"),
@@ -447,9 +456,9 @@ class Portability(unittest.TestCase):
             marker.unlink(missing_ok=True)
             held = pool.submit(gw.host, HOST, "GET", "/api/notes/hold")
             wait_for(marker.exists, 5, "ordinary request in flight")
-            data = json.dumps({"passphrase": PASSPHRASE}).encode()
+            data = json.dumps({}).encode()
             with socket.create_connection(("127.0.0.1", gw.port)) as client:
-                client.sendall(f"POST {EXPORT} HTTP/1.1\r\nHost: {MGMT_HOST}\r\nAuthorization: Bearer {BOOTSTRAP}\r\n"
+                client.sendall(f"POST {BACKUPS} HTTP/1.1\r\nHost: {MGMT_HOST}\r\nAuthorization: Bearer {BOOTSTRAP}\r\n"
                                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
                 wait_for(intent, 5, "export accepted before disconnect")
             self.assertEqual(held.result(5)[0], 200)
@@ -490,8 +499,9 @@ class Portability(unittest.TestCase):
             (gw.data / "apps" / ".portable-interrupted").mkdir()
             gw.start()
             view = gw.api("GET", "/api/v1/apps/notes/active")[2]
-            self.assertEqual((view["in_progress"], view["active_version"], view["last"]["kind"], view["last"]["outcome"]),
-                             (False, "1.0.0", "export", "interrupted"))
+            # D59: an interrupted backup is cleared without rewriting the activation history.
+            self.assertEqual((view["in_progress"], view["active_version"], view["last"]["outcome"]),
+                             (False, "1.0.0", "activated"))
             self.assertFalse(list((app / "tmp").glob("staging-*")))
             self.clean(gw, ["notes", "sibling"])
             self.assertEqual(gw.host(HOST)[0], 200)

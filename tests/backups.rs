@@ -5,7 +5,10 @@
 //! real PocketBase.
 
 mod common;
-use axum::http::StatusCode;
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode},
+};
 use common::*;
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use tower::ServiceExt;
 
 const R: &str = "/api/v1/apps/{id}/restores";
 
@@ -125,6 +129,85 @@ fn zip_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A raw request that keeps the body as bytes (an archive is not JSON).
+async fn bytes(
+    h: &Harness,
+    method: &str,
+    path: &str,
+    key: &str,
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", MGMT)
+        .header("authorization", format!("Bearer {key}"));
+    let req = match body {
+        Some(v) => b
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let resp = h.shared.clone().oneshot(req).await.unwrap();
+    let (parts, body) = resp.into_parts();
+    let data = to_bytes(body, 64 * 1024 * 1024).await.unwrap().to_vec();
+    (parts.status, parts.headers, data)
+}
+
+async fn create_backup(h: &Harness, app: &str, body: Value) -> (StatusCode, Value) {
+    h.send(
+        "POST",
+        "/api/v1/apps/{id}/backups",
+        &format!("/api/v1/apps/{app}/backups"),
+        BOOTSTRAP,
+        body,
+    )
+    .await
+}
+
+fn zip_text(path: &Path, name: &str) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).unwrap();
+    let mut z = zip::ZipArchive::new(f).unwrap();
+    let mut entry = z.by_name(name).ok()?;
+    let mut out = String::new();
+    entry.read_to_string(&mut out).unwrap();
+    Some(out)
+}
+
+async fn set_variables(h: &Harness, app: &str, vars: Value) {
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            &format!("/api/v1/apps/{app}/variables"),
+            BOOTSTRAP,
+            json!({ "variables": vars }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+async fn variable_value(h: &Harness, app: &str, name: &str) -> Option<String> {
+    let (idc, n) = (app.to_string(), name.to_string());
+    h.p.db
+        .run(move |c| Ok::<_, rusqlite::Error>(trusted_variable(c, &idc, &n)))
+        .await
+        .unwrap()
+}
+
+/// The plaintext of one ordinary variable, whichever way it is stored.
+fn trusted_variable(c: &rusqlite::Connection, app: &str, name: &str) -> Option<String> {
+    c.query_row(
+        "SELECT value FROM app_variables WHERE app_id=?1 AND name=?2",
+        rusqlite::params![app, name],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
 #[tokio::test]
 async fn settings_are_opt_in_bounded_and_host_only() {
     let h = Harness::new().await;
@@ -134,7 +217,9 @@ async fn settings_are_opt_in_bounded_and_host_only() {
     assert_eq!(
         b["settings"],
         json!({"scheduled": false, "interval_minutes": 1440, "pre_activation": false,
-               "keep_scheduled": 3, "keep_pre_activation": 1})
+               "keep_scheduled": 3, "keep_pre_activation": 1, "keep_manual": 3,
+               "scheduled_variables": true, "scheduled_data": true,
+               "pre_activation_variables": true, "pre_activation_data": true})
     );
     assert_eq!(b["store"]["initialized"], false);
     assert_eq!(b["store"]["path"], "backups");
@@ -149,6 +234,9 @@ async fn settings_are_opt_in_bounded_and_host_only() {
         (json!({"interval_minutes": 10081}), "validation_failed"),
         (json!({"keep_scheduled": 0}), "validation_failed"),
         (json!({"keep_pre_activation": 101}), "validation_failed"),
+        (json!({"keep_manual": 0}), "validation_failed"),
+        (json!({"keep_manual": 101}), "validation_failed"),
+        (json!({"scheduled_data": "yes"}), "bad_request"),
     ] {
         let (s, e) = patch_settings(&h, "alpha", body).await;
         assert!(
@@ -167,14 +255,17 @@ async fn settings_are_opt_in_bounded_and_host_only() {
         &h,
         "alpha",
         json!({"scheduled": true, "interval_minutes": 60, "pre_activation": true,
-               "keep_scheduled": 2, "keep_pre_activation": 4}),
+               "keep_scheduled": 2, "keep_pre_activation": 4, "keep_manual": 5,
+               "scheduled_variables": false, "pre_activation_data": false}),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(
         b["settings"],
         json!({"scheduled": true, "interval_minutes": 60, "pre_activation": true,
-               "keep_scheduled": 2, "keep_pre_activation": 4})
+               "keep_scheduled": 2, "keep_pre_activation": 4, "keep_manual": 5,
+               "scheduled_variables": false, "scheduled_data": true,
+               "pre_activation_variables": true, "pre_activation_data": false})
     );
     // Nothing has been attempted yet, so there is no next time to show.
     assert!(b["status"]["next_scheduled_at"].is_null(), "{b}");
@@ -209,6 +300,20 @@ async fn settings_are_opt_in_bounded_and_host_only() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    for (method, path) in [
+        ("POST", "/api/v1/apps/alpha/backups".to_string()),
+        (
+            "GET",
+            format!("/api/v1/apps/alpha/backups/{}/download", "a".repeat(64)),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/apps/alpha/backups/{}", "a".repeat(64)),
+        ),
+    ] {
+        let (s, _, _) = bytes(&h, method, &path, &app_key, Some(json!({}))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}");
+    }
 }
 
 #[tokio::test]
@@ -567,4 +672,407 @@ async fn restore_refuses_bad_confirmations_and_other_apps_archives() {
     );
     let (marker, _) = read_data(&h.p.app_dir("beta").join("pb_data"));
     assert_eq!(marker, "b");
+}
+
+#[tokio::test]
+async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() {
+    let h = Harness::new().await;
+    let alpha = deployed(&h, "alpha", "1", "alpha-v1").await;
+    deployed(&h, "beta", "1", "beta-v1").await;
+    set_variables(
+        &h,
+        "alpha",
+        json!({"ORD": {"value": "ordinary"}, "TOKEN": {"value": "s3cret-value-9", "secret": true}}),
+    )
+    .await;
+
+    let (s, b) = patch_settings(&h, "alpha", json!({"keep_manual": 10})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // Everything: release, settings, variables in plaintext, and data.
+    let (s, full) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{full}");
+    assert_eq!(full["trigger"], "manual");
+    assert_eq!(
+        (full["variables"].clone(), full["data"].clone()),
+        (json!(true), json!(true))
+    );
+    let id = full["id"].as_str().unwrap().to_string();
+    let path =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{id}.zip"));
+    assert!(path.is_file());
+    let names = zip_names(&path);
+    for expected in [
+        "backup.json",
+        "variables.json",
+        "pb_data/data.db",
+        "release/manifest.json",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "{expected} in {names:?}"
+        );
+    }
+    let vars = zip_text(&path, "variables.json").unwrap();
+    assert!(
+        vars.contains("s3cret-value-9"),
+        "the variables lens is plaintext by design"
+    );
+    assert!(
+        vars.contains("ordinary") && !vars.contains("PLATFORM_"),
+        "{vars}"
+    );
+    let meta: Value = serde_json::from_str(&zip_text(&path, "backup.json").unwrap()).unwrap();
+    assert_eq!(meta["variables"], true);
+    assert_eq!(meta["data"], true);
+    assert_eq!(meta["platform_settings"]["PLATFORM_MODE"], "disabled");
+
+    // Each lens is independent; the release and settings are always there.
+    let (s, no_vars) = create_backup(&h, "alpha", json!({"variables": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{no_vars}");
+    let p2 =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{}.zip", no_vars["id"].as_str().unwrap()));
+    assert!(zip_text(&p2, "variables.json").is_none());
+    assert!(!zip_text(&p2, "backup.json").unwrap().contains("s3cret"));
+    assert!(zip_names(&p2).iter().any(|n| n == "pb_data/data.db"));
+
+    let (s, no_data) = create_backup(&h, "alpha", json!({"data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{no_data}");
+    let p3 =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{}.zip", no_data["id"].as_str().unwrap()));
+    assert!(
+        zip_names(&p3).iter().all(|n| !n.starts_with("pb_data")),
+        "{:?}",
+        zip_names(&p3)
+    );
+    assert!(zip_text(&p3, "variables.json").is_some());
+    assert_eq!(no_data["data"], false);
+
+    let (s, bare) = create_backup(&h, "alpha", json!({"variables": false, "data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{bare}");
+    let p4 =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{}.zip", bare["id"].as_str().unwrap()));
+    let mut bare_names = zip_names(&p4);
+    bare_names.retain(|n| !n.starts_with("release"));
+    assert_eq!(bare_names, vec!["backup.json".to_string()]);
+
+    // An unknown field is refused and takes no archive.
+    let (s, e) = create_backup(&h, "alpha", json!({"passphrase": "x"})).await;
+    assert!(
+        s == StatusCode::BAD_REQUEST || s == StatusCode::UNPROCESSABLE_ENTITY,
+        "{s} {e}"
+    );
+
+    // The live app was untouched by every capture.
+    let (marker, upload) = read_data(&alpha);
+    assert_eq!(
+        (marker.as_str(), upload.as_deref()),
+        ("alpha-v1", Some("alpha-v1"))
+    );
+
+    // The history lists the lenses of each archive.
+    let listed = settings(&h, "alpha").await;
+    let rows = listed["backups"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{listed}");
+    assert!(rows.iter().all(|r| r["trigger"] == "manual"));
+
+    // Download: exactly the stored bytes, host only, this app's archives only.
+    let dl = format!("/api/v1/apps/alpha/backups/{id}/download");
+    let (s, headers, body) = bytes(&h, "GET", &dl, BOOTSTRAP, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, std::fs::read(&path).unwrap());
+    assert_eq!(headers["content-type"], "application/zip");
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    let (s, _, _) = bytes(
+        &h,
+        "GET",
+        &format!("/api/v1/apps/beta/backups/{id}/download"),
+        BOOTSTRAP,
+        None,
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "another app's archive is not downloadable here"
+    );
+    let (s, _, _) = bytes(
+        &h,
+        "GET",
+        "/api/v1/apps/alpha/backups/latest/download",
+        BOOTSTRAP,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Delete: the row and the file go, once.
+    let del = format!("/api/v1/apps/alpha/backups/{id}");
+    let (s, _, _) = bytes(&h, "DELETE", &del, BOOTSTRAP, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(!path.exists());
+    assert_eq!(
+        settings(&h, "alpha").await["backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let (s, _, _) = bytes(&h, "DELETE", &del, BOOTSTRAP, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = bytes(&h, "GET", &format!("{del}/download"), BOOTSTRAP, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn manual_archives_rotate_by_their_own_count_and_refuse_an_unusable_app() {
+    let h = Harness::new().await;
+    deployed(&h, "alpha", "1", "a").await;
+    let (s, b) = patch_settings(&h, "alpha", json!({"keep_manual": 1})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, first) = create_backup(&h, "alpha", json!({"data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{first}");
+    let (s, second) = create_backup(&h, "alpha", json!({"data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{second}");
+    let mut kept = Vec::new();
+    for _ in 0..100 {
+        kept = archives(&h, "alpha", "manual");
+        if kept.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        kept,
+        vec![format!("{}.zip", second["id"].as_str().unwrap())]
+    );
+
+    // A busy app is a 409 and no archive; nothing is queued.
+    let route = h.p.route_for_app("alpha").await.expect("routed");
+    let guard = route.runtime.op_lock.clone().try_lock_owned().unwrap();
+    let (s, e) = create_backup(&h, "alpha", json!({})).await;
+    drop(guard);
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "operation_in_progress");
+    assert_eq!(archives(&h, "alpha", "manual").len(), 1);
+
+    // An app with no active release has nothing to back up.
+    h.set_base_domain("example.test").await;
+    h.create_app("empty").await;
+    let (s, e) = create_backup(&h, "empty", json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "app_undeployed");
+    let (s, _) = create_backup(&h, "nope", json!({})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn automatic_triggers_follow_their_own_lens_settings() {
+    let h = Harness::new().await;
+    deployed(&h, "alpha", "1", "a").await;
+    set_variables(&h, "alpha", json!({"ORD": {"value": "ordinary"}})).await;
+    let (s, b) = patch_settings(
+        &h,
+        "alpha",
+        json!({"scheduled": true, "scheduled_data": false}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    backup_now(&h).await;
+    let files = archives(&h, "alpha", "scheduled");
+    assert_eq!(files.len(), 1, "{files:?}");
+    let path = h.p.backups.root.join("alpha/scheduled").join(&files[0]);
+    assert!(
+        zip_text(&path, "variables.json").is_some(),
+        "variables default on"
+    );
+    assert!(
+        zip_names(&path).iter().all(|n| !n.starts_with("pb_data")),
+        "data switched off"
+    );
+    let row = &settings(&h, "alpha").await["backups"][0];
+    assert_eq!(
+        (row["variables"].clone(), row["data"].clone()),
+        (json!(true), json!(false))
+    );
+}
+
+#[tokio::test]
+async fn restore_takes_only_the_parts_asked_for_and_puts_variables_back_on_failure() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "before").await;
+    set_variables(&h, "alpha", json!({"ORD": {"value": "at-backup"}})).await;
+    let (s, bare) = create_backup(&h, "alpha", json!({"data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{bare}");
+    let id = bare["id"].as_str().unwrap().to_string();
+
+    // Asking for a part the archive lacks is refused before anything moves.
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true, "data": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+
+    // Newer writes, then a variables-only restore. The harness has no launcher, so the
+    // restored pair cannot start and the whole thing is rolled back, variables included.
+    set_variables(
+        &h,
+        "alpha",
+        json!({"ORD": {"value": "newer"}, "EXTRA": {"value": "x"}}),
+    )
+    .await;
+    write_data(&pb_data, "after");
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "restore_failed");
+    assert_eq!(
+        variable_value(&h, "alpha", "ORD").await.as_deref(),
+        Some("newer")
+    );
+    assert_eq!(
+        variable_value(&h, "alpha", "EXTRA").await.as_deref(),
+        Some("x")
+    );
+    let (marker, _) = read_data(&pb_data);
+    assert_eq!(
+        marker, "after",
+        "no data lens, so the data was never in play"
+    );
+    assert!(!h.p.app_dir("alpha").join(".restore-old").exists());
+    assert_eq!(
+        settings(&h, "alpha").await["backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn archived_data_is_made_portable_on_a_private_copy_and_restore_puts_the_account_back() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "alpha-v1").await;
+    let steps = |h: &Harness| {
+        h.prov
+            .managed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(app, ..)| app == "alpha")
+            .map(|(_, op, ..)| op.clone())
+            .collect::<Vec<_>>()
+    };
+    let staging = |h: &Harness| -> Vec<String> {
+        std::fs::read_dir(h.p.app_dir("alpha").join("tmp"))
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("staging-"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    h.prov.managed.lock().unwrap().clear();
+
+    // No data, nothing to make portable.
+    let (s, b) = create_backup(&h, "alpha", json!({"data": false})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert!(steps(&h).is_empty(), "{:?}", steps(&h));
+
+    // Data: the copy is sanitised (the managed account out, settings readable), then removed.
+    let (s, full) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{full}");
+    assert_eq!(steps(&h), vec!["export", "export_finish"]);
+    assert!(staging(&h).is_empty(), "{:?}", staging(&h));
+    let (marker, _) = read_data(&pb_data);
+    assert_eq!(
+        marker, "alpha-v1",
+        "the live data is never the one sanitised"
+    );
+
+    // A sanitising failure is a failed backup: no archive, no leftover, the app untouched.
+    h.prov
+        .fail_managed
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let before = archives(&h, "alpha", "manual");
+    let (s, e) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{e}");
+    assert_eq!(e["error"]["code"], "backup_failed");
+    assert_eq!(archives(&h, "alpha", "manual"), before);
+    assert!(staging(&h).is_empty());
+    let after = settings(&h, "alpha").await;
+    assert_eq!(after["status"]["last_outcome"], "failed", "{after}");
+
+    // Restoring data puts the app's own managed account back before anything starts. The
+    // harness has no launcher, so the start fails and the previous data comes back.
+    h.prov.managed.lock().unwrap().clear();
+    write_data(&pb_data, "after");
+    let id = full["id"].as_str().unwrap().to_string();
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(steps(&h), vec!["ensure"]);
+    let (marker, _) = read_data(&pb_data);
+    assert_eq!(marker, "after");
+
+    // If the account cannot be put back, nothing is swapped in for good.
+    h.prov
+        .fail_managed
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("could not be applied")),
+        "{e}"
+    );
+    let (marker, _) = read_data(&pb_data);
+    assert_eq!(marker, "after");
+    assert!(!h.p.app_dir("alpha").join(".restore-old").exists());
 }

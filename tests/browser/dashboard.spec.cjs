@@ -7,7 +7,8 @@
  * variables with a masked secret, ZIP upload, activation, logs, key
  * creation/revocation, host settings, notification settings (masked,
  * test reports failure honestly against a loopback discard port),
- * export/import, the deletion danger zone and a mobile-viewport pass.
+ * backups (create, settings, download, delete) and import, the deletion danger zone and a
+ * mobile-viewport pass.
  *
  * The same spec runs in two lanes (scripts/browser-test.sh):
  *   http   plain HTTP loopback, session cookie not Secure (local testing mode)
@@ -31,7 +32,7 @@
  * Env: DASHBOARD_URL (required), HOST_KEY (required, synthetic),
  *      COOKIE_SECURE_EXPECTED ("true"/"false"), COOKIE_NAME_EXPECTED,
  *      CSRF_HEADER_NAME, AGE_SESSIONS_CMD (executable taking "idle"|"absolute"),
- *      EVIDENCE_DIR (screenshots + exported ZIP; default build/browser-evidence)
+ *      EVIDENCE_DIR (screenshots + a downloaded archive; default build/browser-evidence)
  */
 "use strict";
 
@@ -1031,27 +1032,62 @@ async function main() {
   });
 
   let exportedPath;
-  await step("export downloads a portable ZIP from the UI", async () => {
+  await step("create a backup, download it, and see it in the table", async () => {
     await page.goto(baseUrl + "/#/apps/notes");
     await page.getByRole("heading", { name: "notes" }).waitFor();
-    await page.getByPlaceholder(/export passphrase/).fill("browser-export-passphrase-1");
-    await page.getByPlaceholder(/repeat passphrase/).fill("browser-export-passphrase-1");
+    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
+    await card.getByRole("button", { name: "Create backup" }).click();
+    const dialog = page.getByRole("dialog");
+    assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");
+    assert.equal(await dialog.getByLabel(/^Data/).isChecked(), true, "data default on");
+    assert.equal(await dialog.getByLabel("Download when done").isChecked(), true);
+    assert.match(await dialog.innerText(), /not encrypted/);
     const downloadPromise = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Export app" }).click();
+    await dialog.getByRole("button", { name: "Create backup" }).click();
     const download = await downloadPromise;
-    exportedPath = path.join(evidenceDir, "notes-export.zip");
+    exportedPath = path.join(evidenceDir, "notes-backup.zip");
     await download.saveAs(exportedPath);
     const bytes = fs.readFileSync(exportedPath);
     assert.equal(bytes.subarray(0, 2).toString(), "PK");
+    const row = card.locator("tbody tr").first();
+    await row.waitFor();
+    assert.match(await row.innerText(), /manual/);
+    assert.match(await row.innerText(), /Variables/);
+    assert.match(await row.innerText(), /Data/);
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(evidenceDir, "backups-card.png") });
   });
 
-  await step("import the export as a new app through the UI", async () => {
+  await step("backup settings save from a dialog", async () => {
+    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
+    await card.getByRole("button", { name: "Backup settings" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Scheduled backups").check();
+    await dialog.getByRole("button", { name: "Save backup settings" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Backup settings saved" }).waitFor();
+    await card.getByRole("button", { name: "Backup settings" }).click();
+    assert.equal(await page.getByRole("dialog").getByLabel("Scheduled backups").isChecked(), true, "the setting persisted");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  });
+
+  await step("a backup row downloads again and deletes after a confirmation", async () => {
+    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
+    const row = card.locator("tbody tr").first();
+    const downloadPromise = page.waitForEvent("download");
+    await row.getByRole("button", { name: "Download" }).click();
+    await downloadPromise;
+    await row.getByRole("button", { name: "Delete…" }).click();
+    await page.locator(".modal .button.danger").click();
+    await card.getByText("No backups yet").waitFor();
+  });
+
+  await step("import the archive as a new app through the UI", async () => {
     await page.goto(baseUrl + "/#/apps");
     await page.getByRole("heading", { name: "Apps" }).waitFor();
     await page.getByRole("button", { name: "Import app" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.locator("input[type=file]").setInputFiles(exportedPath);
-    await dialog.getByPlaceholder(/export passphrase/).fill("browser-export-passphrase-1");
+    assert.equal(await dialog.getByPlaceholder(/passphrase/).count(), 0, "there is no passphrase any more");
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-copy");
     await dialog.getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");
     await dialog.getByRole("button", { name: "Import app" }).click();

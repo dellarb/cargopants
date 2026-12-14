@@ -1,10 +1,11 @@
-//! D59: platform-owned local backups and deliberate same-app restore.
+//! D59/D80: platform-owned local archives and deliberate same-app restore.
 //!
-//! A backup is one ZIP archive of the app's **active release pair**: `pb_data` (PocketBase's
-//! SQLite databases, including their consistent on-disk state, and local uploads) plus the
-//! active release tree (`release/`). Both are captured together while the app's worker is
-//! stopped under the existing per-app operation lock and `maintenance` lifecycle, so the
-//! copy is consistent by construction.
+//! An archive is one ZIP of the app's **active release** (`release/`) and its settings
+//! (`backup.json`), plus two optional lenses: its variables (`variables.json`, plaintext) and
+//! its native data (`pb_data`: PocketBase's SQLite databases and local uploads). All are
+//! captured together while the app's worker is stopped under the existing per-app operation
+//! lock and `maintenance` lifecycle, so the copy is consistent by construction. The same
+//! archive restores over its own app or imports as a new one (D80).
 //!
 //! Archives live in `<data>/backups/<app id>/<trigger>/<backup id>.zip`: the directory
 //! embeds the app's stable identity and the trigger, one count-bounded set per trigger. The
@@ -14,8 +15,9 @@
 //! encryption behaviour. Workers run as their own identity and can read neither the archives
 //! nor another app's.
 //!
-//! Host state is never captured: the platform DB, keys, credentials, variables, logs, other
-//! apps, the backup directory itself and any external storage an app's own settings point at.
+//! Host state is never captured: the platform DB, keys, credentials, logs, other apps, the
+//! backup directory itself and any external storage an app's own settings point at. The
+//! variables lens writes the app's own variables, secret ones included, in plaintext.
 //!
 //! Triggers are per-app and off by default: a bounded interval and a required pre-activation
 //! backup. Retention is separate per trigger and bounded. Restore is manual only, requires an
@@ -26,7 +28,7 @@
 use crate::{
     activation::{Attempt, archive_error, random_hex},
     api::JsonBody,
-    db,
+    crypto, db,
     error::ApiError,
     logs::Level,
     platform::{POCKETBASE_VERSION, Platform},
@@ -34,8 +36,9 @@ use crate::{
 };
 use axum::{
     Json,
+    body::Body,
     extract::{Path as AppPath, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -52,7 +55,9 @@ use std::{
 use tokio::time::sleep;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use crate::portability::archive::{self, BLOCK};
+use crate::portability::archive::{self, ArchivedVariable, BLOCK, Metadata as BackupMetadata};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// One archive build or extraction is bounded. A timeout is a failed backup, never a
 /// silently incomplete one.
@@ -64,35 +69,6 @@ const INCOMING_PREFIX: &str = ".incoming-";
 const RESTORE_STAGE_PREFIX: &str = ".restore-stage-";
 const RESTORE_OLD: &str = ".restore-old";
 const LEDGER_LIMIT: u32 = 200;
-
-/// The exact entry-name rules of a backup archive. Written and read by the platform only,
-/// but validated on both sides as if it came from outside: `pb_data/…` is a portable path,
-/// `release/…` obeys the D7 release path rules, and `backup.json` is the single root file.
-fn backup_path(raw: &[u8]) -> Result<(String, bool), release::ArchiveError> {
-    if let Some(relative) = raw.strip_prefix(b"release/").filter(|s| !s.is_empty()) {
-        let (name, directory) = release::check_path(relative)?;
-        if relative.strip_suffix(b"/").unwrap_or(relative) != name.as_bytes() {
-            return Err(release::invalid("backup paths must be NFC", Some(&name)));
-        }
-        return Ok((format!("release/{name}"), directory));
-    }
-    let (name, directory) = release::portable_path(raw)?;
-    if raw.strip_suffix(b"/").unwrap_or(raw) != name.as_bytes() {
-        return Err(release::invalid("backup paths must be NFC", Some(&name)));
-    }
-    let known = match name.split_once('/') {
-        Some(("pb_data", _)) => true,
-        _ => match name.as_str() {
-            "pb_data" | "release" => directory,
-            crate::naming::BACKUP_METADATA_FILE => !directory,
-            _ => false,
-        },
-    };
-    if !known {
-        return Err(release::invalid("unexpected backup entry", Some(&name)));
-    }
-    Ok((name, directory))
-}
 
 /// Why one backup attempt did not produce a usable archive. Safe to log and return: it never
 /// contains a credential, file contents or an absolute host path.
@@ -128,24 +104,63 @@ impl Failure {
     }
 }
 
+/// Why an offline backup did not run or did not finish.
+enum Refusal {
+    /// Another operation holds the app; nothing was touched.
+    Busy(String),
+    /// The app has no active release to back up.
+    Undeployed,
+    Failed(Failure),
+}
+
 /// Which trigger produced an archive. The value is part of the archive's immutable identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     Scheduled,
     PreActivation,
+    Manual,
 }
 impl Trigger {
     pub fn as_str(self) -> &'static str {
         match self {
             Trigger::Scheduled => "scheduled",
             Trigger::PreActivation => "pre_activation",
+            Trigger::Manual => "manual",
         }
     }
     fn parse(s: &str) -> Option<Trigger> {
         match s {
             "scheduled" => Some(Trigger::Scheduled),
             "pre_activation" => Some(Trigger::PreActivation),
+            "manual" => Some(Trigger::Manual),
             _ => None,
+        }
+    }
+}
+
+/// D80: what an archive holds beyond the always-present release and app settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub variables: bool,
+    pub data: bool,
+}
+
+impl db::BackupSettings {
+    /// The lenses the settings give one automatic trigger.
+    fn scope_for(&self, trigger: Trigger) -> Scope {
+        match trigger {
+            Trigger::Scheduled => Scope {
+                variables: self.scheduled_variables,
+                data: self.scheduled_data,
+            },
+            Trigger::PreActivation => Scope {
+                variables: self.pre_variables,
+                data: self.pre_data,
+            },
+            Trigger::Manual => Scope {
+                variables: true,
+                data: true,
+            },
         }
     }
 }
@@ -206,6 +221,11 @@ pub(crate) struct SettingsPatch {
     pre_activation: Option<bool>,
     keep_scheduled: Option<u32>,
     keep_pre_activation: Option<u32>,
+    keep_manual: Option<u32>,
+    scheduled_variables: Option<bool>,
+    scheduled_data: Option<bool>,
+    pre_activation_variables: Option<bool>,
+    pre_activation_data: Option<bool>,
 }
 
 fn settings_json(s: &db::BackupSettings) -> Value {
@@ -215,6 +235,11 @@ fn settings_json(s: &db::BackupSettings) -> Value {
         "pre_activation": s.pre_activation,
         "keep_scheduled": s.keep_scheduled,
         "keep_pre_activation": s.keep_pre_activation,
+        "keep_manual": s.keep_manual,
+        "scheduled_variables": s.scheduled_variables,
+        "scheduled_data": s.scheduled_data,
+        "pre_activation_variables": s.pre_variables,
+        "pre_activation_data": s.pre_data,
     })
 }
 
@@ -227,6 +252,8 @@ fn backup_json(r: &db::BackupRow) -> Value {
         "created_at": r.created_at,
         "size_bytes": r.size_bytes,
         "files": r.files,
+        "variables": r.variables,
+        "data": r.data,
     })
 }
 
@@ -247,11 +274,10 @@ pub async fn patch(
 ) -> Result<Response, ApiError> {
     let patch: SettingsPatch = serde_json::from_value(Value::Object(body.into_iter().collect()))
         .map_err(|e| ApiError::bad_request(format!("invalid backup settings: {e}")))?;
-    if patch.scheduled.is_none()
-        && patch.interval_minutes.is_none()
-        && patch.pre_activation.is_none()
-        && patch.keep_scheduled.is_none()
-        && patch.keep_pre_activation.is_none()
+    if serde_json::to_value(&patch)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.values().all(Value::is_null)))
+        .unwrap_or(false)
     {
         return Err(ApiError::bad_request(
             "at least one backup setting is required",
@@ -267,6 +293,107 @@ pub struct RestoreRequest {
     id: String,
     /// Required: a restore replaces the app's data with the archive's copy.
     confirm: bool,
+    /// D80: restore the archive's variables. Default: whatever the archive holds.
+    variables: Option<bool>,
+    /// D80: restore the archive's native data. Default: whatever the archive holds.
+    data: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    /// Include the app's variables, in plaintext. Default true.
+    variables: Option<bool>,
+    /// Include the app's native data. Default true.
+    data: Option<bool>,
+}
+
+/// `POST /apps/{id}/backups`: take one manual archive now.
+pub async fn create(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+    JsonBody(body): JsonBody<CreateRequest>,
+) -> Result<Response, ApiError> {
+    let scope = Scope {
+        variables: body.variables.unwrap_or(true),
+        data: body.data.unwrap_or(true),
+    };
+    // A dropped connection must not abandon the capture half way: the app would stay in
+    // maintenance with its worker stopped. The task runs to its own end either way.
+    let row = tokio::spawn(async move { p.manual_backup(&id, scope).await })
+        .await
+        .map_err(|e| ApiError::internal("backup task", e))??;
+    Ok((StatusCode::CREATED, Json(backup_json(&row))).into_response())
+}
+
+/// `GET /apps/{id}/backups/{backup}/download`: stream one recorded archive as it is stored.
+pub async fn download(
+    State(p): State<Arc<Platform>>,
+    AppPath((id, backup)): AppPath<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (row, path) = p.recorded_archive(&id, &backup).await?;
+    let file = tokio::task::spawn_blocking(move || archive::read_file(&path))
+        .await
+        .map_err(|e| ApiError::internal("backup download", e))??;
+    let len = file
+        .metadata()
+        .map_err(|e| ApiError::internal("backup download", e.kind()))?
+        .len();
+    let name = format!(
+        "{id}-{}.zip",
+        row.snapshot.chars().take(8).collect::<String>()
+    );
+    // The open handle outlives a retention pass that removes the file mid-download.
+    let body = Body::from_stream(futures_util::stream::try_unfold(
+        (tokio::fs::File::from_std(file), len),
+        |(mut file, remaining)| async move {
+            if remaining == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let mut chunk = vec![0; remaining.min(64 * 1024) as usize];
+            tokio::io::AsyncReadExt::read_exact(&mut file, &mut chunk).await?;
+            let left = remaining - chunk.len() as u64;
+            Ok(Some((axum::body::Bytes::from(chunk), (file, left))))
+        },
+    ));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// `DELETE /apps/{id}/backups/{backup}`: forget one archive before rotation would.
+pub async fn delete(
+    State(p): State<Arc<Platform>>,
+    AppPath((id, backup)): AppPath<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (row, path) = p.recorded_archive(&id, &backup).await?;
+    let (idc, snap) = (id.clone(), row.snapshot.clone());
+    p.db.run(move |c| db::delete_backups(c, &idc, std::slice::from_ref(&snap)))
+        .await?;
+    tokio::task::spawn_blocking(move || release::remove_tree(&path))
+        .await
+        .map_err(|e| ApiError::internal("backup removal", e))?
+        .map_err(|e| ApiError::internal("backup removal", e.kind()))?;
+    p.logs.lifecycle(
+        &id,
+        Level::Info,
+        format!(
+            "backup {} deleted",
+            row.snapshot.chars().take(8).collect::<String>()
+        ),
+        json!({"operation": "backup_delete", "backup": row.snapshot, "trigger": row.trigger}),
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `POST /apps/{id}/restores`: deliberate, confirmed restore of one recorded archive.
@@ -318,20 +445,6 @@ pub(crate) fn valid_backup_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The archive metadata: the pair's binding, provenance and per-file digests. Written as
-/// `backup.json` inside the archive and verified on restore before anything is extracted.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BackupMetadata {
-    format_version: u32,
-    app_id: String,
-    release: String,
-    trigger: String,
-    captured_at: String,
-    pocketbase: String,
-    files: BTreeMap<String, String>,
-}
-
 /// Due when the last attempt is at least one interval old; a never-attempted enabled app is
 /// due at the next tick. Intervals are bounded (1 minute to 7 days).
 fn due(now: time::OffsetDateTime, last_attempt: Option<&str>, interval_minutes: u32) -> bool {
@@ -372,6 +485,7 @@ fn validate_settings(s: &db::BackupSettings) -> Result<(), ApiError> {
         1,
         db::MAX_BACKUP_KEEP,
     )?;
+    bounds("keep_manual", s.keep_manual, 1, db::MAX_BACKUP_KEEP)?;
     Ok(())
 }
 
@@ -384,6 +498,36 @@ struct Built {
     created_at: String,
 }
 
+/// What a build needs beyond the trees it streams: the optional plaintext variables and the
+/// app settings and release note that make the archive importable.
+struct Capture {
+    variables: Option<Zeroizing<Vec<u8>>>,
+    platform_settings: BTreeMap<String, String>,
+    release_notes: Option<String>,
+}
+
+/// A private copy of the app's data made portable for an archive (D80). Removed on drop, so
+/// every path out of a backup, including a failure, leaves nothing behind.
+struct StagedData(PathBuf);
+
+impl Drop for StagedData {
+    fn drop(&mut self) {
+        if let Err(e) = release::remove_tree(&self.0) {
+            eprintln!("could not remove the backup staging: {}", e.kind());
+        }
+    }
+}
+
+fn api_failure(prefix: &str, e: ApiError) -> Failure {
+    if e.status == StatusCode::INSUFFICIENT_STORAGE {
+        Failure::space(format!("{prefix}: {}", e.message))
+    } else if e.status == StatusCode::PAYLOAD_TOO_LARGE {
+        Failure::too_large(format!("{prefix}: {}", e.message))
+    } else {
+        Failure::new(format!("{prefix}: {}", e.message))
+    }
+}
+
 fn io_error(e: std::io::Error) -> Failure {
     match e.raw_os_error() {
         Some(libc::ENOSPC | libc::EDQUOT) => Failure::space("the data filesystem is out of space"),
@@ -394,11 +538,14 @@ fn io_error(e: std::io::Error) -> Failure {
 /// Write the archive to a private incoming file and publish it atomically. Runs on the
 /// blocking pool: it streams `pb_data/` and `release/` straight from the (stopped) app tree,
 /// so no second copy of the data is staged on disk.
+#[allow(clippy::too_many_arguments)]
 fn build_archive(
     p: &Platform,
     app: &str,
     release_version: &str,
     trigger: Trigger,
+    scope: Scope,
+    capture: Capture,
     data: &Path,
     release_dir: &Path,
     deadline: Instant,
@@ -408,9 +555,11 @@ fn build_archive(
     p.backups.create_dir(&dir).map_err(io_error)?;
     // Enumerate first: the bound is checked before any byte is written.
     let mut entries = Vec::new();
-    archive::list_tree(data, &mut entries, "pb_data".into(), deadline).map_err(|e| {
-        Failure::too_large(format!("the app data cannot be backed up: {}", e.message))
-    })?;
+    if scope.data {
+        archive::list_tree(data, &mut entries, "pb_data".into(), deadline).map_err(|e| {
+            Failure::too_large(format!("the app data cannot be backed up: {}", e.message))
+        })?;
+    }
     archive::list_tree(release_dir, &mut entries, "release".into(), deadline).map_err(|e| {
         Failure::too_large(format!(
             "the release tree cannot be backed up: {}",
@@ -479,6 +628,23 @@ fn build_archive(
                 .map_err(|_| Failure::new("the archive could not be written"))?,
         }
     }
+    if let Some(variables) = &capture.variables {
+        p.check_physical_space(variables.len() as u64 + BLOCK)
+            .map_err(|e| {
+                Failure::space(format!(
+                    "the backup would breach the host floor: {}",
+                    e.message
+                ))
+            })?;
+        zip.start_file(archive::VARIABLES, options)
+            .map_err(|_| Failure::new("the archive could not be written"))?;
+        zip.write_all(variables)
+            .map_err(|_| Failure::new("the archive could not be written"))?;
+        files.insert(
+            archive::VARIABLES.to_string(),
+            format!("{:x}", Sha256::digest(variables.as_slice())),
+        );
+    }
     let created_at = db::now_string();
     let metadata = BackupMetadata {
         format_version: 1,
@@ -488,6 +654,10 @@ fn build_archive(
         captured_at: created_at.clone(),
         pocketbase: POCKETBASE_VERSION.to_string(),
         files,
+        variables: capture.variables.is_some(),
+        data: scope.data,
+        platform_settings: capture.platform_settings,
+        release_notes: capture.release_notes,
     };
     let bytes = serde_json::to_vec(&metadata)
         .map_err(|_| Failure::new("the backup metadata could not be encoded"))?;
@@ -540,7 +710,7 @@ fn build_archive(
 /// the same validation restore applies, so a published archive is always restorable.
 fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<(), String> {
     let deadline = Instant::now() + BACKUP_TIMEOUT;
-    let extracted = inspect_and_extract(p, path, None, deadline).map_err(|e| e.message)?;
+    let extracted = inspect_and_extract(p, path, None, deadline, true).map_err(|e| e.message)?;
     let meta = extracted.metadata;
     if meta.app_id != app {
         return Err("the archive belongs to another app".into());
@@ -550,16 +720,20 @@ fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<(), String> {
 
 struct Extracted {
     metadata: BackupMetadata,
+    /// The archive's variables, read and digest-checked in memory (never written to disk).
+    variables: Vec<ArchivedVariable>,
 }
 
 /// Validate an archive and, when `target` is given, extract it there. Every entry's size and
-/// digest must match `backup.json`, paths obey the backup rules, and nothing outside the
+/// digest must match `backup.json`, paths obey the archive rules, and nothing outside the
 /// staging tree can be addressed. Used both to verify a new archive and to stage a restore.
+/// `want_data` false leaves `pb_data` out of the extraction (a restore without data).
 fn inspect_and_extract(
     p: &Platform,
     path: &Path,
     target: Option<&Path>,
     deadline: Instant,
+    want_data: bool,
 ) -> Result<Extracted, ApiError> {
     let (mut zip, headers) = archive::open_zip(path, deadline)?;
     let plan = release::inspect_entries(
@@ -571,7 +745,7 @@ fn inspect_and_extract(
             if Instant::now() >= deadline {
                 return Err(release::ArchiveError::Timeout);
             }
-            backup_path(raw)
+            archive::path(raw)
         },
     )
     .map_err(archive_error)?;
@@ -609,9 +783,21 @@ fn inspect_and_extract(
             metadata.pocketbase.chars().take(32).collect::<String>()
         )));
     }
-    if !plan.files.iter().any(|e| e.path == "pb_data/data.db") {
+    let has_data = plan.files.iter().any(|e| e.path.starts_with("pb_data/"));
+    if metadata.data && !plan.files.iter().any(|e| e.path == "pb_data/data.db") {
         return Err(ApiError::validation(
             "the backup archive has no pb_data/data.db",
+        ));
+    }
+    if !metadata.data && has_data {
+        return Err(ApiError::validation(
+            "the backup archive holds data its metadata does not declare",
+        ));
+    }
+    let has_variables = plan.files.iter().any(|e| e.path == archive::VARIABLES);
+    if metadata.variables != has_variables {
+        return Err(ApiError::validation(
+            "the backup archive's variables do not match its metadata",
         ));
     }
     if metadata.files.len() + 1 != plan.files.len()
@@ -623,8 +809,30 @@ fn inspect_and_extract(
             "the backup metadata does not describe exactly the archive's files",
         ));
     }
+    let mut variables = Vec::new();
+    if metadata.variables {
+        let entry = plan
+            .files
+            .iter()
+            .find(|e| e.path == archive::VARIABLES)
+            .ok_or_else(|| ApiError::validation("the backup archive has no variables"))?;
+        let raw = Zeroizing::new(archive::read_small(
+            &mut zip,
+            entry,
+            archive::VARIABLE_BYTES,
+        )?);
+        if metadata.files.get(archive::VARIABLES) != Some(&format!("{:x}", Sha256::digest(&*raw))) {
+            return Err(ApiError::validation(
+                "the archive's variables do not match their recorded digest",
+            ));
+        }
+        variables = archive::parse_variables(&raw)?;
+    }
     let Some(target) = target else {
-        return Ok(Extracted { metadata });
+        return Ok(Extracted {
+            metadata,
+            variables,
+        });
     };
     let mut dirs = std::collections::BTreeSet::new();
     fn make(
@@ -643,12 +851,20 @@ fn inspect_and_extract(
         dirs.insert(path.to_path_buf());
         Ok(())
     }
+    let skipped = |name: &str| {
+        name == crate::naming::BACKUP_METADATA_FILE
+            || name == archive::VARIABLES
+            || (!want_data && (name == "pb_data" || name.starts_with("pb_data/")))
+    };
     for dir in &plan.directories {
+        if skipped(dir) {
+            continue;
+        }
         let dest = target.join(dir);
         make(&dest, target, &mut dirs)?;
     }
     for file in &plan.files {
-        if file.path == crate::naming::BACKUP_METADATA_FILE {
+        if skipped(&file.path) {
             continue;
         }
         let dest = target.join(&file.path);
@@ -680,7 +896,10 @@ fn inspect_and_extract(
         out.sync_all().map_err(|e| map_io(&e))?;
         p.check_physical_space(BLOCK)?;
     }
-    Ok(Extracted { metadata })
+    Ok(Extracted {
+        metadata,
+        variables,
+    })
 }
 
 fn map_io(e: &std::io::Error) -> ApiError {
@@ -770,6 +989,21 @@ impl Platform {
                 if let Some(v) = patch.keep_pre_activation {
                     s.keep_pre_activation = v;
                 }
+                if let Some(v) = patch.keep_manual {
+                    s.keep_manual = v;
+                }
+                if let Some(v) = patch.scheduled_variables {
+                    s.scheduled_variables = v;
+                }
+                if let Some(v) = patch.scheduled_data {
+                    s.scheduled_data = v;
+                }
+                if let Some(v) = patch.pre_activation_variables {
+                    s.pre_variables = v;
+                }
+                if let Some(v) = patch.pre_activation_data {
+                    s.pre_data = v;
+                }
                 Ok::<_, rusqlite::Error>(s)
             })
             .await?;
@@ -790,12 +1024,77 @@ impl Platform {
                 "pre_activation": changed.pre_activation,
                 "keep_scheduled": changed.keep_scheduled,
                 "keep_pre_activation": changed.keep_pre_activation,
+                "keep_manual": changed.keep_manual,
+                "scheduled_variables": changed.scheduled_variables,
+                "scheduled_data": changed.scheduled_data,
+                "pre_activation_variables": changed.pre_variables,
+                "pre_activation_data": changed.pre_data,
             }),
         );
         self.backups_view(&app.id).await
     }
 
-    /// Build one backup of the app's active release pair. The caller has already stopped the
+    /// Read what the archive carries beyond the trees: the app settings and release note
+    /// always, the plaintext variables when the lens is on.
+    async fn capture(&self, id: &str, version: &str, scope: Scope) -> Result<Capture, Failure> {
+        let (idc, v) = (id.to_string(), version.to_string());
+        let (rows, release) = self
+            .db
+            .run(move |c| -> rusqlite::Result<_> {
+                Ok((db::list_variables(c, &idc)?, db::get_release(c, &idc, &v)?))
+            })
+            .await
+            .map_err(|e| Failure::new(format!("reading the app's settings: {e}")))?;
+        let mut platform_settings = BTreeMap::new();
+        let mut variables = Vec::new();
+        for row in rows {
+            if crate::validate::is_reserved_prefix(&row.name) {
+                if let Some(value) = row.value {
+                    platform_settings.insert(row.name, value);
+                }
+                continue;
+            }
+            if !scope.variables {
+                continue;
+            }
+            let value = match (row.secret, row.value, row.sealed) {
+                (false, Some(value), _) => value,
+                (true, _, Some(sealed)) => {
+                    let bytes = self
+                        .crypto
+                        .open(&sealed, &crypto::aad(id, &row.name))
+                        .map_err(|_| Failure::new("a stored variable cannot be decrypted"))?;
+                    String::from_utf8(bytes)
+                        .map_err(|_| Failure::new("a stored variable is not valid text"))?
+                }
+                _ => return Err(Failure::new("a stored variable has no value")),
+            };
+            variables.push(ArchivedVariable {
+                name: row.name,
+                value,
+                secret: row.secret,
+            });
+        }
+        let variables = if scope.variables {
+            let bytes = Zeroizing::new(
+                serde_json::to_vec(&variables)
+                    .map_err(|_| Failure::new("the variables could not be encoded"))?,
+            );
+            if bytes.len() as u64 > archive::VARIABLE_BYTES {
+                return Err(Failure::too_large("the encoded variables exceed 4 MiB"));
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        Ok(Capture {
+            variables,
+            platform_settings,
+            release_notes: release.and_then(|r| r.notes),
+        })
+    }
+
+    /// Build one backup of the app's active release. The caller has already stopped the
     /// worker (the scheduled/restore paths do it themselves; activation has just stopped it)
     /// and no other writer exists for this app.
     pub(crate) async fn backup_stopped(
@@ -803,20 +1102,33 @@ impl Platform {
         id: &str,
         version: &str,
         trigger: Trigger,
+        scope: Scope,
     ) -> Result<db::BackupRow, Failure> {
         let app_dir = self.app_dir(id);
         let release_dir = self
             .release_path(id, version)
             .map_err(|e| Failure::new(format!("the active release is not usable: {e}")))?;
         let data_dir = app_dir.join("pb_data");
-        if !data_dir.is_dir() {
+        if scope.data && !data_dir.is_dir() {
             return Err(Failure::new("the app has no pb_data to back up"));
         }
+        let capture = self.capture(id, version, scope).await?;
+        // D80: data in an archive is portable, so it can import on another host: the app's
+        // managed PocketBase account is removed and its settings are stored readable without
+        // this host's key. That is done on a private copy, never on the live data.
+        let staged = if scope.data {
+            Some(self.portable_data(id, &data_dir).await?)
+        } else {
+            None
+        };
+        let data_source = staged
+            .as_ref()
+            .map_or_else(|| data_dir.clone(), |s| s.0.join("pb_data"));
         let p = self.clone();
         let (idc, v, dir, rel) = (
             id.to_string(),
             version.to_string(),
-            data_dir.clone(),
+            data_source,
             release_dir.clone(),
         );
         let built = tokio::task::spawn_blocking(move || {
@@ -825,6 +1137,8 @@ impl Platform {
                 &idc,
                 &v,
                 trigger,
+                scope,
+                capture,
                 &dir,
                 &rel,
                 Instant::now() + BACKUP_TIMEOUT,
@@ -832,6 +1146,7 @@ impl Platform {
         })
         .await
         .map_err(|e| Failure::new(format!("the backup task failed: {e}")))??;
+        drop(staged);
         let row = db::BackupRow {
             app_id: id.to_string(),
             snapshot: built.id,
@@ -840,6 +1155,8 @@ impl Platform {
             created_at: built.created_at,
             size_bytes: built.size_bytes,
             files: built.files,
+            variables: scope.variables,
+            data: scope.data,
         };
         let stored = row.clone();
         let at = db::now_string();
@@ -866,12 +1183,79 @@ impl Platform {
                 "backup": row.snapshot,
                 "size_bytes": row.size_bytes,
                 "files": row.files,
+                "variables": scope.variables,
+                "data": scope.data,
             }),
         );
         // Rotation only ever runs after a complete archive is published, so the last good
         // backup is never removed by a failed attempt.
         self.retain_in_background(&row.app_id, trigger);
         Ok(row)
+    }
+
+    /// Copy the stopped app's data aside and make the copy portable (D80). Nothing here
+    /// touches the live tree.
+    async fn portable_data(
+        self: &Arc<Self>,
+        id: &str,
+        data_dir: &Path,
+    ) -> Result<StagedData, Failure> {
+        let uid = self
+            .app_uid(id)
+            .await
+            .map_err(|e| Failure::new(format!("the app has no isolation identity: {e}")))?;
+        let tmp = self.app_dir(id).join("tmp");
+        let stage = tmp.join(format!("staging-backup-{}", random_hex()));
+        self.check_physical_space(BLOCK)
+            .map_err(|e| api_failure("the backup would breach the host floor", e))?;
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true).mode(0o700);
+        b.create(&stage).map_err(io_error)?;
+        let staged = StagedData(stage.clone());
+        let p = self.clone();
+        let (source, dest) = (data_dir.to_path_buf(), stage.clone());
+        tokio::task::spawn_blocking(move || {
+            archive::copy_data(&p, &source, &dest, Instant::now() + BACKUP_TIMEOUT)
+        })
+        .await
+        .map_err(|e| Failure::new(format!("the backup task failed: {e}")))?
+        .map_err(|e| {
+            if e.status == StatusCode::INSUFFICIENT_STORAGE {
+                api_failure("copying the app data", e)
+            } else {
+                Failure::too_large(format!("the app data cannot be backed up: {}", e.message))
+            }
+        })?;
+        crate::delegated::sanitize_snapshot(self, id, uid, &stage)
+            .await
+            .map_err(|e| api_failure("making the app data portable", e))?;
+        Ok(staged)
+    }
+
+    /// The recorded archive of this app by exact ID, and where it is stored.
+    async fn recorded_archive(
+        &self,
+        id: &str,
+        backup: &str,
+    ) -> Result<(db::BackupRow, PathBuf), ApiError> {
+        if !valid_backup_id(backup) {
+            return Err(ApiError::bad_request(
+                "the backup must be the exact 64-character lowercase hexadecimal ID",
+            ));
+        }
+        let app = self.app_row(id).await?;
+        let (idc, wanted) = (app.id.clone(), backup.to_string());
+        let row = self
+            .db
+            .run(move |c| db::backup_by_snapshot(c, &idc, &wanted))
+            .await?
+            .ok_or_else(backup_not_found)?;
+        let trigger = Trigger::parse(&row.trigger).ok_or_else(backup_not_found)?;
+        let path = self.backups.archive(&app.id, trigger, &row.snapshot);
+        if !path.is_file() {
+            return Err(backup_not_found());
+        }
+        Ok((row, path))
     }
 
     /// Count-based rotation for one app and trigger: delete the rows and files beyond the
@@ -891,6 +1275,7 @@ impl Platform {
             let keep = match trigger {
                 Trigger::Scheduled => settings.keep_scheduled,
                 Trigger::PreActivation => settings.keep_pre_activation,
+                Trigger::Manual => settings.keep_manual,
             };
             let idc = id.clone();
             let old = match p
@@ -960,28 +1345,80 @@ impl Platform {
             if app.lifecycle != "deployed" || app.active_version.is_none() {
                 continue;
             }
-            self.scheduled_backup(&id, app).await;
+            self.scheduled_backup(&id, settings.scope_for(Trigger::Scheduled))
+                .await;
         }
     }
 
-    /// A scheduled backup: enter the app's exclusive offline maintenance, drain, stop,
-    /// capture, and restore exactly the prior run/sleep/disabled behaviour.
-    async fn scheduled_backup(self: &Arc<Self>, id: &str, app: db::AppRow) {
+    /// A scheduled backup: a logged skip when the app is busy, a recorded failure otherwise.
+    async fn scheduled_backup(self: &Arc<Self>, id: &str, scope: Scope) {
+        match self.offline_backup(id, Trigger::Scheduled, scope).await {
+            Ok(_) => {}
+            Err(Refusal::Busy(reason)) => self.note_skip(id, &reason),
+            Err(Refusal::Undeployed | Refusal::Failed(_)) => {}
+        }
+    }
+
+    /// `POST /apps/{id}/backups`: the same offline capture on demand. A busy app is an
+    /// error here, not a skip, because somebody is waiting for the answer.
+    pub(crate) async fn manual_backup(
+        self: &Arc<Self>,
+        id: &str,
+        scope: Scope,
+    ) -> Result<db::BackupRow, ApiError> {
+        self.app_row(id).await?;
+        match self.offline_backup(id, Trigger::Manual, scope).await {
+            Ok(row) => Ok(row),
+            Err(Refusal::Busy(reason)) => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "operation_in_progress",
+                format!("{reason}; nothing was backed up, try again"),
+            )),
+            Err(Refusal::Undeployed) => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "app_undeployed",
+                "activate a release before taking a backup",
+            )),
+            Err(Refusal::Failed(f)) => Err(if f.space {
+                ApiError::new(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "insufficient_storage",
+                    f.reason,
+                )
+            } else if f.too_large {
+                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", f.reason)
+            } else {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed", f.reason)
+            }),
+        }
+    }
+
+    /// Enter the app's exclusive offline maintenance, drain, stop, capture, and restore
+    /// exactly the prior run/sleep/disabled behaviour.
+    async fn offline_backup(
+        self: &Arc<Self>,
+        id: &str,
+        trigger: Trigger,
+        scope: Scope,
+    ) -> Result<db::BackupRow, Refusal> {
+        let Ok(app) = self.app_row(id).await else {
+            return Err(Refusal::Undeployed);
+        };
         let rt = self.runtime_for(&app.id, app.port);
         let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
-            self.note_skip(id, "another operation on this app is running");
-            return;
+            return Err(Refusal::Busy(
+                "another operation on this app is running".into(),
+            ));
         };
         let Ok(app) = self.app_row(id).await else {
-            return;
+            return Err(Refusal::Undeployed);
         };
         let (Some(version), "deployed") = (app.active_version.clone(), app.lifecycle.as_str())
         else {
-            return;
+            return Err(Refusal::Undeployed);
         };
         if app.activation_intent.is_some() {
-            self.note_skip(id, "the app is in another operation");
-            return;
+            return Err(Refusal::Busy("the app is in another operation".into()));
         }
         let mode = self.app_mode(id).await;
         let mut slot = rt.worker.lock().await;
@@ -1005,11 +1442,10 @@ impl Platform {
         );
         if let Err(e) = self.enter_maintenance(id, &attempt, None).await {
             drop(slot);
-            self.note_skip(
-                id,
-                &format!("the app could not enter maintenance: {}", e.message),
-            );
-            return;
+            return Err(Refusal::Busy(format!(
+                "the app could not enter maintenance: {}",
+                e.message
+            )));
         }
         self.drain(&rt).await;
         if rt
@@ -1019,18 +1455,17 @@ impl Platform {
         {
             // Bounded drain failure: nothing was stopped, so finish and keep serving.
             drop(slot);
-            self.note_skip(id, "requests did not drain within 5 s");
             if let Err(e) = self.finish(id, Some(&version), None, None, None).await {
                 eprintln!("app {id}: recording the backup skip: {}", e.message);
             }
             let _ = self.reload_routes().await;
-            return;
+            return Err(Refusal::Busy("requests did not drain within 5 s".into()));
         }
         let capacity = match slot.take() {
             Some(w) => Some(self.stop_worker(&rt, w, "backup").await),
             None => None,
         };
-        let result = self.backup_stopped(id, &version, Trigger::Scheduled).await;
+        let result = self.backup_stopped(id, &version, trigger, scope).await;
         // Put the prior behaviour back exactly: restart only a worker that was running. A
         // backup changes neither code nor data, so a dormant, sleeping or disabled app is
         // left as it was and needs no validation start.
@@ -1071,25 +1506,29 @@ impl Platform {
             eprintln!("app {id}: recording the backup outcome: {}", e.message);
         }
         let _ = self.reload_routes().await;
-        if let Err(f) = result {
-            let at = db::now_string();
-            let reason = f.reason.clone();
-            let idc = id.to_string();
-            let _ = self
-                .db
-                .run(move |c| db::record_backup_attempt(c, &idc, &at, "failed", Some(&reason)))
-                .await;
-            let level = if f.space || f.too_large {
-                Level::Warn
-            } else {
-                Level::Error
-            };
-            self.logs.lifecycle(
-                id,
-                level,
-                format!("scheduled backup failed: {}", f.reason),
-                json!({"operation": "backup", "trigger": "scheduled", "release": version}),
-            );
+        match result {
+            Ok(row) => Ok(row),
+            Err(f) => {
+                let at = db::now_string();
+                let reason = f.reason.clone();
+                let idc = id.to_string();
+                let _ = self
+                    .db
+                    .run(move |c| db::record_backup_attempt(c, &idc, &at, "failed", Some(&reason)))
+                    .await;
+                let level = if f.space || f.too_large {
+                    Level::Warn
+                } else {
+                    Level::Error
+                };
+                self.logs.lifecycle(
+                    id,
+                    level,
+                    format!("{} backup failed: {}", trigger.as_str(), f.reason),
+                    json!({"operation": "backup", "trigger": trigger.as_str(), "release": version}),
+                );
+                Err(Refusal::Failed(f))
+            }
         }
     }
 
@@ -1138,8 +1577,18 @@ impl Platform {
         id: &str,
         version: &str,
     ) -> Result<db::BackupRow, crate::lifecycle::StartError> {
+        let idc = id.to_string();
+        let scope = self
+            .db
+            .run(move |c| db::backup_settings(c, &idc))
+            .await
+            .map(|s| s.scope_for(Trigger::PreActivation))
+            .unwrap_or(Scope {
+                variables: true,
+                data: true,
+            });
         match self
-            .backup_stopped(id, version, Trigger::PreActivation)
+            .backup_stopped(id, version, Trigger::PreActivation, scope)
             .await
         {
             Ok(row) => Ok(row),
@@ -1209,6 +1658,13 @@ impl Platform {
             .await?
             .ok_or_else(backup_not_found)?;
         let trigger = Trigger::parse(&row.trigger).ok_or_else(backup_not_found)?;
+        let want_data = req.data.unwrap_or(row.data);
+        let want_variables = req.variables.unwrap_or(row.variables);
+        if (want_data && !row.data) || (want_variables && !row.variables) {
+            return Err(ApiError::bad_request(
+                "this backup does not hold the data or variables you asked to restore",
+            ));
+        }
         let release = row.release.clone();
         let archive_path = self.backups.archive(id, trigger, &row.snapshot);
         if !archive_path.is_file() {
@@ -1292,14 +1748,30 @@ impl Platform {
             || (mode == crate::platform::Mode::OnDemand && running);
 
         // Stage and validate the exact archive before touching the live tree.
+        let previous_variables = if want_variables {
+            let idc = id.to_string();
+            self.db
+                .run(move |c| db::list_variables(c, &idc))
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| !crate::validate::is_reserved_prefix(&r.name))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let staged = self
-            .stage_restore(&app_dir, id, &archive_path, &row, &live_release)
+            .stage_restore(&app_dir, id, &archive_path, &row, &live_release, want_data)
             .await;
-        let (staged_data, stage_dir) = match staged {
+        let (staged_data, stage_dir, archived_variables) = match staged {
             Ok(v) => v,
             Err(e) => {
                 let details = e.details.clone();
                 let message = e.message.clone();
+                // `abort_restore` takes the worker slot again.
+                drop(slot);
                 self.abort_restore(id, &rt, &current, capacity, mode, running, uid)
                     .await?;
                 let mut out = restore_failed(message);
@@ -1314,17 +1786,22 @@ impl Platform {
         // restored pair has passed readiness.
         let old = app_dir.join(RESTORE_OLD);
         let swapped = (|| -> std::io::Result<()> {
+            let Some(staged_data) = &staged_data else {
+                return Ok(());
+            };
             release::remove_tree(&old)?;
             fs::rename(app_dir.join("pb_data"), &old)?;
-            fs::rename(&staged_data, app_dir.join("pb_data"))?;
+            fs::rename(staged_data, app_dir.join("pb_data"))?;
             File::open(&app_dir)?.sync_all()
         })();
         if let Err(e) = swapped {
             // Put back whatever moved; the live tree is authoritative.
-            if !app_dir.join("pb_data").is_dir() {
+            if want_data && !app_dir.join("pb_data").is_dir() {
                 let _ = fs::rename(&old, app_dir.join("pb_data"));
             }
             release::remove_tree(&stage_dir).ok();
+            // `abort_restore` takes the worker slot again.
+            drop(slot);
             self.abort_restore(id, &rt, &current, capacity, mode, running, uid)
                 .await?;
             return Err(restore_failed(format!(
@@ -1336,10 +1813,14 @@ impl Platform {
             && let Err(e) = crate::isolation::prepare_app_tree(&app_dir, owner)
         {
             // Ownership could not be restored: roll the pair back rather than serve it.
-            release::remove_tree(&app_dir.join("pb_data")).ok();
-            let _ = fs::rename(&old, app_dir.join("pb_data"));
+            if want_data {
+                release::remove_tree(&app_dir.join("pb_data")).ok();
+                let _ = fs::rename(&old, app_dir.join("pb_data"));
+            }
             let _ = crate::isolation::prepare_app_tree(&app_dir, owner);
             release::remove_tree(&stage_dir).ok();
+            // `abort_restore` takes the worker slot again.
+            drop(slot);
             self.abort_restore(id, &rt, &current, capacity, mode, running, Some(owner))
                 .await?;
             return Err(restore_failed(format!(
@@ -1348,6 +1829,51 @@ impl Platform {
             .state(self.state_of(id).await.unwrap_or(Value::Null)));
         }
 
+        // D80: archived data is portable, so it has no managed PocketBase account: put the
+        // app's own back before anything starts. Then the archive's variables replace the
+        // app's current ones, so the restored pair starts with them. A failure here, or a
+        // failed start below, puts the previous data and variables back.
+        let mut variables_applied = false;
+        let mut prepared: Result<(), ApiError> = Ok(());
+        if want_data {
+            prepared = match uid {
+                Some(owner) => crate::delegated::ensure_identity(self, id, owner)
+                    .await
+                    .map(|_| ()),
+                None => Err(ApiError::internal(
+                    "restore",
+                    "the app has no isolation identity",
+                )),
+            };
+        }
+        if prepared.is_ok() && want_variables {
+            prepared = match crate::portability::archive_changes(self, id, archived_variables) {
+                Ok(changes) => self.replace_variables(id, changes).await,
+                Err(e) => Err(e),
+            };
+            variables_applied = prepared.is_ok();
+        }
+        if let Err(e) = prepared {
+            if variables_applied {
+                self.put_back_variables(id, &previous_variables).await;
+            }
+            if want_data {
+                release::remove_tree(&app_dir.join("pb_data")).ok();
+                let _ = fs::rename(&old, app_dir.join("pb_data"));
+                if let (Some(uid), true) = (uid, self.isolation.identities) {
+                    let _ = crate::isolation::prepare_app_tree(&app_dir, uid);
+                }
+            }
+            release::remove_tree(&stage_dir).ok();
+            // `abort_restore` takes the worker slot again.
+            drop(slot);
+            self.abort_restore(id, &rt, &current, capacity, mode, running, uid)
+                .await?;
+            return Err(
+                restore_failed(format!("the archive could not be applied: {}", e.message))
+                    .state(self.state_of(id).await.unwrap_or(Value::Null)),
+            );
+        }
         let Some(capacity) = capacity else {
             // Unreachable: a validation start always reserved a slot.
             release::remove_tree(&old).ok();
@@ -1402,6 +1928,8 @@ impl Platform {
                     "release": release,
                     "captured_at": row.created_at,
                     "previous_release": current,
+                    "variables": want_variables,
+                    "data": want_data,
                     "outcome": "restored",
                     "state": self.state_of(id).await.unwrap_or(Value::Null),
                 }))
@@ -1409,10 +1937,15 @@ impl Platform {
             Err((e, capacity)) => {
                 // The restored pair did not pass readiness: roll the whole pair back and put
                 // the previous release and data back exactly as they were.
-                release::remove_tree(&app_dir.join("pb_data")).ok();
-                let _ = fs::rename(&old, app_dir.join("pb_data"));
+                if want_data {
+                    release::remove_tree(&app_dir.join("pb_data")).ok();
+                    let _ = fs::rename(&old, app_dir.join("pb_data"));
+                }
                 if let (Some(uid), true) = (uid, self.isolation.identities) {
                     let _ = crate::isolation::prepare_app_tree(&app_dir, uid);
+                }
+                if variables_applied {
+                    self.put_back_variables(id, &previous_variables).await;
                 }
                 release::remove_tree(&stage_dir).ok();
                 let mut health = "unknown";
@@ -1491,7 +2024,8 @@ impl Platform {
         archive_path: &Path,
         row: &db::BackupRow,
         live_release: &Path,
-    ) -> Result<(PathBuf, PathBuf), ApiError> {
+        want_data: bool,
+    ) -> Result<(Option<PathBuf>, PathBuf, Vec<ArchivedVariable>), ApiError> {
         let stage = app_dir.join(format!("{RESTORE_STAGE_PREFIX}{}", random_hex()));
         let mut b = fs::DirBuilder::new();
         b.mode(0o700);
@@ -1516,12 +2050,13 @@ impl Platform {
             let app = app.to_string();
             let release = row.release.clone();
             let live = live_release.to_path_buf();
-            move || -> Result<(), ApiError> {
+            move || -> Result<Vec<ArchivedVariable>, ApiError> {
                 let extracted = inspect_and_extract(
                     &p,
                     &archive,
                     Some(&stage),
                     Instant::now() + BACKUP_TIMEOUT,
+                    want_data,
                 )?;
                 if extracted.metadata.app_id != app {
                     return Err(ApiError::validation(
@@ -1535,39 +2070,44 @@ impl Platform {
                 }
                 let staged_data = stage.join("pb_data");
                 let staged_release = stage.join("release");
-                for (what, dir) in [("pb_data", &staged_data), ("release", &staged_release)] {
-                    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-                        return Err(ApiError::validation(format!(
-                            "the archive's {what} is missing or not a directory"
-                        )));
-                    }
+                if !fs::symlink_metadata(&staged_release).is_ok_and(|m| m.is_dir()) {
+                    return Err(ApiError::validation(
+                        "the archive's release is missing or not a directory",
+                    ));
                 }
-                let db_file = staged_data.join("data.db");
-                // The staged copy is disposable: read-write lets SQLite recover a WAL that
-                // the stopped worker left behind before the check.
-                let conn = rusqlite::Connection::open_with_flags(
-                    &db_file,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-                )
-                .map_err(|e| {
-                    ApiError::validation(format!(
-                        "the archive's PocketBase data has no usable data.db: {e}"
-                    ))
-                })?;
-                let verdict: String = conn
-                    .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                if want_data {
+                    if !fs::symlink_metadata(&staged_data).is_ok_and(|m| m.is_dir()) {
+                        return Err(ApiError::validation(
+                            "the archive's pb_data is missing or not a directory",
+                        ));
+                    }
+                    let db_file = staged_data.join("data.db");
+                    // The staged copy is disposable: read-write lets SQLite recover a WAL that
+                    // the stopped worker left behind before the check.
+                    let conn = rusqlite::Connection::open_with_flags(
+                        &db_file,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                    )
                     .map_err(|e| {
                         ApiError::validation(format!(
-                            "the archive's PocketBase data could not be checked: {e}"
+                            "the archive's PocketBase data has no usable data.db: {e}"
                         ))
                     })?;
-                if verdict != "ok" {
-                    return Err(ApiError::validation(format!(
-                        "the archive's PocketBase data is not consistent: {}",
-                        verdict.chars().take(200).collect::<String>()
-                    )));
+                    let verdict: String = conn
+                        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                        .map_err(|e| {
+                            ApiError::validation(format!(
+                                "the archive's PocketBase data could not be checked: {e}"
+                            ))
+                        })?;
+                    if verdict != "ok" {
+                        return Err(ApiError::validation(format!(
+                            "the archive's PocketBase data is not consistent: {}",
+                            verdict.chars().take(200).collect::<String>()
+                        )));
+                    }
+                    drop(conn);
                 }
-                drop(conn);
                 let staged_hash = release::hash_tree(&staged_release)
                     .map_err(|e| ApiError::validation(format!("hashing the archived release: {e}")))?;
                 let live_hash = release::hash_tree(&live)
@@ -1577,13 +2117,13 @@ impl Platform {
                         "the archive's release tree does not match the stored release; refusing to restore a mismatched pair",
                     ));
                 }
-                Ok(())
+                Ok(extracted.variables)
             }
         })
         .await
         .map_err(|e| ApiError::internal("restore staging", e))?;
         match result {
-            Ok(()) => Ok((stage.join("pb_data"), stage)),
+            Ok(variables) => Ok((want_data.then(|| stage.join("pb_data")), stage, variables)),
             Err(e) => {
                 release::remove_tree(&stage).ok();
                 Err(e)
@@ -1657,6 +2197,82 @@ impl Platform {
         *slot = worker;
         drop(slot);
         self.reload_routes().await
+    }
+
+    /// Replace the app's ordinary variables with `changes` (the archive's), atomically. The
+    /// caller holds the app's operation lock.
+    async fn replace_variables(
+        &self,
+        id: &str,
+        mut changes: Vec<db::VarChange>,
+    ) -> Result<(), ApiError> {
+        let idc = id.to_string();
+        self.db
+            .run(move |c| -> Result<(), ApiError> {
+                let keep: std::collections::HashSet<String> =
+                    changes.iter().map(|c| c.name.clone()).collect();
+                for row in db::list_variables(c, &idc)? {
+                    if !crate::validate::is_reserved_prefix(&row.name) && !keep.contains(&row.name)
+                    {
+                        changes.push(db::VarChange {
+                            name: row.name,
+                            op: db::VarOp::Delete,
+                        });
+                    }
+                }
+                db::apply_variables(c, &idc, &changes, None).map_err(|e| match e {
+                    db::PatchError::Db(e) => ApiError::from(e),
+                    _ => ApiError::validation("the archive's variables are not valid"),
+                })?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Put the variables a failed restore replaced back exactly as they were (sealed values
+    /// are copied as stored).
+    async fn put_back_variables(&self, id: &str, previous: &[db::VarRow]) {
+        let idc = id.to_string();
+        let previous = previous.to_vec();
+        let result = self
+            .db
+            .run(move |c| -> Result<(), ApiError> {
+                let mut changes = Vec::new();
+                let names: std::collections::HashSet<&str> =
+                    previous.iter().map(|r| r.name.as_str()).collect();
+                for row in db::list_variables(c, &idc)? {
+                    if !crate::validate::is_reserved_prefix(&row.name)
+                        && !names.contains(row.name.as_str())
+                    {
+                        changes.push(db::VarChange {
+                            name: row.name,
+                            op: db::VarOp::Delete,
+                        });
+                    }
+                }
+                for row in &previous {
+                    changes.push(db::VarChange {
+                        name: row.name.clone(),
+                        op: db::VarOp::Set {
+                            value: row.value.clone(),
+                            sealed: row.sealed.clone(),
+                            secret: row.secret,
+                            plain_len: row.value.as_ref().map_or(0, String::len),
+                        },
+                    });
+                }
+                db::apply_variables(c, &idc, &changes, None).map_err(|_| {
+                    ApiError::internal("restore", "could not put the variables back")
+                })?;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = result {
+            eprintln!(
+                "app {id}: putting the variables back after a failed restore: {}",
+                e.message
+            );
+        }
     }
 
     async fn app_mode(&self, id: &str) -> crate::platform::Mode {
@@ -1831,8 +2447,9 @@ mod tests {
             "release/manifest.json",
             "release/pb_public/index.html",
             "backup.json",
+            "variables.json",
         ] {
-            assert!(backup_path(ok.as_bytes()).is_ok(), "{ok}");
+            assert!(archive::path(ok.as_bytes()).is_ok(), "{ok}");
         }
         for bad in [
             "../pb_data/data.db",
@@ -1841,9 +2458,44 @@ mod tests {
             "pb_data/../x",
             "release/node_modules/x.js",
             "release/pb_public/x.so",
+            "variables.json/",
         ] {
-            assert!(backup_path(bad.as_bytes()).is_err(), "{bad}");
+            assert!(archive::path(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_archive_written_before_the_lenses_existed_still_parses() {
+        let old = r#"{"format_version":1,"app_id":"a","release":"1","trigger":"scheduled",
+            "captured_at":"2026-01-01T00:00:00Z","pocketbase":"0.0.0","files":{}}"#;
+        let meta: BackupMetadata = serde_json::from_str(old).unwrap();
+        assert!(meta.data && !meta.variables, "data, and no variables");
+        assert!(meta.platform_settings.is_empty() && meta.release_notes.is_none());
+        let unknown = old.replace("\"files\":{}", "\"files\":{},\"passphrase\":\"x\"");
+        assert!(serde_json::from_str::<BackupMetadata>(&unknown).is_err());
+    }
+
+    #[test]
+    fn automatic_triggers_read_their_own_lenses() {
+        let s = db::BackupSettings {
+            scheduled_data: false,
+            pre_variables: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.scope_for(Trigger::Scheduled),
+            Scope {
+                variables: true,
+                data: false
+            }
+        );
+        assert_eq!(
+            s.scope_for(Trigger::PreActivation),
+            Scope {
+                variables: false,
+                data: true
+            }
+        );
     }
 
     #[test]

@@ -43,9 +43,8 @@ symbolic names below, never the literal values.
 | `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | D43 |
 | `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | D12 |
 | `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | D59 |
-| `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every backup archive (D59) | D59 |
+| `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every archive (D59, D80) | D80 |
 | `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Contract set |
-| `EXPORT_MANIFEST_FILE` | `export.json` | Metadata file inside an export archive | Contract set |
 | `API_BASE` | `/api/v1` | Management API base path | Spec (fixed) |
 | `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
 | `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | D10 |

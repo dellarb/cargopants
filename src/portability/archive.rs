@@ -1,12 +1,12 @@
 //! The D17 ZIP layout and bounded, checked transfers on the data mount.
 
-use super::{Stage, invalid, io_error, limit};
+use super::{invalid, io_error, limit};
 use crate::{
     activation::archive_error,
     error::ApiError,
-    naming::{EXPORT_MANIFEST_FILE, MANIFEST_FILE},
+    naming::{BACKUP_METADATA_FILE, MANIFEST_FILE},
     platform::{POCKETBASE_VERSION, Platform},
-    release::{self, ArchiveError, Limits, Manifest},
+    release::{self, ArchiveError, Limits},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,11 +20,13 @@ use std::{
     rc::Rc,
     time::Instant,
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zeroize::Zeroize;
+use zip::ZipArchive;
 
-pub(super) const VARIABLES: &str = "variables.age";
-pub(super) const NATIVE_DATA: &str = "pb_data";
-pub(super) const RELEASE: &str = "release";
+/// D80: the optional plaintext variables of an archive (a JSON array of [`ArchivedVariable`]).
+pub(crate) const VARIABLES: &str = "variables.json";
+pub(crate) const NATIVE_DATA: &str = "pb_data";
+pub(crate) const RELEASE: &str = "release";
 const LIMITS: Limits = Limits {
     archive_bytes: u32::MAX as u64 - 1,
     entries: 20_000,
@@ -43,52 +45,87 @@ pub(crate) const BACKUP_LIMITS: Limits = Limits {
     file_bytes: 1024 * 1024 * 1024,
     ratio: release::LIMITS.ratio,
 };
-pub(super) const VARIABLE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const VARIABLE_BYTES: u64 = 4 * 1024 * 1024;
 const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const BLOCK: u64 = 4096;
 
+/// The archive metadata (`backup.json`): the binding, provenance, lenses and per-file
+/// digests of one archive. The archive is the app's release, its settings, and optionally its
+/// variables and its native data; one format serves a same-app restore and a new-app import.
+/// Fields after `files` are optional so an archive written before D80 still restores.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Metadata {
+pub(crate) struct Metadata {
     pub format_version: u32,
     pub app_id: String,
-    pub hostname_template: String,
-    pub platform_settings: BTreeMap<String, String>,
-    pub manifest: Manifest,
+    pub release: String,
+    pub trigger: String,
+    pub captured_at: String,
     pub pocketbase: String,
     pub files: BTreeMap<String, String>,
-    /// D58: the exported release note, written on export and read back on import. Optional
-    /// and defaulted, so a D17 v1 archive without it still imports with no note.
+    /// `variables.json` is in the archive.
+    #[serde(default)]
+    pub variables: bool,
+    /// `pb_data/` is in the archive. Archives before D80 always carry it.
+    #[serde(default = "yes")]
+    pub data: bool,
+    /// App settings (`PLATFORM_*`) at capture time; read only by an import.
+    #[serde(default)]
+    pub platform_settings: BTreeMap<String, String>,
+    /// The release note of the archived release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
 }
 
-fn path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
-    // D17: the transport prefix does not consume the D7 release path budget.
+fn yes() -> bool {
+    true
+}
+
+/// One variable of `variables.json`, stored in plaintext (D80).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArchivedVariable {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+impl Drop for ArchivedVariable {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
+}
+
+pub(crate) fn parse_variables(bytes: &[u8]) -> Result<Vec<ArchivedVariable>, ApiError> {
+    serde_json::from_slice(bytes).map_err(|_| invalid("invalid variables payload"))
+}
+
+/// The exact entry-name rules of an archive. Written and read by the platform only, but
+/// validated on both sides as if it came from outside: `pb_data/…` is a portable path,
+/// `release/…` obeys the D7 release path rules, and `backup.json` and `variables.json` are
+/// the two root files.
+pub(crate) fn path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
     if let Some(relative) = raw.strip_prefix(b"release/").filter(|s| !s.is_empty()) {
         let (name, directory) = release::check_path(relative)?;
         if relative.strip_suffix(b"/").unwrap_or(relative) != name.as_bytes() {
-            return Err(release::invalid("portable paths must be NFC", Some(&name)));
+            return Err(release::invalid("archive paths must be NFC", Some(&name)));
         }
         return Ok((format!("{RELEASE}/{name}"), directory));
     }
     let (name, directory) = release::portable_path(raw)?;
     if raw.strip_suffix(b"/").unwrap_or(raw) != name.as_bytes() {
-        return Err(release::invalid("portable paths must be NFC", Some(&name)));
+        return Err(release::invalid("archive paths must be NFC", Some(&name)));
     }
     let known = match name.split_once('/') {
         Some((NATIVE_DATA, _)) => true,
         _ => match name.as_str() {
             NATIVE_DATA | RELEASE => directory,
-            EXPORT_MANIFEST_FILE | VARIABLES => !directory,
+            BACKUP_METADATA_FILE | VARIABLES => !directory,
             _ => false,
         },
     };
     if !known {
-        return Err(release::invalid(
-            "unexpected portable archive entry",
-            Some(&name),
-        ));
+        return Err(release::invalid("unexpected archive entry", Some(&name)));
     }
     Ok((name, directory))
 }
@@ -101,7 +138,7 @@ fn archive_issue(err: ArchiveError) -> ApiError {
     }
 }
 
-pub(super) fn check_deadline(deadline: Instant) -> Result<(), ApiError> {
+pub(crate) fn check_deadline(deadline: Instant) -> Result<(), ApiError> {
     if Instant::now() >= deadline {
         return Err(archive_issue(ArchiveError::Timeout));
     }
@@ -110,13 +147,6 @@ pub(super) fn check_deadline(deadline: Instant) -> Result<(), ApiError> {
 
 fn io<T>(res: io::Result<T>) -> Result<T, ApiError> {
     res.map_err(io_error)
-}
-
-fn zip_error(err: zip::result::ZipError) -> ApiError {
-    match err {
-        zip::result::ZipError::Io(err) => io_error(err),
-        _ => invalid("the ZIP could not be read or written"),
-    }
 }
 
 pub(crate) fn new_file(path: &Path) -> Result<File, ApiError> {
@@ -254,34 +284,23 @@ pub(crate) fn list_tree(
     Ok(())
 }
 
-pub(super) fn snapshot_size(
-    data: &Path,
-    release: &Path,
-    deadline: Instant,
-) -> Result<u64, ApiError> {
-    let mut entries = Vec::new();
-    list_tree(data, &mut entries, NATIVE_DATA.into(), deadline)?;
-    list_tree(release, &mut entries, RELEASE.into(), deadline)?;
-    Ok(entries.iter().filter_map(|e| e.size).sum::<u64>() + entries.len() as u64 * BLOCK)
-}
-
-pub(super) fn snapshot(
+/// Copy `data` (the app's stopped `pb_data`) to `<stage>/pb_data` with the archive's bounds,
+/// so it can be made portable (D80) without touching the live tree. The caller owns `stage`.
+pub(crate) fn copy_data(
     p: &Platform,
-    stage: &Stage,
     data: &Path,
-    release: &Path,
+    stage: &Path,
     deadline: Instant,
 ) -> Result<(), ApiError> {
     let mut entries = Vec::new();
     list_tree(data, &mut entries, NATIVE_DATA.into(), deadline)?;
-    list_tree(release, &mut entries, RELEASE.into(), deadline)?;
     let total: u64 = entries.iter().filter_map(|e| e.size).sum();
-    if total > LIMITS.total_bytes {
-        return Err(limit("snapshot exceeds the archive size limit"));
+    if total > BACKUP_LIMITS.total_bytes {
+        return Err(limit("the app data exceeds the archive size limit"));
     }
     let _space = p.reserve_space(total + (entries.len() as u64) * BLOCK)?;
     for entry in entries {
-        let target = stage.path().join(&entry.name);
+        let target = stage.join(&entry.name);
         check_deadline(deadline)?;
         p.check_physical_space(BLOCK)?;
         if let Some(size) = entry.size {
@@ -292,89 +311,13 @@ pub(super) fn snapshot(
                 size,
                 deadline,
                 false,
-                entry.name.starts_with("release/"),
+                false,
             )?;
         } else {
             io(fs::create_dir(target))?;
         }
     }
     Ok(())
-}
-
-pub(super) fn build_zip(
-    p: &Platform,
-    stage: &Stage,
-    mut metadata: Metadata,
-    variables: &[u8],
-    deadline: Instant,
-) -> Result<(File, u64), ApiError> {
-    let root = stage.path();
-    let mut entries = Vec::new();
-    list_tree(&root.join(RELEASE), &mut entries, RELEASE.into(), deadline)?;
-    list_tree(
-        &root.join(NATIVE_DATA),
-        &mut entries,
-        NATIVE_DATA.into(),
-        deadline,
-    )?;
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    let names: u64 = entries.iter().map(|e| e.name.len() as u64 + 1).sum();
-    let headers = 2 * names + (entries.len() as u64 + 2) * 100 + BLOCK;
-    let data: u64 = entries.iter().filter_map(|e| e.size).sum();
-    let allowance =
-        data + headers + names + (entries.len() as u64 * 80) + variables.len() as u64 + 128 * 1024;
-    if allowance > ARCHIVE_BYTES || names > METADATA_BYTES / 2 {
-        return Err(limit("the portable ZIP would exceed its size limits"));
-    }
-    let _space = p.reserve_space(allowance)?;
-    let archive = root.join("out.zip");
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let mut zip = ZipWriter::new(new_file(&archive)?);
-    for entry in entries {
-        check_deadline(deadline)?;
-        p.check_physical_space(BLOCK)?;
-        if let Some(size) = entry.size {
-            zip.start_file(&entry.name, options).map_err(zip_error)?;
-            let digest = transfer(
-                p,
-                read_file(&entry.source)?,
-                &mut zip,
-                size,
-                deadline,
-                false,
-                false,
-            )?;
-            metadata.files.insert(entry.name, digest);
-        } else {
-            zip.add_directory(format!("{}/", entry.name), options)
-                .map_err(zip_error)?;
-        }
-    }
-    zip.start_file(VARIABLES, options).map_err(zip_error)?;
-    write_bytes(p, &mut zip, variables)?;
-    metadata
-        .files
-        .insert(VARIABLES.into(), format!("{:x}", Sha256::digest(variables)));
-    let metadata =
-        serde_json::to_vec(&metadata).map_err(|_| invalid("cannot encode export metadata"))?;
-    if metadata.len() as u64 > METADATA_BYTES {
-        return Err(limit("export metadata exceeds 16 MiB"));
-    }
-    p.check_physical_space(headers + metadata.len() as u64)?;
-    zip.start_file(EXPORT_MANIFEST_FILE, options)
-        .map_err(zip_error)?;
-    write_bytes(p, &mut zip, &metadata)?;
-    let file = zip.finish().map_err(zip_error)?;
-    let size = io(file.metadata())?.len();
-    if size > ARCHIVE_BYTES {
-        return Err(limit("the portable ZIP exceeds its size limit"));
-    }
-    p.check_physical_space(0)?;
-    let (mut zip, headers) = open_zip(&archive, deadline)?;
-    release::inspect_entries(&mut zip, headers, &LIMITS, LIMITS.entries, path)
-        .map_err(archive_issue)?;
-    check_deadline(deadline)?;
-    Ok((io(File::open(archive))?, size))
 }
 
 pub(crate) struct ZipSource {
@@ -497,10 +440,10 @@ pub(crate) fn open_zip(
 pub(super) struct Unpacked {
     pub metadata: Metadata,
     pub release: crate::db::ReleaseRow,
-    pub encrypted: Vec<u8>,
+    pub variables: Vec<ArchivedVariable>,
 }
 
-fn read_small(
+pub(crate) fn read_small(
     zip: &mut ZipArchive<ZipSource>,
     entry: &release::Entry,
     max: u64,
@@ -556,11 +499,11 @@ pub(super) fn unpack(
             .find(|entry| entry.path == name)
             .ok_or_else(|| invalid(format!("missing {name}")))
     };
-    let metadata_bytes = read_small(&mut zip, entry(EXPORT_MANIFEST_FILE)?, METADATA_BYTES)?;
+    let metadata_bytes = read_small(&mut zip, entry(BACKUP_METADATA_FILE)?, METADATA_BYTES)?;
     let metadata: Metadata =
-        serde_json::from_slice(&metadata_bytes).map_err(|_| invalid("invalid export metadata"))?;
+        serde_json::from_slice(&metadata_bytes).map_err(|_| invalid("invalid archive metadata"))?;
     if metadata.format_version != 1 {
-        return Err(invalid("unsupported portable archive format version"));
+        return Err(invalid("unsupported archive format version"));
     }
     let bundled = POCKETBASE_VERSION;
     if metadata.pocketbase != bundled {
@@ -569,11 +512,17 @@ pub(super) fn unpack(
             available: bundled.into(),
         }));
     }
-    entry("pb_data/data.db")?;
+    if metadata.data {
+        entry("pb_data/data.db")?;
+    } else if plan.files.iter().any(|f| f.path.starts_with("pb_data/"))
+        || plan.directories.iter().any(|d| d.starts_with("pb_data"))
+    {
+        return Err(super::integrity_failed());
+    }
     let manifest_name = format!("{RELEASE}/{MANIFEST_FILE}");
     let manifest_bytes = read_small(&mut zip, entry(&manifest_name)?, 64 * 1024)?;
     let manifest = release::parse_manifest(&manifest_bytes, bundled).map_err(archive_error)?;
-    if manifest != metadata.manifest {
+    if manifest.version != metadata.release {
         return Err(super::integrity_failed());
     }
     release::validate_icon(&manifest, |icon| {
@@ -581,15 +530,21 @@ pub(super) fn unpack(
     })
     .map_err(archive_error)?;
     if metadata.files.len() + 1 != plan.files.len()
-        || metadata.files.contains_key(EXPORT_MANIFEST_FILE)
+        || metadata.files.contains_key(BACKUP_METADATA_FILE)
+        || metadata.variables != plan.files.iter().any(|f| f.path == VARIABLES)
     {
         return Err(super::integrity_failed());
     }
-    let encrypted = read_small(&mut zip, entry(VARIABLES)?, VARIABLE_BYTES)?;
-    let digest = format!("{:x}", Sha256::digest(&encrypted));
-    if metadata.files.get(VARIABLES) != Some(&digest) {
-        return Err(super::integrity_failed());
-    }
+    let variables = if metadata.variables {
+        let bytes = read_small(&mut zip, entry(VARIABLES)?, VARIABLE_BYTES)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if metadata.files.get(VARIABLES) != Some(&digest) {
+            return Err(super::integrity_failed());
+        }
+        parse_variables(&bytes)?
+    } else {
+        Vec::new()
+    };
     let release_files: Vec<_> = plan
         .files
         .iter()
@@ -634,7 +589,7 @@ pub(super) fn unpack(
     let mut release_bytes = 0;
     let mut lines = BTreeMap::new();
     for file in &plan.files {
-        if [EXPORT_MANIFEST_FILE, VARIABLES].contains(&file.path.as_str()) {
+        if [BACKUP_METADATA_FILE, VARIABLES].contains(&file.path.as_str()) {
             continue;
         }
         check_deadline(deadline)?;
@@ -686,6 +641,6 @@ pub(super) fn unpack(
             notes: release::clean_notes(metadata.release_notes.as_deref()).map_err(invalid)?,
         },
         metadata,
-        encrypted,
+        variables,
     })
 }

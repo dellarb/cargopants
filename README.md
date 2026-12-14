@@ -9,7 +9,7 @@ Native AMD64 is the supported target; ARM64 packaging is code-ready but
 opt-in — its permission switches default off — and provides no native
 dashboard handoff. The management API provisions apps, manages keys, app variables and host settings, accepts immutable release ZIPs,
 activates them with a single code-only revert on failure, serves bounded
-logs and lifecycle controls, and exports/imports portable app archives.
+logs and lifecycle controls, and takes, downloads, restores and imports app archives.
 A responsive management dashboard is served on the management hostname
 (see below) with browser-session sign-in. Host notifications (webhook/
 ntfy, Telegram, SMTP; D41) are delivered in the background from sealed
@@ -87,8 +87,9 @@ can still use the API directly for their app).
   (write-only — a secret is shown as bullets and must be re-entered to
   change), plus the `PLATFORM_*` settings with reset-to-default.
 - **Logs:** filtered, paged browsing and clearing.
-- **Export/import:** passphrase-protected portable ZIP download, and
-  import with optional new ID, custom hostnames and superuser.
+- **Backups:** one table of app archives (release and settings, optionally
+  variables and data) with Create backup, Download, Restore and Delete, backup
+  settings in a dialog, and Import as a new app. Archives are plain ZIPs.
 - **Danger zone:** permanent deletion requires typing the exact app ID
   and confirming in a separate dialog.
 - **Hostnames:** the generated name, custom names, add/remove and Make primary.

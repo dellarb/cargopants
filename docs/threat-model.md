@@ -15,9 +15,8 @@ sandbox allows and never claims more.
 | Configured management key | `<ENV>_MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
-| Backup archives (D59) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIP copies of one app's `pb_data` and active release, mode 0600 in 0700 directories owned by the runtime user; no download endpoint |
+| App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key can download or delete them |
 | Release code | `apps/<id>/releases/<version>` (immutable) |
-| Export passphrases | in transit only |
 
 ## Actors
 
@@ -50,7 +49,7 @@ Each must be backed by a test.
 | I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
 | I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address, or a live host grant (a signed-in host's dashboard session; one hostname, 30 minutes, bounded by that session; D76). PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
 | I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. |
-| I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. |
+| I15 | Archives contain no keys or host credentials. They are plain: variables, when included, are plaintext, so an archive is sensitive data the operator protects (D80). Imports never overwrite. |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
 | I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
@@ -253,7 +252,7 @@ check that counts every app the key reaches, publishes the app and a
 Deploy-only grant in one transaction and re-checks the key (live, duty held,
 slot free) at that moment; deletion needs the duty, the app in scope and the
 usual exact confirmation. Hostnames, superuser provisioning, host settings, key
-issuance, import/export, backups and PocketBase delegation stay host-only.
+issuance, import, backups and PocketBase delegation stay host-only.
 - **Archive and migration paths held.** The hostile migration got the same
 permission and fork denials as hooks; a symlink/escape archive was refused
 `422 archive_invalid` and a compression-ratio bomb `413 payload_too_large`.

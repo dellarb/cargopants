@@ -4,7 +4,7 @@
     "title": "PocketBase hosting platform management API",
     "version": "1.0.0-draft",
     "summary": "Management API for a self-hosted, agent-first stock PocketBase host.",
-    "description": "Authoritative V1 contract. The product name is a\nworking title; this document uses neutral names. Operator variables are\nwritten `<ENV>_NAME` (see docs/naming.md).\n\n**Status markers.** Every operation carries `x-status` (`implemented` or\n`planned`) and `x-phase` (the phase that implements it). `x-scopes` lists\nwho may call it (`host`, `app`, `anonymous`); the router enforces it\ncentrally (D5).\nDecision IDs `D…` refer to docs/contract-decisions.md.\n\n**Host.** Served only on the dedicated management hostname (D19). App\nhostnames never expose these paths.\n\n**Reverse proxies (D28, D43).** An ordinary TLS proxy that forwards the\noriginal `Host` to the normal HTTP listener needs no platform setting.\nForwarding headers never influence routing, scheme or authentication.\nThe optional trusted-proxy list exists only so the client address can be\nresolved from the proxy's chain. On every app request the gateway states\nthe address it resolved to the worker in a header it owns; the worker is\nnever given a forwarding header.\n\n**App hostnames (not management API).** `/_/` and PocketBase's\nsuperuser routes and native batches with superuser or unclassifiable credentials\nanswer `403 forbidden` unless the app's\n`PLATFORM_ADMIN_UI` policy allows the client address (D29, I13).\nAnonymous and ordinary native batches remain subject to PocketBase's\nown settings and collection rules. A start\nthat is cooling down after failures answers `503 app_unavailable` with\n`Retry-After` (D30). One early worker exit by signal permits an immediate\nrespawn. Further early exits count toward cooldown until the worker\nhas run for 60 seconds or an explicit operation clears the cooldown.\n\n**PocketBase runtime compatibility (D9).** Exactly one PocketBase version is\nbundled. A release's `manifest.json` `pocketbase` field must equal it after\nnormalisation (trim whitespace, strip one leading `v`); there are no ranges,\nno automatic upgrades and no data migrations. The same check applies at\nupload (`422 incompatible_runtime`), at activation (`422\nincompatible_runtime`, before any state change) and at **every worker\nstart** — including a routed wake, an explicit restart, an activation\nrevert and the restart after a portable export, which answer with their own\nfailure shape (`503 app_unavailable`, `422 restart_failed`, `422\nactivation_failed`) or simply do not serve and record `health: start_failed`.\nA worker is never started for a release that no longer matches, so an image\nchange that bundles a different version stops existing apps at their next\nstart instead of running them unvalidated. The supported paths back are to\nrestore the image that produced the releases (with its data backup) or to\nupload releases built for the bundled version; the platform never converts\nan app's data to another version on its own.\n\n**Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners\nreject absolute-form targets, CONNECT and protocol upgrades with `400\nbad_request` before the `Host` header is read or any host dispatch (D68). Any\nroute can also answer `400 bad_host` (missing, duplicate or malformed\n`Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,\n`413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are\nlimited to 1 MiB and must be `application/json`), and `503\nnot_bootstrapped` (no host key exists yet: neither the first-start\nbootstrap variable nor the configured management key is in force, D3/D45).\nDiscovery stays available in that state.\nOperations are synchronous and bounded (D23); there are no operation IDs\nto poll.\n",
+    "description": "Authoritative V1 contract. The product name is a\nworking title; this document uses neutral names. Operator variables are\nwritten `<ENV>_NAME` (see docs/naming.md).\n\n**Status markers.** Every operation carries `x-status` (`implemented` or\n`planned`) and `x-phase` (the phase that implements it). `x-scopes` lists\nwho may call it (`host`, `app`, `anonymous`); the router enforces it\ncentrally (D5).\nDecision IDs `D…` refer to docs/contract-decisions.md.\n\n**Host.** Served only on the dedicated management hostname (D19). App\nhostnames never expose these paths.\n\n**Reverse proxies (D28, D43).** An ordinary TLS proxy that forwards the\noriginal `Host` to the normal HTTP listener needs no platform setting.\nForwarding headers never influence routing, scheme or authentication.\nThe optional trusted-proxy list exists only so the client address can be\nresolved from the proxy's chain. On every app request the gateway states\nthe address it resolved to the worker in a header it owns; the worker is\nnever given a forwarding header.\n\n**App hostnames (not management API).** `/_/` and PocketBase's\nsuperuser routes and native batches with superuser or unclassifiable credentials\nanswer `403 forbidden` unless the app's\n`PLATFORM_ADMIN_UI` policy allows the client address (D29, I13).\nAnonymous and ordinary native batches remain subject to PocketBase's\nown settings and collection rules. A start\nthat is cooling down after failures answers `503 app_unavailable` with\n`Retry-After` (D30). One early worker exit by signal permits an immediate\nrespawn. Further early exits count toward cooldown until the worker\nhas run for 60 seconds or an explicit operation clears the cooldown.\n\n**PocketBase runtime compatibility (D9).** Exactly one PocketBase version is\nbundled. A release's `manifest.json` `pocketbase` field must equal it after\nnormalisation (trim whitespace, strip one leading `v`); there are no ranges,\nno automatic upgrades and no data migrations. The same check applies at\nupload (`422 incompatible_runtime`), at activation (`422\nincompatible_runtime`, before any state change) and at **every worker\nstart** — including a routed wake, an explicit restart, an activation\nrevert and the restart after a backup, which answer with their own\nfailure shape (`503 app_unavailable`, `422 restart_failed`, `422\nactivation_failed`) or simply do not serve and record `health: start_failed`.\nA worker is never started for a release that no longer matches, so an image\nchange that bundles a different version stops existing apps at their next\nstart instead of running them unvalidated. The supported paths back are to\nrestore the image that produced the releases (with its data backup) or to\nupload releases built for the bundled version; the platform never converts\nan app's data to another version on its own.\n\n**Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners\nreject absolute-form targets, CONNECT and protocol upgrades with `400\nbad_request` before the `Host` header is read or any host dispatch (D68). Any\nroute can also answer `400 bad_host` (missing, duplicate or malformed\n`Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,\n`413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are\nlimited to 1 MiB and must be `application/json`), and `503\nnot_bootstrapped` (no host key exists yet: neither the first-start\nbootstrap variable nor the configured management key is in force, D3/D45).\nDiscovery stays available in that state.\nOperations are synchronous and bounded (D23); there are no operation IDs\nto poll.\n",
     "license": {
       "name": "Proprietary (unreleased)",
       "identifier": "LicenseRef-Proprietary"
@@ -2136,89 +2136,14 @@
         }
       }
     },
-    "/api/v1/apps/{id}/export": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/AppIdPath"
-        }
-      ],
-      "post": {
-        "tags": [
-          "portability"
-        ],
-        "operationId": "exportApp",
-        "summary": "Export a deployed app as a portable ZIP (D17). Host only.",
-        "description": "Stops the worker under maintenance for a consistent snapshot, then restores the source. An active release is required. Ordinary and secret variables are encrypted together using age scrypt. Source keys and host credentials are excluded. Copy and ZIP preparation each have a 300 s bound.\n",
-        "x-status": "implemented",
-        "x-phase": 5,
-        "x-scopes": [
-          "host"
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExportRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Export archive stream.",
-            "content": {
-              "application/zip": {
-                "schema": {
-                  "type": "string",
-                  "contentMediaType": "application/zip"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "413": {
-            "$ref": "#/components/responses/TooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          },
-          "422": {
-            "$ref": "#/components/responses/Unprocessable"
-          },
-          "507": {
-            "$ref": "#/components/responses/InsufficientStorage"
-          }
-        }
-      }
-    },
     "/api/v1/imports": {
       "post": {
         "tags": [
           "portability"
         ],
         "operationId": "importApp",
-        "summary": "Import an export archive as a new app (D18). Never overwrites.",
-        "description": "Supply the export passphrase in the options part. The ID defaults to the exported value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the exported hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the preserved mode, egress, LAN egress and native admin access off (D66: safety settings are never restored from an archive), and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication. If the archive has no native superuser and none is supplied, a fresh private managed superuser is provisioned before publication.\n",
+        "summary": "Import an app archive as a new app (D18, D80). Never overwrites.",
+        "description": "Accepts the archive a backup writes (D80): its release and settings, plus its variables and native data when it holds them. An archive without data imports an app with an empty database. There is no passphrase: the archive is plain, so it must be handled as sensitive data. The ID defaults to the archived value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the archived hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the preserved mode, egress, LAN egress and native admin access off (D66: safety settings are never restored from an archive), and no keys or derived schedules. The destination floor and the imported storage allowance are enforced before publication. If the archive has no native superuser and none is supplied, a fresh private managed superuser is provisioned before publication.\n",
         "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
@@ -2313,7 +2238,7 @@
         ],
         "operationId": "getAppBackups",
         "summary": "Local backup settings, last attempt, history and archive store (D59). Host only.",
-        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. Both triggers are off by default and retention is\nseparate per trigger. App keys cannot read or change backups.\n",
+        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. The scheduled and pre-activation triggers are off\nby default; retention and what an archive holds (variables, data) are\nset per trigger. App keys cannot read or change backups.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -2347,7 +2272,7 @@
         ],
         "operationId": "updateAppBackups",
         "summary": "Change opt-in backup settings (D59). Host only.",
-        "description": "Settings are platform state: no worker is touched and no backup is taken\nimplicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled` and\n`keep_pre_activation` 1–100.\n",
+        "description": "Settings are platform state: no worker is touched and no backup is taken\nimplicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled`,\n`keep_pre_activation` and `keep_manual` 1–100.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -2398,6 +2323,166 @@
             "$ref": "#/components/responses/Unprocessable"
           }
         }
+      },
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "createAppBackup",
+        "summary": "Take one archive of this app now (D80). Host only.",
+        "description": "The manual trigger. Enters the app's exclusive `maintenance`, drains\nordinary requests for at most 5 s, stops the worker, writes and verifies\none archive and restores the prior run behaviour, exactly as a scheduled\nbackup does. The archive always holds the active release and the app\nsettings; `variables` adds every ordinary and secret variable in\n**plaintext** and `data` adds `pb_data`. Both default to true. An app\nanother operation holds is `409 operation_in_progress` and nothing is\ntouched; an app without an active release is `409 app_undeployed`.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The recorded archive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/backups/{backup}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "$ref": "#/components/parameters/BackupIdPath"
+        }
+      ],
+      "delete": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "deleteAppBackup",
+        "summary": "Delete one archive before rotation would (D80). Host only.",
+        "description": "Removes the history row, then the file, of the exact 64-character ID\nrecorded for **this** app. The app is not touched.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The archive is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/backups/{backup}/download": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        },
+        {
+          "$ref": "#/components/parameters/BackupIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "downloadAppBackup",
+        "summary": "Download one archive exactly as stored (D80). Host only.",
+        "description": "Streams the stored ZIP. No worker is touched and no operation lock is\ntaken: an archive is a finished file. The ZIP is **not encrypted** and\nholds PocketBase account data and password hashes (and plaintext\nvariables when it carries them), so it must be handled as sensitive\ndata. It imports as a new app (`POST /imports`) or restores over this\napp (`POST /apps/{id}/restores`).\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "The archive.",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/zip"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
       }
     },
     "/api/v1/apps/{id}/restores": {
@@ -2411,8 +2496,8 @@
           "backups"
         ],
         "operationId": "restoreAppBackup",
-        "summary": "Restore one recorded backup of this app (D59). Host only, manual and confirmed.",
-        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The original is kept as\n`.restore-old` until the restored pair starts and passes readiness; any\nfailure or interruption puts the previous release and data back. No host\nstate, app secret, variable, routing setting or platform DB row is\nchanged, and data is never rolled back independently of its code.\n",
+        "summary": "Restore one recorded backup of this app (D59, D80). Host only, manual and confirmed.",
+        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is `400`). The original data is kept\nas `.restore-old`, and the app's previous variables in memory, until the\nrestored pair starts and passes readiness; any failure or interruption\nputs the previous release, data and variables back. No host state, key,\nrouting setting or platform DB row is changed, and data is never rolled\nback independently of its code.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -4147,6 +4232,16 @@
           "$ref": "#/components/schemas/AppId"
         }
       },
+      "BackupIdPath": {
+        "name": "backup",
+        "in": "path",
+        "required": true,
+        "description": "The exact 64-character lowercase hexadecimal backup ID.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
       "VersionPath": {
         "name": "version",
         "in": "path",
@@ -4227,7 +4322,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or export without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59), `operation_in_progress` (a manual backup of an app another operation holds, D80).",
         "content": {
           "application/json": {
             "schema": {
@@ -4257,7 +4352,7 @@
         }
       },
       "Unprocessable": {
-        "description": "Validation or operation failure: `validation_failed`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `passphrase_invalid`, `integrity_failed`,\n`undeployed`, `restore_failed` (the archive did not validate or the\nrestored pair did not start; the previous pair was put back, D59).\n",
+        "description": "Validation or operation failure: `validation_failed`,\n`invalid_hostname`, `reserved_variable`, `required_variable`,\n`unsupported_setting`, `missing_variables`, `archive_invalid`,\n`manifest_invalid`, `incompatible_runtime` (also at activation and at\nevery worker start, D9), `superuser_invalid`,\n`confirmation_mismatch`, `activation_failed`,\n`restart_failed`, `integrity_failed`,\n`undeployed`, `restore_failed` (the archive did not validate or the\nrestored pair did not start; the previous pair was put back, D59).\n",
         "content": {
           "application/json": {
             "schema": {
@@ -6195,22 +6290,6 @@
           }
         }
       },
-      "ExportRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "passphrase"
-        ],
-        "properties": {
-          "passphrase": {
-            "type": "string",
-            "minLength": 16,
-            "maxLength": 1024,
-            "writeOnly": true,
-            "description": "Length is measured in UTF-8 bytes."
-          }
-        }
-      },
       "ImportOptions": {
         "type": "object",
         "additionalProperties": false,
@@ -6225,13 +6304,6 @@
               "$ref": "#/components/schemas/HostnameInput"
             }
           },
-          "passphrase": {
-            "type": "string",
-            "minLength": 16,
-            "maxLength": 1024,
-            "writeOnly": true,
-            "description": "Required to open variables.age in a version 1 export. Length is measured in UTF-8 bytes."
-          },
           "superuser": {
             "$ref": "#/components/schemas/Superuser"
           }
@@ -6245,9 +6317,14 @@
           "interval_minutes",
           "pre_activation",
           "keep_scheduled",
-          "keep_pre_activation"
+          "keep_pre_activation",
+          "keep_manual",
+          "scheduled_variables",
+          "scheduled_data",
+          "pre_activation_variables",
+          "pre_activation_data"
         ],
-        "description": "D59. Independent per-app opt-in triggers, both off by default, with a\nbounded interval and separate count-based retention per trigger.\n",
+        "description": "D59, D80. Independent per-app opt-in triggers, both off by default, with\na bounded interval, separate count-based retention per trigger (the\nmanual trigger has one too) and, per automatic trigger, whether its\narchive holds the app's variables and its native data (both default true).\n",
         "properties": {
           "scheduled": {
             "type": "boolean",
@@ -6274,6 +6351,28 @@
             "minimum": 1,
             "maximum": 100,
             "description": "Pre-activation archives kept after a new one is published. Default 1."
+          },
+          "keep_manual": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Manual archives kept after a new one is published. Default 3."
+          },
+          "scheduled_variables": {
+            "type": "boolean",
+            "description": "Scheduled archives hold the variables, secret ones in plaintext. Default true."
+          },
+          "scheduled_data": {
+            "type": "boolean",
+            "description": "Scheduled archives hold pb_data. Default true."
+          },
+          "pre_activation_variables": {
+            "type": "boolean",
+            "description": "Pre-activation archives hold the variables in plaintext. Default true."
+          },
+          "pre_activation_data": {
+            "type": "boolean",
+            "description": "Pre-activation archives hold pb_data. Default true."
           }
         }
       },
@@ -6357,7 +6456,9 @@
           "release",
           "created_at",
           "size_bytes",
-          "files"
+          "files",
+          "variables",
+          "data"
         ],
         "properties": {
           "id": {
@@ -6374,8 +6475,17 @@
             "type": "string",
             "enum": [
               "scheduled",
-              "pre_activation"
+              "pre_activation",
+              "manual"
             ]
+          },
+          "variables": {
+            "type": "boolean",
+            "description": "The archive holds the app's variables (plaintext)."
+          },
+          "data": {
+            "type": "boolean",
+            "description": "The archive holds pb_data."
           },
           "release": {
             "$ref": "#/components/schemas/Version"
@@ -6453,6 +6563,38 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "keep_manual": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "scheduled_variables": {
+            "type": "boolean"
+          },
+          "scheduled_data": {
+            "type": "boolean"
+          },
+          "pre_activation_variables": {
+            "type": "boolean"
+          },
+          "pre_activation_data": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BackupCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "D80. What a manual archive holds beyond the active release and the app\nsettings, which are always in it. Both default to true.\n",
+        "properties": {
+          "variables": {
+            "type": "boolean",
+            "description": "Include every variable, secret ones in plaintext."
+          },
+          "data": {
+            "type": "boolean",
+            "description": "Include pb_data."
           }
         }
       },
@@ -6472,6 +6614,14 @@
           "confirm": {
             "type": "boolean",
             "description": "Must be true; false is refused and changes nothing."
+          },
+          "variables": {
+            "type": "boolean",
+            "description": "Restore the archive's variables over the app's own. Default: the archive holds them. true for an archive without them is 400."
+          },
+          "data": {
+            "type": "boolean",
+            "description": "Restore the archive's pb_data. Default: the archive holds it. true for an archive without it is 400."
           }
         }
       },
@@ -6485,6 +6635,8 @@
           "release",
           "captured_at",
           "previous_release",
+          "variables",
+          "data",
           "outcome",
           "state"
         ],
@@ -6500,8 +6652,17 @@
             "type": "string",
             "enum": [
               "scheduled",
-              "pre_activation"
+              "pre_activation",
+              "manual"
             ]
+          },
+          "variables": {
+            "type": "boolean",
+            "description": "The variables were restored."
+          },
+          "data": {
+            "type": "boolean",
+            "description": "pb_data was restored."
           },
           "release": {
             "$ref": "#/components/schemas/Version"

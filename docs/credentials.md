@@ -305,17 +305,21 @@ nothing: do not delete `platform.key` or point the platform at a fresh key to
 There is **no separate backup credential**: a backup is a local ZIP written by
 the platform user (`10001`) into `<data>/backups`, mode `0600` inside `0700`
 directories. It is not encrypted at rest and it does not include the platform
-encryption key, the configured management key, host keys, app keys, variables
-or any other platform secret — but it does include the app's own PocketBase
-data, including account records and password hashes. Treat a copy of the
+encryption key, the configured management key, host keys, app keys or any other
+platform secret — but it does include the app's own PocketBase data, including
+account records and password hashes, and (D80, on by default) the app's own
+variables in **plaintext**, secret ones included. A backup can also leave out the
+variables or the data. Treat a copy of the
 archive as you would a copy of `pb_data`: keep it on storage only the runtime
 user (and you) can read, and encrypt it with your own tooling if it leaves the
 host. Back up the encryption key and the management key **separately**, exactly
 as described above; a backup of an app cannot recover either.
 
-The archives are rotated automatically (count per app and trigger) and are not
-downloadable over the API. Restore is a platform operation and validates the
-archive before it replaces any data.
+The archives are rotated automatically (count per app and trigger). A host key can
+download or delete one (D80); the downloaded file is plain too, so keep it as you
+would the data mount, and encrypt it with your own tooling if it leaves the host.
+There is no passphrase. Restore is a platform operation and validates the archive
+before it replaces any data, and the same archive imports as a new app.
 
 ## Replacing the management key
 

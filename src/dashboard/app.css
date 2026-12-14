@@ -459,9 +459,9 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .keys-table col:nth-child(5),
 .keys-table col:nth-child(6) { width: 10%; }
 .keys-table col:last-child { width: 1%; }
-/* Byte-free number inputs in the backup form: a number field sizes to its value
-   otherwise, which made the three read as an uneven row. */
-.backup-limits input[type="number"] { max-width: 8rem; }
+/* The three actions of a backup row stay on one line beside each other. */
+.backup-actions { white-space: nowrap; }
+.backup-actions .button + .button { margin-left: 0.35rem; }
 .keys-page .table-wrap { overflow-x: auto; }
 .keys-page table { table-layout: auto; }
 .keys-page :is(th, td):nth-child(2) { white-space: nowrap; }

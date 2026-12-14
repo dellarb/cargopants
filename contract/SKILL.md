@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, start/stop/restart, logs, export and import, local backups and same-app restore, notifications, native PocketBase account administration for delegated apps, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
+status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, start/stop/restart, logs, app archives (backup, download, restore, import), notifications, native PocketBase account administration for delegated apps, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -62,7 +62,7 @@ is passed to PocketBase once and never stored, logged or returned. Native
 admin access is off by default. A host can also create one later with
 `POST /api/v1/apps/{id}/superusers` and the same email/password object. This
 stops a running worker, which wakes normally on the next request.
-An export of an app with no human superuser
+A backup of an app with no human superuser
 has no superusers after the managed identity is removed. Import it through
 the platform before serving it, so a fresh managed identity is provisioned.
 
@@ -95,7 +95,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 `{app, permissions}` entry each). App keys can upload releases, activate them,
 set ordinary variables and secrets, and read/clear logs for the apps they
 name; with Deploy on an app they may also start, stop or restart it. They
-cannot issue keys, change `PLATFORM_*` settings or hostnames, export or import.
+cannot issue keys, change `PLATFORM_*` settings or hostnames, import, or touch backups.
 An app-set key issued with `scope.app_management` (D64) may also
 `POST /api/v1/apps` (`{"id": "..."}` only, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
@@ -559,25 +559,26 @@ operation on the same app is running: wait and re-read state.
   host status limits table says `hard`. A single file is capped at 2 GiB.
 
 
-## Portable app restore (host key)
+## Move an app to another host (host key, D80)
 
-1. Send `POST /api/v1/apps/$APP/export` with a JSON `passphrase` of
-   16–1024 UTF-8 bytes and save the ZIP response. Use a secret input channel
-   for the passphrase. The source needs an active release and enters brief
-   maintenance for its native data copy.
-2. On the destination, send `POST /api/v1/imports` with the
-   `application/zip` archive part and the `application/json` options
-   part. Include the same `passphrase`. Set `id` when the exported
-   one collides, and `hostnames` for any custom names. The exported
-   hostnames are never claimed; a name another app routes is a
-   `409 hostname_taken` that lists every conflict.
-3. The response is an undeployed app with its active source release stored
-   as an inactive release. Use the ordinary activation endpoint. The
-   native users and data are preserved, egress and native admin access
-   default off, and scheduled jobs are rediscovered on activation. Issue
-   fresh app keys on the destination.
+An archive is the one portable form of an app: the same ZIP a backup writes.
 
-## Local backups and same-app restore (host key, D59)
+1. On the source, `POST /api/v1/apps/$APP/backups` with `{"variables":true,"data":true}`
+   (both default true) takes an archive; it returns the entry with its `id`. Then
+   `GET /api/v1/apps/$APP/backups/$ID/download` saves the ZIP. The source needs an
+   active release and pauses briefly while the copy is written. The ZIP is **not
+   encrypted**: it holds password hashes and, with `variables`, every secret in plaintext.
+2. On the destination, send `POST /api/v1/imports` with the `application/zip` archive part
+   and an `application/json` options part. Set `id` when the archived one collides, and
+   `hostnames` for any custom names. The archived hostnames are never claimed; a name
+   another app routes is a `409 hostname_taken` that lists every conflict.
+3. The response is an undeployed app with its active source release stored as an inactive
+   release. Use the ordinary activation endpoint. Native users and data are preserved when
+   the archive held them (an archive without data imports an empty database), egress and
+   native admin access default off, and scheduled jobs are rediscovered on activation.
+   Issue fresh app keys on the destination.
+
+## Local backups and same-app restore (host key, D59, D80)
 
 Backups are per app, local and opt-in; both triggers are off until a host key
 turns them on with `PATCH /api/v1/apps/$APP/backups`:
@@ -585,20 +586,27 @@ turns them on with `PATCH /api/v1/apps/$APP/backups`:
 ```bash
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"scheduled":true,"interval_minutes":1440,"pre_activation":true,
-       "keep_scheduled":3,"keep_pre_activation":1}' \
+       "keep_scheduled":3,"keep_pre_activation":1,"keep_manual":3,
+       "scheduled_variables":true,"scheduled_data":true}' \
   "$API/api/v1/apps/notes/backups"
 ```
 
-- **What is captured.** One ZIP of the app's active release pair: `pb_data`
-  (PocketBase databases and local uploads) and the active release tree,
-  together, while the worker is stopped under maintenance. The platform DB,
-  keys, variables, secrets, logs, other apps and external storage are not
-  included. Archives are full copies (no deduplication), so expect each one
-  to be about the size of `pb_data`.
+- **What is captured.** One ZIP of the app's active release tree and settings, plus
+  two optional parts (D80): `variables` (every variable, secret ones in
+  **plaintext**) and `data` (`pb_data`: PocketBase databases and local uploads), together,
+  while the worker is stopped under maintenance. The platform DB, keys, logs, other apps
+  and external storage are not included. Archives are full copies (no deduplication), so
+  expect each one to be about the size of `pb_data`. Take one on demand with
+  `POST /api/v1/apps/$APP/backups`. Data in an archive is made portable on a private copy
+  (the managed account removed, settings readable without this host's key, the PocketBase
+  SMTP password dropped), so a data restore puts the app's own managed account back and
+  the SMTP password must be entered again.
 - **Where.** `<data>/backups/<app>/<trigger>/<id>.zip`, mode 0600 in 0700
   directories owned by the platform user. They are plain, **unencrypted**
-  ZIPs (they contain PocketBase account data and password hashes), are not
-  downloadable, and are never uploaded anywhere. Protect the data mount.
+  ZIPs (they contain PocketBase account data and password hashes, and secrets when
+  they hold variables), have no passphrase, and are never uploaded anywhere.
+  `GET …/backups/$ID/download` streams one; `DELETE …/backups/$ID` removes one.
+  Protect the data mount and every copy.
 - **Triggers.** `scheduled` runs every `interval_minutes` (1–10080, measured
   from the last attempt) and never before the next scheduler tick; a busy app
   is a logged skip and is retried at the following tick, not sooner.
@@ -607,7 +615,8 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   `activation_failed` with `stage: "snapshot"`) with the previous release and
   data intact. A first deploy has no prior pair and takes no backup.
 - **Retention.** Count-based per app **and** trigger: the newest
-  `keep_scheduled` (default 3) and `keep_pre_activation` (default 1) are kept;
+  `keep_scheduled` (default 3), `keep_pre_activation` (default 1) and `keep_manual`
+  (default 3) are kept;
   older archives are deleted only after a new one is written and verified. A
   failed attempt keeps everything and records `failed` in the status.
   Backups obey the host free-space floor (`storage_floor_bytes`) and a 3 GiB / 20 000 entry / 1 GiB
@@ -617,13 +626,14 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   the history newest first (id, trigger, release, size). App keys cannot read
   or change any of this.
 - **Restore.** `POST /api/v1/apps/$APP/restores` with the exact 64-hex `id`
-  from the history and `"confirm": true`. The archive is staged and validated
+  from the history and `"confirm": true`, optionally `"data"` and `"variables"` to
+  choose which of the archive's parts are restored (default: all it holds). The archive
+  is staged and validated
   (digests, app and release binding, bundled PocketBase version, database
   integrity, release tree hash), then `pb_data` is swapped; the original is
   kept until the restored pair starts. Any failure or interruption puts the
-  previous release and data back. Restoring never changes host settings,
-  variables, keys, routing or the platform DB, and only this app's archive can
-  be restored.
+  previous release, data and variables back. Restoring never changes host settings,
+  keys, routing or the platform DB, and only this app's archive can be restored.
 
 ## Notifications (host settings, D41)
 
@@ -740,7 +750,7 @@ must be the management host; otherwise `403 csrf_failed`.
 Everything in this guide is in the UI: apps (provision, status/resources,
 restart), releases (upload ZIP, activate with timeout polling, delete
 inactive), variables and `PLATFORM_*` settings (secrets masked and
-write-only), logs (filter, page, clear), export/import, backups (opt-in triggers, retention and restore), host settings and
+write-only), logs (filter, page, clear), import, backups (create, download, delete, restore, opt-in triggers, retention), host settings and
 status (with each limit's true enforcement kind), and keys (token shown
 once at creation, with Edit, Revoke and Rotate controls per row). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. Notification
