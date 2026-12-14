@@ -495,9 +495,26 @@ where
 
 /// A release ZIP built in memory: `manifest.json` for `version` plus `files`.
 pub fn release_zip(version: &str, extra_manifest: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    release_zip_with(
+        zip::CompressionMethod::Deflated,
+        version,
+        extra_manifest,
+        files,
+    )
+}
+
+/// As `release_zip`, with the entry compression chosen. Stored entries keep their bytes
+/// literal, which a test needs when it patches the archive in place; deflate output is not
+/// byte-stable across zip releases.
+pub fn release_zip_with(
+    method: zip::CompressionMethod,
+    version: &str,
+    extra_manifest: &str,
+    files: &[(&str, &[u8])],
+) -> Vec<u8> {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let o = zip::write::SimpleFileOptions::default();
+    let o = zip::write::SimpleFileOptions::default().compression_method(method);
     let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.43.1"{extra_manifest}}}"#);
     w.start_file("manifest.json", o).unwrap();
     w.write_all(manifest.as_bytes()).unwrap();

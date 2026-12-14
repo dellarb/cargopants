@@ -298,15 +298,16 @@ fn local_header_agrees(
     header: u64,
     central: &[u8],
     name: &[u8],
-) -> bool {
+) -> Option<u64> {
     let mut fixed = [0; 30];
     if reader.seek(SeekFrom::Start(header)).is_err() || reader.read_exact(&mut fixed).is_err() {
-        return false;
+        return None;
     }
     let flags = u16::from_le_bytes([fixed[6], fixed[7]]);
     let name_len = u16::from_le_bytes([fixed[26], fixed[27]]) as usize;
+    let extra_len = u16::from_le_bytes([fixed[28], fixed[29]]) as u64;
     let mut local_name = vec![0; name.len()];
-    fixed[..4] == [0x50, 0x4b, 0x03, 0x04]
+    let agrees = fixed[..4] == [0x50, 0x4b, 0x03, 0x04]
         && flags & 1 == 0
         && fixed[6..10] == central[8..12]
         && (flags & 8 != 0
@@ -315,7 +316,10 @@ fn local_header_agrees(
                 && (fixed[22..26] == central[24..28] || fixed[22..26] == [0xff; 4])))
         && name_len == name.len()
         && reader.read_exact(&mut local_name).is_ok()
-        && local_name == name
+        && local_name == name;
+    // Where the entry data starts, read from the local header itself. The reader's own
+    // `data_start` is computed lazily (and is `None` for a raw entry), so it is not relied on.
+    agrees.then(|| header + 30 + name_len as u64 + extra_len)
 }
 
 const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
@@ -482,13 +486,14 @@ pub(crate) fn inspect_entries<R: Read + Seek>(
                 shown,
             ));
         }
-        if !local_header_agrees(&mut headers, f.header_start(), &fixed, &raw) {
+        let Some(data_start) = local_header_agrees(&mut headers, f.header_start(), &fixed, &raw)
+        else {
             return Err(invalid(
                 "local header does not match the central directory",
                 shown,
             ));
-        }
-        let end = f.data_start().saturating_add(f.compressed_size());
+        };
+        let end = data_start.saturating_add(f.compressed_size());
         if end > central_start {
             return Err(invalid(
                 "entry content overlaps the central directory",

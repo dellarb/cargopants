@@ -194,7 +194,7 @@ async fn bad_uploads_leave_nothing_behind() {
         (StatusCode::UNPROCESSABLE_ENTITY, "manifest_invalid")
     );
     let wrong = {
-        let mut z = release_zip("1", "", &[]);
+        let mut z = release_zip_with(zip::CompressionMethod::Stored, "1", "", &[]);
         let i = z.windows(6).position(|w| w == b"0.43.1").unwrap();
         z[i..i + 6].copy_from_slice(b"0.39.0");
         z
