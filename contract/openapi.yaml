@@ -810,7 +810,7 @@ paths:
         running, and `mode` is unchanged either way. A worker that is already
         running is left alone (no restart).
         `409 app_not_startable` when the app has no active release or its mode
-        is `disabled` (a disabled app never starts); `409
+        is `disabled` (a disabled app never starts; enable it first, D79); `409
         operation_in_progress` when another operation holds the app; `503
         capacity` when no slot is free; `503 app_unavailable` + `Retry-After`
         during a start cooldown, or when the release does not start.
@@ -856,6 +856,64 @@ paths:
       responses:
         "200":
           description: The app's state after the stop.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppState"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/apps/{id}/enable:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    post:
+      tags: [apps]
+      operationId: enableApp
+      summary: Enable a disabled app (host, or an app key with Deploy on this app; D79).
+      description: |
+        D79. Sets `PLATFORM_MODE` to `on-demand` (the app wakes on its next
+        request). Idempotent: an app that is not disabled is returned unchanged.
+        A previous `always-on` is not remembered; set the mode again if needed.
+        `409 operation_in_progress` when another operation holds the app.
+      x-status: implemented
+      x-phase: 3
+      x-scopes: [host, app]
+      x-app-permission: deploy
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's state after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppState"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/apps/{id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    post:
+      tags: [apps]
+      operationId: disableApp
+      summary: Disable an app, with no access at all until it is enabled (host, or an app key with Deploy on this app; D79).
+      description: |
+        D79. Sets `PLATFORM_MODE` to `disabled` (D30): ordinary requests drain
+        for at most 5 s, the worker is stopped and never started again, and the
+        hostname answers `503 app_disabled` (an HTML page for a browser, JSON
+        otherwise) until the app is enabled. Releases, data and variables are
+        kept. Idempotent. `409 operation_in_progress` when another operation
+        holds the app.
+      x-status: implemented
+      x-phase: 3
+      x-scopes: [host, app]
+      x-app-permission: deploy
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's state after the change.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/AppState"}

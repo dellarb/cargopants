@@ -399,8 +399,14 @@ test("lifecycle actions: toggle follows runtime; base rule disables with its rea
   assert.equal(undeployed.stop.disabled, true);
 
   const disabledMode = api.lifecycleActions({ ...deployed, mode: "disabled", runtime: "stopped" });
-  assert.equal(disabledMode.toggle.disabled, true);
-  assert.match(disabledMode.toggle.reason, /mode to on-demand or always-on/);
+  assert.deepEqual(disabledMode.toggle, { action: "enable", label: "Enable", disabled: false, reason: null });
+  assert.equal(disabledMode.start.disabled, true);
+  assert.match(disabledMode.start.reason, /enable it first/);
+  assert.equal(disabledMode.enable.disabled, false);
+  assert.equal(disabledMode.disable.disabled, true);
+  assert.equal(stopped.enable.disabled, true);
+  assert.equal(stopped.disable.disabled, false);
+  assert.equal(stopped.disable.action, "disable");
 
   const noRelease = api.lifecycleActions({ ...deployed, runtime: "stopped", active_version: null });
   assert.equal(noRelease.toggle.disabled, true);

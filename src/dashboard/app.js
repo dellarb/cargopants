@@ -104,10 +104,11 @@
    * wake, and how did its last start go. Each carries a tooltip naming the field. */
   function stateBadges(appState) {
     if (!appState) return [];
-    var runtimeBadge = badge(appState.runtime, appState.runtime === "running" ? "ok" : "");
+    var off = appState.mode === "disabled";
+    var runtimeBadge = off ? badge("disabled", "bad") : badge(appState.runtime, appState.runtime === "running" ? "ok" : "");
     runtimeBadge.classList.add("dot");
     return [
-      titled(runtimeBadge, "Runtime"),
+      titled(runtimeBadge, off ? "Disabled: no access until enabled" : "Runtime"),
       titled(badge(appState.lifecycle, appState.lifecycle === "maintenance" ? "warn" : appState.lifecycle === "deployed" ? "info" : ""), "Lifecycle"),
       titled(badge(appState.mode, appState.mode === "disabled" ? "bad" : ""), "Mode (PLATFORM_MODE)"),
       titled(badge("health " + appState.health, healthKind(appState.health)), "Health of the last start"),
@@ -452,12 +453,12 @@
    * restart, mode and settings changes). A failure is reported as it would be
    * from any other action. `onSuccess(result)` runs only after the call works. */
   async function runLifecycleAction(appId, action, onSuccess) {
-    var stopping = action === "stop";
+    var name = action.charAt(0).toUpperCase() + action.slice(1);
     try {
-      var result = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + (stopping ? "/stop" : "/start"), { method: "POST", body: {} });
+      var result = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + "/" + action, { method: "POST", body: {} });
       onSuccess(result);
     } catch (err) {
-      toast("error", (stopping ? "Stop" : "Start") + " failed: " + api.messageOf(err));
+      toast("error", name + " failed: " + api.messageOf(err));
     }
   }
 
@@ -816,8 +817,10 @@
       var hostUrl = appUrl(app.hostname);
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
       updateText(hostLink, app.hostname);
-      updateText(runtime, st.runtime);
-      runtime.classList.toggle("ok", st.runtime === "running" && st.health === "ok");
+      var off = st.mode === "disabled";
+      updateText(runtime, off ? "disabled" : st.runtime);
+      runtime.classList.toggle("ok", !off && st.runtime === "running" && st.health === "ok");
+      runtime.classList.toggle("bad", off);
       var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
       if (st.health === "start_failed" || st.health === "degraded") {
         detail = [detail, st.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
@@ -1200,6 +1203,7 @@
     }
     var startBtn = topBarLifecycle(acts.start, "Start app");
     var stopBtn = topBarLifecycle(acts.stop, "Stop app");
+    var enableBtn = acts.enable.disabled ? topBarLifecycle(acts.disable, "Disable app") : topBarLifecycle(acts.enable, "Enable app");
 
     var restartBtn = el("button", { type: "button", class: "button" }, "Restart app");
     restartBtn.addEventListener("click", function () {
@@ -1216,7 +1220,7 @@
       });
     });
     var adminSlot = el("span", null);
-    titleRow.appendChild(el("div", { class: "actions row" }, startBtn, stopBtn, restartBtn, adminSlot));
+    titleRow.appendChild(el("div", { class: "actions row" }, startBtn, stopBtn, restartBtn, enableBtn, adminSlot));
     /* Open PocketBase Admin (D76), next to Restart: offered to every host caller,
      * whatever PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
     if (isHostCaller()) {

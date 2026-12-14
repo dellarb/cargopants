@@ -108,6 +108,42 @@ pub fn resolved_client(
 }
 
 /// `503` + `Retry-After: 5` while an operation holds the app (state machine).
+/// D79: a disabled app answers 503 `app_disabled` and nothing else: no worker is woken. A
+/// browser (`Accept` names `text/html`) gets a plain page; every other client gets the usual
+/// JSON error.
+fn disabled_response(headers: &HeaderMap) -> Response {
+    let wants_html = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("text/html"));
+    if !wants_html {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_disabled",
+            "this app is disabled",
+        );
+    }
+    const PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex\"><title>Application disabled</title>\
+<style>body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f6f6f7;color:#222}\
+main{max-width:30rem;padding:2rem}h1{font-size:1.4rem;margin:0 0 .5rem}\
+.pill{display:inline-block;padding:.1rem .7rem;border-radius:999px;background:#c62828;color:#fff;font-size:.85rem;margin-bottom:1rem}\
+p{margin:0}</style></head><body><main><span class=\"pill\">disabled</span>\
+<h1>Application disabled</h1><p>This application is disabled and cannot be reached. \
+Enable it through the API or the dashboard to access it again.</p></main></body></html>";
+    let mut r = Response::new(Body::from(PAGE));
+    *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
 fn maintenance() -> Response {
     let mut r = err(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -281,11 +317,7 @@ pub async fn proxy(
         _ => {}
     }
     if route.mode == Mode::Disabled {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "app_disabled",
-            "this app is disabled",
-        );
+        return disabled_response(req.headers());
     }
     let Ok(global) = p.requests.clone().try_acquire_owned() else {
         return err(

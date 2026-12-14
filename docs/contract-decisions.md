@@ -3250,3 +3250,21 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
   answer.
 - **Clients.** Anything that matched on the retired policy-specific code must match on `403` alone. The
   dashboard does not read this code.
+
+### D79 — Apps can be enabled and disabled by a Deploy key (builds on D30, D53)
+
+- **Problem.** Switching an app off meant writing `PLATFORM_MODE=disabled`, a host-only
+  reserved variable, and there was no obvious on/off control in the API or dashboard.
+- **Decision.** `POST /api/v1/apps/{id}/disable` and `POST /api/v1/apps/{id}/enable` are
+  open to a host key and an app key with Deploy on that app (D64). Disable is exactly a
+  `PLATFORM_MODE=disabled` write (D30): the op lock, a drain of at most 5 s, the worker stopped
+  and never woken, hostname `503 app_disabled`. Enable writes `on-demand`; a previous
+  `always-on` is not remembered. Both are idempotent and return the app state.
+- **No access at all.** A disabled app starts nothing: Start answers `409 app_not_startable`
+  and no request wakes a worker. A browser (`Accept` names `text/html`) gets a plain 503
+  page saying the application is disabled; every other client gets the JSON error.
+- **Unchanged.** `PATCH` of `PLATFORM_MODE` stays host-only; an app key still cannot write
+  any `PLATFORM_` variable, so the new endpoints are its only way to change the mode.
+- **Dashboard.** A red `disabled` pill shows in the apps table and the app page, with an
+  Enable / Disable button in each.
+

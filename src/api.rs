@@ -345,6 +345,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         post(stop_app).with_state(p.clone()),
     );
     r.add(
+        "POST",
+        "/api/v1/apps/{id}/enable",
+        &[Host, App],
+        post(enable_app).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/disable",
+        &[Host, App],
+        post(disable_app).with_state(p.clone()),
+    );
+    r.add(
         "GET",
         "/api/v1/apps/{id}/logs",
         &[Host, App],
@@ -1279,6 +1291,63 @@ async fn stop_app(
     task.await
         .map_err(|e| ApiError::internal("stop task", e))??;
     Ok(ok(p.state_of(&id).await.unwrap_or(Value::Null)))
+}
+
+/// D79: enable or disable an app. Disabling is `PLATFORM_MODE=disabled` (D30); enabling sets
+/// it back to `on-demand`. Both are idempotent and reuse the variables path (op lock, drain,
+/// worker stop), so they behave exactly like patching the mode.
+async fn set_enabled(
+    p: Arc<Platform>,
+    id: String,
+    caller: Caller,
+    enable: bool,
+) -> Result<Response, ApiError> {
+    require_app(&p, &id).await?;
+    let (_, rows) = load_vars(&p, &id).await?;
+    let current = rows
+        .iter()
+        .find(|r| r.name == "PLATFORM_MODE")
+        .and_then(|r| r.value.as_deref())
+        .and_then(Mode::parse)
+        .unwrap_or(Mode::OnDemand);
+    if enable == (current != Mode::Disabled) {
+        return Ok(ok(p.state_of(&id).await.unwrap_or(Value::Null)));
+    }
+    let value = if enable { "on-demand" } else { "disabled" };
+    let change = db::VarChange {
+        name: "PLATFORM_MODE".into(),
+        op: db::VarOp::Set {
+            value: Some(value.into()),
+            sealed: None,
+            secret: false,
+            plain_len: value.len(),
+        },
+    };
+    tokio::spawn(apply_app_variables(
+        p.clone(),
+        id.clone(),
+        vec![change],
+        app_key_of(&caller),
+    ))
+    .await
+    .map_err(|e| ApiError::internal("enable task", e))??;
+    Ok(ok(p.state_of(&id).await.unwrap_or(Value::Null)))
+}
+
+async fn enable_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    set_enabled(p, id, caller, true).await
+}
+
+async fn disable_app(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    set_enabled(p, id, caller, false).await
 }
 
 async fn require_app(p: &Platform, id: &str) -> Result<(), ApiError> {

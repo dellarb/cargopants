@@ -98,15 +98,21 @@
     var baseReason = st.lifecycle === "undeployed"
       ? "Activate a release to start this app."
       : st.mode === "disabled"
-        ? "This app is disabled; set its mode to on-demand or always-on to run it."
+        ? "This app is disabled; enable it first."
         : "App operation in progress.";
     var baseDisabled = st.lifecycle !== "deployed" || !st.active_version || transitioning || st.mode === "disabled";
     var running = st.runtime === "running" || st.runtime === "starting";
     function entry(action, label, disabled, reason) {
       return { action: action, label: label, disabled: disabled, reason: disabled ? reason : null };
     }
+    var off = st.mode === "disabled";
     return {
-      toggle: entry(running ? "stop" : "start", running ? "Stop" : "Start", baseDisabled, baseReason),
+      /* A disabled app's row button enables it; Disable lives on the app page. */
+      toggle: off
+        ? entry("enable", "Enable", transitioning, "App operation in progress.")
+        : entry(running ? "stop" : "start", running ? "Stop" : "Start", baseDisabled, baseReason),
+      enable: entry("enable", "Enable", !off || transitioning, off ? "App operation in progress." : "App is not disabled."),
+      disable: entry("disable", "Disable", off || transitioning, off ? "App is already disabled." : "App operation in progress."),
       start: entry("start", "Start", baseDisabled || running, baseDisabled ? baseReason : "App is already running."),
       stop: entry("stop", "Stop", baseDisabled || !running, baseDisabled ? baseReason : "App is not running."),
     };

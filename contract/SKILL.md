@@ -317,6 +317,18 @@ take a snapshot first (`pre_activation` backups, below): an app key cannot, so
 ask the host to enable it before shipping a second release that changes schema
 on anything you care about.
 
+## 4b. Enabling and disabling an app (D79)
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/disable"
+curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/enable"
+```
+
+A host key, or an app key with Deploy on that app. Disable stops the worker
+and gives no access at all: the hostname answers `503 app_disabled` (an HTML
+page for browsers) and the app never wakes. Data and releases are kept. Enable
+sets `PLATFORM_MODE` back to `on-demand`. Both are idempotent.
+
 ## 4a. Starting and stopping an app for a moment (D53)
 
 ```sh

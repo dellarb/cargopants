@@ -119,8 +119,8 @@ with `409 operation_in_progress`:
 
 | From → to | Effect |
 | --- | --- |
-| any → `disabled` | the PATCH enters `maintenance` (intent `kind: "mode"`), drains ordinary requests (≤ 5 s), stops the worker (SSE closes), leaves `maintenance`; hostname 503 `app_disabled` (D30) |
-| `disabled` → `on-demand` | no start; next request wakes |
+| any → `disabled` | the PATCH or `POST /disable` (D79) enters `maintenance` (intent `kind: "mode"`), drains ordinary requests (≤ 5 s), stops the worker (SSE closes), leaves `maintenance`; hostname 503 `app_disabled` (D30) |
+| `disabled` → `on-demand` | no start; next request wakes (`POST /enable`, D79) |
 | `disabled` → `always-on` | reconciler starts the worker |
 | `on-demand` ↔ `always-on` | reconciler keeps / idle-stops as usual |
 

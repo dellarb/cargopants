@@ -62,6 +62,8 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/restart | – | ✓ | ✓ | 3 | an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/start | – | ✓ | ✓ | 3 | transient start, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/stop | – | ✓ | ✓ | 3 | transient stop including always-on, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
+| POST | /api/v1/apps/{id}/enable | – | ✓ | ✓ | 3 | sets the mode to on-demand (D79); an app key with Deploy on this app only (D64) | deploy |
+| POST | /api/v1/apps/{id}/disable | – | ✓ | ✓ | 3 | sets the mode to disabled, no access at all (D79); an app key with Deploy on this app only (D64) | deploy |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only | deploy |
@@ -109,6 +111,7 @@ required key switch. App-key discovery is independent of switches.
 | Choose which client addresses may access native administration and batches carrying superuser or unclassifiable credentials on an app hostname (D29) | host, via `PLATFORM_ADMIN_UI` |
 | Read and clear one app's logs | host, app with Deploy (own app only, D24) |
 | Restart, start or stop an app | host, app with Deploy (own app only, D64) |
+| Enable or disable an app (D79) | host, app with Deploy (own app only, D64) |
 | Read host status, change the free-space floor and log bounds | host |
 | Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host |
 | Write ordinary variables and secrets | host, app with Deploy |

@@ -1322,6 +1322,97 @@ async fn failed_starts_begin_a_cooldown_that_wakes_and_always_on_both_respect() 
 }
 
 #[tokio::test]
+async fn enable_and_disable_endpoints_switch_the_app_and_a_browser_gets_a_page() {
+    let h = Harness::new().await;
+    let rt = seed_running(&h, "notes", "always-on").await;
+    let post = |verb: &'static str, key: Option<&'static str>| {
+        let h = &h;
+        async move {
+            let template = format!("/api/v1/apps/{{id}}/{verb}");
+            h.api(
+                "POST",
+                &template,
+                &format!("/api/v1/apps/notes/{verb}"),
+                key,
+                None,
+            )
+            .await
+        }
+    };
+    let (s, _, b) = post("disable", Some(BOOTSTRAP)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        (b["mode"].as_str(), b["runtime"].as_str()),
+        (Some("disabled"), Some("stopped"))
+    );
+    assert!(rt.worker.lock().await.is_none());
+    // Idempotent, and Start is refused while disabled.
+    let (s, _, b) = post("disable", Some(BOOTSTRAP)).await;
+    assert_eq!((s, b["mode"].as_str()), (StatusCode::OK, Some("disabled")));
+    let (s, _, b) = post("start", Some(BOOTSTRAP)).await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "app_not_startable"));
+    // JSON for an API client, a plain HTML page for a browser; neither wakes anything.
+    let (s, _, b) = from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", "/", &[]).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "app_disabled")
+    );
+    let (s, hd, b) = from_peer(
+        &h.shared,
+        Some("203.0.113.5"),
+        "notes.apps.test",
+        "/",
+        &[("accept", "text/html,application/xhtml+xml")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        hd["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(b.as_str().unwrap().contains("Application disabled"), "{b}");
+    assert!(rt.worker.lock().await.is_none());
+    // Enable returns the app to on-demand and starts nothing.
+    let (s, _, b) = post("enable", Some(BOOTSTRAP)).await;
+    assert_eq!((s, b["mode"].as_str()), (StatusCode::OK, Some("on-demand")));
+    let (s, _, b) = post("enable", Some(BOOTSTRAP)).await;
+    assert_eq!((s, b["mode"].as_str()), (StatusCode::OK, Some("on-demand")));
+    // An app key needs Deploy on this app.
+    let (s, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "no duty", "scope": {"type": "app", "app": "notes", "permissions": {}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let nokey: &'static str =
+        Box::leak(made["token"].as_str().unwrap().to_string().into_boxed_str());
+    let (s, _, b) = post("disable", Some(nokey)).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "deployer", "scope": {"type": "app", "app": "notes"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let dkey: &'static str =
+        Box::leak(made["token"].as_str().unwrap().to_string().into_boxed_str());
+    let (s, _, b) = post("disable", Some(dkey)).await;
+    assert_eq!((s, b["mode"].as_str()), (StatusCode::OK, Some("disabled")));
+    let (s, _, b) = post("enable", Some(dkey)).await;
+    assert_eq!((s, b["mode"].as_str()), (StatusCode::OK, Some("on-demand")));
+}
+
+#[tokio::test]
 async fn disabling_an_app_drains_ordinary_requests_then_stops_the_worker() {
     let h = Harness::new().await;
     let rt = seed_running(&h, "notes", "on-demand").await;

@@ -1389,7 +1389,7 @@ impl Platform {
             ),
             Some(c) if c.mode == Mode::Disabled => (
                 StatusCode::CONFLICT,
-                "this app is disabled and never starts; set its mode to on-demand or always-on first",
+                "this app is disabled and never starts; enable it first",
             ),
             _ => (StatusCode::CONFLICT, "the app route is no longer active"),
         };
