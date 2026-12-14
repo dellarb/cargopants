@@ -2384,6 +2384,35 @@ pub(crate) fn insert_release_row(
     Ok(())
 }
 
+/// D81: a restore that rebuilt its release from the archive records the row it was missing.
+/// Returns `true` when this created the row; an existing row is never rewritten, so `false`
+/// means a concurrent publication won and the caller must check the content it stored.
+pub(crate) fn insert_recovered_release(
+    c: &Connection,
+    app_id: &str,
+    row: &ReleaseRow,
+) -> rusqlite::Result<bool> {
+    let inserted = c.execute(
+        "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at,notes) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(app_id,version) DO NOTHING",
+        params![app_id, row.version, row.content_hash, row.size_bytes, row.manifest, row.uploaded_at, row.notes],
+    )?;
+    Ok(inserted == 1)
+}
+
+/// D81: take back a release row a rolled-back restore created; the tree goes first, so no
+/// moment leaves a row whose tree is gone.
+pub(crate) fn drop_recovered_release(
+    c: &Connection,
+    app_id: &str,
+    version: &str,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM releases WHERE app_id = ?1 AND version = ?2",
+        params![app_id, version],
+    )?;
+    Ok(())
+}
+
 pub enum DeleteRelease {
     Deleted,
     NotFound,

@@ -512,3 +512,11 @@ recovery engine.
   restored pair passes readiness; on any failure or interruption the previous
   release and data are put back, and data is never rolled back independently
   of its code. Host state, app secrets, variables and routing are unchanged.
+- **A self-contained archive restores without the local release (D81).** The
+  archive always carries the release, so if the app's own release row or tree
+  is missing or no longer matches the recorded content hash, the restore
+  rebuilds it from the verified archive with the import's own extraction and
+  checks, publishes it by rename and records the row it was missing. The
+  rebuilt tree must hash to the stored row when that row survives. The
+  publication is rolled back with the restore; the result reports
+  `release_recovered`.

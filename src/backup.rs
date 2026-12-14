@@ -425,15 +425,6 @@ fn app_undeployed() -> ApiError {
     )
 }
 
-fn release_missing(release: &str) -> ApiError {
-    ApiError::new(
-        StatusCode::CONFLICT,
-        "backup_release_missing",
-        "the backup's release is no longer stored for this app, so its code cannot be validated; restore aborted with the app unchanged",
-    )
-    .details(json!({ "release": release }))
-}
-
 fn restore_failed(reason: impl Into<String>) -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -718,6 +709,18 @@ fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<(), String> {
     .map_err(|e| e.message)
 }
 
+/// Make a fresh release tree read-only and durable (`0555` directories, deepest first), like
+/// a published upload. Its files are already `0444` from the extraction.
+fn seal_tree(root: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if fs::symlink_metadata(&path)?.is_dir() {
+            seal_tree(&path)?;
+        }
+    }
+    release::seal_root(root)
+}
+
 /// A validated archive, extracted for a restore: its staging directory, and the parts of it
 /// the platform DB needs.
 struct Staged {
@@ -726,6 +729,31 @@ struct Staged {
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
     backup_settings: ArchivedBackupSettings,
+    /// D81: the release the archive rebuilt, when the app's own stored copy is missing or
+    /// damaged. Verified in the staging directory already; publication is one rename.
+    recovered: Option<Recovered>,
+}
+
+/// D81: a release rebuilt from its archive: the verified tree below the staging directory and
+/// the row that describes it.
+struct Recovered {
+    dir: PathBuf,
+    row: db::ReleaseRow,
+}
+
+/// D81: what the app itself still stores of the release a backup names — the row's recorded
+/// content hash and the tree on disk. Either may be missing; the archive is then the only
+/// verified copy.
+struct Stored {
+    hash: Option<String>,
+    tree: Option<PathBuf>,
+}
+
+/// D81: a release this restore published, so a rollback can take it back.
+struct Published {
+    version: String,
+    dir: PathBuf,
+    row_inserted: bool,
 }
 
 /// 64 lowercase hex characters: the archive's immutable, unguessable identity.
@@ -1463,16 +1491,21 @@ impl Platform {
         if !archive_path.is_file() {
             return Err(backup_not_found());
         }
+        // D81: the archive carries the release tree, so a stored copy that is missing or
+        // damaged is rebuilt from it rather than refused. What is stored here is the
+        // expectation the archive is held to.
         let idc = id.to_string();
         let rel = release.clone();
-        let release_row = self.db.run(move |c| db::get_release(c, &idc, &rel)).await?;
-        let Some(_release_row) = release_row else {
-            return Err(release_missing(&release));
-        };
+        let stored_hash = self
+            .db
+            .run(move |c| db::get_release(c, &idc, &rel))
+            .await?
+            .map(|r| r.content_hash);
         let app_dir = self.app_dir(id);
-        let live_release = self
-            .release_path(id, &release)
-            .map_err(|_| release_missing(&release))?;
+        let stored = Stored {
+            hash: stored_hash,
+            tree: self.release_path(id, &release).ok(),
+        };
         let mode = self.app_mode(id).await;
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
@@ -1545,7 +1578,7 @@ impl Platform {
         let idc = id.to_string();
         let previous = self.db.run(move |c| db::capture_app_state(c, &idc)).await?;
         let staged = self
-            .stage_restore(&app_dir, id, &archive_path, &row, &live_release, want_data)
+            .stage_restore(&app_dir, id, &archive_path, &row, &stored, want_data)
             .await;
         let staged = match staged {
             Ok(v) => v,
@@ -1565,6 +1598,9 @@ impl Platform {
         };
         let stage_dir = staged.dir.clone();
         let staged_data = want_data.then(|| stage_dir.join("pb_data"));
+        let mut staged = staged;
+        // D81: the release the archive rebuilt, published once the rest validates.
+        let recovered = staged.recovered.take();
         // The state the restore will leave behind, built (and validated) before anything moves.
         let next = match self.restored_state(id, &previous, staged, want_variables, want_data, req)
         {
@@ -1580,6 +1616,27 @@ impl Platform {
                 ))
                 .state(self.state_of(id).await.unwrap_or(Value::Null)));
             }
+        };
+
+        // D81: a release rebuilt from the archive is published before the pair is swapped, so
+        // the restored release exists when the worker starts. Publication is one rename of the
+        // verified tree; a failed restore takes it back.
+        let recovered = match recovered {
+            Some(recovered) => match self.publish_recovered_release(id, recovered).await {
+                Ok(published) => Some(published),
+                Err(e) => {
+                    release::remove_tree(&stage_dir).ok();
+                    drop(slot);
+                    self.abort_restore(id, &rt, &current, capacity, mode, running, uid)
+                        .await?;
+                    return Err(restore_failed(format!(
+                        "the archive's release could not be published: {}",
+                        e.message
+                    ))
+                    .state(self.state_of(id).await.unwrap_or(Value::Null)));
+                }
+            },
+            None => None,
         };
 
         // Swap the validated pair in. The original stays at `.restore-old` until the
@@ -1608,6 +1665,10 @@ impl Platform {
             if moved {
                 rollback_data()?;
             }
+            if let Some(published) = &recovered {
+                self.unpublish_recovered_release(id, published, &current)
+                    .await;
+            }
             release::remove_tree(&stage_dir).ok();
             // `abort_restore` takes the worker slot again.
             drop(slot);
@@ -1626,6 +1687,10 @@ impl Platform {
                 rollback_data()?;
             }
             let _ = crate::isolation::prepare_app_tree(&app_dir, owner);
+            if let Some(published) = &recovered {
+                self.unpublish_recovered_release(id, published, &current)
+                    .await;
+            }
             release::remove_tree(&stage_dir).ok();
             // `abort_restore` takes the worker slot again.
             drop(slot);
@@ -1659,6 +1724,10 @@ impl Platform {
                 if let (Some(uid), true) = (uid, self.isolation.identities) {
                     let _ = crate::isolation::prepare_app_tree(&app_dir, uid);
                 }
+            }
+            if let Some(published) = &recovered {
+                self.unpublish_recovered_release(id, published, &current)
+                    .await;
             }
             release::remove_tree(&stage_dir).ok();
             // `abort_restore` takes the worker slot again.
@@ -1725,6 +1794,7 @@ impl Platform {
                         "release": release,
                         "previous_release": current,
                         "trigger": row.trigger,
+                        "release_recovered": recovered.is_some(),
                     }),
                 );
                 Ok(json!({
@@ -1736,6 +1806,7 @@ impl Platform {
                     "previous_release": current,
                     "variables": want_variables,
                     "data": want_data,
+                    "release_recovered": recovered.is_some(),
                     "outcome": "restored",
                     "state": self.state_of(id).await.unwrap_or(Value::Null),
                 }))
@@ -1750,6 +1821,10 @@ impl Platform {
                     let _ = crate::isolation::prepare_app_tree(&app_dir, uid);
                 }
                 self.put_back_state(id).await?;
+                if let Some(published) = &recovered {
+                    self.unpublish_recovered_release(id, published, &current)
+                        .await;
+                }
                 release::remove_tree(&stage_dir).ok();
                 let mut health = "unknown";
                 let mut worker = None;
@@ -1821,14 +1896,16 @@ impl Platform {
     /// a private staging directory and verify every file against the SHA-256 captured in
     /// `backup.json` before anything is moved: paths, sizes, digests, the app/release binding,
     /// a consistent PocketBase DB, and the release tree hashing to the stored release row's D8
-    /// content hash. Nothing is started and nothing live is touched.
+    /// content hash. D81: when that stored copy is missing or damaged, the archive's release
+    /// tree is extracted and verified instead of refusing the restore. Nothing is started and
+    /// nothing live is touched.
     async fn stage_restore(
         self: &Arc<Self>,
         app_dir: &Path,
         app: &str,
         archive_path: &Path,
         row: &db::BackupRow,
-        live_release: &Path,
+        stored: &Stored,
         want_data: bool,
     ) -> Result<Staged, ApiError> {
         // The extracted copy needs the same headroom as the live data, above the floor.
@@ -1847,14 +1924,14 @@ impl Platform {
             release::remove_tree(&stage).ok();
             return Err(e);
         }
-        let expected_hash = self.release_hash(&row.app_id, &row.release).await;
         let p = self.clone();
         let result = tokio::task::spawn_blocking({
             let archive = archive_path.to_path_buf();
             let stage = stage.clone();
             let app = app.to_string();
             let recorded = row.clone();
-            let live = live_release.to_path_buf();
+            let live = stored.tree.clone();
+            let stored_hash = stored.hash.clone();
             move || -> Result<Staged, ApiError> {
                 let deadline = Instant::now() + BACKUP_TIMEOUT;
                 let mut opened = archive::open(&archive, deadline)?;
@@ -1873,8 +1950,19 @@ impl Platform {
                         "the archive metadata does not match its history entry",
                     ));
                 }
-                // Data goes to the staging directory; the release is read and verified in
-                // place (the app's own stored release is what runs).
+                // D81: the stored pair is only trusted when the app's own tree still hashes to
+                // the recorded row. A missing row, a missing tree or a damaged one is rebuilt
+                // from the archive, whose files all carry their captured digest.
+                let live_hash = live
+                    .as_deref()
+                    .and_then(|dir| release::hash_tree(dir).ok());
+                let recover = match (&stored_hash, &live_hash) {
+                    (Some(stored), Some(live)) => stored != live,
+                    _ => true,
+                };
+                // Data (and, when recovering, the release tree) goes to the staging directory;
+                // a trusted stored release is read and verified in place, since it is what runs.
+                let release_stage = stage.join(archive::RELEASE);
                 let mut dirs = std::collections::BTreeSet::new();
                 let digests = archive::copy_entries(
                     &p,
@@ -1883,12 +1971,19 @@ impl Platform {
                     &mut dirs,
                     deadline,
                     |name| {
-                        (want_data
+                        let staged = (want_data
                             && (name == archive::NATIVE_DATA
                                 || name.starts_with("pb_data/")))
-                        .then(|| stage.join(name))
+                            || (recover && name.starts_with("release/"));
+                        staged.then(|| stage.join(name))
                     },
-                    |_| 0o600,
+                    |name| {
+                        if name.starts_with("release/") {
+                            0o444
+                        } else {
+                            0o600
+                        }
+                    },
                 )?;
                 let staged_data = stage.join("pb_data");
                 if want_data {
@@ -1907,19 +2002,39 @@ impl Platform {
                     })
                     .collect();
                 let staged_hash = release::hash_lines(lines.values());
-                let live_hash = release::hash_tree(&live)
-                    .map_err(|e| ApiError::validation(format!("hashing the stored release: {e}")))?;
-                if staged_hash != expected_hash || live_hash != expected_hash {
+                if let Some(recorded_hash) = &stored_hash
+                    && &staged_hash != recorded_hash
+                {
                     return Err(ApiError::validation(
                         "the archive's release tree does not match the stored release; refusing to restore a mismatched pair",
                     ));
                 }
+                let recovered = if recover {
+                    // The rebuilt tree gets the same layout as a published release; it is
+                    // sealed after the rename, because a directory cannot be renamed while it
+                    // is read-only.
+                    for native in release::NATIVE_DIRS {
+                        archive::make_dirs(&p, &release_stage.join(native), &stage, &mut dirs)?;
+                    }
+                    Some(Recovered {
+                        dir: release_stage,
+                        row: archive::release_row(&opened, &digests)?,
+                    })
+                } else {
+                    if live_hash.as_deref() != Some(staged_hash.as_str()) {
+                        return Err(ApiError::validation(
+                            "the stored release could not be verified against the archive",
+                        ));
+                    }
+                    None
+                };
                 Ok(Staged {
                     dir: stage.clone(),
                     variables: std::mem::take(&mut opened.variables),
                     identity: opened.identity.take(),
                     platform_settings: std::mem::take(&mut opened.metadata.platform_settings),
                     backup_settings: opened.metadata.backup_settings.clone(),
+                    recovered,
                 })
             }
         })
@@ -1930,6 +2045,95 @@ impl Platform {
             Err(e) => {
                 release::remove_tree(&stage).ok();
                 Err(e)
+            }
+        }
+    }
+
+    /// D81: publish a release the archive rebuilt, by renaming the sealed staging tree into
+    /// `releases/<version>`: the app has either the whole verified tree or nothing. A
+    /// directory already at the target is the damaged copy this restore replaces, or debris
+    /// of an interrupted publication. The row is written after the tree, like an upload, so a
+    /// crash between the two leaves removable debris rather than a row without its tree.
+    async fn publish_recovered_release(
+        self: &Arc<Self>,
+        id: &str,
+        recovered: Recovered,
+    ) -> Result<Published, ApiError> {
+        let releases = self.app_dir(id).join("releases");
+        let target = releases.join(&recovered.row.version);
+        let (t, s, dir) = (target.clone(), recovered.dir.clone(), releases.clone());
+        let moved = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let step = |what: &str| {
+                let what = what.to_string();
+                move |e: std::io::Error| std::io::Error::new(e.kind(), format!("{what}: {e}"))
+            };
+            if !dir.is_dir() {
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&dir)
+                    .map_err(step("creating the releases directory"))?;
+            }
+            release::remove_tree(&t).map_err(step("clearing the target"))?;
+            fs::rename(&s, &t).map_err(step("renaming the recovered tree into place"))?;
+            seal_tree(&t).map_err(step("sealing the recovered tree"))?;
+            File::open(&dir)
+                .and_then(|d| d.sync_all())
+                .map_err(step("syncing the releases directory"))
+        })
+        .await
+        .map_err(|e| ApiError::internal("release recovery", e))?;
+        if let Err(e) = moved {
+            release::remove_tree(&target).ok();
+            return Err(ApiError::internal("publishing the recovered release", e));
+        }
+        let (idc, row) = (id.to_string(), recovered.row);
+        let (created, existing) = self
+            .db
+            .run({
+                let idc = idc.clone();
+                let row = row.clone();
+                move |c| {
+                    Ok::<_, rusqlite::Error>((
+                        db::insert_recovered_release(c, &idc, &row)?,
+                        db::get_release(c, &idc, &row.version)?,
+                    ))
+                }
+            })
+            .await?;
+        if !created && existing.as_ref().map(|r| &r.content_hash) != Some(&row.content_hash) {
+            release::remove_tree(&target).ok();
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "version_conflict",
+                "this release was published concurrently with different content; the recovered tree was discarded",
+            ));
+        }
+        Ok(Published {
+            version: row.version,
+            dir: target,
+            row_inserted: created,
+        })
+    }
+
+    /// D81: take a published release back when the restore it belonged to is rolled back: the
+    /// tree first, then the row this restore created. The release the app is falling back to
+    /// is never removed, even when the archive's release is that same version.
+    async fn unpublish_recovered_release(&self, id: &str, published: &Published, current: &str) {
+        if published.version == current {
+            return;
+        }
+        let dir = published.dir.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || release::remove_tree(&dir)).await {
+            eprintln!("app {id}: removing the recovered release: {e}");
+        }
+        if published.row_inserted {
+            let (idc, version) = (id.to_string(), published.version.clone());
+            if let Err(e) = self
+                .db
+                .run(move |c| db::drop_recovered_release(c, &idc, &version))
+                .await
+            {
+                eprintln!("app {id}: removing the recovered release row: {e}");
             }
         }
     }
@@ -1994,17 +2198,6 @@ impl Platform {
             .run(move |c| db::rollback_restore_state(c, &idc))
             .await?;
         Ok(())
-    }
-
-    async fn release_hash(&self, app: &str, version: &str) -> String {
-        let (idc, v) = (app.to_string(), version.to_string());
-        self.db
-            .run(move |c| db::get_release(c, &idc, &v))
-            .await
-            .ok()
-            .flatten()
-            .map(|r| r.content_hash)
-            .unwrap_or_default()
     }
 
     /// Abort a restore before the live tree changed (or after it was put back): record the

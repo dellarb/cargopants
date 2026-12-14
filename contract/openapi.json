@@ -2497,7 +2497,7 @@
         ],
         "operationId": "restoreAppBackup",
         "summary": "Restore one recorded backup of this app (D59, D80). Host only, manual and confirmed.",
-        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is 400). Configuration and backup\nsettings are always restored, subject to explicit security overrides.\nOmitting Data retains the current database and managed identity.\nOmitting Variables retains existing ordinary variables and secrets.\nThe original tree and saved database state allow rollback of every\nreplaced component on failure or interruption. Host keys and routing stay unchanged.\n",
+        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The archive is\nself-contained (D81): when the app's release row or tree is missing or no\nlonger matches the recorded content hash, the release is rebuilt from the\nverified archive, published by rename and recorded, and `release_recovered`\nreports it; a rebuilt tree must still hash to the stored row when that row\nsurvives, and the publication is rolled back with the restore. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is 400). Configuration and backup\nsettings are always restored, subject to explicit security overrides.\nOmitting Data retains the current database and managed identity.\nOmitting Variables retains existing ordinary variables and secrets.\nThe original tree and saved database state allow rollback of every\nreplaced component on failure or interruption. Host keys and routing stay unchanged.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -4322,7 +4322,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `backup_release_missing` (the backup's release is no longer stored, D59), `operation_in_progress` (a manual backup of an app another operation holds, D80).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80).",
         "content": {
           "application/json": {
             "schema": {
@@ -6679,6 +6679,7 @@
           "previous_release",
           "variables",
           "data",
+          "release_recovered",
           "outcome",
           "state"
         ],
@@ -6715,6 +6716,10 @@
           },
           "previous_release": {
             "$ref": "#/components/schemas/Version"
+          },
+          "release_recovered": {
+            "type": "boolean",
+            "description": "The release was rebuilt from the archive because the app's stored copy was missing or damaged (D81)."
           },
           "outcome": {
             "type": "string",

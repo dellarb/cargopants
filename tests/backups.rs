@@ -1412,3 +1412,119 @@ async fn failed_capture_leaves_only_private_finished_archives() {
         );
     }
 }
+
+async fn stored_release(h: &Harness, app: &str, version: &str) -> Option<String> {
+    let (idc, v) = (app.to_string(), version.to_string());
+    h.p.db
+        .run(move |c| platform_gateway::db::get_release(c, &idc, &v))
+        .await
+        .unwrap()
+        .map(|r| r.content_hash)
+}
+
+async fn delete_release_row(h: &Harness, app: &str, version: &str) {
+    let (idc, v) = (app.to_string(), version.to_string());
+    h.p.db
+        .run(move |c| {
+            c.execute(
+                "DELETE FROM releases WHERE app_id=?1 AND version=?2",
+                rusqlite::params![idc, v],
+            )
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_restore_rebuilds_a_release_whose_row_and_tree_are_gone() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "before").await;
+    let (s, b) = patch_settings(&h, "alpha", json!({"scheduled": true})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    backup_now(&h).await;
+    let history = settings(&h, "alpha").await;
+    let id = history["backups"][0]["id"].as_str().unwrap().to_string();
+
+    // The stored copy is lost: the release row and its tree are both gone.
+    let release_dir = h.p.app_dir("alpha").join("releases/1");
+    let expected = tree_hashes(&release_dir);
+    let hash = stored_release(&h, "alpha", "1").await.unwrap();
+    delete_release_row(&h, "alpha", "1").await;
+    platform_gateway::release::remove_tree(&release_dir).unwrap();
+    assert!(!release_dir.exists());
+    assert_eq!(stored_release(&h, "alpha", "1").await, None);
+
+    write_data(&pb_data, "after");
+    let (s, b) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    // This harness has no launcher, so the restored pair cannot pass readiness. D81's point is
+    // that the archive's release was rebuilt and published instead of the restore being refused.
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["error"]["code"], "restore_failed", "{b}");
+    // The release the app must keep running came back, tree and row together.
+    assert_eq!(tree_hashes(&release_dir), expected, "the rebuilt tree");
+    assert_eq!(stored_release(&h, "alpha", "1").await, Some(hash));
+    for dir in ["pb_hooks", "pb_migrations", "pb_public"] {
+        assert!(release_dir.join(dir).is_dir(), "{dir}");
+    }
+    // The restore itself rolled back: the live data is the app's own, not the archive's.
+    let (marker, upload) = read_data(&pb_data);
+    assert_eq!(
+        (marker.as_str(), upload.as_deref()),
+        ("after", Some("after"))
+    );
+    let left: Vec<_> = std::fs::read_dir(h.p.app_dir("alpha"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".restore-"))
+        .collect();
+    assert!(left.is_empty(), "no staging or saved original is left");
+}
+
+#[tokio::test]
+async fn a_restore_replaces_a_damaged_release_with_the_archives_copy() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "before").await;
+    let (s, b) = patch_settings(&h, "alpha", json!({"scheduled": true})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    backup_now(&h).await;
+    let history = settings(&h, "alpha").await;
+    let id = history["backups"][0]["id"].as_str().unwrap().to_string();
+
+    // The stored tree no longer matches its row: a damaged file in a published release.
+    let release_dir = h.p.app_dir("alpha").join("releases/1");
+    let expected = tree_hashes(&release_dir);
+    let hash = stored_release(&h, "alpha", "1").await.unwrap();
+    let damaged = release_dir.join("pb_public/index.html");
+    std::fs::set_permissions(&damaged, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&damaged, b"damaged").unwrap();
+    assert_ne!(tree_hashes(&release_dir), expected);
+
+    let (s, b) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["error"]["code"], "restore_failed", "{b}");
+    // The archive's copy replaced the damaged one and the row was not rewritten.
+    assert_eq!(tree_hashes(&release_dir), expected, "the repaired tree");
+    assert_eq!(stored_release(&h, "alpha", "1").await, Some(hash));
+    assert_eq!(
+        std::fs::read_to_string(release_dir.join("pb_public/index.html")).unwrap(),
+        "hello"
+    );
+    let (marker, _) = read_data(&pb_data);
+    assert_eq!(marker, "before", "the data rollback still happened");
+}

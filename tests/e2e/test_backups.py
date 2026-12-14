@@ -69,6 +69,12 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(s, 200, b)
         return b
 
+    def release_hashes(self, gw, app="notes"):
+        """version -> recorded D8 content hash of every stored release."""
+        s, _, body = gw.api("GET", f"/api/v1/apps/{app}/releases")
+        self.assertEqual(s, 200, body)
+        return {r["version"]: r["content_hash"] for r in body["releases"]}
+
     def backups_dir(self, gw, app="notes", trigger="scheduled"):
         return gw.data / "backups" / app / trigger
 
@@ -140,6 +146,60 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(s, 200)
             for needle in ("Backups", "/backups", "/restores", "Restore this backup"):
                 self.assertIn(needle, js)
+
+    def test_restore_rebuilds_a_missing_or_damaged_release(self):
+        """D81: a self-contained archive restores even when the app's own release is gone."""
+        with Workdir() as root:
+            gw = self.provision(self.gateway(root))
+            self.deploy(gw, "notes", "1.0.0")
+            pb_data = gw.data / "apps" / "notes" / "pb_data"
+            write_data(pb_data, "before")
+            self.settings(gw, scheduled=True, interval_minutes=1, keep_scheduled=2)
+            row = self.wait_for_archive(gw)["backups"][0]
+            release_dir = gw.data / "apps" / "notes" / "releases" / "1.0.0"
+            recorded = self.release_hashes(gw)
+            self.assertEqual(list(recorded), ["1.0.0"])
+            with zipfile.ZipFile(self.backups_dir(gw) / f"{row['id']}.zip") as z:
+                archived = {n[len("release/"):]: z.read(n) for n in z.namelist()
+                            if n.startswith("release/") and not n.endswith("/")}
+            self.assertIn("manifest.json", archived)
+
+            def restore():
+                s, _, body = gw.api("POST", "/api/v1/apps/notes/restores",
+                                    {"id": row["id"], "confirm": True})
+                self.assertEqual(s, 200, body)
+                self.assertEqual((body["outcome"], body["release"], body["release_recovered"]),
+                                 ("restored", "1.0.0", True), body)
+                self.assertEqual(read_data(pb_data), ("before", "before"),
+                                 "the archive's data is restored")
+                self.assertEqual(self.release_hashes(gw), recorded,
+                                 "the same release, rebuilt from the archive")
+                for relative, want in archived.items():
+                    self.assertEqual((release_dir / relative).read_bytes(), want, relative)
+                for native in ("pb_hooks", "pb_migrations", "pb_public"):
+                    self.assertTrue((release_dir / native).is_dir(), native)
+                self.assertEqual(release_dir.stat().st_mode & 0o777, 0o555, "a sealed release")
+                s, _, body = gw.host(HOST, "GET", "/")
+                self.assertEqual(s, 200, body)
+
+            # Missing: the row is lost, and startup sweeps the tree that has none. Writes
+            # made while the platform is stopped are what a restore of that moment discards.
+            gw.stop()
+            c = sqlite3.connect(gw.data / "platform.db")
+            with c:
+                c.execute("DELETE FROM releases WHERE app_id='notes' AND version='1.0.0'")
+            c.close()
+            write_data(pb_data, "after-loss")
+            gw.start()
+            self.assertFalse(release_dir.exists(), "a tree without a row is swept at startup")
+            restore()
+
+            # Damaged: the stored tree no longer hashes to its row.
+            damaged = release_dir / "pb_public" / "index.html"
+            damaged.chmod(0o644)
+            damaged.write_bytes(b"damaged")
+            self.assertEqual(self.release_hashes(gw), recorded, "the row still records it")
+            restore()
 
     def test_pre_activation_backup_and_a_failed_one_blocks_activation(self):
         with Workdir() as root:

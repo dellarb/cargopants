@@ -631,8 +631,11 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   is staged and validated
   (digests, app and release binding, bundled PocketBase version, database
   integrity, release tree hash), then `pb_data` is swapped; the original is
-  kept until the restored pair starts. Any failure or interruption puts the
-  previous release, data and variables back. Restoring never changes host settings,
+  kept until the restored pair starts. The archive is self-contained (D81):
+  if this app's release row or tree is missing or damaged, the release is
+  rebuilt from the archive, published and recorded, and the result reports
+  `release_recovered: true`. Any failure or interruption puts the previous
+  release, data and variables back. Restoring never changes host settings,
   keys, routing or the platform DB, and only this app's archive can be restored.
 
 ## Notifications (host settings, D41)

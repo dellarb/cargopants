@@ -581,6 +581,34 @@ already have discarded credentials.
   Restore also verifies the stored release and rolls back the data tree and
   saved app state together on failure or interruption.
 
+### D81 — A restore rebuilds its release from the archive (amends D59 and D80)
+
+An archive always carries the release tree, its note, the manifest and every file's
+digest, so a verified archive is self-contained. Restore therefore no longer refuses
+when the app's own copy of that release is gone: if the stored release row is missing,
+its tree is missing, or the tree no longer hashes to the row's `content_hash`, the
+release is rebuilt from the archive with the same extraction, per-file digest check,
+D8 content hash, manifest parsing, icon rule and sealing an import already uses. When
+the row survives, the rebuilt tree must hash to the recorded `content_hash`, or the
+restore is refused as a mismatched pair. When the row is gone, the verified archive is
+the only evidence and supplies the row it was missing.
+
+Publication is a rename of the sealed staging tree into `releases/<version>`, then the
+row, so the app has either the whole verified tree or none, and a crash between the two
+leaves removable debris rather than a row without a tree. The recovery is part of the
+restore transaction: a restore that is rolled back takes the tree and the row it
+created back with it, except that the release the app is left running is never removed.
+The restore result reports `release_recovered` and the lifecycle log records the same
+fact.
+
+Scope: this is version 1, and no archives exist outside the development and test
+estates, so there is no legacy path. Archives of another app, another runtime version
+or a format other than v2 stay refused, and encryption, the ZIP layout, the selection
+controls and the storage backend are unchanged.
+
+*Rationale:* an archive that cannot restore the code it captured is not a backup; the
+existing verification chain already proves the tree is exactly the captured release.
+
 ### D17 — Export passphrase and format (superseded by D80)
 
 > **Superseded by D80.** There is no export endpoint, passphrase, `export.json` or
@@ -2390,9 +2418,12 @@ the layer that hides what UID separation cannot.
   `PRAGMA integrity_check`, and the archived release tree hashing (D8) to the
   stored release row's `content_hash`. Only then is `pb_data` swapped: the
   original becomes `.restore-old` and the validated copy takes its place. The
-  release tree is not rewritten because published releases are immutable and
-  content-addressed; the restored **pair** is bound by setting the active
-  release to the archive's recorded version in the same operation.
+  release tree is never rewritten in place because published releases are
+  immutable and content-addressed; the restored **pair** is bound by setting
+  the active release to the archive's recorded version in the same operation.
+  D81 later added the one exception: a stored release that is missing or no
+  longer hashes to its row is rebuilt from the archive and published by rename
+  as part of the same restore.
 - **Readiness decides; the whole pair is rolled back if it fails.** The
   restored pair must start and pass the normal readiness check. On success the
   original `.restore-old` is deleted and the prior run/sleep/disabled

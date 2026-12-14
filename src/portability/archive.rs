@@ -553,7 +553,7 @@ pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError
     })
 }
 
-pub(super) fn make_dirs(
+pub(crate) fn make_dirs(
     p: &Platform,
     path: &Path,
     root: &Path,
@@ -714,19 +714,6 @@ pub(super) fn unpack(
             }
         },
     )?;
-    let mut release_bytes = 0;
-    let mut lines = BTreeMap::new();
-    for (name, digest) in &digests {
-        if let Some(relative) = name.strip_prefix("release/") {
-            release_bytes += opened
-                .plan
-                .files
-                .iter()
-                .find(|f| &f.path == name)
-                .map_or(0, |f| f.size);
-            lines.insert(relative, format!("{digest}  {relative}\n"));
-        }
-    }
     for dir in dirs.iter().rev() {
         if dir.starts_with(&release_root) {
             io(release::seal_root(dir))?;
@@ -735,28 +722,46 @@ pub(super) fn unpack(
         }
     }
     sync_dir(app)?;
-    let Opened {
-        metadata,
-        manifest,
-        variables,
-        identity,
-        ..
-    } = opened;
+    let release = release_row(&opened, &digests)?;
     Ok(Unpacked {
-        release: crate::db::ReleaseRow {
-            version: manifest.version.clone(),
-            content_hash: release::hash_lines(lines.values()),
-            size_bytes: release_bytes as i64,
-            manifest: serde_json::to_string(&manifest)
-                .map_err(|_| invalid("cannot encode the release manifest"))?,
-            uploaded_at: crate::db::now_string(),
-            // Re-validated with the same rule as an upload; an archive cannot import a
-            // note the API would have refused.
-            notes: release::clean_notes(metadata.release_notes.as_deref()).map_err(invalid)?,
-        },
-        metadata,
-        variables,
-        identity,
+        release,
+        metadata: opened.metadata,
+        variables: opened.variables,
+        identity: opened.identity,
+    })
+}
+
+/// D80: the release row an archive carries, built from one verified pass over its files — the
+/// D8 content hash of `release/`, its size, the manifest `open` already parsed and the
+/// archive's release note. An import publishes it for the new app; a restore re-publishes it
+/// when the app's own stored copy of the release is missing or damaged.
+pub(crate) fn release_row(
+    opened: &Opened,
+    digests: &Digests,
+) -> Result<crate::db::ReleaseRow, ApiError> {
+    let mut release_bytes = 0;
+    let mut lines = BTreeMap::new();
+    for (name, digest) in digests {
+        if let Some(relative) = name.strip_prefix("release/") {
+            release_bytes += opened
+                .plan
+                .files
+                .iter()
+                .find(|f| &f.path == name)
+                .map_or(0, |f| f.size);
+            lines.insert(relative.to_string(), format!("{digest}  {relative}\n"));
+        }
+    }
+    Ok(crate::db::ReleaseRow {
+        version: opened.manifest.version.clone(),
+        content_hash: release::hash_lines(lines.values()),
+        size_bytes: release_bytes as i64,
+        manifest: serde_json::to_string(&opened.manifest)
+            .map_err(|_| invalid("cannot encode the release manifest"))?,
+        uploaded_at: crate::db::now_string(),
+        // Re-validated with the same rule as an upload; an archive cannot import a note the
+        // API would have refused.
+        notes: release::clean_notes(opened.metadata.release_notes.as_deref()).map_err(invalid)?,
     })
 }
 
