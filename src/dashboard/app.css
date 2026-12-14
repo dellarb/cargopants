@@ -438,6 +438,9 @@ body:has(.keys-page) .topbar-inner { max-width: 120rem; }
    and its input stay on one line. */
 .page:has(.host-settings-table) { max-width: 120rem; }
 body:has(.host-settings-table) .topbar-inner { max-width: 120rem; }
+/* Every app tab (overview, releases, variables, logs) takes the host width. */
+.page:has(.app-page) { max-width: 120rem; }
+body:has(.app-page) .topbar-inner { max-width: 120rem; }
 .host-settings-table td { vertical-align: middle; }
 .host-settings-table col:first-child { width: 30%; }
 .host-settings-table col:nth-child(2) { width: 26%; }
@@ -736,21 +739,15 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8125rem;
 }
-/* Fields is a control column, not a data column: it sizes to its summary. Its
-   opened block is absolutely positioned so expanding one entry changes nothing
-   about the row heights or column widths above and below it. */
-.logs-table .logs-fields {
-  white-space: nowrap; text-align: right; padding-right: 0; position: relative;
-}
+/* Fields is a control column, not a data column: it sizes to its summary. Opening
+   it grows the entry's own row downward: the JSON block sits in the message cell
+   under the text (see logDetail in app.js), so no row is added. */
+.logs-table .logs-fields { white-space: nowrap; text-align: right; padding-right: 0; }
 .logs-table .logs-fields summary { cursor: pointer; color: var(--muted); }
 .logs-table .logs-fields summary:hover { color: var(--ink); }
-.logs-table .logs-fields details[open] > .details-box {
-  position: absolute; right: 0; top: calc(100% - 0.25rem); z-index: 5;
-  width: min(34rem, 70vw); text-align: left; white-space: normal;
-  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-pop); padding: 0.5rem;
-}
-.logs-table .logs-fields details[open] > .details-box pre { margin: 0; max-height: 16rem; overflow: auto; }
+.logs-table .logs-message .details-box { text-align: left; }
+.logs-table .logs-message .details-box[hidden] { display: none; }
+.logs-table .logs-message .details-box pre { max-height: 16rem; overflow: auto; }
 .logs-more { margin-top: 0.75rem; }
 
 /* --- Login --- */

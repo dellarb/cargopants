@@ -1186,7 +1186,7 @@
 
   async function renderApp(id, requestedTab, requestedView) {
     markNav("app");
-    var page = el("div", null);
+    var page = el("div", { class: "app-page" });
     page.appendChild(el("a", { href: "#/apps", class: "back-link" }, "All apps"));
     var head = el("header", { class: "app-head" });
     var titleRow = el("div", { class: "title-line" }, el("h1", null, id));
@@ -2386,6 +2386,18 @@
     else renderPlatformLogs(app, body, alertSlot);
   }
 
+  /* A log row's JSON opens in that row: the disclosure sits in the control column
+   * and the block joins the message cell under the text, so the row grows downward
+   * and no row is added. The block is hidden until the disclosure opens. */
+  function logDetail(label, value, messageCell) {
+    var box = detailsPre(value);
+    box.hidden = true;
+    messageCell.appendChild(box);
+    var details = el("details", null, el("summary", { class: "small" }, label));
+    details.addEventListener("toggle", function () { box.hidden = !details.open; });
+    return details;
+  }
+
   function renderPlatformLogs(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
@@ -2438,18 +2450,17 @@
       var levelCell = el("td", { class: "logs-level" });
       if (entry.level) levelCell.appendChild(badge(entry.level, entryLevelKind(entry.level)));
       else levelCell.appendChild(el("span", { class: "muted", title: "No level was recorded (worker output carries none)" }, "—"));
+      var messageCell = el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message));
       var fieldsCell = el("td", { class: "logs-fields" });
-      var row = el("tr", { class: "logs-row" },
+      if (entry.fields && Object.keys(entry.fields).length) {
+        fieldsCell.appendChild(logDetail("fields", entry.fields, messageCell));
+      }
+      return el("tr", { class: "logs-row" },
         el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
         levelCell,
         el("td", { class: "logs-source" }, el("span", { class: "mono" }, entry.source)),
-        el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message)),
+        messageCell,
         fieldsCell);
-      if (entry.fields && Object.keys(entry.fields).length) {
-        fieldsCell.appendChild(el("details", null,
-          el("summary", { class: "small" }, "fields"), detailsPre(entry.fields)));
-      }
-      return row;
     }
     async function fetchLogs(append) {
       var params = [];
@@ -2585,16 +2596,16 @@
       var levelCell = el("td", { class: "logs-level" });
       if (entry.level) levelCell.appendChild(badge(entry.level, entryLevelKind(entry.level)));
       else levelCell.appendChild(el("span", { class: "muted", title: "PocketBase recorded a level this API does not map" }, "—"));
+      var messageCell = el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message));
       var dataCell = el("td", { class: "logs-fields" });
       if (entry.data && Object.keys(entry.data).length) {
-        dataCell.appendChild(el("details", null,
-          el("summary", { class: "small" }, "data"), detailsPre(entry.data)));
+        dataCell.appendChild(logDetail("data", entry.data, messageCell));
       }
       return el("tr", { class: "logs-row pb-logs-row" },
         el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
         levelCell,
         dataCell,
-        el("td", { class: "logs-message" }, el("span", { class: "message" }, entry.message)));
+        messageCell);
     }
     function noteRetention(retention) {
       if (!retention) return;

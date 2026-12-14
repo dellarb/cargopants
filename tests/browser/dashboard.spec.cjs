@@ -681,14 +681,15 @@ async function main() {
     if (rows > 0) {
       assert.equal(await table.locator("tbody tr.logs-row td.logs-message").count(), rows,
         "one message cell per row");
-      // A lifecycle row carries its JSON under the `fields` summary, which opens
-      // over the rows below without adding a row of its own.
+      // A lifecycle row carries its JSON under the `fields` summary; opening it
+      // grows that row downward and adds no row of its own.
       const fields = table.locator("tbody tr.logs-row td.logs-fields details").first();
       assert.ok(await fields.count(), "a lifecycle row carries a fields disclosure");
       await fields.locator("summary").click();
       await page.waitForTimeout(150);
       assert.equal(await table.locator("tbody tr.logs-row").count(), rows, "expanding fields adds no rows");
-      assert.match(await fields.innerText(), /app\.worker_started/, "expanded fields show the event JSON");
+      assert.match(await fields.locator("xpath=ancestor::tr").innerText(), /app\.worker_started/,
+        "expanded fields show the event JSON in their own row");
     }
     await page.screenshot({ path: path.join(evidenceDir, "logs-table.png"), fullPage: false });
   });
