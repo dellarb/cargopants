@@ -81,6 +81,33 @@ points at it — no trusted-proxy value is set out of the box.
   record and certificate.
 - Unknown hostnames wake nothing and are answered by the gateway.
 
+## The edge must refuse absolute-form requests and CONNECT
+
+The gateway answers `400 bad_request` to any request whose target carries a
+scheme or authority (`GET http://host/...`), to `CONNECT`, and to `Upgrade`,
+before it reads `Host` (D68). That only helps
+if the proxy in front forwards the request unchanged. A TLS terminator that
+accepts an absolute-form target and routes on the `Host` it names, or answers
+such a request itself, defeats the check: a pen test found an edge that did, so
+an app hostname could be served by the management API (authentication and scope
+still held). Treat the proxy configuration as security-relevant, and after any
+change to it run this against the real edge (replace `<mgmt>` and `<app-host>`):
+
+```sh
+# origin-form control: the management API answers 401 without a key
+curl -sS -o /dev/null -w '%{http_code}\n' https://<mgmt>/api/v1/info
+# absolute-form target naming the management host, sent to an app hostname
+printf 'GET https://<mgmt>/api/v1/info HTTP/1.1\r\nHost: <app-host>\r\n\r\n' \
+  | openssl s_client -quiet -connect <app-host>:443 -servername <app-host> 2>/dev/null | head -1
+# CONNECT
+printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: <app-host>\r\n\r\n' \
+  | openssl s_client -quiet -connect <app-host>:443 -servername <app-host> 2>/dev/null | head -1
+```
+
+Expected: the control prints `401`, and the other two reply `HTTP/1.1 400` (or
+the connection is closed). Anything else, in particular a `200` or `401` from the
+absolute-form request, means the edge must be fixed to reject these forms.
+
 ## Plain stock Caddy
 
 Caddy sets `Host` and `X-Forwarded-*` itself. Minimal `Caddyfile` for a proxy on

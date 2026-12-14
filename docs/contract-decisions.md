@@ -2436,9 +2436,10 @@ the layer that hides what UID separation cannot.
   logs, and the delegated PocketBase record/user/settings routes with the
   matching permission) and nothing more. `GET /api/v1/apps` lists only the
   apps in the set; `/api/v1/info` reports the same set. Host-only routes —
-  app creation and deletion, hostnames, restart/start/stop, export/import,
+  app creation and deletion, hostnames, export/import,
   backups and restores, host settings and notifications, and key issuance or
-  revocation — stay `403 forbidden_scope`. A session cannot be minted from it.
+  revocation — stay `403 forbidden_scope`. (Restart, start and stop are not host-only:
+  an app key with Deploy on the app may use them, D64.) A session cannot be minted from it.
 - **Issuance and revocation stay host-only, existing keys unchanged.** Only a
   host key creates, lists or revokes keys (D4), and the existing `DELETE
   /api/v1/keys/{key_id}` is the one revocation path. Host keys, the

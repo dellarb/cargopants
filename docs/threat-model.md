@@ -107,6 +107,12 @@ prevents two gateways on one data directory.
 
 ## Residual exposure
 
+- **The TLS edge is inside the trust boundary.** The gateway refuses absolute-form
+  targets, CONNECT and `Upgrade` (I1, D68), but only if the proxy in front passes them
+  through. A pen test (2026-12-14) found a deployed edge that routed an absolute-form
+  target by its `Host`, serving the management API on an app hostname; authentication
+  and scope still held. Keep the proxy configuration under review and run the check in
+  `reverse-proxy.md` after every change to it.
 - **Metadata is not isolation (D68).** Landlock ABI 6 has no stat, readlink or
   traversal right (verified against the kernel: filesystem rights end at bit
   15), and a worker must traverse the `0711` data root and `apps/` to reach its
