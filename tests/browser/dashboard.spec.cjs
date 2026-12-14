@@ -759,7 +759,8 @@ async function main() {
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     const popupRow = page.locator("tr", { hasText: "popupnotes agent" });
     await popupRow.getByText("1 app", { exact: true }).first().waitFor();
-    await popupRow.locator("span.mono", { hasText: "popupnotes" }).waitFor();
+    // The app ids live in the Apps pill's tooltip, one line per app.
+    assert.match(await popupRow.getByText("1 app", { exact: true }).first().getAttribute("title"), /popupnotes/);
   });
 
   await step("create an app key: token shown once, gone after dismiss + reload", async () => {
@@ -1107,7 +1108,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Finish and create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
-    await page.locator("tr", { hasText: "empty operator" }).getByText("creates apps · unlimited", { exact: true }).waitFor();
+    await page.locator("tr", { hasText: "empty operator" }).getByText("unlimited", { exact: true }).waitFor();
 
     // D64: the scoped app key is the default and the only app-key flow here; no app is
     // preselected, and Create/Delete stay off unless chosen. With both off and no app
@@ -1146,8 +1147,9 @@ async function main() {
     // One key, several apps (the multi-app case).
     const setRow = page.locator("tr", { hasText: "nothing agent" });
     await setRow.getByText("2 apps", { exact: true }).first().waitFor();
-    await setRow.locator("span.mono", { hasText: "wizardapp" }).waitFor();
-    await setRow.locator("span.mono", { hasText: "notes" }).waitFor();
+    const setTitle = await setRow.getByText("2 apps", { exact: true }).first().getAttribute("title");
+    assert.match(setTitle, /wizardapp/, "the Apps tooltip names each app");
+    assert.match(setTitle, /notes/, "the Apps tooltip names each app");
 
     // App keys are drawn above Host Admin Keys.
     const appHeadingBox = await page.getByRole("heading", { name: "App keys" }).boundingBox();
@@ -1173,8 +1175,8 @@ async function main() {
     // The host key lands in the host table, not among the app keys.
     const hostTable = page.locator(".card", { hasText: "Host Admin Keys" }).locator("table");
     const hostRow = hostTable.locator("tr", { hasText: "explicit host" });
-    await hostRow.getByText("host", { exact: true }).waitFor();
-    await hostRow.getByText(/every app and every host operation/).waitFor();
+    await hostRow.getByText("all apps", { exact: true }).waitFor();
+    assert.match(await hostRow.getByText("all apps", { exact: true }).getAttribute("title"), /every app and every host operation/);
     assert.equal(
       await page.locator(".card", { hasText: "App keys" }).locator("tr", { hasText: "explicit host" }).count(),
       0,
@@ -1216,8 +1218,8 @@ async function main() {
     await page.getByText(/Key settings saved\./).first().waitFor();
     const after = page.locator("tr", { hasText: "nothing agent" });
     await after.getByText("1 app", { exact: true }).first().waitFor();
-    await after.getByText("creates apps · max 3", { exact: true }).waitFor();
-    await after.getByText("deletes its apps", { exact: true }).waitFor();
+    await after.getByText("up to 3", { exact: true }).waitFor();
+    await after.getByText("yes", { exact: true }).waitFor();
     await after.locator("span.mono", { hasText: "notes" }).count().then(n => assert.equal(n, 0, "the dropped app is gone"));
     // Nothing else changed: the row is the same key and it can still edit.
     assert.equal(await after.getByRole("button", { name: "Edit" }).count(), 1);

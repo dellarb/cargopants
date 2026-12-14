@@ -466,7 +466,6 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .keys-page table { table-layout: auto; }
 .keys-page :is(th, td):nth-child(2) { white-space: nowrap; }
 .keys-page td:first-child { min-width: 8.5rem; }
-.keys-page :is(th, td):nth-child(n+4):nth-child(-n+6) { white-space: nowrap; }
 .keys-page td:last-child { white-space: nowrap; text-align: right; }
 .keys-page th:last-child { text-align: right; }
 /* Key wizard (D69): one row per app, one column per switch, so a set of apps scans as a grid.
@@ -486,19 +485,12 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
   .perm-app { grid-column: 1 / -1; }
   .perm-cell .perm-text { display: inline; }
 }
-.scope-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.45rem; min-width: 0; }
-.scope-note { color: var(--muted); font-size: 0.8125rem; }
-.scope-apps { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
-.scope-app {
-  display: inline-flex; align-items: baseline; gap: 0.4rem;
-  padding: 0.1rem 0.5rem; border-radius: var(--radius-sm);
-  background: var(--sunken); border: 1px solid var(--line);
-  font-size: 0.75rem; line-height: 1.4;
-  max-width: 100%; min-width: 0; overflow: hidden;
-}
-/* An app id is one token: a chip that splits "testpilot-cold" across two lines is
-   unreadable, so the chip clips its own overflow instead. */
-.scope-app .mono { white-space: nowrap; }
+/* Key table cells: the apps and permission flags are one-word pills or "no", and the
+   dates read on one line; the action buttons sit in a flex row with a small gap. */
+.keys-page .key-apps .badge,
+.keys-page .key-flag .badge,
+.keys-page .key-date { white-space: nowrap; }
+.key-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem; }
 
 .app-list {
   background: var(--panel);
@@ -901,9 +893,6 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   }
   /* Keys keeps the wide-page padding, but the rows stack here. */
   .keys-page :is(th, td) { white-space: normal; }
-  /* Stacked records carry no fixed columns, so the scope line's own wrapping is
-     enough here; the nowrap rules are for the tabular width above. */
-  .keys-page .scope-app { white-space: normal; }
   td input[type="text"], td input[type="password"] { min-width: 0; }
 
   .modal-backdrop { align-items: flex-end; padding: 0; }

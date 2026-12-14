@@ -3260,41 +3260,48 @@
     // No hidden text in the action heading: the buttons name their own action, and
     // an absolutely-positioned visually-hidden span escapes the table's overflow and
     // widens the page on a phone.
-    table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "ID"), el("th", null, "Scope"), el("th", null, "Created"), el("th", null, "Expires"), el("th", null, "Last used"), el("th", null, "")));
+    table.appendChild(el("tr", null,
+      el("th", null, "Name"),
+      el("th", null, "ID"),
+      el("th", null, "Apps"),
+      el("th", { title: "Whether the key may create apps, and how many it may hold" }, "Create apps"),
+      el("th", { title: "Whether the key may delete the apps in its set" }, "Delete apps"),
+      el("th", null, "Created"),
+      el("th", null, "Expires"),
+      el("th", null, "Last used"),
+      el("th", null, "")));
     rows.forEach(function (key) {
       var scope = key.scope || {};
-      var scopeCell = el("td", null);
+      var duties = scope.app_management || {};
+      var appsCell = el("td", { class: "key-apps" });
+      var createCell = el("td", { class: "key-flag" });
+      var deleteCell = el("td", { class: "key-flag" });
       if (scope.type === "host") {
-        // D4/D5: a host key reaches the whole platform. Say so, in words, rather
-        // than leaving the widest credential on the page as a bare one-word pill.
-        scopeCell.appendChild(el("div", { class: "scope-line" },
-          badge("host", "info"),
-          el("span", { class: "scope-note" }, "every app and every host operation")));
+        // D4/D5: a host key reaches the whole platform, so every column says so.
+        appsCell.appendChild(titled(badge("all apps", "info"), "Host key: every app and every host operation."));
+        createCell.appendChild(badge("unlimited", "warn"));
+        deleteCell.appendChild(badge("yes", "warn"));
       } else if (scope.type === "apps") {
-        // D60: the whole credential is this explicit list; show every app beside
-        // the permissions chosen for it so a review needs no second request.
-        var appCount = (scope.apps || []).length;
-        var badges = el("div", { class: "scope-line" },
-          badge(appCount === 1 ? "1 app" : appCount + " apps", "info"));
-        // D64: the optional duties, stated plainly so a review needs no second request.
-        var duties = scope.app_management;
-        if (duties && duties.create_apps) {
-          badges.appendChild(badge("creates apps · " + (duties.unlimited ? "unlimited" : "max " + duties.max_apps), "warn"));
-        }
-        if (duties && duties.delete_apps) badges.appendChild(badge("deletes its apps", "warn"));
-        scopeCell.appendChild(badges);
-        // One chip per app, app id then its permissions, so a key with several apps
-        // stays a short scannable wrap instead of a growing stack of lines.
-        (scope.apps || []).forEach(function (entry) {
-          scopeCell.appendChild(el("div", { class: "scope-apps" },
-            el("span", { class: "scope-app" },
-              el("span", { class: "mono" }, entry.app),
-              el("span", { class: "muted" }, permissionSummary(entry.permissions)))));
-        });
-      } else scopeCell.appendChild(el("div", { class: "scope-line" }, badge("app: " + (scope.app || "?"))));
-      var actionCell = el("td", { "data-label": "" });
+        // D60: the tooltip lists each app with its permissions, so a review needs no second request.
+        var list = scope.apps || [];
+        var countText = list.length === 1 ? "1 app" : list.length + " apps";
+        var detail = list.map(function (entry) { return entry.app + ": " + permissionSummary(entry.permissions); });
+        appsCell.appendChild(titled(badge(countText, "info"), detail.length ? detail.join("\n") : "No apps yet."));
+        // D64: the optional duties.
+        createCell.appendChild(duties.create_apps
+          ? badge(duties.unlimited ? "unlimited" : "up to " + duties.max_apps, "warn")
+          : el("span", { class: "muted" }, "no"));
+        deleteCell.appendChild(duties.delete_apps ? badge("yes", "warn") : el("span", { class: "muted" }, "no"));
+      } else {
+        appsCell.appendChild(titled(badge("1 app", "info"), "app: " + (scope.app || "?")));
+        createCell.appendChild(el("span", { class: "muted" }, "no"));
+        deleteCell.appendChild(el("span", { class: "muted" }, "no"));
+      }
+      // The action buttons sit in a flex row so they keep a gap; a bare td ignores gap.
+      var actionBox = el("div", { class: "key-actions" });
+      var actionCell = el("td", { "data-label": "" }, actionBox);
       if (stubs) {
-        actionCell.appendChild(key.revoked_at ? badge("revoked", "bad") : badge("expired", "warn"));
+        actionBox.appendChild(key.revoked_at ? badge("revoked", "bad") : badge("expired", "warn"));
         // D63: the environment-owned row comes back on the next start, so it has no delete.
         if (!key.supplied) {
           var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");
@@ -3312,12 +3319,12 @@
               if (done) renderKeys();
             });
           });
-          actionCell.appendChild(deleteBtn);
+          actionBox.appendChild(deleteBtn);
         }
       } else if (key.supplied) {
         // The token comes from the operator's environment, so the API refuses a
         // revoke (409 supplied_key) and the next start would re-apply it anyway.
-        actionCell.appendChild(
+        actionBox.appendChild(
           el("span", {
             class: "badge supplied",
             title: "Supplied by the environment (the configured management key). Change or remove that variable and restart the platform instead of revoking it here.",
@@ -3346,7 +3353,7 @@
           editBtn.addEventListener("click", function () {
             openKeyDialog(appOptions, key);
           });
-          actionCell.appendChild(editBtn);
+          actionBox.appendChild(editBtn);
         }
         // D65: replace the token in place; the key keeps its id, name, scope and
         // expiry, so nothing else has to be re-entered. Only a host key or
@@ -3370,18 +3377,24 @@
               if (done) renderKeys();
             });
           });
-          actionCell.appendChild(rotateBtn);
+          actionBox.appendChild(rotateBtn);
         }
-        actionCell.appendChild(revokeBtn);
+        actionBox.appendChild(revokeBtn);
       }
+      // Dates: Created is the day; the exact moment is the tooltip. Last used is how long ago,
+      // with the exact moment as the tooltip. Expires keeps the full reading.
+      var lastUsedCell = el("td", { class: "small key-date" }, api.formatAgo(key.last_used_at, Date.now()));
+      if (key.last_used_at) lastUsedCell.title = api.formatDateTime(key.last_used_at);
       table.appendChild(
         el("tr", null,
           el("td", null, el("strong", null, key.name)),
           el("td", { class: "mono small" }, key.id),
-          scopeCell,
-          el("td", { class: "small" }, api.formatDateTime(key.created_at)),
+          appsCell,
+          createCell,
+          deleteCell,
+          titled(el("td", { class: "small key-date" }, api.formatDate(key.created_at)), api.formatDateTime(key.created_at)),
           el("td", { class: "small" }, key.expires_at ? api.formatDateTime(key.expires_at) : "never"),
-          el("td", { class: "small" }, key.last_used_at ? api.formatDateTime(key.last_used_at) : "—"),
+          lastUsedCell,
           actionCell)
       );
     });

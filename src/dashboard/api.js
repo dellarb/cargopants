@@ -467,6 +467,40 @@
     }
   }
 
+  // Date only, for a column where the time sits in the cell's tooltip.
+  function formatDate(iso) {
+    if (!iso) return "—";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    try {
+      return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    } catch (e) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+
+  // "just now", "12 min ago", "3 h 5 min ago", "2 days 4 h ago", "45 days ago".
+  // Zero parts are dropped so the reading stays two units at most. `now` is injectable for tests.
+  function formatAgo(iso, now) {
+    if (!iso) return "—";
+    var then = new Date(iso).getTime();
+    if (!isFinite(then)) return String(iso);
+    var secs = Math.floor(((now === undefined ? Date.now() : now) - then) / 1000);
+    if (secs < 60) return "just now";
+    var mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + " min ago";
+    var hours = Math.floor(mins / 60);
+    var restMins = mins % 60;
+    if (hours < 24) return hours + " h" + (restMins ? " " + restMins + " min" : "") + " ago";
+    var days = Math.floor(hours / 24);
+    var restHours = hours % 24;
+    if (days < 30) {
+      var dayText = days + (days === 1 ? " day" : " days");
+      return dayText + (restHours ? " " + restHours + " h" : "") + " ago";
+    }
+    return days + " days ago";
+  }
+
   /* Hash routes: "#/apps", "#/apps/<id>?tab=logs", "#/host", "#/keys". */
   function parseRoute(hash) {
     var raw = String(hash || "").replace(/^#/, "");
@@ -567,6 +601,8 @@
     messageOf: messageOf,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,
+    formatDate: formatDate,
+    formatAgo: formatAgo,
     utf8ByteLength: utf8ByteLength,
     parseRoute: parseRoute,
     MASK: MASK,

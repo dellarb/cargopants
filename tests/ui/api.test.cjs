@@ -268,6 +268,26 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.equal(api.formatDateTime(null), "—");
 });
 
+test("formatDate is the date alone; formatAgo reads the age in two units at most", () => {
+  assert.match(api.formatDate("2999-01-01T12:00:00Z"), /2999/);
+  assert.doesNotMatch(api.formatDate("2999-01-01T12:00:00Z"), /:\d\d/, "no clock time in the date cell");
+  assert.equal(api.formatDate(null), "—");
+
+  const t = Date.parse("2026-12-14T12:00:00Z");
+  const ago = (ms) => api.formatAgo(new Date(t - ms).toISOString(), t);
+  const min = 60 * 1000, hour = 60 * min, day = 24 * hour;
+  assert.equal(ago(20 * 1000), "just now");
+  assert.equal(ago(-5 * 1000), "just now", "clock skew into the future is not an error");
+  assert.equal(ago(12 * min), "12 min ago");
+  assert.equal(ago(hour), "1 h ago");
+  assert.equal(ago(3 * hour + 5 * min), "3 h 5 min ago");
+  assert.equal(ago(day), "1 day ago");
+  assert.equal(ago(2 * day + 4 * hour), "2 days 4 h ago");
+  assert.equal(ago(2 * day + 4 * hour + 30 * min), "2 days 4 h ago", "minutes drop once days show");
+  assert.equal(ago(45 * day), "45 days ago");
+  assert.equal(api.formatAgo(null, t), "—");
+});
+
 test("app-set wizard duties: both default off, a blank maximum is Unlimited and a number caps (D64)", () => {
   assert.deepEqual(api.appSetDuties({}), { ok: true, management: null });
   assert.deepEqual(api.appSetDuties({ deleteApps: true }), { ok: true, management: { delete_apps: true } });
