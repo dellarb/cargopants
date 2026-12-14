@@ -55,7 +55,13 @@ fn activation_timeout(attempt_id: &str, version: &str) -> ApiError {
     .details(json!({"attempt_id": attempt_id, "attempted_version": version}))
 }
 
-pub fn release_json(r: &db::ReleaseRow, active: bool) -> Value {
+/// `pinned`: the app's runtime (D84); `runnable` says whether this release can start on it.
+pub fn release_json(r: &db::ReleaseRow, active: bool, pinned: &str) -> Value {
+    let manifest = serde_json::from_str::<Value>(&r.manifest).unwrap_or(Value::Null);
+    let runnable = manifest["pocketbase"].as_str().is_some_and(|v| {
+        crate::lifecycle::runtime_compatibility(v, pinned)
+            == crate::lifecycle::Compatibility::Supported
+    });
     json!({
         "version": r.version,
         "content_hash": r.content_hash,
@@ -64,11 +70,12 @@ pub fn release_json(r: &db::ReleaseRow, active: bool) -> Value {
         "active": active,
         // D58: always present; null for a release uploaded with no note.
         "release_notes": r.notes,
-        "manifest": serde_json::from_str::<Value>(&r.manifest).unwrap_or(Value::Null),
+        "manifest": manifest,
+        "runnable": runnable,
     })
 }
 
-fn release_not_found(version: &str) -> ApiError {
+pub(crate) fn release_not_found(version: &str) -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "release_not_found",
@@ -94,7 +101,7 @@ pub fn archive_error(e: ArchiveError) -> ApiError {
         } => ApiError::new(
             unprocessable,
             "incompatible_runtime",
-            "the manifest requires a PocketBase version this platform does not bundle",
+            "the manifest requires a PocketBase version this app cannot run (D9, D84)",
         )
         .details(json!({ "required": required, "available": available })),
         ArchiveError::TooLarge(m) => {
@@ -325,7 +332,13 @@ impl Platform {
         let rows = self.db.run(move |c| db::list_releases(c, &idc)).await?;
         let releases: Vec<Value> = rows
             .iter()
-            .map(|r| release_json(r, app.active_version.as_deref() == Some(r.version.as_str())))
+            .map(|r| {
+                release_json(
+                    r,
+                    app.active_version.as_deref() == Some(r.version.as_str()),
+                    &app.pocketbase,
+                )
+            })
             .collect();
         Ok(json!({ "releases": releases }))
     }
@@ -342,8 +355,16 @@ impl Platform {
         let id = app.id.as_str();
         let deadline = Instant::now() + EXTRACT_TIMEOUT;
         let bytes = body.clone();
+        // D84: a release for the app's pinned runtime, or for a newer supported one (staged
+        // for an explicit runtime upgrade). Only a release for the pin ever starts.
+        let accepted: Vec<String> = crate::runtime::supported()
+            .iter()
+            .filter(|v| **v == app.pocketbase || crate::runtime::is_upgrade(&app.pocketbase, v))
+            .cloned()
+            .collect();
         let plan = tokio::task::spawn_blocking(move || {
-            release::inspect(&bytes, &LIMITS, POCKETBASE_VERSION)
+            let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
+            release::inspect(&bytes, &LIMITS, &accepted)
         })
         .await
         .map_err(|e| ApiError::internal("archive inspection", e))?
@@ -410,7 +431,7 @@ impl Platform {
         match existing {
             Ok((Some(outcome), active)) => {
                 discard(staging).await;
-                return Self::release_outcome(active.as_deref(), outcome, &row);
+                return Self::release_outcome(active.as_deref(), &app.pocketbase, outcome, &row);
             }
             Ok((None, _)) => {}
             Err(e) => {
@@ -444,7 +465,7 @@ impl Platform {
         match inserted {
             Ok(db::InsertRelease::Created(r)) => Ok((
                 true,
-                json!({"release": release_json(&r, false), "created": true}),
+                json!({"release": release_json(&r, false, &app.pocketbase), "created": true}),
             )),
             Ok(other) => {
                 if matches!(
@@ -453,7 +474,7 @@ impl Platform {
                 ) {
                     discard(target).await;
                 }
-                Self::release_outcome(app.active_version.as_deref(), other, &row)
+                Self::release_outcome(app.active_version.as_deref(), &app.pocketbase, other, &row)
             }
             // If commit failed ambiguously, keep the tree for the startup sweep to reconcile.
             Err(e) => Err(e.into()),
@@ -462,19 +483,20 @@ impl Platform {
 
     fn release_outcome(
         active_version: Option<&str>,
+        pinned: &str,
         outcome: db::InsertRelease,
         uploaded: &db::ReleaseRow,
     ) -> Result<(bool, Value), ApiError> {
         match outcome {
             db::InsertRelease::Created(r) => Ok((
                 true,
-                json!({"release": release_json(&r, false), "created": true}),
+                json!({"release": release_json(&r, false, pinned), "created": true}),
             )),
             db::InsertRelease::Existing(r) => {
                 let active = active_version == Some(r.version.as_str());
                 Ok((
                     false,
-                    json!({"release": release_json(&r, active), "created": false}),
+                    json!({"release": release_json(&r, active, pinned), "created": false}),
                 ))
             }
             db::InsertRelease::Conflict(r) => Err(ApiError::new(
@@ -628,11 +650,11 @@ impl Platform {
         // The same D9 policy the upload and every start use: a stored release whose manifest
         // no longer matches the bundled runtime is reported before any state change.
         if let crate::lifecycle::Compatibility::Incompatible { required } =
-            crate::lifecycle::runtime_compatibility(&manifest.pocketbase, POCKETBASE_VERSION)
+            crate::lifecycle::runtime_compatibility(&manifest.pocketbase, &app.pocketbase)
         {
             return Err(archive_error(ArchiveError::Runtime {
                 required,
-                available: POCKETBASE_VERSION.into(),
+                available: app.pocketbase.clone(),
             }));
         }
         let mode = mode

@@ -36,22 +36,25 @@ info:
     respawn. Further early exits count toward cooldown until the worker
     has run for 60 seconds or an explicit operation clears the cooldown.
 
-    **PocketBase runtime compatibility (D9).** Exactly one PocketBase version is
-    bundled. A release's `manifest.json` `pocketbase` field must equal it after
-    normalisation (trim whitespace, strip one leading `v`); there are no ranges,
-    no automatic upgrades and no data migrations. The same check applies at
-    upload (`422 incompatible_runtime`), at activation (`422
-    incompatible_runtime`, before any state change) and at **every worker
-    start** — including a routed wake, an explicit restart, an activation
-    revert and the restart after a backup, which answer with their own
-    failure shape (`503 app_unavailable`, `422 restart_failed`, `422
-    activation_failed`) or simply do not serve and record `health: start_failed`.
-    A worker is never started for a release that no longer matches, so an image
-    change that bundles a different version stops existing apps at their next
-    start instead of running them unvalidated. The supported paths back are to
-    restore the image that produced the releases (with its data backup) or to
-    upload releases built for the bundled version; the platform never converts
-    an app's data to another version on its own.
+    **PocketBase runtimes (D9, D84).** The image bundles a curated catalogue of
+    stock PocketBase versions (`GET /api/v1/info` `pocketbase_versions`, each
+    checksum-verified at build time); every app is pinned to exactly one of them
+    (`App.pocketbase`), chosen at creation (default: the newest,
+    `pocketbase_version`) or carried by an imported archive. A pin never
+    changes implicitly: only the host-only `POST /apps/{id}/runtime-upgrade`
+    moves it, to a newer version, behind a mandatory verified checkpoint. A
+    release's `manifest.json` `pocketbase` field must equal the app's pin after
+    normalisation (trim whitespace, strip one leading `v`) to start; there are
+    no ranges. Upload also accepts a release for a newer supported version, so
+    an upgrade can be prepared (`Release.runnable` is false until the pin
+    moves); anything else is `422 incompatible_runtime`. The pin check applies
+    at activation (before any state change) and at **every worker start** —
+    a routed wake, an explicit restart, an activation revert, a restore —
+    which answer with their own failure shape (`503 app_unavailable`, `422
+    restart_failed`, `422 activation_failed`) or do not serve and record
+    `health: start_failed`. Provisioning and managed-identity steps run the
+    app's pinned binary too. An image that no longer bundles a version some app
+    is pinned to refuses to start, naming the apps, and changes nothing.
 
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
@@ -564,8 +567,8 @@ paths:
         the app is not created. Supplied passwords are never stored, logged or echoed.
 
         An app-set key (D64) may call this only when it was issued with
-        `scope.app_management.create_apps`. It sends the ID (and optionally `mode`) and nothing
-        else: custom `hostnames` and a `superuser` are host-only (`403 forbidden_scope`). The
+        `scope.app_management.create_apps`. It sends the ID (and optionally `mode` and
+        `pocketbase`, D84) and nothing else: custom `hostnames` and a `superuser` are host-only (`403 forbidden_scope`). The
         new app and the key's grant to it publish in one transaction; the grant is Deploy
         only, never PocketBase records, users or settings. The key's `max_apps` counts every
         distinct app it reaches; at the limit the answer is `409 app_limit_reached` and
@@ -1349,6 +1352,10 @@ paths:
         policy and the PocketBase settings key. Without Data a fresh database
         and managed identity are created. Only then may superuser be supplied.
         Without Variables the app starts with no user variables or secrets.
+        D84: the new app is pinned to exactly the PocketBase version the archive
+        was captured with; an archive whose version this image does not bundle
+        is `422 incompatible_runtime` (`details.available` lists what is), never
+        moved to another version.
         An app-set key (D64) needs `scope.app_management.create_apps` (the same
         duty as creating an app) and owns the imported app; `hostnames`,
         `security` and `superuser` are host-only for it (`403 forbidden_scope`).
@@ -1764,7 +1771,7 @@ paths:
         refused. The app's exclusive operation and `maintenance` lifecycle are
         taken, ordinary requests drain for at most 5 s, the worker is stopped and
         the exact archive is extracted to a private staging directory and
-        validated (metadata, per-file digests, the bundled PocketBase version,
+        validated (metadata, per-file digests, a supported PocketBase version (D84),
         `pb_data/data.db` integrity, and the archived release hashing to the
         stored release row) before `pb_data` is swapped. The archive is
         self-contained (D81): when the app's release row or tree is missing or no
@@ -1779,6 +1786,10 @@ paths:
         Omitting Variables retains existing ordinary variables and secrets.
         The original tree and saved database state allow rollback of every
         replaced component on failure or interruption. Host keys and routing stay unchanged.
+        D84: data and its runtime travel together. Restoring the data pins the
+        app to the runtime the archive was captured with (the way back to an
+        older runtime); restoring without data onto a different runtime is
+        `409 incompatible_runtime`.
       x-status: implemented
       x-phase: 11
       x-scopes: [host, app]
@@ -1805,6 +1816,58 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/runtime-upgrade:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    post:
+      tags: [backups]
+      operationId: upgradeAppRuntime
+      summary: Move a deployed app to a newer PocketBase runtime (D84). Host only.
+      description: |
+        Requires an exact supported `pocketbase` newer than the app's, a stored
+        `release` whose manifest declares exactly that version, and
+        `confirm: true`. Under the app's exclusive operation and `maintenance`
+        lifecycle, ordinary requests drain, the worker stops and a mandatory
+        **checkpoint** is taken: a verified manual archive (never pruned) of the
+        current runtime, release, data and variables. That checkpoint is then
+        restored through the restore pipeline (D59, D80) with the new runtime
+        and release: the original `pb_data` is kept aside and the platform
+        state saved, the newer PocketBase starts on a copy (and may migrate it),
+        and readiness decides. On failure the previous runtime, release, data,
+        variables and managed identity are put back exactly as a failed restore
+        does (also after an interruption), and the app resumes on them; `422
+        runtime_upgrade_failed` reports it. A database restore does not undo
+        anything the attempt did outside the app's data (emails, webhooks,
+        outbound calls). There is no in-place downgrade (`409
+        runtime_not_newer`): returning to an older runtime means restoring the
+        checkpoint, data included (`POST /apps/{id}/restores`).
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RuntimeUpgradeRequest"}
+      responses:
+        "200":
+          description: The app runs the new runtime and release; `id` is the checkpoint.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RestoreResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "503": {$ref: "#/components/responses/Unavailable"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/superusers:
     parameters:
@@ -2551,7 +2614,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -2565,7 +2628,10 @@ components:
         `invalid_hostname`, `reserved_variable`, `required_variable`,
         `unsupported_setting`, `missing_variables`, `archive_invalid`,
         `manifest_invalid`, `incompatible_runtime` (also at activation and at
-        every worker start, D9), `superuser_invalid`,
+        every worker start, D9, D84), `unsupported_runtime` (not in this image's
+        catalogue, D84), `runtime_upgrade_failed` (D84: the upgrade did not
+        complete; the previous runtime, release, data and variables were put
+        back), `superuser_invalid`,
         `confirmation_mismatch`, `activation_failed`,
         `restart_failed`, `integrity_failed`,
         `undeployed`, `restore_failed` (the archive did not validate or the
@@ -2681,6 +2747,10 @@ components:
           description: Optional custom FQDNs routed beside the generated `<id>.<app base>` name, which is the primary (D51).
         mode: {$ref: "#/components/schemas/Mode", default: on-demand}
         superuser: {$ref: "#/components/schemas/Superuser"}
+        pocketbase:
+          type: string
+          maxLength: 64
+          description: "D84: the exact PocketBase version from `GET /api/v1/info` `pocketbase_versions`. Default: the newest (`pocketbase_version`). Anything else is `422 unsupported_runtime`. Open to every caller that may create apps."
     AppState:
       type: object
       additionalProperties: false
@@ -2694,9 +2764,10 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostnames, created_at, state]
+      required: [id, hostname, hostnames, created_at, pocketbase, state]
       properties:
         id: {$ref: "#/components/schemas/AppId"}
+        pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
         hostname: {type: string, description: The primary hostname (D51).}
         hostnames:
           type: array
@@ -2803,9 +2874,10 @@ components:
     Release:
       type: object
       additionalProperties: false
-      required: [version, content_hash, size_bytes, uploaded_at, active, release_notes, manifest]
+      required: [version, content_hash, size_bytes, uploaded_at, active, release_notes, manifest, runnable]
       properties:
         version: {$ref: "#/components/schemas/Version"}
+        runnable: {type: boolean, description: "D84: the manifest's `pocketbase` equals the app's pinned runtime, so the release can be activated. False for a release staged for a runtime upgrade."}
         content_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$", description: D8.}
         size_bytes: {type: integer, description: Uncompressed bytes on disk.}
         uploaded_at: {type: string, format: date-time}
@@ -3175,9 +3247,13 @@ components:
         product: {type: string, description: The PRODUCT_NAME constant.}
         api_version: {type: string, const: "1"}
         platform_version: {type: string}
-        pocketbase_version: {type: string, description: "The bundled stock PocketBase version, from the platform's runtime pin."}
+        pocketbase_version: {type: string, description: "D84: the default runtime for a new app, the newest supported version."}
+        pocketbase_versions:
+          type: array
+          items: {type: string}
+          description: "D84: every supported, bundled stock PocketBase version, oldest first."
         pocketbase_reference:
-          description: "Official upstream references for exactly `pocketbase_version`, derived from the same pin (D62). Upstream publishes no version-specific docs: `docs` is the general official documentation (`docs_scope: general`), not a mirror, and may describe a newer release than the one bundled; check `release` and `changelog` for what differs."
+          description: "Official upstream references for exactly `pocketbase_version`, derived from the same catalogue (D62). Upstream publishes no version-specific docs: `docs` is the general official documentation (`docs_scope: general`), not a mirror, and may describe a newer release than the one bundled; check `release` and `changelog` for what differs."
           type: object
           required: [upstream, release, changelog, docs, docs_scope]
           properties:
@@ -3430,8 +3506,9 @@ components:
     BackupEntry:
       type: object
       additionalProperties: false
-      required: [id, short_id, app_id, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data]
+      required: [id, short_id, app_id, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
       properties:
+        pocketbase: {type: [string, "null"], description: "D84: the PocketBase version the archive was captured with (null for archives recorded before runtimes were pinned; the archive itself still names it). Restoring its data returns the app to this version; without its data it restores only onto the same version."}
         id: {type: string, pattern: "^[0-9a-f]{64}$", description: The immutable backup ID; the archive is `<data>/backups/<app>/<stored type>/<id>.zip`.}
         short_id: {type: string, description: The first eight characters, for display only; never accepted by restore.}
         app_id: {$ref: "#/components/schemas/AppId"}
@@ -3532,10 +3609,19 @@ components:
         confirm: {type: boolean, description: Must be true; false is refused and changes nothing.}
         variables: {type: boolean, description: "Restore the archive's variables over the app's own. Default: the archive holds them. true for an archive without them is 400."}
         data: {type: boolean, description: "Restore the archive's pb_data. Default: the archive holds it. true for an archive without it is 400."}
+    RuntimeUpgradeRequest:
+      type: object
+      additionalProperties: false
+      required: [pocketbase, release, confirm]
+      description: D84. An exact newer supported runtime and a stored release built for it.
+      properties:
+        pocketbase: {type: string, maxLength: 64, description: "A version from `pocketbase_versions`, newer than the app's."}
+        release: {$ref: "#/components/schemas/Version"}
+        confirm: {type: boolean, description: Must be true; the newer runtime may migrate the app's data.}
     RestoreResult:
       type: object
       additionalProperties: false
-      required: [app_id, id, trigger, release, captured_at, previous_release, variables, data, release_recovered, outcome, state]
+      required: [app_id, id, trigger, release, captured_at, previous_release, variables, data, release_recovered, pocketbase, previous_pocketbase, outcome, state]
       properties:
         app_id: {$ref: "#/components/schemas/AppId"}
         id: {type: string, pattern: "^[0-9a-f]{64}$"}
@@ -3546,7 +3632,9 @@ components:
         captured_at: {type: string, format: date-time}
         previous_release: {$ref: "#/components/schemas/Version"}
         release_recovered: {type: boolean, description: The release was rebuilt from the archive because the app's stored copy was missing or damaged (D81).}
-        outcome: {type: string, enum: [restored]}
+        pocketbase: {type: string, description: "D84: the runtime the app now runs."}
+        previous_pocketbase: {type: string, description: "D84: the runtime it ran before."}
+        outcome: {type: string, enum: [restored, upgraded], description: "`upgraded` for a runtime upgrade, whose `id` is its checkpoint."}
         state: {$ref: "#/components/schemas/AppState"}
     NotificationSettings:
       type: object

@@ -777,6 +777,7 @@ async fn overlapping_schedules_keep_their_own_backups_and_new_apps_are_included(
                     data: true,
                     schedule_id: None,
                     notes: None,
+                    pocketbase: None,
                 },
             )
         })
@@ -2125,6 +2126,7 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
     // The schema as the previous version left it: per-app settings, history without notes.
     c.execute_batch(
         "CREATE TABLE releases (app_id TEXT, version TEXT, notes TEXT);
+         CREATE TABLE apps (id TEXT PRIMARY KEY);
          CREATE TABLE app_backup_settings (app_id TEXT PRIMARY KEY, scheduled INTEGER);
          CREATE TABLE app_backups (
             app_id TEXT NOT NULL, snapshot TEXT NOT NULL, trigger TEXT NOT NULL,

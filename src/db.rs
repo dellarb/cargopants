@@ -307,6 +307,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE app_backups ADD COLUMN notes TEXT CHECK (notes IS NULL OR length(notes) <= 500);
     DROP TABLE app_backup_settings;
     ",
+    // 18: D84 per-app PocketBase runtime pins. Every existing app keeps exactly the runtime it
+    // ran before pins existed (`runtime::LEGACY`), never the newest. An archive records the
+    // runtime it was captured with; rows from earlier builds leave it unknown.
+    "
+    ALTER TABLE apps ADD COLUMN pocketbase TEXT NOT NULL DEFAULT '0.43.1' CHECK (length(pocketbase) BETWEEN 1 AND 32);
+    ALTER TABLE app_backups ADD COLUMN pocketbase TEXT;
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -1789,9 +1796,11 @@ pub struct AppRow {
     pub uid: Option<u32>,
     /// D51: every name the app routes, primary first. Filled by `get_app` / `list_apps`.
     pub hostnames: Vec<HostnameRow>,
+    /// D84: the exact PocketBase version this app runs.
+    pub pocketbase: String,
 }
 
-const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid";
+const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid,pocketbase";
 
 fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
     Ok(AppRow {
@@ -1806,6 +1815,7 @@ fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
         last_activation: r.get(8)?,
         uid: r.get(9)?,
         hostnames: Vec::new(),
+        pocketbase: r.get(10)?,
     })
 }
 
@@ -1976,9 +1986,10 @@ pub fn insert_app(
     mode: &str,
     management_host: &str,
     uid: u32,
+    pocketbase: &str,
 ) -> Result<AppRow, CreateError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = insert_app_rows(&tx, id, custom, mode, management_host, uid)?;
+    let row = insert_app_rows(&tx, id, custom, mode, management_host, uid, pocketbase)?;
     tx.commit()?;
     Ok(row)
 }
@@ -1992,6 +2003,7 @@ pub(crate) fn insert_app_rows(
     mode: &str,
     management_host: &str,
     uid: u32,
+    pocketbase: &str,
 ) -> Result<AppRow, CreateError> {
     check_available(tx, id, custom, management_host)?;
     let names = prospective_names(tx, id, custom, management_host)?;
@@ -2007,8 +2019,8 @@ pub(crate) fn insert_app_rows(
     // Release operations use this timestamp to detect app ID reuse.
     let at = fmt(OffsetDateTime::now_utc());
     tx.execute(
-        "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid) VALUES(?1,?2,?3,'undeployed','unknown',?4,?5)",
-        params![id, names[0].0, port, at, uid],
+        "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid,pocketbase) VALUES(?1,?2,?3,'undeployed','unknown',?4,?5,?6)",
+        params![id, names[0].0, port, at, uid, pocketbase],
     )?;
     for (name, kind) in &names {
         tx.execute(
@@ -2690,10 +2702,11 @@ pub struct BackupRow {
     pub schedule_id: Option<String>,
     /// Free text kept in this table only; editing it never rewrites the archive.
     pub notes: Option<String>,
+    /// D84: the PocketBase version the archive was captured with; unknown for older rows.
+    pub pocketbase: Option<String>,
 }
 
-const BACKUP_COLS: &str =
-    "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes";
+const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -2708,14 +2721,15 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         data: r.get::<_, i64>(8)? == 1,
         schedule_id: r.get(9)?,
         notes: r.get(10)?,
+        pocketbase: r.get(11)?,
     })
 }
 
 /// Record one successful snapshot. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(app_id,snapshot) DO NOTHING",
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
             row.snapshot,
@@ -2727,7 +2741,8 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             i64::from(row.variables),
             i64::from(row.data),
             row.schedule_id,
-            row.notes
+            row.notes,
+            row.pocketbase
         ],
     )?;
     Ok(())
@@ -2823,6 +2838,10 @@ pub fn delete_backups(c: &Connection, app_id: &str, snapshots: &[String]) -> rus
 pub struct AppState {
     pub variables: Vec<StoredVar>,
     pub identity: Option<StoredIdentity>,
+    /// D84: the runtime pin travels with the data it belongs to. Absent in a state saved by
+    /// an earlier build, which then leaves the pin as it is.
+    #[serde(default)]
+    pub pocketbase: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2869,9 +2888,15 @@ pub fn capture_app_state(c: &Connection, app_id: &str) -> rusqlite::Result<AppSt
             sealed: b64().encode(sealed),
             policy,
         });
+    let pocketbase = c
+        .query_row("SELECT pocketbase FROM apps WHERE id = ?1", [app_id], |r| {
+            r.get(0)
+        })
+        .optional()?;
     Ok(AppState {
         variables,
         identity,
+        pocketbase,
     })
 }
 
@@ -2911,6 +2936,12 @@ pub fn write_app_state(tx: &Transaction, app_id: &str, state: &AppState) -> rusq
         None => {
             tx.execute("DELETE FROM delegated_admin WHERE app_id = ?1", [app_id])?;
         }
+    }
+    if let Some(pocketbase) = &state.pocketbase {
+        tx.execute(
+            "UPDATE apps SET pocketbase = ?2 WHERE id = ?1",
+            params![app_id, pocketbase],
+        )?;
     }
     Ok(())
 }
@@ -3006,7 +3037,11 @@ pub fn pending_restores(c: &Connection) -> rusqlite::Result<Vec<(String, String)
         .filter(|(_, intent)| {
             serde_json::from_str::<serde_json::Value>(intent)
                 .ok()
-                .and_then(|v| v["kind"].as_str().map(|k| k == "restore"))
+                .and_then(|v| {
+                    v["kind"]
+                        .as_str()
+                        .map(|k| k == "restore" || k == crate::backup::RUNTIME_UPGRADE)
+                })
                 .unwrap_or(false)
         })
         .collect())
@@ -3099,7 +3134,8 @@ pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>>
             .and_then(|k| k.as_str())
             .unwrap_or_default()
             .to_string();
-        let maintenance_only = kind == "backup" || kind == "restore";
+        let maintenance_only =
+            kind == "backup" || kind == "restore" || kind == crate::backup::RUNTIME_UPGRADE;
         let last = record.is_object().then(|| {
             if let Some(o) = record.as_object_mut() {
                 o.remove("prior_lifecycle");
@@ -3146,9 +3182,17 @@ mod tests {
         tx.commit().unwrap();
         let uid = reserve_app_uid(c).unwrap().unwrap();
         let custom: Vec<String> = custom.iter().map(|h| h.to_string()).collect();
-        insert_app(c, id, &custom, "on-demand", MGMT, uid)
-            .ok()
-            .unwrap()
+        insert_app(
+            c,
+            id,
+            &custom,
+            "on-demand",
+            MGMT,
+            uid,
+            crate::runtime::latest(),
+        )
+        .ok()
+        .unwrap()
     }
     fn names(c: &Connection, id: &str) -> Vec<(String, String, bool)> {
         get_app(c, id)
@@ -3288,6 +3332,76 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].notes, None);
         drop(old);
+    }
+
+    #[test]
+    fn existing_apps_keep_the_runtime_they_ran_and_new_ones_get_their_pin() {
+        // D84: a database from the last single-runtime build (schema 17).
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..17].iter().enumerate() {
+            let rebuild = i + 1 == REBUILD_MIGRATION;
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            migrate_step(&mut old, i, sql).unwrap();
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+        old.execute(
+            "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid) VALUES('notes','notes.example.test',20001,'undeployed','unknown','t',30001)",
+            [],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data) VALUES('notes','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','manual','1','t',1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut old).unwrap();
+        // Exactly the version bundled before pins existed, never the newest.
+        assert_eq!(
+            get_app(&old, "notes").unwrap().unwrap().pocketbase,
+            crate::runtime::LEGACY
+        );
+        assert_eq!(
+            list_backups(&old, Some("notes"), None, 10).unwrap()[0].pocketbase,
+            None
+        );
+        let oldest = crate::runtime::supported()[0].clone();
+        let row = insert_app(
+            &mut old,
+            "pinned",
+            &[],
+            "on-demand",
+            "m.test",
+            30002,
+            &oldest,
+        )
+        .unwrap_or_else(|_| panic!("insert"));
+        assert_eq!(row.pocketbase, oldest);
+        // The pin is part of the state a restore saves and puts back.
+        let saved = capture_app_state(&old, "notes").unwrap();
+        assert_eq!(saved.pocketbase.as_deref(), Some(crate::runtime::LEGACY));
+        let tx = old.transaction().unwrap();
+        write_app_state(
+            &tx,
+            "notes",
+            &AppState {
+                pocketbase: Some(oldest.clone()),
+                ..saved.clone()
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(get_app(&old, "notes").unwrap().unwrap().pocketbase, oldest);
+        // A state saved by an earlier build has no pin and leaves it alone.
+        let legacy: AppState = serde_json::from_str(r#"{"variables":[],"identity":null}"#).unwrap();
+        let tx = old.transaction().unwrap();
+        write_app_state(&tx, "notes", &legacy).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(get_app(&old, "notes").unwrap().unwrap().pocketbase, oldest);
     }
 
     #[test]
@@ -4014,7 +4128,15 @@ mod tests {
         );
         let new = |c: &mut Connection, id: &str, custom: &[&str]| {
             let custom: Vec<String> = custom.iter().map(|h| h.to_string()).collect();
-            insert_app(c, id, &custom, "on-demand", MGMT, 39999)
+            insert_app(
+                c,
+                id,
+                &custom,
+                "on-demand",
+                MGMT,
+                39999,
+                crate::runtime::latest(),
+            )
         };
         assert!(matches!(
             new(&mut c, "alpha", &[]),
@@ -4053,9 +4175,15 @@ mod tests {
         let mut c = mem();
         // `scouts.example.test` is claimed first, by another app as a custom name.
         app_with(&mut c, "other", &["scouts.example.test"]);
-        let Err(CreateError::Hostnames(v)) =
-            insert_app(&mut c, "scouts", &[], "on-demand", MGMT, 39999)
-        else {
+        let Err(CreateError::Hostnames(v)) = insert_app(
+            &mut c,
+            "scouts",
+            &[],
+            "on-demand",
+            MGMT,
+            39999,
+            crate::runtime::latest(),
+        ) else {
             panic!("expected conflict")
         };
         assert_eq!(v[0].reason, ConflictReason::Owned("other".into()));
@@ -4084,7 +4212,7 @@ mod tests {
         put_setting(&tx, "base_domain", Some("test")).unwrap();
         tx.commit().unwrap();
         assert!(matches!(
-            insert_app(&mut c, "example", &[], "on-demand", "example.test", 39999),
+            insert_app(&mut c, "example", &[], "on-demand", "example.test", 39999, crate::runtime::latest()),
             Err(CreateError::Hostnames(v)) if v[0].reason == ConflictReason::Management
         ));
     }

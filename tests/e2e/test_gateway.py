@@ -304,7 +304,7 @@ routerAdd("GET", "/api/check", e => {
                 gw.stop()
                 print(json.dumps(report, indent=2), flush=True)
             # A clean stop leaves no workers behind.
-            self.assertEqual(pids_by_cmdline([str(POCKETBASE).encode()]), [])
+            self.assertEqual(pids_by_cmdline([POCKETBASE_ANY]), [])
 
 
 class GatewayCapacityAndEviction(unittest.TestCase):

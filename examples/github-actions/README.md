@@ -103,10 +103,9 @@ Actions) — not variables, not files in the repo:
 | `PLATFORM_APP_ID` | the pre-created app ID, e.g. `notes` |
 | `PLATFORM_APP_HOSTNAME` | the hostname the app answers on, e.g. `notes.apps.example.com` |
 
-If the app also needs the platform's bundled PocketBase version for its
-manifest, read it once with `curl -fsS -H "Authorization: Bearer $KEY"
-"$API/api/v1/info" | jq -r .pocketbase_version` and pin it in your
-`manifest.json`; the manifest's `pocketbase` field must equal it exactly.
+The manifest's `pocketbase` field must equal the app's pinned PocketBase
+version exactly (D84). Read it once with `curl -fsS -H "Authorization: Bearer $KEY"
+"$API/api/v1/apps/$APP" | jq -r .pocketbase` and pin it in your `manifest.json`.
 
 Then protect the trusted refs so only reviewed code can deploy:
 
@@ -416,7 +415,7 @@ So, for any release that ships a migration:
 | `401` on any call | Key revoked, expired or mistyped. | Issue a new deploy key and update the secret. |
 | `404 app_not_found` | Wrong `PLATFORM_APP_ID`, or the key is for another app (an app key always sees `404`, never `403`). | Fix the secret; create the app first if it is missing. |
 | `409 version_conflict` | This version is already stored with different content. | Bump the version (or push a new tag). |
-| `422 incompatible_runtime` | `manifest.json` `pocketbase` differs from the platform's bundled version. | Match `/api/v1/info` → `pocketbase_version`. |
+| `422 incompatible_runtime` | `manifest.json` `pocketbase` differs from the app's pinned version (D84). | Match the app's `pocketbase` (`GET /api/v1/apps/{id}`). |
 | `422 missing_variables` | `required_variables` are not all set. | Set them with a host key; see step 3. |
 | `422 activation_failed`, `outcome: reverted` | The new release failed to start; the previous code is running again. | Read `details.errors[].message` (PocketBase output excerpt) and the job's logs step. |
 | `422 activation_failed`, `outcome: revert_failed` | Both releases failed; the app is **disabled**. | A host key must fix it and change `PLATFORM_MODE` back. |

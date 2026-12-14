@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
-# Runtime image: gateway + launcher + pinned PocketBase + provisioning hook. Root entry for the
+# Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook. Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
-# own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain build/<arch>/pocketbase
-# (scripts/fetch-pocketbase.sh verifies it against pocketbase.lock). All pinned base images
+# own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain
+# build/<arch>/runtimes/<version>/pocketbase for every version in pocketbase.lock (D84;
+# scripts/fetch-pocketbase.sh verifies each against the lock). All pinned base images
 # are multi-arch indexes containing linux/arm64, and TARGETARCH (provided by BuildKit) selects
 # the matching PocketBase, so the same Dockerfile builds natively on AMD64 and ARM64 hosts;
 # cross-building an ARM64 image from an AMD64 host needs `docker buildx build --platform
@@ -15,7 +16,7 @@ ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock pocketbase.lock ./
 COPY src ./src
 COPY contract ./contract
 # Persistent BuildKit caches: the crate registry and the cargo target dir
@@ -51,7 +52,9 @@ COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
 # Public CA roots for workers with egress on (D35): the single bundle file only.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY build/${TARGETARCH}/pocketbase /usr/local/bin/pocketbase
+# D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway
+# refuses to start if one is missing or writable by anyone but root.
+COPY --chmod=0755 build/${TARGETARCH}/runtimes/ /usr/local/libexec/pocketbase/
 # The entry point starts as root ONLY for the gateway's early bootstrap
 # (src/bootstrap.rs): it initializes a fresh empty /data, drops to
 # 10001:10001 keeping only the supervisor capabilities (CHOWN, DAC_OVERRIDE,
@@ -71,7 +74,6 @@ COPY --from=build /out/test/ /usr/local/bin/
 # Give the gateway an alternate sibling launcher for the provisioning failure regression.
 RUN mkdir -p /opt/abi99/bin \
     && ln /usr/local/bin/gateway /opt/abi99/bin/gateway \
-    && ln -s /usr/local/bin/pocketbase /opt/abi99/bin/pocketbase \
     && ln -s /usr/local/bin/launcher-abi99 "/opt/abi99/bin/$(gateway names | sed -n 's/^LAUNCHER_NAME=//p')" \
     && ln -s /usr/local/libexec /opt/abi99/libexec
 COPY tests/e2e /opt/tests/e2e

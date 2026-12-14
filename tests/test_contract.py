@@ -84,7 +84,14 @@ class RealFilesPass(unittest.TestCase):
         import json as _json
         lock = _json.loads((cc.ROOT / "pocketbase.lock").read_text())
         manifest = _json.loads((cc.ROOT / "examples/example-app/manifest.json").read_text())
-        self.assertEqual(manifest["pocketbase"], lock["version"])
+        # D84: the example targets the default runtime, the newest in the catalogue.
+        newest = max(lock["versions"], key=lambda v: tuple(int(p) for p in v.split(".")))
+        self.assertEqual(manifest["pocketbase"], newest)
+        for version, digests in lock["versions"].items():
+            self.assertGreaterEqual(tuple(int(p) for p in version.split(".")), (0, 42, 0), version)
+            self.assertEqual(set(digests), {"amd64", "arm64"}, version)
+            for digest in digests.values():
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
         self.assertRegex(manifest["version"], r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
         for required in manifest["required_variables"]:
             self.assertRegex(required, r"^[A-Z_][A-Z0-9_]*$")

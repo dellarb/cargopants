@@ -141,6 +141,7 @@ pub(crate) async fn provision_new_identity(
     p: &Platform,
     app: &str,
     uid: u32,
+    pocketbase: &str,
     path: &std::path::Path,
 ) -> Result<Vec<u8>, ApiError> {
     let identity = Identity::new();
@@ -149,6 +150,7 @@ pub(crate) async fn provision_new_identity(
             p,
             app,
             uid,
+            pocketbase,
             path,
             identity.request("ensure"),
             &identity.settings_key,
@@ -229,12 +231,14 @@ pub(crate) async fn ensure_identity(
     // here would leave the stored password out of sync with PocketBase. The rotation is
     // resumed by its own operation instead.
     if current.identity.next.is_none() {
+        let pocketbase = p.app_row(app).await?.pocketbase;
         let outcome = p
             .provisioner
             .provision_managed(
                 p,
                 app,
                 uid,
+                &pocketbase,
                 &p.app_dir(app),
                 current.identity.request("ensure"),
                 &current.identity.settings_key,
@@ -505,6 +509,7 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
         p,
         id,
         uid,
+        &app.pocketbase,
         &p.app_dir(id),
         current
             .identity

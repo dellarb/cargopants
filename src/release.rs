@@ -87,8 +87,9 @@ pub struct Manifest {
     pub icon: Option<String>,
 }
 
-/// D9: strict JSON, ≤ 64 KiB, unknown keys refused, exact runtime match after normalisation.
-pub fn parse_manifest(bytes: &[u8], bundled: &str) -> Result<Manifest, ArchiveError> {
+/// D9: strict JSON, ≤ 64 KiB, unknown keys refused, and (D84) a runtime that is exactly one
+/// of `accepted` after normalisation.
+pub fn parse_manifest(bytes: &[u8], accepted: &[&str]) -> Result<Manifest, ArchiveError> {
     let bad = |m: &str| ArchiveError::Manifest(m.to_string());
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(bad("manifest.json exceeds 64 KiB"));
@@ -112,14 +113,11 @@ pub fn parse_manifest(bytes: &[u8], bundled: &str) -> Result<Manifest, ArchiveEr
         .map_err(|_| bad("version must match ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ without `..`"))?;
     let runtime = m.pocketbase.trim();
     let runtime = runtime.strip_prefix('v').unwrap_or(runtime);
-    match crate::lifecycle::runtime_compatibility(&m.pocketbase, bundled) {
-        crate::lifecycle::Compatibility::Supported => {}
-        crate::lifecycle::Compatibility::Incompatible { required } => {
-            return Err(ArchiveError::Runtime {
-                required,
-                available: bundled.into(),
-            });
-        }
+    if !accepted.contains(&runtime) {
+        return Err(ArchiveError::Runtime {
+            required: m.pocketbase.chars().take(64).collect(),
+            available: accepted.join(", "),
+        });
     }
     m.pocketbase = runtime.into();
     if m.required_variables.len() > 100 {
@@ -371,7 +369,7 @@ fn check_archive_end<R: Read + Seek>(
 }
 
 /// D7 checks on the central directory, before anything is written.
-pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, ArchiveError> {
+pub fn inspect(bytes: &[u8], limits: &Limits, accepted: &[&str]) -> Result<Plan, ArchiveError> {
     if bytes.len() as u64 > limits.archive_bytes {
         return Err(ArchiveError::TooLarge(
             "archive exceeds the size limit".into(),
@@ -403,7 +401,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits, bundled: &str) -> Result<Plan, Arc
         .take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut text)
         .map_err(|e| invalid(format!("unreadable manifest: {e}"), Some(MANIFEST_FILE)))?;
-    let manifest = parse_manifest(&text, bundled)?;
+    let manifest = parse_manifest(&text, accepted)?;
     validate_icon(&manifest, |icon| {
         files.iter().find(|f| f.path == icon).map(|f| f.size)
     })?;
@@ -892,11 +890,11 @@ pub mod tests {
     }
 
     fn err_of(bytes: &[u8]) -> ArchiveError {
-        inspect(bytes, &LIMITS, PB)
+        inspect(bytes, &LIMITS, &[PB])
             .map(|_| ())
             .and_then(|_| {
                 let dir = tempfile::tempdir().unwrap();
-                let plan = inspect(bytes, &LIMITS, PB).unwrap();
+                let plan = inspect(bytes, &LIMITS, &[PB]).unwrap();
                 extract(
                     bytes,
                     &plan,
@@ -959,7 +957,7 @@ pub mod tests {
         );
         let hash = |bytes: &[u8]| {
             let dir = tempfile::tempdir().unwrap();
-            let plan = inspect(bytes, &LIMITS, PB).unwrap();
+            let plan = inspect(bytes, &LIMITS, &[PB]).unwrap();
             let x = extract(
                 bytes,
                 &plan,
@@ -1020,7 +1018,7 @@ pub mod tests {
     fn a_zip_comment_is_data_and_cannot_carry_a_second_directory() {
         // A plain comment is allowed and changes nothing.
         let plain = commented(b"built by a release tool");
-        assert!(inspect(&plain, &LIMITS, PB).is_ok());
+        assert!(inspect(&plain, &LIMITS, &[PB]).is_ok());
         // A comment that embeds a whole second archive tail (a benign-looking record the
         // reader would prefer, being nearest the end) is refused before any entry is read.
         let evil = ok_zip(&[("pb_public/../../x", b"x", None)]);
@@ -1031,22 +1029,22 @@ pub mod tests {
         let n = smuggled.len();
         smuggled[n - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
         smuggled.extend_from_slice(&comment);
-        assert!(inspect(&smuggled, &LIMITS, PB).is_err());
+        assert!(inspect(&smuggled, &LIMITS, &[PB]).is_err());
         // Any end-record or ZIP64 signature inside the comment is refused.
         for sig in [b"PK\x05\x06", b"PK\x06\x06", b"PK\x06\x07"] {
             let z = commented(&[b"a".as_slice(), sig].concat());
-            assert!(inspect(&z, &LIMITS, PB).is_err(), "{sig:?}");
+            assert!(inspect(&z, &LIMITS, &[PB]).is_err(), "{sig:?}");
         }
         // Bytes after the record that the declared comment length does not cover.
         let mut trailing = ok_zip(&[]);
         trailing.extend_from_slice(b"junk");
-        assert!(inspect(&trailing, &LIMITS, PB).is_err());
+        assert!(inspect(&trailing, &LIMITS, &[PB]).is_err());
         // A comment never relaxes extraction: an unsafe entry is still refused with one.
         let mut unsafe_commented = ok_zip(&[("pb_public/../x", b"x", None)]);
         let n = unsafe_commented.len();
         unsafe_commented[n - 2..].copy_from_slice(&1u16.to_le_bytes());
         unsafe_commented.push(b'c');
-        assert!(inspect(&unsafe_commented, &LIMITS, PB).is_err());
+        assert!(inspect(&unsafe_commented, &LIMITS, &[PB]).is_err());
     }
 
     #[test]
@@ -1149,7 +1147,7 @@ pub mod tests {
         };
         let big = ok_zip(&[("pb_public/big", &[7u8; 2048], None)]);
         assert!(matches!(
-            inspect(&big, &small, PB),
+            inspect(&big, &small, &[PB]),
             Err(ArchiveError::TooLarge(_))
         ));
         let total = Limits {
@@ -1157,7 +1155,7 @@ pub mod tests {
             ..LIMITS
         };
         assert!(matches!(
-            inspect(&big, &total, PB),
+            inspect(&big, &total, &[PB]),
             Err(ArchiveError::TooLarge(_))
         ));
         let few = Limits {
@@ -1165,7 +1163,7 @@ pub mod tests {
             ..LIMITS
         };
         assert!(matches!(
-            inspect(&big, &few, PB),
+            inspect(&big, &few, &[PB]),
             Err(ArchiveError::TooLarge(_))
         ));
         // A lying central directory (declared size smaller than the data) is caught while writing.
@@ -1178,7 +1176,7 @@ pub mod tests {
         );
         // Small, highly compressible files are fine.
         let ok = ok_zip(&[("pb_public/blank.json", &[b' '; 64 * 1024], None)]);
-        assert!(inspect(&ok, &LIMITS, PB).is_ok());
+        assert!(inspect(&ok, &LIMITS, &[PB]).is_ok());
     }
 
     /// Rewrite the uncompressed size of `name` in both the local and the central header.
@@ -1239,7 +1237,7 @@ pub mod tests {
 
     #[test]
     fn manifest_rules() {
-        let parse = |s: &str| parse_manifest(s.as_bytes(), PB);
+        let parse = |s: &str| parse_manifest(s.as_bytes(), &[PB]);
         let m = parse(r#"{"version":"1.2.0","pocketbase":" v0.43.1 ","required_variables":["SMTP_PASSWORD"],"name":"Notes"}"#).unwrap();
         assert_eq!((m.version.as_str(), m.pocketbase.as_str()), ("1.2.0", PB));
         assert_eq!(
@@ -1283,7 +1281,7 @@ pub mod tests {
             let mut e: Vec<(&str, &[u8], Option<u32>)> =
                 vec![("manifest.json", m.as_bytes(), None)];
             e.extend_from_slice(files);
-            inspect(&zip_of(&e, CompressionMethod::Stored), &LIMITS, PB)
+            inspect(&zip_of(&e, CompressionMethod::Stored), &LIMITS, &[PB])
         };
         assert!(with_icon("pb_public/i.png", &[("pb_public/i.png", b"x", None)]).is_ok());
         assert!(with_icon("pb_public/i.svg", &[("pb_public/i.svg", b"x", None)]).is_err());
@@ -1305,7 +1303,7 @@ pub mod tests {
             &[("manifest.json", m.as_bytes(), None)],
             CompressionMethod::Stored,
         );
-        let plan = inspect(&z, &LIMITS, PB).unwrap();
+        let plan = inspect(&z, &LIMITS, &[PB]).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let s = dir.path().join("s");
         extract(

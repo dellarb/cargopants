@@ -519,6 +519,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         AppCapability::CreateApps,
         post(crate::portability::import).with_state(p),
     );
+    // D84: a runtime upgrade is host-only; no app-set key or permission reaches it.
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/runtime-upgrade",
+        &[Host],
+        post(crate::backup::runtime_upgrade).with_state(r.p.clone()),
+    );
     r.add(
         "POST",
         "/api/v1/apps/{id}/superusers",
@@ -1068,15 +1075,11 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         "product": PRODUCT_NAME,
         "api_version": "1",
         "platform_version": env!("CARGO_PKG_VERSION"),
-        "pocketbase_version": POCKETBASE_VERSION,
-        // D62: derived from the same pin, so it cannot go stale.
-        "pocketbase_reference": {
-            "upstream": POCKETBASE_UPSTREAM,
-            "release": format!("{POCKETBASE_UPSTREAM}/releases/tag/v{POCKETBASE_VERSION}"),
-            "changelog": format!("{POCKETBASE_UPSTREAM}/files/CHANGELOG.md"),
-            "docs": POCKETBASE_DOCS,
-            "docs_scope": "general",
-        },
+        // D84: the default runtime for a new app, and every supported one.
+        "pocketbase_version": crate::runtime::latest(),
+        "pocketbase_versions": crate::runtime::supported(),
+        // D62: derived from the same catalogue, so it cannot go stale.
+        "pocketbase_reference": crate::runtime::reference(crate::runtime::latest()),
         "links": {"openapi": OPENAPI_PATH, "skill": SKILL_PATH},
     });
     let _ = &p;
@@ -2587,6 +2590,29 @@ struct AppCreateReq {
     hostnames: Option<Vec<String>>,
     mode: Option<String>,
     superuser: Option<SuperuserReq>,
+    /// D84: the exact PocketBase runtime; default the newest supported.
+    pocketbase: Option<String>,
+}
+
+/// D84: an exact runtime of this image's catalogue, or `422 unsupported_runtime`.
+pub(crate) fn supported_runtime(version: &str) -> Result<String, ApiError> {
+    if crate::runtime::is_supported(version) {
+        Ok(version.to_string())
+    } else {
+        Err(unsupported_runtime(version))
+    }
+}
+
+pub(crate) fn unsupported_runtime(version: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unsupported_runtime",
+        "that PocketBase version is not a supported runtime of this platform",
+    )
+    .details(json!({
+        "requested": version.chars().take(64).collect::<String>(),
+        "supported": crate::runtime::supported(),
+    }))
 }
 
 /// A hostname given by the caller: normalised, or `422 invalid_hostname`.
@@ -2714,10 +2740,23 @@ async fn create_app(
             .and_then(|_| validate::superuser_password(&su.password))
             .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
     }
+    let pocketbase = match &req.pocketbase {
+        Some(v) => supported_runtime(v)?,
+        None => crate::runtime::latest().to_string(),
+    };
     // Creation is detached: a dropped client connection must not leave a half-built app.
     let hostnames = custom_hostnames(&req.hostnames.unwrap_or_default())?;
     let created = tokio::spawn(async move {
-        create_app_inner(p, req.id, hostnames, mode, req.superuser, creator).await
+        create_app_inner(
+            p,
+            req.id,
+            hostnames,
+            mode,
+            pocketbase,
+            req.superuser,
+            creator,
+        )
+        .await
     });
     created
         .await
@@ -2749,6 +2788,7 @@ async fn create_app_inner(
     id: String,
     hostnames: Vec<String>,
     mode: String,
+    pocketbase: String,
     su: Option<SuperuserReq>,
     creator: Option<String>,
 ) -> Result<Response, ApiError> {
@@ -2782,6 +2822,7 @@ async fn create_app_inner(
                 ProvisionRequest {
                     app_id: &id,
                     uid,
+                    pocketbase: &pocketbase,
                     email: &su.email,
                     password: &su.password,
                 },
@@ -2804,7 +2845,9 @@ async fn create_app_inner(
             });
         }
         // The managed identity is default state, not delegation: every app gets its own.
-        match crate::delegated::provision_new_identity(&p, &id, uid, &p.app_dir(&id)).await {
+        match crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, &p.app_dir(&id))
+            .await
+        {
             Ok(sealed) => (Some(sealed), Some(su.email)),
             Err(e) => {
                 p.discard_app_dir(&id);
@@ -2812,7 +2855,9 @@ async fn create_app_inner(
             }
         }
     } else {
-        match crate::delegated::provision_new_identity(&p, &id, uid, &p.app_dir(&id)).await {
+        match crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, &p.app_dir(&id))
+            .await
+        {
             Ok(sealed) => (Some(sealed), None),
             Err(e) => {
                 p.discard_app_dir(&id);
@@ -2827,7 +2872,7 @@ async fn create_app_inner(
             // The app base may have changed, or another app claimed a name, while PocketBase
             // provisioned the app: the whole routing set is judged again in this transaction.
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let row = db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid)
+            let row = db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase)
                 .map_err(create_error)?;
             if let Some(sealed) = managed {
                 crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
@@ -2945,6 +2990,7 @@ async fn create_superuser(
             &p,
             &id,
             uid,
+            &app.pocketbase,
             &p.app_dir(&id),
             &su.email,
             &su.password,

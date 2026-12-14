@@ -56,7 +56,9 @@ Known gaps:
   strict and disabled in standard. Required setup failures refuse startup.
   No Docker socket, required sidecar, external database, nested runtime
   or build service.
-- One shared, pinned, unmodified PocketBase executable, and one worker process
+- A curated catalogue of pinned, unmodified, checksum-verified PocketBase
+  executables bundled read-only in the image, each shared by every app on that
+  version; every app is pinned to one exact version (D84). One worker process
   per active app. Keep the Rust gateway and tested launcher design unless a
   measured issue justifies an explicitly approved change.
 - An external reverse proxy terminates TLS. The platform does no certificate
@@ -93,7 +95,7 @@ Known gaps:
   swapping a symlink. The launcher takes the release directory separately from
   the app data directory. Switching versions never overwrites `pb_data`.
 - Out of scope: app code editor, source builds, custom PocketBase SDK, custom
-  schema engine, multiple PocketBase versions, mutable dev release, metrics
+  schema engine, arbitrary or downloaded PocketBase versions, mutable dev release, metrics
   history DB, cloning, and a required CLI/MCP.
 
 ## 2. Management API and authentication
@@ -258,8 +260,9 @@ GET    /api/v1/apps/{id}/logs
 - **Manifest (minimal):** `version`, PocketBase compatibility,
   `required_variables`, and optional display name, description and icon.
   - No platform defaults or operational settings.
-  - One bundled PocketBase version. Incompatible uploads are rejected (exact
-    version match unless a standard range library is justified).
+  - Releases run only on the app's pinned PocketBase version (exact match, no
+    ranges); upload also accepts a newer supported version to prepare an
+    explicit, checkpointed runtime upgrade (D84). Anything else is rejected.
   - Missing required variables block activation, not upload.
   - No runtime downloads.
 - **Activation** (`PUT /apps/{id}/active`):
@@ -511,7 +514,7 @@ recovery engine.
   backup ID recorded for that app and explicit confirmation (the dashboard
   shows the capture time, release and a newer-writes warning; the API
   requires `confirm: true`). The archive is staged and validated (paths,
-  sizes, digests, app and release binding, bundled PocketBase version,
+  sizes, digests, app and release binding, a supported PocketBase version (D84),
   `PRAGMA integrity_check`, and the release tree hashing to the stored
   release row) before `pb_data` is swapped. The original is kept until the
   restored pair passes readiness; on any failure or interruption the previous

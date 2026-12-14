@@ -29,6 +29,7 @@ mod portability;
 pub mod proxy;
 pub mod release;
 pub mod resources;
+pub mod runtime;
 pub mod server;
 pub mod sessions;
 pub mod startup;

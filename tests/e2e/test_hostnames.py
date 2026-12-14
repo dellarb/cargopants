@@ -154,6 +154,7 @@ class Hostnames(unittest.TestCase):
             c.execute("UPDATE apps SET hostname = ? WHERE id = 'notes'", (CUSTOM,))
             c.execute("DROP TABLE app_hostnames")
             c.execute("ALTER TABLE releases DROP COLUMN notes")
+            c.execute("ALTER TABLE apps DROP COLUMN pocketbase")  # D84, migration 18
             # Later migrations' tables must not survive the rewind either: a real version 7
             # database never had them (nor D60's key_app_scopes), and a truthful user_version
             # is what migration assumes.

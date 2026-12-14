@@ -50,6 +50,8 @@ pub struct FakeProvisioner {
     pub fail_managed: AtomicUsize,
     /// Upcoming managed steps that report verified drift (D71).
     pub drift_managed: AtomicUsize,
+    /// D84: `(app, runtime)` of every provisioning step, managed or not.
+    pub runtimes: Mutex<Vec<(String, String)>>,
 }
 impl Provision for FakeProvisioner {
     fn provision_managed<'a>(
@@ -57,12 +59,17 @@ impl Provision for FakeProvisioner {
         _p: &'a Platform,
         id: &'a str,
         _uid: u32,
+        pocketbase: &'a str,
         _path: &'a Path,
         payload: Value,
         _settings_key: &'a str,
     ) -> BoxFuture<'a, Result<(), ProvisionError>> {
         // Apps named `nomanaged…` cannot get their managed identity.
         Box::pin(async move {
+            self.runtimes
+                .lock()
+                .unwrap()
+                .push((id.to_string(), pocketbase.to_string()));
             self.managed.lock().unwrap().push((
                 id.to_string(),
                 payload["managed"].as_str().unwrap_or_default().to_string(),
@@ -93,6 +100,10 @@ impl Provision for FakeProvisioner {
                 .lock()
                 .unwrap()
                 .push((req.app_id.to_string(), req.email.to_string()));
+            self.runtimes
+                .lock()
+                .unwrap()
+                .push((req.app_id.to_string(), req.pocketbase.to_string()));
             // The directories must exist before provisioning, as in production.
             assert!(p.app_dir(req.app_id).join("pb_data").is_dir());
             if req.email.starts_with("reject") {
@@ -114,7 +125,7 @@ pub fn paths(dir: &Path) -> Paths {
     Paths {
         data: dir.to_path_buf(),
         apps: dir.join("apps"),
-        pocketbase: PathBuf::from("/nonexistent/pocketbase"),
+        runtimes: PathBuf::from("/nonexistent/runtimes"),
         launcher: PathBuf::from("/nonexistent/launcher"),
         provision_hooks: PathBuf::from("/nonexistent/hooks"),
         provision_migrations: PathBuf::from("/nonexistent/migrations"),
@@ -512,10 +523,22 @@ pub fn release_zip_with(
     extra_manifest: &str,
     files: &[(&str, &[u8])],
 ) -> Vec<u8> {
+    release_zip_for(method, "0.43.1", version, extra_manifest, files)
+}
+
+/// D84: as `release_zip_with`, for an explicit PocketBase runtime.
+pub fn release_zip_for(
+    method: zip::CompressionMethod,
+    pocketbase: &str,
+    version: &str,
+    extra_manifest: &str,
+    files: &[(&str, &[u8])],
+) -> Vec<u8> {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default().compression_method(method);
-    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.43.1"{extra_manifest}}}"#);
+    let manifest =
+        format!(r#"{{"version":"{version}","pocketbase":"{pocketbase}"{extra_manifest}}}"#);
     w.start_file("manifest.json", o).unwrap();
     w.write_all(manifest.as_bytes()).unwrap();
     for (name, data) in files {

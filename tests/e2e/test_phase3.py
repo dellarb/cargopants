@@ -621,7 +621,7 @@ class PocketbaseLogTests(unittest.TestCase):
 
 
 def pocketbase_pids():
-    return pids_by_cmdline([str(POCKETBASE).encode(), b"serve"])
+    return pids_by_cmdline([POCKETBASE_ANY, b"serve"])
 
 
 if __name__ == "__main__":

@@ -1095,7 +1095,8 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
     assert_eq!(s, StatusCode::OK);
     let text = log.to_string();
     assert!(
-        text.contains("requires PocketBase 0.39.0") && text.contains("bundles 0.43.1"),
+        text.contains("requires PocketBase 0.39.0")
+            && text.contains("this app runs PocketBase 0.43.1"),
         "the failed wake logged the compatibility refusal: {text}"
     );
     // A start also refuses when the stored manifest itself is unreadable.

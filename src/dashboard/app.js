@@ -485,12 +485,21 @@
     });
   }
 
+  /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
+  function rememberRuntimes(info) {
+    if (info && Array.isArray(info.pocketbase_versions)) {
+      state.pocketbaseVersions = info.pocketbase_versions;
+      state.pocketbaseDefault = info.pocketbase_version;
+    }
+  }
+
   function enterAuthenticated(info) {
     state.authenticated = true;
     state.caller = transport.caller;
     if (info && info.product) {
       state.productName = info.product;
     }
+    rememberRuntimes(info);
     updateShell();
   }
 
@@ -921,6 +930,10 @@
       { value: "always-on", label: "always-on" },
       { value: "disabled", label: "disabled" },
     ], "on-demand");
+    var versions = (state.pocketbaseVersions || []).slice().reverse();
+    var pocketbaseSelect = selectInput(versions.map(function (v) {
+      return { value: v, label: v === state.pocketbaseDefault ? v + " (latest, default)" : v };
+    }), state.pocketbaseDefault);
     var emailInput = textInput({ type: "email", autocomplete: "off", placeholder: "admin@example.com" });
     var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
     var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
@@ -935,6 +948,7 @@
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
           field("Custom hostnames (optional)", hostInput, "The app always routes {id}.<app base>, its primary name. Add FQDNs you have pointed DNS at, separated by commas."),
           el("div", { class: "full" }, field("Mode", modeSelect)),
+          versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
           el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
           field("Initial superuser password", pwInput),
           field("Repeat password", pw2Input)),
@@ -964,6 +978,7 @@
           id: idInput.value.trim(),
           mode: modeSelect.value,
         };
+        if (versions.length) payload.pocketbase = pocketbaseSelect.value;
         if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
         var hostnames = splitHostnames(hostInput.value);
         if (hostnames.length) payload.hostnames = hostnames;
@@ -1297,7 +1312,15 @@
     if (isHostCaller()) {
       var loginBtn = el("button", { type: "button", class: "button primary small" }, "Create PocketBase login");
       loginBtn.addEventListener("click", function () { openCreateLoginDialog(app); });
-      statusCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Status"), el("div", { class: "card-head-actions" }, loginBtn)));
+      var headActions = el("div", { class: "card-head-actions" }, loginBtn);
+      if (api.newerRuntimes(state.pocketbaseVersions, app.pocketbase).length) {
+        var upgradeBtn = el("button", { type: "button", class: "button small" }, "Upgrade PocketBase");
+        upgradeBtn.disabled = !st.active_version;
+        if (!st.active_version) upgradeBtn.title = "Activate a release first.";
+        upgradeBtn.addEventListener("click", function () { openRuntimeUpgradeDialog(app); });
+        headActions.appendChild(upgradeBtn);
+      }
+      statusCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Status"), headActions));
     } else {
       statusCard.appendChild(el("h2", null, "Status"));
     }
@@ -1308,6 +1331,7 @@
         ["Health of last start", st.health || "—"],
         ["Runtime", st.runtime || "—"],
         ["Active release", st.active_version ? "v" + st.active_version : "none (undeployed — hostname answers 503)"],
+        ["PocketBase", app.pocketbase || "—"],
         ["Primary hostname", appHostnameLink(app.hostname, "mono app-url")],
         ["Created", api.formatDateTime(app.created_at)],
       ])
@@ -1463,7 +1487,8 @@
       var tr = el("tr", null);
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
       tr.appendChild(el("td", null, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
-      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type])));
+      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type]),
+        row.pocketbase ? el("div", { class: "small muted" }, "PocketBase " + row.pocketbase) : null));
       tr.appendChild(backupContents(row.variables, row.data));
       tr.appendChild(el("td", null, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
@@ -1533,6 +1558,7 @@
         "div",
         null,
         el("p", null, "Restores release v" + row.release + " (" + (BACKUP_TYPE_LABELS[row.type] || row.type).toLowerCase() + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, configuration, data, identity and variables are put back."),
+        row.pocketbase ? el("p", { class: "small muted" }, "Restoring the data also returns the app to PocketBase " + row.pocketbase + ", the version it was captured with.") : null,
         el("div", { class: "stack" }, boxes.variables.label, boxes.data.label),
         el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. App settings, including network access, always return to that moment. Host keys, routes and backup policy stay unchanged."),
         el("p", { class: "mono small" }, "backup " + row.id)
@@ -2203,6 +2229,7 @@
     var manifestCell = el("td", null);
     if (manifest.name) manifestCell.appendChild(el("div", null, manifest.name));
     manifestCell.appendChild(el("div", { class: "small muted" }, "PocketBase " + (manifest.pocketbase || "—")));
+    if (rel.runnable === false) manifestCell.appendChild(titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated."));
     if (manifest.description) manifestCell.appendChild(el("div", { class: "small" }, manifest.description));
     if (manifest.required_variables && manifest.required_variables.length) {
       var chips = el("div", { class: "row" }, el("span", { class: "small muted" }, "requires:"));
@@ -2216,6 +2243,10 @@
     var actionRow = el("div", { class: "row" });
     if (!rel.active) {
       var activateBtn = el("button", { type: "button", class: "button primary small" }, "Activate");
+      if (rel.runnable === false) {
+        activateBtn.disabled = true;
+        activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
+      }
       activateBtn.addEventListener("click", function () {
         activateReleaseFlow(app, rel.version, alertSlot, reload);
       });
@@ -2316,6 +2347,62 @@
     }
     box.remove();
     alertSlot.appendChild(alertBox("warning", "Still in progress", "Polling stopped after about 90 s and the activation has not reported a final outcome yet. Re-open this app and check the Activation card."));
+  }
+
+  /* ---------- PocketBase runtime upgrade (D84, host only) ---------- */
+
+  async function openRuntimeUpgradeDialog(app) {
+    var targets = api.newerRuntimes(state.pocketbaseVersions, app.pocketbase);
+    var releases;
+    try {
+      releases = (await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases")).releases || [];
+    } catch (err) {
+      toast("error", api.messageOf(err));
+      return;
+    }
+    var alertSlot = el("div", null);
+    var releaseSelect = el("select", null);
+    var hint = el("p", { class: "small muted" });
+    var targetSelect = selectInput(targets.slice().reverse().map(function (v) {
+      return { value: v, label: v };
+    }), targets[targets.length - 1], fillReleases);
+    function fillReleases() {
+      while (releaseSelect.firstChild) releaseSelect.removeChild(releaseSelect.firstChild);
+      var matching = api.releasesFor(releases, targetSelect.value);
+      matching.forEach(function (r) {
+        releaseSelect.appendChild(el("option", { value: r.version }, "v" + r.version));
+      });
+      releaseSelect.disabled = !matching.length;
+      hint.textContent = matching.length ? "" : "Upload a release built for PocketBase " + targetSelect.value + " on the Releases tab first.";
+    }
+    fillReleases();
+    formDialog({
+      title: "Upgrade " + app.id + " from PocketBase " + app.pocketbase + "?",
+      saveLabel: "Upgrade",
+      busyLabel: "Upgrading…",
+      nodes: [
+        el("p", null, "A verified backup of the current version, release, data and variables is taken first. If the new release does not start, all of it is put back; anything the attempt did outside the app's data, such as sending email, is not undone."),
+        alertSlot,
+        el("div", { class: "form-grid" },
+          field("PocketBase version", targetSelect),
+          field("Release", releaseSelect)),
+        hint,
+        el("p", { class: "small muted" }, "There is no downgrade: going back means restoring that backup with its data."),
+      ],
+      action: async function () {
+        while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
+        if (!releaseSelect.value) {
+          alertSlot.appendChild(alertBox("error", null, hint.textContent));
+          return false;
+        }
+        var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/runtime-upgrade", {
+          method: "POST",
+          body: { pocketbase: targetSelect.value, release: releaseSelect.value, confirm: true },
+        });
+        toast("success", "Now on PocketBase " + result.pocketbase + " with v" + result.release + ".");
+        renderApp(app.id, "overview");
+      },
+    });
   }
 
   /* ---------- Hostnames (D51) ---------- */
@@ -4429,6 +4516,7 @@
       var res = await fetch(api.INFO_PATH, { credentials: "omit", headers: { Accept: "application/json" } });
       if (res.ok) {
         var info = await res.json();
+        rememberRuntimes(info);
         if (info && info.product) {
           state.productName = info.product;
           updateShell();

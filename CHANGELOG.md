@@ -3,7 +3,21 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D83)
+## V1 candidate (decisions D1–D84)
+
+- Per-app PocketBase runtimes (D84). The image bundles a checksum-verified catalogue
+  (0.42.3 and 0.43.1) and every app is pinned to one exact version: chosen at creation (API
+  `pocketbase`, dashboard select; default the newest; scoped app-creating keys too), carried
+  by an imported archive, and never changed by an image upgrade. Existing apps are pinned to
+  0.43.1, the version they ran. Every PocketBase invocation (workers, provisioning, managed
+  identities, cron discovery) runs the app's pinned binary. Releases start only on their
+  app's pin; upload also accepts a newer supported version (`runnable: false`) to prepare a
+  host-only **Upgrade PocketBase** (`POST /apps/{id}/runtime-upgrade`), which takes a
+  verified checkpoint, restores it onto the new runtime and release, and puts everything
+  back if it does not start. Backups record their version, and restoring their data returns
+  the app to it. An image that lacks a pinned version refuses to start.
+  `GET /api/v1/info` adds `pocketbase_versions`; apps, releases, backups and restores report
+  their versions.
 
 - Backup policy is host-level (D83). A **Backups** page holds scheduled backups (a calendar
   editor writing cron, an app selector with all / include / exclude, variables and data,

@@ -31,7 +31,7 @@ use crate::{
     crypto, db,
     error::ApiError,
     logs::Level,
-    platform::{POCKETBASE_VERSION, Platform},
+    platform::Platform,
     release,
 };
 use axum::{
@@ -70,6 +70,8 @@ const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const INCOMING_PREFIX: &str = ".incoming-";
 const RESTORE_STAGE_PREFIX: &str = ".restore-stage-";
 const RESTORE_OLD: &str = ".restore-old";
+/// D84: the intent kind of a runtime upgrade; recovered exactly like an interrupted restore.
+pub(crate) const RUNTIME_UPGRADE: &str = "runtime_upgrade";
 const HISTORY_LIMIT: u32 = 1000;
 
 /// Why one backup attempt did not produce a usable archive. Safe to log and return: it never
@@ -402,6 +404,7 @@ fn backup_json(r: &db::BackupRow) -> Value {
         "files": r.files,
         "variables": r.variables,
         "data": r.data,
+        "pocketbase": r.pocketbase,
     })
 }
 
@@ -802,7 +805,85 @@ pub async fn restore(
     AppPath(id): AppPath<String>,
     JsonBody(body): JsonBody<RestoreRequest>,
 ) -> Result<Response, ApiError> {
-    Ok(Json(p.restore_backup(&id, &body).await?).into_response())
+    Ok(Json(p.restore_backup(&id, &body, None).await?).into_response())
+}
+
+fn failure_error(f: Failure) -> ApiError {
+    if f.space {
+        ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "insufficient_storage",
+            f.reason,
+        )
+    } else if f.too_large {
+        ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", f.reason)
+    } else {
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed", f.reason)
+    }
+}
+
+/// D84: an archive restored without its data must match the app's runtime.
+fn runtime_mismatch(captured: &str, pinned: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "incompatible_runtime",
+        format!(
+            "this archive was captured with PocketBase {captured} but the app now runs PocketBase {pinned}; restore its data with it, which returns the app to PocketBase {captured}"
+        ),
+    )
+    .details(json!({"required": captured, "available": pinned}))
+}
+
+/// D84: an explicit runtime upgrade, carried out as a restore of its own mandatory checkpoint
+/// onto `pocketbase` with `release`.
+pub(crate) struct Upgrade {
+    pub pocketbase: String,
+    pub release: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeRequest {
+    /// The exact supported target version.
+    pocketbase: String,
+    /// A stored release whose manifest declares exactly `pocketbase`.
+    release: String,
+    /// Required: the upgrade migrates the app's data with the newer runtime.
+    confirm: bool,
+}
+
+/// `POST /apps/{id}/runtime-upgrade` (D84, host only): checkpoint, then restore that
+/// checkpoint onto the newer runtime and its release; a failed start puts everything back.
+pub async fn runtime_upgrade(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+    JsonBody(body): JsonBody<UpgradeRequest>,
+) -> Result<Response, ApiError> {
+    let req = RestoreRequest {
+        id: String::new(),
+        confirm: body.confirm,
+        variables: None,
+        data: None,
+        security: None,
+    };
+    let upgrade = Upgrade {
+        pocketbase: body.pocketbase.clone(),
+        release: body.release.clone(),
+    };
+    match p.restore_backup(&id, &req, Some(&upgrade)).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        // A refusal after the checkpoint (staging, configuration, publication) changed
+        // nothing but the checkpoint itself.
+        Err(mut e) if e.code == "restore_failed" => {
+            e.code = "runtime_upgrade_failed";
+            e.message = format!(
+                "the runtime upgrade was not applied and the app was left as it was: {}",
+                e.message
+            );
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn backup_not_found() -> ApiError {
@@ -852,6 +933,8 @@ struct Capture {
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
     release_notes: Option<String>,
+    /// D84: the app's pinned runtime, recorded in the archive.
+    pocketbase: String,
 }
 
 /// The unpublished archive under `<backups>/.incoming-*`. Dropped unless published, so every
@@ -997,7 +1080,7 @@ fn build_archive(
         release: release_version.to_string(),
         trigger: trigger.as_str().to_string(),
         captured_at: created_at.clone(),
-        pocketbase: POCKETBASE_VERSION.to_string(),
+        pocketbase: capture.pocketbase.clone(),
         files,
         variables: capture.variables.is_some(),
         data: scope.data,
@@ -1079,6 +1162,8 @@ struct Staged {
     variables: Vec<ArchivedVariable>,
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
+    /// D84: the runtime the archive was captured with.
+    pocketbase: String,
     /// D81: the release the archive rebuilt, when the app's own stored copy is missing or
     /// damaged. Verified in the staging directory already; publication is one rename.
     recovered: Option<Recovered>,
@@ -1157,13 +1242,20 @@ impl Platform {
     /// written into the archive.
     async fn capture(&self, id: &str, version: &str, scope: Scope) -> Result<Capture, Failure> {
         let (idc, v) = (id.to_string(), version.to_string());
-        let (rows, release) = self
+        let (rows, release, app) = self
             .db
             .run(move |c| -> rusqlite::Result<_> {
-                Ok((db::list_variables(c, &idc)?, db::get_release(c, &idc, &v)?))
+                Ok((
+                    db::list_variables(c, &idc)?,
+                    db::get_release(c, &idc, &v)?,
+                    db::get_app(c, &idc)?,
+                ))
             })
             .await
             .map_err(|e| Failure::new(format!("reading the app's settings: {e}")))?;
+        let pocketbase = app
+            .ok_or_else(|| Failure::new("the app no longer exists"))?
+            .pocketbase;
         let mut platform_settings = BTreeMap::new();
         let mut variables = Vec::new();
         for row in rows {
@@ -1218,6 +1310,7 @@ impl Platform {
             identity,
             platform_settings,
             release_notes: release.and_then(|r| r.notes),
+            pocketbase,
         })
     }
 
@@ -1241,6 +1334,7 @@ impl Platform {
             return Err(Failure::new("the app has no pb_data to back up"));
         }
         let capture = self.capture(id, version, scope).await?;
+        let pocketbase = capture.pocketbase.clone();
         let p = self.clone();
         let (idc, v, dir, rel) = (
             id.to_string(),
@@ -1275,6 +1369,7 @@ impl Platform {
             data: scope.data,
             schedule_id: origin.schedule_id,
             notes: origin.notes,
+            pocketbase: Some(pocketbase),
         };
         let stored = row.clone();
         self.db
@@ -1327,6 +1422,69 @@ impl Platform {
             return Err(backup_not_found());
         }
         Ok((row, path))
+    }
+
+    /// D84: an upgrade goes to a strictly newer supported runtime, with a stored release
+    /// built for exactly that runtime. Checked under the operation lock.
+    async fn check_upgrade(&self, app: &db::AppRow, u: &Upgrade) -> Result<(), ApiError> {
+        crate::api::supported_runtime(&u.pocketbase)?;
+        if !crate::runtime::is_upgrade(&app.pocketbase, &u.pocketbase) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "runtime_not_newer",
+                format!(
+                    "the app runs PocketBase {}; an upgrade must name a newer supported version. There is no in-place downgrade: restore a checkpoint with its data to return to an older runtime",
+                    app.pocketbase
+                ),
+            )
+            .details(json!({"pocketbase": app.pocketbase, "requested": u.pocketbase})));
+        }
+        crate::validate::release_version(&u.release)
+            .map_err(|m| ApiError::validation(m).details(json!({"field": "release"})))?;
+        let (idc, v) = (app.id.clone(), u.release.clone());
+        let row = self
+            .db
+            .run(move |c| db::get_release(c, &idc, &v))
+            .await?
+            .ok_or_else(|| crate::activation::release_not_found(&u.release))?;
+        let declared = serde_json::from_str::<Value>(&row.manifest)
+            .ok()
+            .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        if crate::lifecycle::runtime_compatibility(&declared, &u.pocketbase)
+            != crate::lifecycle::Compatibility::Supported
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "incompatible_runtime",
+                format!(
+                    "release {} is built for PocketBase {declared}, not {}; upload a release built for the target runtime",
+                    u.release, u.pocketbase
+                ),
+            )
+            .details(json!({"required": declared, "available": u.pocketbase})));
+        }
+        Ok(())
+    }
+
+    /// A recorded archive to restore, with what the app itself still stores of its release.
+    /// D81: the archive carries the release tree, so a stored copy that is missing or damaged
+    /// is rebuilt from it rather than refused; what is stored here is the expectation the
+    /// archive is held to.
+    async fn recorded_restore(
+        &self,
+        id: &str,
+        backup: &str,
+    ) -> Result<(db::BackupRow, PathBuf, Stored), ApiError> {
+        let (row, path) = self.recorded_archive(id, backup).await?;
+        let (idc, rel) = (id.to_string(), row.release.clone());
+        let hash = self
+            .db
+            .run(move |c| db::get_release(c, &idc, &rel))
+            .await?
+            .map(|r| r.content_hash);
+        let tree = self.release_path(id, &row.release).ok();
+        Ok((row, path, Stored { hash, tree }))
     }
 
     /// Count-based rotation for one app: delete the rows and files beyond `keep` for this
@@ -1496,17 +1654,7 @@ impl Platform {
                 "app_undeployed",
                 "activate a release before taking a backup",
             )),
-            Err(Refusal::Failed(f)) => Err(if f.space {
-                ApiError::new(
-                    StatusCode::INSUFFICIENT_STORAGE,
-                    "insufficient_storage",
-                    f.reason,
-                )
-            } else if f.too_large {
-                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", f.reason)
-            } else {
-                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed", f.reason)
-            }),
+            Err(Refusal::Failed(f)) => Err(failure_error(f)),
         }
     }
 
@@ -1723,20 +1871,27 @@ impl Platform {
 
     // ---------------------------------------------------------------- restore
 
+    /// A confirmed restore of one recorded archive, or (D84, `upgrade`) a runtime upgrade:
+    /// the same pipeline restoring a checkpoint taken here, under this operation, onto the
+    /// target runtime and release, so a failed start puts the previous runtime, release,
+    /// data and variables back exactly as a failed restore does.
     pub(crate) async fn restore_backup(
         self: &Arc<Self>,
         id: &str,
         req: &RestoreRequest,
+        upgrade: Option<&Upgrade>,
     ) -> Result<Value, ApiError> {
-        if !valid_backup_id(&req.id) {
+        if upgrade.is_none() && !valid_backup_id(&req.id) {
             return Err(ApiError::bad_request(
                 "id must be the exact 64-character lowercase hexadecimal backup ID",
             ));
         }
         if !req.confirm {
-            return Err(ApiError::bad_request(
-                "confirm must be true: a restore replaces the app's data with the archive's copy",
-            ));
+            return Err(ApiError::bad_request(if upgrade.is_some() {
+                "confirm must be true: an upgrade migrates the app's data with the newer runtime"
+            } else {
+                "confirm must be true: a restore replaces the app's data with the archive's copy"
+            }));
         }
         let app = self.app_row(id).await?;
         let rt = self.runtime_for(&app.id, app.port);
@@ -1751,42 +1906,39 @@ impl Platform {
         else {
             return Err(app_undeployed());
         };
-        // Ownership binding: the archive must be recorded *for this app*, by exact ID.
-        let idc = id.to_string();
-        let wanted = req.id.clone();
-        let row = self
-            .db
-            .run(move |c| db::backup_by_snapshot(c, &idc, &wanted))
-            .await?
-            .ok_or_else(backup_not_found)?;
-        let trigger = Trigger::parse(&row.trigger).ok_or_else(backup_not_found)?;
-        let want_data = req.data.unwrap_or(row.data);
-        let want_variables = req.variables.unwrap_or(row.variables);
-        if (want_data && !row.data) || (want_variables && !row.variables) {
-            return Err(ApiError::bad_request(
-                "this backup does not hold the data or variables you asked to restore",
-            ));
-        }
-        let release = row.release.clone();
-        let archive_path = self.backups.archive(id, trigger, &row.snapshot);
-        if !archive_path.is_file() {
-            return Err(backup_not_found());
-        }
-        // D81: the archive carries the release tree, so a stored copy that is missing or
-        // damaged is rebuilt from it rather than refused. What is stored here is the
-        // expectation the archive is held to.
-        let idc = id.to_string();
-        let rel = release.clone();
-        let stored_hash = self
-            .db
-            .run(move |c| db::get_release(c, &idc, &rel))
-            .await?
-            .map(|r| r.content_hash);
-        let app_dir = self.app_dir(id);
-        let stored = Stored {
-            hash: stored_hash,
-            tree: self.release_path(id, &release).ok(),
+        let (recorded, want_data, want_variables, release) = match upgrade {
+            None => {
+                let (row, archive_path, stored) = self.recorded_restore(id, &req.id).await?;
+                let want_data = req.data.unwrap_or(row.data);
+                let want_variables = req.variables.unwrap_or(row.variables);
+                if (want_data && !row.data) || (want_variables && !row.variables) {
+                    return Err(ApiError::bad_request(
+                        "this backup does not hold the data or variables you asked to restore",
+                    ));
+                }
+                // D84: refused up front when the history row records another runtime; an
+                // older row without one is held to the same rule once the archive is open.
+                if let Some(captured) = row.pocketbase.as_deref()
+                    && !want_data
+                    && captured != app.pocketbase
+                {
+                    return Err(runtime_mismatch(captured, &app.pocketbase));
+                }
+                let release = row.release.clone();
+                (
+                    Some((row, archive_path, stored)),
+                    want_data,
+                    want_variables,
+                    release,
+                )
+            }
+            // D84: the checkpoint holds everything, and all of it is restored.
+            Some(u) => {
+                self.check_upgrade(&app, u).await?;
+                (None, true, true, u.release.clone())
+            }
         };
+        let app_dir = self.app_dir(id);
         let mode = self.app_mode(id).await;
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
@@ -1818,7 +1970,11 @@ impl Platform {
         }
         let attempt = Attempt::new(
             &format!("a_{}", random_hex()),
-            "restore",
+            if upgrade.is_some() {
+                RUNTIME_UPGRADE
+            } else {
+                "restore"
+            },
             &release,
             Some(&current),
             &app.lifecycle,
@@ -1853,6 +2009,46 @@ impl Platform {
         let uid = self.app_uid(id).await.ok();
         let keep = mode == crate::platform::Mode::AlwaysOn
             || (mode == crate::platform::Mode::OnDemand && running);
+        let (row, archive_path, stored) = match recorded {
+            Some(recorded) => recorded,
+            None => {
+                // D84: the mandatory pre-upgrade checkpoint of the runtime, release, data and
+                // variables in use, taken now that the worker is stopped and verified before
+                // it is published. It is a manual archive: never pruned.
+                let origin = Origin {
+                    schedule_id: None,
+                    notes: Some(format!(
+                        "Runtime upgrade checkpoint: PocketBase {} \u{2192} {} (v{current} \u{2192} v{release})",
+                        app.pocketbase,
+                        upgrade.map(|u| u.pocketbase.as_str()).unwrap_or_default(),
+                    )),
+                };
+                let made = match self
+                    .backup_stopped(id, &current, Trigger::Manual, origin, FULL)
+                    .await
+                {
+                    Ok(row) => self.recorded_restore(id, &row.snapshot).await,
+                    Err(f) => Err(failure_error(f)),
+                };
+                match made {
+                    Ok(recorded) => recorded,
+                    Err(e) => {
+                        drop(slot);
+                        self.abort_restore(id, &rt, &current, capacity, mode, running, uid)
+                            .await?;
+                        return Err(ApiError::new(
+                            e.status,
+                            e.code,
+                            format!(
+                                "the pre-upgrade checkpoint failed, so nothing was changed: {}",
+                                e.message
+                            ),
+                        )
+                        .state(self.state_of(id).await.unwrap_or(Value::Null)));
+                    }
+                }
+            }
+        };
 
         // Stage and validate the exact archive before touching the live tree. What a restore
         // can change in the platform DB is read first: it is the rollback.
@@ -1883,8 +2079,15 @@ impl Platform {
         // D81: the release the archive rebuilt, published once the rest validates.
         let recovered = staged.recovered.take();
         // The state the restore will leave behind, built (and validated) before anything moves.
-        let next = match self.restored_state(id, &previous, staged, want_variables, want_data, req)
-        {
+        let next = match self.restored_state(
+            id,
+            &previous,
+            staged,
+            want_variables,
+            want_data,
+            req,
+            upgrade.map(|u| u.pocketbase.as_str()),
+        ) {
             Ok(next) => next,
             Err(e) => {
                 release::remove_tree(&stage_dir).ok();
@@ -2078,6 +2281,25 @@ impl Platform {
                         "release_recovered": recovered.is_some(),
                     }),
                 );
+                let pocketbase = self.app_row(id).await?.pocketbase;
+                if let Some(u) = upgrade {
+                    self.logs.lifecycle(
+                        id,
+                        Level::Info,
+                        format!(
+                            "runtime upgraded: PocketBase {} \u{2192} {} (v{current} \u{2192} v{release})",
+                            app.pocketbase, u.pocketbase
+                        ),
+                        json!({
+                            "operation": RUNTIME_UPGRADE,
+                            "pocketbase": u.pocketbase,
+                            "previous_pocketbase": app.pocketbase,
+                            "release": release,
+                            "previous_release": current,
+                            "checkpoint": row.snapshot,
+                        }),
+                    );
+                }
                 Ok(json!({
                     "app_id": app.id,
                     "id": row.snapshot,
@@ -2088,7 +2310,9 @@ impl Platform {
                     "variables": want_variables,
                     "data": want_data,
                     "release_recovered": recovered.is_some(),
-                    "outcome": "restored",
+                    "pocketbase": pocketbase,
+                    "previous_pocketbase": app.pocketbase,
+                    "outcome": if upgrade.is_some() { "upgraded" } else { "restored" },
                     "state": self.state_of(id).await.unwrap_or(Value::Null),
                 }))
             }
@@ -2159,16 +2383,30 @@ impl Platform {
                         "error": e.message,
                     }),
                 );
-                Err(restore_failed(
-                    "the restored release did not start; the previous release and data were put back",
-                )
-                .details(json!({
+                let details = json!({
                     "id": row.snapshot,
                     "release": release,
                     "previous_release": current,
+                    "pocketbase": app.pocketbase,
                     "errors": [{"stage": e.stage, "message": e.message}],
-                }))
-                .state(self.state_of(id).await.unwrap_or(Value::Null)))
+                });
+                let state = self.state_of(id).await.unwrap_or(Value::Null);
+                Err(match upgrade {
+                    None => restore_failed(
+                        "the restored release did not start; the previous release and data were put back",
+                    ),
+                    // D84: honest about what a database restore can and cannot undo.
+                    Some(u) => ApiError::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "runtime_upgrade_failed",
+                        format!(
+                            "release {release} did not start on PocketBase {}; the previous runtime ({}), release, data and variables were put back from the checkpoint. Anything the attempt did outside the app's data (emails, webhooks, outbound calls) is not undone.",
+                            u.pocketbase, app.pocketbase
+                        ),
+                    ),
+                }
+                .details(details)
+                .state(state))
             }
         }
     }
@@ -2314,6 +2552,7 @@ impl Platform {
                     variables: std::mem::take(&mut opened.variables),
                     identity: opened.identity.take(),
                     platform_settings: std::mem::take(&mut opened.metadata.platform_settings),
+                    pocketbase: opened.metadata.pocketbase.clone(),
                     recovered,
                 })
             }
@@ -2422,6 +2661,7 @@ impl Platform {
     /// archive's configuration always replaces the app's; its variables replace the ordinary
     /// ones only when asked for; its managed identity (resealed with this host's key, or none
     /// when the app had none) replaces the app's exactly when the data does.
+    #[allow(clippy::too_many_arguments)]
     fn restored_state(
         &self,
         id: &str,
@@ -2430,13 +2670,24 @@ impl Platform {
         want_variables: bool,
         want_data: bool,
         req: &RestoreRequest,
+        upgrade: Option<&str>,
     ) -> Result<db::AppState, ApiError> {
         let Staged {
             variables,
             identity,
             platform_settings,
+            pocketbase,
             ..
         } = staged;
+        // D84: data and its runtime are one pair. Restoring the data restores the runtime it
+        // was captured with (the only way back to an older runtime); without the data the
+        // archive's runtime must be the one the app runs. An upgrade moves to its target.
+        let pinned = previous.pocketbase.as_deref().unwrap_or_default();
+        let pocketbase = match upgrade {
+            Some(target) => target.to_string(),
+            None if want_data || pocketbase == pinned => pocketbase,
+            None => return Err(runtime_mismatch(&pocketbase, pinned)),
+        };
         let mut rows: Vec<db::StoredVar> = previous
             .variables
             .iter()
@@ -2462,6 +2713,7 @@ impl Platform {
         Ok(db::AppState {
             variables: rows,
             identity,
+            pocketbase: Some(pocketbase),
         })
     }
 

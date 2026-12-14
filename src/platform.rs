@@ -26,10 +26,6 @@ use tokio::{
     sync::{Mutex, Semaphore},
 };
 
-pub const POCKETBASE_VERSION: &str = "0.43.1";
-/// D62: canonical upstream (not the archived GitHub mirror) and the general official docs.
-pub const POCKETBASE_UPSTREAM: &str = "https://ganigeorgiev.com/pocketbase/pocketbase";
-pub const POCKETBASE_DOCS: &str = "https://pocketbase.io/docs/";
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
 /// D30: ordinary response deadline, `PLATFORM_EXEC_TIMEOUT`.
 pub const DEFAULT_EXEC_SECONDS: u64 = 30;
@@ -342,7 +338,9 @@ impl Drop for CapacityGuard {
 pub struct Paths {
     pub data: PathBuf,
     pub apps: PathBuf,
-    pub pocketbase: PathBuf,
+    /// D84: the image-owned runtime catalogue, `<version>/pocketbase`; resolved only through
+    /// `crate::runtime::binary`.
+    pub runtimes: PathBuf,
     pub launcher: PathBuf,
     pub provision_hooks: PathBuf,
     pub provision_migrations: PathBuf,
@@ -354,6 +352,8 @@ pub struct ProvisionRequest<'a> {
     pub app_id: &'a str,
     /// D49: the app's own identity, reserved before its directories are created.
     pub uid: u32,
+    /// D84: the exact runtime the new app is pinned to.
+    pub pocketbase: &'a str,
     pub email: &'a str,
     pub password: &'a str,
 }
@@ -376,11 +376,13 @@ pub trait Provision: Send + Sync {
         p: &'a Platform,
         req: ProvisionRequest<'a>,
     ) -> BoxFuture<'a, Result<(), ProvisionError>>;
+    #[allow(clippy::too_many_arguments)]
     fn provision_managed<'a>(
         &'a self,
         p: &'a Platform,
         id: &'a str,
         uid: u32,
+        pocketbase: &'a str,
         path: &'a std::path::Path,
         payload: serde_json::Value,
         settings_key: &'a str,
@@ -389,6 +391,7 @@ pub trait Provision: Send + Sync {
             p,
             id,
             uid,
+            pocketbase,
             path,
             payload,
             Some(settings_key),
@@ -586,6 +589,7 @@ impl Platform {
                 "primary": h.primary,
             })).collect::<Vec<_>>(),
             "created_at": row.created_at,
+            "pocketbase": row.pocketbase,
             "state": self.state_json(row, &mode),
             "resources": self.resources_json(row, allowance),
         })

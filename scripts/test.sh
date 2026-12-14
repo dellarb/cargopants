@@ -311,7 +311,7 @@ run_one() {
 # Shard names are from run.py SHARDS; the shards of each module (phase4,
 # gateway, notifications, phase3, releases) partition that module exactly
 # once, which the per-run test count in summary.txt verifies.
-E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log backups notifications-delivery phase4-scheduled-default gateway-pb2 phase4-scheduled-monitor phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
+E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log backups runtimes notifications-delivery phase4-scheduled-default gateway-pb2 phase4-scheduled-monitor phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.

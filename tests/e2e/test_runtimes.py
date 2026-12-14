@@ -1,0 +1,301 @@
+"""D84 per-app PocketBase runtimes with the real gateway, sandbox and every bundled runtime:
+two apps on different versions at once with independent lifecycles, a pin surviving a
+gateway restart (an image upgrade keeps the data dir and the pins), a checkpointed runtime
+upgrade that succeeds and one that fails after its migration committed (everything put back),
+archives carrying their runtime across hosts, and the security regressions run against every
+supported runtime."""
+import json
+import sqlite3
+import unittest
+
+from harness import *
+from test_phase5 import import_body
+
+BASE = "apps.example.test"
+OLDEST = RUNTIMES[0]
+PASSWORD_USER = "synthetic-native-user-12345"
+PROBE = """
+routerAdd("GET", "/api/test/fetch", (e) => {
+    try {
+        const r = $http.send({ url: e.request.url.query().get("url"), method: "GET", timeout: 4 });
+        return e.json(200, { status: r.statusCode });
+    } catch (err) {
+        return e.json(200, { error: String(err) });
+    }
+});
+cronAdd("runtime-tick", "0 0 1 1 *", () => {});
+"""
+
+
+def release(pocketbase, version, fixture="notes-v1", extra=None):
+    manifest = {"version": version, "pocketbase": pocketbase, "required_variables": ["NOTES_GREETING"]}
+    return zip_release(fixture, {"manifest.json": json.dumps(manifest), "pb_hooks/probe.pb.js": PROBE, **(extra or {})})
+
+
+def binary_of(pid):
+    """The PocketBase executable a worker process runs (its argv[0])."""
+    return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode()
+
+
+def status_fields(pid):
+    return dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":\t" in line)
+
+
+def collections(pb_data):
+    c = sqlite3.connect(f"file:{pb_data / 'data.db'}?mode=ro", uri=True)
+    try:
+        return {r[0] for r in c.execute("SELECT name FROM _collections")}
+    finally:
+        c.close()
+
+
+class Runtimes(unittest.TestCase):
+    def gateway(self, root, name="data", **kw):
+        gw = Gateway(root / name, **kw)
+        gw.start()
+        self.addCleanup(gw.stop)
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+        return gw
+
+    def deploy(self, gw, app, pocketbase, version="1"):
+        s, _, b = gw.api("POST", "/api/v1/apps", {"id": app, "pocketbase": pocketbase,
+                                                  "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD}})
+        self.assertEqual((s, b.get("pocketbase")), (201, pocketbase), b)
+        self.assertEqual(gw.set_vars(app, {"NOTES_GREETING": {"value": f"hi {app}"}})[0], 200)
+        s, _, b = gw.upload(app, release(pocketbase, version))
+        self.assertEqual(s, 201, b)
+        s, _, b = gw.activate(app, version)
+        self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+
+    def worker(self, gw, app):
+        """Wake the app with a request and answer its worker's PocketBase binary."""
+        s, _, b = gw.host(f"{app}.{BASE}", path="/api/health")
+        self.assertEqual(s, 200, b)
+        pid = wait_for(lambda: worker_pid(gw.app_port(app)), 10, f"{app} worker")
+        return pid, binary_of(pid)
+
+    def note(self, gw, app, title):
+        s, _, b = gw.host(f"{app}.{BASE}", "POST", "/api/collections/notes/records", body={"title": title})
+        self.assertEqual(s, 200, b)
+
+    def titles(self, gw, app):
+        s, _, b = gw.host(f"{app}.{BASE}", path="/api/collections/notes/records")
+        self.assertEqual(s, 200, b)
+        return sorted(r["title"] for r in b["items"])
+
+    def app(self, gw, app):
+        s, _, b = gw.api("GET", f"/api/v1/apps/{app}")
+        self.assertEqual(s, 200, b)
+        return b
+
+    def test_two_apps_run_different_runtimes_with_independent_lifecycles(self):
+        self.assertGreaterEqual(len(RUNTIMES), 2, RUNTIMES)
+        with Workdir() as root:
+            gw = self.gateway(root)
+            s, _, info = gw.api("GET", "/api/v1/info", key=None)
+            self.assertEqual((info["pocketbase_versions"], info["pocketbase_version"]), (RUNTIMES, LATEST), info)
+            self.deploy(gw, "old", OLDEST)
+            self.deploy(gw, "new", LATEST)
+            old_pid, old_bin = self.worker(gw, "old")
+            new_pid, new_bin = self.worker(gw, "new")
+            self.assertEqual((old_bin, new_bin), (str(runtime(OLDEST)), str(runtime(LATEST))))
+            self.note(gw, "old", "on-old")
+            self.note(gw, "new", "on-new")
+
+            # Sleep one: the other keeps serving on its own runtime.
+            self.assertEqual(gw.api("POST", "/api/v1/apps/old/stop")[0], 200)
+            wait_for(lambda: worker_pid(gw.app_port("old")) is None, 10, "old stopped")
+            self.assertEqual(worker_pid(gw.app_port("new")), new_pid)
+            # Wake it: the same pinned runtime, never the newest.
+            _, again = self.worker(gw, "old")
+            self.assertEqual(again, str(runtime(OLDEST)))
+            # Restart the other: its own runtime, the first untouched.
+            old_pid = worker_pid(gw.app_port("old"))
+            s, _, b = gw.api("POST", "/api/v1/apps/new/restart")
+            self.assertEqual(s, 200, b)
+            self.assertEqual(self.worker(gw, "new")[1], str(runtime(LATEST)))
+            self.assertEqual(worker_pid(gw.app_port("old")), old_pid)
+            # Deploy a new release on the old runtime; the newer app is not involved.
+            new_pid = worker_pid(gw.app_port("new"))
+            self.assertEqual(gw.upload("old", release(OLDEST, "2"))[0], 201)
+            s, _, b = gw.activate("old", "2")
+            self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+            self.assertEqual(self.worker(gw, "old")[1], str(runtime(OLDEST)))
+            self.assertEqual(worker_pid(gw.app_port("new")), new_pid)
+            self.assertEqual((self.titles(gw, "old"), self.titles(gw, "new")), (["on-old"], ["on-new"]))
+            # A release for the newer runtime is stored but never started on the old pin.
+            self.assertEqual(gw.upload("old", release(LATEST, "3"))[0], 201)
+            s, _, b = gw.activate("old", "3")
+            self.assertEqual((s, code(b)), (422, "incompatible_runtime"), b)
+            # Older than the pin: refused at upload.
+            s, _, b = gw.upload("new", release(OLDEST, "9"))
+            self.assertEqual((s, code(b)), (422, "incompatible_runtime"), b)
+
+            # An image upgrade keeps the data dir: every pin, and the binary it selects, holds.
+            gw.stop()
+            gw.start()
+            self.assertEqual((self.app(gw, "old")["pocketbase"], self.app(gw, "new")["pocketbase"]), (OLDEST, LATEST))
+            self.assertEqual((self.worker(gw, "old")[1], self.worker(gw, "new")[1]),
+                             (str(runtime(OLDEST)), str(runtime(LATEST))))
+            self.assertEqual((self.titles(gw, "old"), self.titles(gw, "new")), (["on-old"], ["on-new"]))
+
+    def test_upgrade_succeeds_and_a_failed_upgrade_puts_everything_back(self):
+        with Workdir() as root:
+            gw = self.gateway(root)
+            self.deploy(gw, "alpha", OLDEST)
+            self.note(gw, "alpha", "kept")
+            pb_data = gw.data / "apps" / "alpha" / "pb_data"
+
+            # Failure after the newer runtime committed a migration: the copy it migrated is
+            # discarded and the pre-upgrade database, runtime and release come back.
+            broken = zip_release("notes-migrated-then-fails", {"manifest.json": json.dumps(
+                {"version": "bad", "pocketbase": LATEST})})
+            self.assertEqual(gw.upload("alpha", broken)[0], 201)
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
+                             {"pocketbase": LATEST, "release": "bad", "confirm": True})
+            self.assertEqual((s, code(b)), (422, "runtime_upgrade_failed"), b)
+            self.assertIn("not undone", b["error"]["message"])
+            app = self.app(gw, "alpha")
+            self.assertEqual((app["pocketbase"], app["state"]["active_version"], app["state"]["lifecycle"]),
+                             (OLDEST, "1", "deployed"), app)
+            self.assertNotIn("v3_marker", collections(pb_data), "the attempt's migration is gone with its copy")
+            self.assertFalse((gw.data / "apps" / "alpha" / ".restore-old").exists())
+            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(OLDEST)))
+            self.assertEqual(self.titles(gw, "alpha"), ["kept"])
+            s, _, hist = gw.api("GET", "/api/v1/apps/alpha/backups")
+            checkpoints = [x for x in hist["backups"] if "checkpoint" in (x["notes"] or "")]
+            self.assertEqual([(x["pocketbase"], x["release"], x["data"], x["variables"]) for x in checkpoints],
+                             [(OLDEST, "1", True, True)], hist)
+
+            # Success: a verified checkpoint, the newer runtime, the release built for it, data kept.
+            self.assertEqual(gw.upload("alpha", release(LATEST, "2"))[0], 201)
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
+                             {"pocketbase": LATEST, "release": "2", "confirm": True})
+            self.assertEqual((s, b.get("outcome"), b.get("pocketbase"), b.get("previous_pocketbase"), b.get("release")),
+                             (200, "upgraded", LATEST, OLDEST, "2"), b)
+            checkpoint = b["id"]
+            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(LATEST)))
+            self.assertEqual(self.titles(gw, "alpha"), ["kept"])
+            self.note(gw, "alpha", "after-upgrade")
+            # No in-place downgrade.
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
+                             {"pocketbase": OLDEST, "release": "1", "confirm": True})
+            self.assertEqual((s, code(b)), (409, "runtime_not_newer"), b)
+            # The way back is the checkpoint with its data: the old runtime and release return.
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True, "data": False})
+            self.assertEqual((s, code(b)), (409, "incompatible_runtime"), b)
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True})
+            self.assertEqual((s, b.get("outcome"), b.get("pocketbase")), (200, "restored", OLDEST), b)
+            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(OLDEST)))
+            self.assertEqual(self.titles(gw, "alpha"), ["kept"])
+
+    def test_archives_carry_their_runtime_across_hosts(self):
+        with Workdir() as root:
+            source = self.gateway(root, "source")
+            self.deploy(source, "alpha", OLDEST)
+            self.note(source, "alpha", "travels")
+            s, _, made = source.api("POST", "/api/v1/apps/alpha/backups", {})
+            self.assertEqual((s, made["pocketbase"]), (201, OLDEST), made)
+            s, _, blob = http(source.port, "GET", f"/api/v1/apps/alpha/backups/{made['id']}/download",
+                              MGMT_HOST, None, BOOTSTRAP, raw=True)
+            self.assertEqual(s, 200)
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                self.assertEqual(json.loads(z.read(NAMES["BACKUP_METADATA_FILE"]))["pocketbase"], OLDEST)
+
+            source.stop()  # one gateway per host: the destination reuses the worker port range
+            dest = self.gateway(root, "dest")
+            body, media = import_body(blob, id="copy")
+            s, _, b = http(dest.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,
+                           {"Content-Type": media}, timeout=60)
+            self.assertEqual((s, b.get("pocketbase")), (201, OLDEST), b)
+            s, _, b = dest.activate("copy", "1")
+            self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+            self.assertEqual(self.worker(dest, "copy")[1], str(runtime(OLDEST)), "never moved to the newest")
+            self.assertEqual(self.titles(dest, "copy"), ["travels"])
+
+            # An archive of a runtime this image does not bundle fails clearly and creates nothing.
+            out = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(blob)) as src, zipfile.ZipFile(out, "w") as z:
+                for item in src.infolist():
+                    data = src.read(item.filename)
+                    if item.filename == NAMES["BACKUP_METADATA_FILE"]:
+                        meta = json.loads(data)
+                        meta["pocketbase"] = "0.40.6"
+                        data = json.dumps(meta).encode()
+                    z.writestr(item, data)
+            body, media = import_body(out.getvalue(), id="never")
+            s, _, b = http(dest.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,
+                           {"Content-Type": media}, timeout=60)
+            self.assertEqual((s, code(b)), (422, "incompatible_runtime"), b)
+            self.assertEqual(b["error"]["details"]["required"], "0.40.6")
+            self.assertEqual(dest.api("GET", "/api/v1/apps/never")[0], 404)
+
+    def test_security_regressions_hold_on_every_runtime(self):
+        with Workdir() as root:
+            gw = self.gateway(root)
+            mgmt = gw.port
+            for version in RUNTIMES:
+                with self.subTest(runtime=version):
+                    app = "v" + version.replace(".", "-")
+                    host = f"{app}.{BASE}"
+                    self.deploy(gw, app, version)
+                    pid, binary = self.worker(gw, app)
+                    self.assertEqual(binary, str(runtime(version)))
+                    # The binary is image-owned and not writable by the app identity.
+                    st = runtime(version).stat()
+                    self.assertEqual((st.st_uid, st.st_mode & 0o022), (0, 0))
+                    # Native administration stays closed on app hosts (D29), before and after
+                    # PocketBase's own authentication.
+                    for path in ("/_/", "/api/settings", "/api/collections", "/api/backups", "/api/crons"):
+                        s, _, b = gw.host(host, path=path)
+                        self.assertEqual((s, code(b)), (403, "forbidden"), (version, path))
+                    s, _, b = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
+                                      body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                    self.assertEqual((s, code(b)), (403, "forbidden"), version)
+                    # A platform key on an app host reaches only PocketBase, which refuses it.
+                    s, _, b = gw.host(host, path="/api/collections/notes/records", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
+                    self.assertTrue(pocketbase_rejected_auth(s, b), (version, s, b))
+                    # The release's JS migration and hooks run on this runtime.
+                    s, _, b = gw.host(host, path="/api/notes/info")
+                    self.assertEqual((s, b.get("greeting")), (200, f"hi {app}"), b)
+                    # The worker runs as the app's own identity with no capabilities.
+                    fields = status_fields(pid)
+                    uid = int(fields["Uid"].split()[0])
+                    self.assertGreaterEqual(uid, APP_ID_MIN, version)
+                    self.assertEqual(fields["CapEff"].strip(), "0000000000000000", version)
+                    self.assertEqual(fields["NoNewPrivs"].strip(), "1", version)
+                    # Outbound network is closed with egress off (default), management included.
+                    s, _, b = gw.host(host, path=f"/api/test/fetch?url=http://127.0.0.1:{mgmt}/api/v1/info")
+                    self.assertEqual(s, 200, b)
+                    self.assertIn("error", b, (version, b))
+                    # Cron discovery works on this runtime's worker (D36).
+                    jobs = self.app(gw, app)["resources"]["scheduled_jobs"]
+                    self.assertIn("runtime-tick", [j["id"] for j in jobs["jobs"]], (version, jobs))
+                    # The managed identity (provisioned at creation, then rotated: both run this
+                    # app's runtime, with its settings-encryption key) reads through delegation.
+                    self.note(gw, app, "delegated")
+                    s, _, b = gw.host(host, path="/api/collections/notes/records")
+                    collection = b["items"][0]["collectionId"]
+                    prefix = f"/api/v1/apps/{app}/pocketbase"
+                    s, _, b = gw.api("PUT", prefix + "/policy", {"collections": {collection: ["title"]}})
+                    self.assertEqual(s, 204, (version, b))
+                    s, _, b = gw.api("POST", prefix + "/identity/rotate", {})
+                    self.assertEqual(s, 204, (version, b))
+                    self.assertEqual(self.worker(gw, app)[1], str(runtime(version)))
+                    s, _, b = gw.api("GET", f"{prefix}/records/{collection}")
+                    self.assertEqual((s, [r["title"] for r in b.get("items", [])]), (200, ["delegated"]), (version, b))
+                    # Saved settings are encrypted with the app's own key on every runtime (D80)
+                    # and read back through it.
+                    s, _, b = gw.api("PATCH", prefix + "/settings", {"appName": f"Runtime {version}"})
+                    self.assertEqual(s, 200, (version, b))
+                    s, _, b = gw.api("GET", prefix + "/settings")
+                    self.assertEqual((s, b.get("appName")), (200, f"Runtime {version}"), (version, b))
+                    db = gw.data / "apps" / app / "pb_data" / "data.db"
+                    c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                    raw = c.execute("SELECT value FROM _params WHERE id='settings'").fetchone()[0]
+                    c.close()
+                    self.assertNotIn(b"Runtime", raw if isinstance(raw, bytes) else raw.encode(), "settings are stored encrypted")
+
+
+if __name__ == "__main__":
+    unittest.main()

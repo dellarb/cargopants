@@ -5,7 +5,7 @@ use crate::{
     activation::archive_error,
     error::ApiError,
     naming::{BACKUP_METADATA_FILE, MANIFEST_FILE},
-    platform::{POCKETBASE_VERSION, Platform},
+    platform::Platform,
     release::{self, ArchiveError, Limits},
 };
 use serde::{Deserialize, Serialize};
@@ -448,11 +448,12 @@ pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError
     if metadata.format_version != FORMAT_VERSION {
         return Err(invalid("unsupported archive format version"));
     }
-    let bundled = POCKETBASE_VERSION;
-    if metadata.pocketbase != bundled {
+    // D84: the archive runs on exactly the runtime it was captured with, which this image
+    // must bundle; nothing is moved to another version on the way in.
+    if !crate::runtime::is_supported(&metadata.pocketbase) {
         return Err(archive_error(ArchiveError::Runtime {
             required: metadata.pocketbase.chars().take(64).collect(),
-            available: bundled.into(),
+            available: crate::runtime::supported().join(", "),
         }));
     }
     let has = |name: &str| plan.files.iter().any(|f| f.path == name);
@@ -475,7 +476,8 @@ pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError
     }
     let manifest_name = format!("{RELEASE}/{MANIFEST_FILE}");
     let manifest_bytes = read_small(&mut zip, entry(&manifest_name)?, 64 * 1024)?;
-    let manifest = release::parse_manifest(&manifest_bytes, bundled).map_err(archive_error)?;
+    let manifest = release::parse_manifest(&manifest_bytes, &[metadata.pocketbase.as_str()])
+        .map_err(archive_error)?;
     if manifest.version != metadata.release {
         return Err(super::integrity_failed());
     }

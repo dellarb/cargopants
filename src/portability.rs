@@ -323,6 +323,8 @@ struct Imported {
     release: db::ReleaseRow,
     identity: Option<db::StoredIdentity>,
     data: bool,
+    /// D84: the archive's runtime; the imported app is pinned to exactly this version.
+    pocketbase: String,
 }
 
 /// Turn an archive's variables into validated platform changes for `id`: names are checked,
@@ -401,6 +403,7 @@ fn import_settings(
         release,
         identity,
         data: metadata.data,
+        pocketbase: metadata.pocketbase,
     })
 }
 
@@ -446,6 +449,7 @@ async fn import_app(
         release,
         identity,
         data,
+        pocketbase,
     } = imported;
     check_allowance(app.path(), storage_allowance)?;
     p.check_space(64 * 1024)?;
@@ -469,7 +473,9 @@ async fn import_app(
     } else {
         if let Some(su) = &options.superuser {
             let credentials = Some((su.email.as_str(), su.password.as_str()));
-            if let Err(e) = provision_superuser(&p, &id, uid, app.path(), credentials, true).await {
+            if let Err(e) =
+                provision_superuser(&p, &id, uid, &pocketbase, app.path(), credentials, true).await
+            {
                 return Err(match e {
                     ProvisionError::Exists => ApiError::new(
                         StatusCode::CONFLICT,
@@ -489,7 +495,7 @@ async fn import_app(
                 });
             }
         }
-        Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
+        Some(crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, app.path()).await?)
     };
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
@@ -517,8 +523,16 @@ async fn import_app(
         move |c| -> Result<(), ApiError> {
             let _space = p.reserve_space(commit_headroom)?;
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            db::insert_app_rows(&tx, &idc, &hostnames, &mode, &p.cfg.management_host, uid)
-                .map_err(create_error)?;
+            db::insert_app_rows(
+                &tx,
+                &idc,
+                &hostnames,
+                &mode,
+                &p.cfg.management_host,
+                uid,
+                &pocketbase,
+            )
+            .map_err(create_error)?;
             if let Some(key) = &creator {
                 db::grant_created_app(&tx, key, &idc).map_err(crate::api::slot_error)?;
             }

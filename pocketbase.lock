@@ -1,8 +1,13 @@
 {
-  "version": "0.43.1",
   "url": "https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v{version}/pocketbase_{version}_linux_{arch}.zip",
-  "sha256": {
-    "amd64": "1e36956cd0bffa047fc62974cb42d190964eb33658952c9dbf9bd3aa3d5b3d2f",
-    "arm64": "40ca5775a17bd2d8d92e5caac839e8e3a7e560043648dcb00f00bf6dc3ae80a0"
+  "versions": {
+    "0.42.3": {
+      "amd64": "89b1ded352404c648dd92c2d884fc8ff7858138697cb1ccb52722ccaa0bbd2a9",
+      "arm64": "f2af25259c5565e856aac5907a8fd9a7ce01d18375ac70b18121c9d41fd56dbe"
+    },
+    "0.43.1": {
+      "amd64": "1e36956cd0bffa047fc62974cb42d190964eb33658952c9dbf9bd3aa3d5b3d2f",
+      "arm64": "40ca5775a17bd2d8d92e5caac839e8e3a7e560043648dcb00f00bf6dc3ae80a0"
+    }
   }
 }

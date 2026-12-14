@@ -309,6 +309,9 @@ A golden-vector test pins this.
 
 ### D9 — Manifest and compatibility normalisation
 
+*Amended by D84:* "the bundled version" below now means the app's pinned runtime, one of
+the image's catalogue; upload also accepts a newer supported version for an upgrade.
+
 ```json
 {
   "version": "1.2.0",
@@ -3418,3 +3421,57 @@ format and restore are unchanged (D80, D81).
   defaults; old interval schedules are not converted. Existing archives stay. Archive
   metadata that still carries `backup_settings` is accepted and ignored, new archives do
   not write it, and neither a restore nor an import ever changes a host policy.
+
+### D84 — Per-app PocketBase runtimes (amends D9, D59, D80)
+
+Upgrading the platform image no longer upgrades every app's PocketBase. The image bundles a
+curated catalogue and each app is pinned to one exact version of it.
+
+- **Catalogue.** `pocketbase.lock` lists every supported stock release (0.42.0 onwards,
+  each line validated before it is added; today 0.42.3 and 0.43.1) with the upstream
+  SHA-256 per architecture. `scripts/fetch-pocketbase.sh` verifies each download against
+  it; the image installs them root-owned and read-only at
+  `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version. The
+  gateway compiles the same lock in and resolves a binary only through `runtime::binary`:
+  an unsupported version, a missing file, a symlink or a binary writable by anyone but its
+  root owner is refused (fail closed). No runtime is downloaded, uploaded or taken from an
+  app-controlled path. A version is removed from the catalogue only when no app can need
+  it: a gateway whose image lacks a version some app is pinned to refuses to start, naming
+  the apps, and changes nothing.
+- **Pin.** `apps.pocketbase` holds the exact version. A new app gets the caller's
+  `pocketbase` (any caller that may create apps, scoped app-creating keys included) or the
+  newest supported version. The schema migration pins every existing app to 0.43.1, the one
+  version the platform bundled before pins existed; nothing is upgraded implicitly, and an
+  image upgrade keeps every pin.
+- **Every invocation.** Worker start (wake, restart, activation and its revert, restore),
+  superuser provisioning, managed-identity steps (create, ensure, rotate, import) and
+  therefore cron discovery (the worker's hook) run the app's pinned binary. Backups and
+  restores never run PocketBase outside a worker start.
+- **Releases (amends D9).** A release starts only when its manifest names the app's pin
+  (same normalisation as D9). Upload also accepts a release for a newer supported version,
+  so a runtime upgrade can be prepared; `Release.runnable` says which can start. Older or
+  unsupported versions are `422 incompatible_runtime`.
+- **Archives (amends D59, D80).** `backup.json` already recorded `pocketbase`; it is now the
+  app's pin. An archive opens only when that version is supported and its release names
+  it. Import pins the new app to it. A restore of data restores its runtime too (data and
+  runtime are one pair, and this is the only way back to an older runtime); a restore
+  without data onto a different pin is `409 incompatible_runtime`. History rows record
+  the version (`pocketbase`, null for older rows).
+- **Runtime upgrade.** `POST /apps/{id}/runtime-upgrade` is host-only. It requires an exact
+  newer supported version, a stored release declaring exactly it, and `confirm`. Under the
+  app's operation and `maintenance` it drains, stops the worker and takes a verified manual
+  checkpoint (runtime, release, data, variables, identity). It then restores that
+  checkpoint through the restore pipeline with the new pin and release: the live `pb_data`
+  is kept aside and the platform state saved before the newer PocketBase starts (and may
+  migrate the copy). Readiness decides. On failure, or after an interruption, the previous
+  `pb_data`, pin, release, variables and identity are put back and the app resumes on them
+  (`422 runtime_upgrade_failed`). The executable alone is never assumed to undo a
+  migration, and a database restore is never described as undoing what the attempt did
+  outside the app's data. There is no in-place downgrade (`409 runtime_not_newer`);
+  returning to an older runtime is a restore of the checkpoint with its data.
+- **Compatibility validation for a catalogue entry.** Before a version is added: native
+  administration and managed identities (provisioning, rotation, drift), admin-route
+  protection and authentication (D29, the 0.42 `Authorization` middleware), JS hooks and
+  migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
+  backup, restore and import, and the sandbox and outbound broker (D35, D49). The e2e
+  `runtimes` group runs the security regressions against every catalogue version.

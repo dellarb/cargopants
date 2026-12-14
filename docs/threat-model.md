@@ -64,7 +64,23 @@ the platform reserves **no** paths; the only interceptions are the native
 dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes, and the
 host grant redemption `GET /_/grant/<code>` inside `/_` (D76).
 The route list was verified against PocketBase 0.43.1 and is pinned by the
-unit test `admin_route_surface`; re-verify it on every version bump.
+unit test `admin_route_surface`. For the 0.42.3 catalogue entry (D84) the
+route strings embedded in the binary are a subset of 0.43.1's (0.43.1 adds only
+the public `/api/oauth2-redirect/confirm`), so the gated surface is unchanged.
+Re-verify before adding a version; the e2e `runtimes` group repeats the
+admin-route, authentication, identity and sandbox regressions on each one.
+
+## PocketBase runtimes (D84)
+
+Runtime binaries come only from the image: each catalogue version is
+checksum-verified against `pocketbase.lock` at build time and installed
+root-owned and not writable by any app identity. The gateway resolves a binary
+only from that catalogue and refuses (fails closed) an unsupported version, a
+missing file, a symlink or a writable binary. Nothing an app controls (its
+release, variables, data or archive) can name a path or supply a binary; an
+archive or manifest can only name a version, which must be in the catalogue.
+Pins change only through the host-only runtime upgrade or a restore of data
+captured with another version.
 
 ## Archive path safety
 

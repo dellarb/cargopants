@@ -31,7 +31,19 @@ from pathlib import Path
 
 BIN = Path("/usr/local/bin")
 GATEWAY = BIN / "gateway"
-POCKETBASE = BIN / "pocketbase"
+# D84: the image's runtime catalogue, `<version>/pocketbase`, oldest first. POCKETBASE is the
+# default (newest) runtime; POCKETBASE_ANY matches a worker of any runtime in an argv.
+RUNTIME_DIR = Path("/usr/local/libexec/pocketbase")
+RUNTIMES = sorted((p.name for p in RUNTIME_DIR.iterdir() if (p / "pocketbase").is_file()),
+                  key=lambda v: tuple(int(x) for x in v.split(".")))
+LATEST = RUNTIMES[-1]
+POCKETBASE = RUNTIME_DIR / LATEST / "pocketbase"
+POCKETBASE_ANY = f"{RUNTIME_DIR}/".encode()
+
+
+def runtime(version):
+    return RUNTIME_DIR / version / "pocketbase"
+
 FIXTURES = Path("/opt/tests/fixtures/apps")
 TMP_ROOT = Path(os.environ.get("E2E_TMP", "/data"))
 PASSWORD = "synthetic-password-123456"
@@ -173,7 +185,7 @@ def pids_by_cmdline(match):
 
 
 def worker_pid(port):
-    pids = pids_by_cmdline([str(POCKETBASE).encode(), f"--http=127.0.0.1:{port}".encode()])
+    pids = pids_by_cmdline([POCKETBASE_ANY, f"--http=127.0.0.1:{port}".encode()])
     return pids[0] if pids else None
 
 

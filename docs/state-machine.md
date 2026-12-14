@@ -55,14 +55,21 @@ app_unavailable` with `Retry-After`, and the always-on reconciler waits.
 The first early exit by signal permits an immediate respawn. Further early
 exits count toward cooldown until a worker stays up for 60 s or an explicit
 restart, activation or variable restart clears it.
-A start is refused before anything runs when the active release's manifest
-does not match the bundled PocketBase version (D9). The worker never starts,
+A start is refused before anything runs when the release's manifest does not
+match the app's pinned PocketBase version (D9, D84). The worker never starts,
 `health` becomes `start_failed`, `mode` and `active_version` are unchanged, and
 the same cooldown rules apply; an explicit restart answers `422 restart_failed`
 and an activation answers `422 incompatible_runtime` before any state change.
-The app serves `503` until the operator restores the image that produced the
-release (with its data backup) or uploads a release built for the bundled
-version. The platform never upgrades a release or its data on its own.
+The platform never upgrades a pin, a release or its data on its own.
+
+A **runtime upgrade** (D84, host only) is a restore of its own checkpoint: it
+takes the same exclusive operation and `maintenance` lifecycle (intent kind
+`runtime_upgrade`), drains, stops the worker, writes a verified manual archive,
+then swaps a copy of that data in with the new pin and release and waits for
+readiness. Success leaves `deployed` on the new pin and release. A failed start,
+or an interruption recovered at startup, puts the previous `pb_data`, pin,
+release, variables and identity back exactly like a failed restore, and the
+app resumes on them.
 
 On app hostnames, the dashboard policy checks `/_/`, the superuser routes
 and batches carrying superuser or unclassifiable credentials. A denied

@@ -43,7 +43,7 @@ def multipart(fields, files):
 
 
 def pocketbase_pids():
-    return pids_by_cmdline([str(POCKETBASE).encode(), b"serve"])
+    return pids_by_cmdline([POCKETBASE_ANY, b"serve"])
 
 
 def proc_cmdlines_and_environs():

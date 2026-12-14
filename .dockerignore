@@ -1,6 +1,7 @@
 **
 !Cargo.toml
 !Cargo.lock
+!pocketbase.lock
 !src/
 !contract/
 !launcher/
@@ -8,3 +9,4 @@
 !tests/e2e/
 !tests/fixtures/
 build/*/.sha256
+build/*/runtimes/*/.sha256

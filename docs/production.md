@@ -311,8 +311,12 @@ shape — a copied standalone file with `build:` removed and only a
 prebuilt image tag present, no Dockerfile or source tree — for the
 missing-default case, plus an image-only `docker run` cold boot.
 - Back the directory up before upgrading and treat it as the asset to
-  protect; the backup, upgrade and rollback procedure (both for images that
-  keep the bundled PocketBase version and for ones that change it) is in the operator-held release checklist. The encryption key
+  protect; the backup, upgrade and rollback procedure is in the operator-held
+  release checklist. An image upgrade never changes an app's PocketBase
+  version (D84): each app keeps its pin, and an image that no longer bundles a
+  pinned version refuses to start (naming the apps) instead of running them on
+  another one. Move an app to a newer PocketBase explicitly, per app, with
+  Upgrade PocketBase on its page (`POST /api/v1/apps/{id}/runtime-upgrade`). The encryption key
   (`<data>/platform.key`, or the `<ENV>_ENCRYPTION_KEY` value you supplied) is
   deliberately not in `platform.db`, so keep the key itself in your credential
   store, separate from the data backups: restoring a data backup without the

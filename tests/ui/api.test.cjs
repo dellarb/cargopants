@@ -471,3 +471,18 @@ test("schedule times show the host's wall clock, not the browser's (D83)", () =>
   assert.equal(api.formatHostTime("2026-01-01T00:05:00Z", -18000), "31 Dec 2025, 19:05");
   assert.equal(api.formatHostTime(null, 0), "");
 });
+
+test("D84: only newer catalogue versions are offered, and only releases built for one", () => {
+  const all = ["0.42.3", "0.43.1"];
+  assert.deepEqual(api.newerRuntimes(all, "0.42.3"), ["0.43.1"]);
+  assert.deepEqual(api.newerRuntimes(all, "0.43.1"), []);
+  assert.deepEqual(api.newerRuntimes(all, "0.40.6"), [], "an unknown pin offers nothing");
+  assert.deepEqual(api.newerRuntimes(undefined, "0.42.3"), []);
+  const releases = [
+    { version: "1", uploaded_at: "2026-01-01T00:00:00Z", manifest: { pocketbase: "0.42.3" } },
+    { version: "2", uploaded_at: "2026-01-02T00:00:00Z", manifest: { pocketbase: "0.43.1" } },
+    { version: "3", uploaded_at: "2026-01-03T00:00:00Z", manifest: { pocketbase: "0.43.1" } },
+  ];
+  assert.deepEqual(api.releasesFor(releases, "0.43.1").map((r) => r.version), ["3", "2"]);
+  assert.deepEqual(api.releasesFor(releases, "9.9.9"), []);
+});

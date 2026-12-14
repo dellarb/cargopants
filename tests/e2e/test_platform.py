@@ -52,7 +52,7 @@ class PlatformFlows(unittest.TestCase):
             s, _, b = gw.host(f"notes.{BASE}")
             self.assertEqual((s, code(b)), (503, "app_undeployed"))
             self.assertEqual(children(gw.proc.pid), [])
-            self.assertEqual(pids_by_cmdline([str(POCKETBASE).encode()]), [])
+            self.assertEqual(pids_by_cmdline([POCKETBASE_ANY]), [])
             # An app key manages its own app only.
             s, _, k = gw.api("POST", "/api/v1/keys", {"name": "notes agent", "scope": {"type": "app", "app": "notes"}})
             self.assertEqual(s, 201, k)
@@ -439,7 +439,7 @@ class PlatformFlows(unittest.TestCase):
             for pid in workers:
                 os.kill(pid, signal.SIGSTOP)
             self.assertEqual(gw.stop(timeout=15), 0)
-            self.assertEqual(pids_by_cmdline([str(POCKETBASE).encode()]), [])
+            self.assertEqual(pids_by_cmdline([POCKETBASE_ANY]), [])
 
     def test_configured_credentials_replace_restore_and_continue(self):
         """D45/D12: the two operator credentials are independent. A new configured

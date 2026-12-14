@@ -673,7 +673,24 @@
     return { ok: true, scope: scope };
   }
 
+  /* D84: the catalogue versions newer than `current` (the list is oldest first); none when
+   * `current` is unknown, so the dashboard never offers a guess. */
+  function newerRuntimes(versions, current) {
+    var list = Array.isArray(versions) ? versions : [];
+    var at = list.indexOf(current);
+    return at < 0 ? [] : list.slice(at + 1);
+  }
+
+  /* D84: stored releases whose manifest declares exactly `version`, newest upload first. */
+  function releasesFor(releases, version) {
+    return (releases || [])
+      .filter(function (r) { return r && r.manifest && r.manifest.pocketbase === version; })
+      .sort(function (a, b) { return String(b.uploaded_at).localeCompare(String(a.uploaded_at)); });
+  }
+
   return {
+    newerRuntimes: newerRuntimes,
+    releasesFor: releasesFor,
     appSetDuties: appSetDuties,
     appSetScope: appSetScope,
     ApiError: ApiError,

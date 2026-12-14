@@ -97,7 +97,7 @@ set ordinary variables and secrets, and read/clear logs for the apps they
 name; with Deploy on an app they may also start, stop or restart it. They
 cannot issue keys, change `PLATFORM_*` settings or hostnames, or change backup policy; import needs the create duty, and backups need Administer on the app.
 An app-set key issued with `scope.app_management` (D64) may also
-`POST /api/v1/apps` (`{"id": "..."}` only, up to its `max_apps`, answering
+`POST /api/v1/apps` (`{"id": "..."}`, optionally `mode` and `pocketbase`, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
 for an app in its set; read `caller.scope.app_management` before relying on it.
 The created app is yours with Deploy only.
@@ -192,8 +192,16 @@ pb_public/       # built static frontend
 
 - `version` is any safe tag (`[A-Za-z0-9][A-Za-z0-9._+-]*`, ≤ 64, no `..`). It
   is not ordered; pick a new tag for every change.
-- `pocketbase` must equal the bundled version exactly (`/api/v1/info` →
-  `pocketbase_version`).
+- `pocketbase` must equal the app's pinned version exactly (`App.pocketbase`;
+  new apps default to `/api/v1/info` → `pocketbase_version`, and
+  `pocketbase_versions` lists every supported one; pass `"pocketbase"` to
+  `POST /api/v1/apps` to choose). An app never changes version on its own
+  (D84). Upload also accepts a release for a newer supported version
+  (`runnable: false`) so a host can run `POST /api/v1/apps/$APP/runtime-upgrade`
+  `{"pocketbase": "<newer>", "release": "<version>", "confirm": true}`: a
+  verified checkpoint is taken first, and a failed start puts the previous
+  version, release, data and variables back. There is no downgrade except
+  restoring that checkpoint with its data. App keys cannot upgrade.
 - Missing directories are fine. No symlinks, no `node_modules`, no native
   binaries, nothing outside those four entries. Paths that differ only by
   case or Unicode normalisation are refused as duplicates.
@@ -207,7 +215,7 @@ pb_public/       # built static frontend
   `pocketbase_reference` (D62): `upstream` is the canonical
   `https://ganigeorgiev.com/pocketbase/pocketbase` (not the archived GitHub
   mirror, whose latest release can be older), `release` and `changelog` are
-  specific to the bundled version, and `docs` is the general official
+  specific to that version, and `docs` is the general official
   documentation (`docs_scope: general`: upstream has no per-version docs, so
   it can describe a newer release). Download that exact release from
   `upstream`. Run it with
@@ -638,7 +646,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   from the history and `"confirm": true`, optionally `"data"` and `"variables"` to
   choose which of the archive's parts are restored (default: all it holds). The archive
   is staged and validated
-  (digests, app and release binding, bundled PocketBase version, database
+  (digests, app and release binding, a supported PocketBase version, database
   integrity, release tree hash), then `pb_data` is swapped; the original is
   kept until the restored pair starts. The archive is self-contained (D81):
   if this app's release row or tree is missing or damaged, the release is

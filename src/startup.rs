@@ -37,18 +37,19 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
     let paths = Paths {
         data: data.to_path_buf(),
         apps: data.join("apps"),
-        pocketbase: bin.join("pocketbase"),
+        runtimes: libexec.join("pocketbase"),
         launcher: bin.join(naming::LAUNCHER_NAME),
         provision_hooks: libexec.join("provision/pb_hooks"),
         provision_migrations: libexec.join("provision/empty_migrations"),
         cron_hooks: libexec.join("cron"),
     };
-    for (what, p) in [
-        ("PocketBase", &paths.pocketbase),
-        ("launcher", &paths.launcher),
-    ] {
-        ensure!(p.is_file(), "{what} not found at {}", p.display());
-    }
+    ensure!(
+        paths.launcher.is_file(),
+        "launcher not found at {}",
+        paths.launcher.display()
+    );
+    // D84: every catalogue runtime is bundled, intact and not writable by an app.
+    crate::runtime::verify_all(&paths.runtimes)?;
     for (what, p) in [
         ("provisioning hooks", &paths.provision_hooks),
         ("provisioning migrations dir", &paths.provision_migrations),
@@ -222,6 +223,21 @@ pub async fn build(
             h.hostname
         );
     }
+    // D84: an app is never silently moved to another runtime. An image that no longer bundles
+    // a version some app is pinned to refuses to start, so nothing runs that app's data with
+    // a different PocketBase; start the image that bundles it.
+    let unbundled: Vec<String> = apps
+        .iter()
+        .filter(|a| !crate::runtime::is_supported(&a.pocketbase))
+        .map(|a| format!("{} (PocketBase {})", a.id, a.pocketbase))
+        .collect();
+    ensure!(
+        unbundled.is_empty(),
+        "this image does not bundle the PocketBase runtime these apps are pinned to: {}; \
+         start an image that bundles it (supported here: {}). Nothing was changed.",
+        unbundled.join(", "),
+        crate::runtime::supported().join(", ")
+    );
     let host = db.with(|c| db::host_settings(c))?;
     // D49 layout: before any worker can start (none runs yet: this gateway just started and
     // holds the singleton lock; workers of a previous gateway died with it, PDEATHSIG).

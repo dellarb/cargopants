@@ -77,10 +77,10 @@ const REPORT_TAIL_BYTES: usize = 768;
 /// D36: how often a running worker's scheduled-job report is read.
 const CRON_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 
-/// D9: the whole supported compatibility policy. One bundled PocketBase version, exact
-/// match after normalisation (trim, strip one leading `v`). There is deliberately no range,
-/// no automatic upgrade and no data migration: anything else is refused, at upload, at
-/// activation and at every start.
+/// D9/D84: the whole compatibility policy. A release runs only on the app's pinned
+/// PocketBase version, exact match after normalisation (trim, strip one leading `v`). There
+/// is deliberately no range and no automatic upgrade: anything else is refused at
+/// activation and at every start; only an explicit runtime upgrade moves a pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Compatibility {
     Supported,
@@ -508,12 +508,19 @@ pub struct Deleted {
 impl Platform {
     // ------------------------------------------------------------ workers
 
-    /// D9 runtime compatibility of one stored release against the bundled runtime. Every
-    /// start path (upload preflight, activation, wake, restart, revert, export recovery)
-    /// asks this one question, so the answer can never differ between them.
-    pub async fn check_runtime(&self, id: &str, version: &str) -> Result<()> {
+    /// D9/D84 runtime compatibility of one stored release against the app's pinned runtime,
+    /// and that runtime's bundled binary. Every start path (activation, wake, restart, revert,
+    /// restore, runtime upgrade) asks this one question, so the answer can never differ
+    /// between them, and no PocketBase runs from anywhere else.
+    pub async fn check_runtime(&self, id: &str, version: &str) -> Result<PathBuf> {
         let (idc, v) = (id.to_string(), version.to_string());
-        let row = self.db.run(move |c| db::get_release(c, &idc, &v)).await?;
+        let (row, app) = self
+            .db
+            .run(move |c| {
+                Ok::<_, rusqlite::Error>((db::get_release(c, &idc, &v)?, db::get_app(c, &idc)?))
+            })
+            .await?;
+        let pinned = app.context("the app no longer exists")?.pocketbase;
         let stored = row
             .as_ref()
             .context("the release is no longer stored")?
@@ -525,14 +532,19 @@ impl Platform {
             .ok()
             .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
             .context("the release manifest is unreadable")?;
-        match runtime_compatibility(&declared, POCKETBASE_VERSION) {
-            Compatibility::Supported => Ok(()),
+        match runtime_compatibility(&declared, &pinned) {
+            Compatibility::Supported => self.runtime_binary(&pinned),
             Compatibility::Incompatible { required } => {
                 anyhow::bail!(
-                    "the release requires PocketBase {required} but this platform bundles {POCKETBASE_VERSION} (D9); restore the image that produced it, or upload a release built for the bundled version"
+                    "the release requires PocketBase {required} but this app runs PocketBase {pinned} (D9, D84); activate a release built for {pinned}, or upgrade the app's runtime"
                 )
             }
         }
+    }
+
+    /// D84: the bundled binary of one supported runtime (fails closed).
+    pub fn runtime_binary(&self, version: &str) -> Result<PathBuf> {
+        crate::runtime::binary(&self.paths.runtimes, version)
     }
 
     /// The immutable directory of one release, checked to be a real directory tree.
@@ -789,7 +801,7 @@ impl Platform {
             // Runtime compatibility (D9) is re-verified for every start, not only at upload
             // and activation: after a bundled-runtime change a wake, restart, revert or
             // export recovery must not run a release the platform no longer bundles.
-            self.check_runtime(id, version).await?;
+            let binary = self.check_runtime(id, version).await?;
             let uid = self.app_uid(id).await?;
             let app_dir = checked_dir(&self.app_dir(id))?;
             let release = self.release_path(id, version)?;
@@ -815,10 +827,10 @@ impl Platform {
             let env = worker_address_env(env);
             let opts = self.worker_options(id, &app_dir, &release, version).await?;
             crate::cron::reset(&tmp);
-            Ok::<_, anyhow::Error>((uid, app_dir, release, tmp, env, secrets, opts))
+            Ok::<_, anyhow::Error>((binary, uid, app_dir, release, tmp, env, secrets, opts))
         }
         .await;
-        let (uid, app_dir, release, tmp, env, secrets, opts) = match prepared {
+        let (binary, uid, app_dir, release, tmp, env, secrets, opts) = match prepared {
             Ok(v) => v,
             Err(e) => {
                 rt.state.store(RT_STOPPED, Ordering::Release);
@@ -864,7 +876,9 @@ impl Platform {
             .await;
         }
         match self
-            .spawn_and_wait(rt, id, uid, &app_dir, &release, &tmp, env, &secrets, &opts)
+            .spawn_and_wait(
+                rt, id, &binary, uid, &app_dir, &release, &tmp, env, &secrets, &opts,
+            )
             .await
         {
             Ok((child, output, broker)) => {
@@ -932,6 +946,7 @@ impl Platform {
         &self,
         rt: &AppRuntime,
         id: &str,
+        binary: &Path,
         uid: u32,
         app_dir: &Path,
         release: &Path,
@@ -994,7 +1009,7 @@ impl Platform {
         }
         let mut child = command
             .arg("serve")
-            .arg(&self.paths.pocketbase)
+            .arg(binary)
             .arg(release)
             .arg(app_dir.join("pb_data"))
             .arg(tmp)
@@ -2319,6 +2334,7 @@ impl Provision for Sandboxed {
                 p,
                 req.app_id,
                 req.uid,
+                req.pocketbase,
                 &p.app_dir(req.app_id),
                 Some((req.email, req.password)),
                 false,
@@ -2348,6 +2364,7 @@ pub(crate) async fn provision_superuser(
     p: &Platform,
     id: &str,
     uid: u32,
+    pocketbase: &str,
     app_dir: &Path,
     credentials: Option<(&str, &str)>,
     importing: bool,
@@ -2362,6 +2379,7 @@ pub(crate) async fn provision_superuser(
         p,
         id,
         uid,
+        pocketbase,
         app_dir,
         payload,
         importing,
@@ -2371,10 +2389,12 @@ pub(crate) async fn provision_superuser(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn provision_additional_superuser(
     p: &Platform,
     id: &str,
     uid: u32,
+    pocketbase: &str,
     app_dir: &Path,
     email: &str,
     password: &str,
@@ -2384,6 +2404,7 @@ pub(crate) async fn provision_additional_superuser(
         p,
         id,
         uid,
+        pocketbase,
         app_dir,
         json!({"email": email, "password": password, "importing": true}),
         true,
@@ -2397,11 +2418,23 @@ pub(crate) async fn provision_managed(
     p: &Platform,
     id: &str,
     uid: u32,
+    pocketbase: &str,
     app_dir: &Path,
     payload: serde_json::Value,
     settings_key: Option<&str>,
 ) -> Result<(), ProvisionError> {
-    run_provision(p, id, uid, app_dir, payload, true, None, settings_key).await
+    run_provision(
+        p,
+        id,
+        uid,
+        pocketbase,
+        app_dir,
+        payload,
+        true,
+        None,
+        settings_key,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2409,6 +2442,7 @@ async fn run_provision(
     p: &Platform,
     id: &str,
     uid: u32,
+    pocketbase: &str,
     app_dir: &Path,
     request: serde_json::Value,
     importing: bool,
@@ -2417,6 +2451,11 @@ async fn run_provision(
 ) -> Result<(), ProvisionError> {
     use std::io::Write;
     let fail = |m: &str| ProvisionError::Failed(m.to_string());
+    // D84: provisioning runs the same pinned runtime the app's worker will run.
+    let binary = p.runtime_binary(pocketbase).map_err(|e| {
+        eprintln!("provisioning {id}: {e:#}");
+        fail("the app's PocketBase runtime is not available")
+    })?;
     // D49: the provisioning step runs as the app's identity in the app's (or the staged
     // tree's) private worker tmp; its pb_data is handed to that identity first.
     let (data, tmp) = (app_dir.join("pb_data"), app_dir.join("tmp").join("worker"));
@@ -2484,7 +2523,7 @@ async fn run_provision(
     }
     let mut child = match command
         .arg("provision")
-        .arg(&p.paths.pocketbase)
+        .arg(&binary)
         .arg(&data)
         .arg(&tmp)
         .arg(&p.paths.provision_hooks)
