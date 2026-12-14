@@ -120,6 +120,31 @@ def deploy(gw, app, version="1", **variables):
     assert s == 200, (s, b)
 
 
+def app_identity(gw, app):
+    """The app's D49 identity from the platform DB (the `uid` column)."""
+    import sqlite3
+    path = gw.data / "platform.db"
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        row = c.execute("SELECT uid FROM apps WHERE id = ?", (app,)).fetchone()
+    finally:
+        c.close()
+    return row[0] if row else None
+
+
+def gateway_owned_sqlite_files(pb_data, app_id):
+    """SQLite files in the app's pb_data that the app identity does not own: what a gateway
+    read would leave behind (D74/T79)."""
+    out = []
+    for p in Path(pb_data).glob("*.db*"):
+        if not p.is_file():
+            continue
+        st = p.stat()
+        if st.st_uid != app_id or st.st_gid != app_id:
+            out.append((p.name, st.st_uid, st.st_gid))
+    return out
+
+
 def new_gateway(root, env=None):
     gw = Gateway(root / "data", env=env)
     gw.start()
@@ -730,6 +755,77 @@ class ScheduledJobs(unittest.TestCase):
                 dyn_pid = worker_pid(dyn_port)
                 self.assertTrue(dyn_pid, "kept running despite a 1 s idle timeout")
                 assert_stays_up(self, dyn_port, dyn_pid)
+            finally:
+                gw.stop()
+
+    def test_a_native_log_read_while_dormant_leaves_no_gateway_owned_sqlite_files(self):
+        # D74/T79 regression: a host log read of a dormant app used to open the app's SQLite
+        # database as the gateway (with DAC_OVERRIDE). Opening a WAL database creates its
+        # `-wal`/`-shm` side files, owned by the opener, so the app's next scheduled write
+        # failed with SQLITE_CANTOPEN. The read now runs as the app, so nothing the gateway
+        # opened ever appears in pb_data, and the next wake runs and persists its marker.
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"scheduled_jobs_may_sleep": True})
+                self.assertEqual(s, 200, b)
+                t0 = time.monotonic()
+                due = due_after(33)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy(gw, "jobs", JOB_SCHEDULE=expr, JOB_MS="2000", PLATFORM_IDLE_TIMEOUT="1")
+                self.assertEqual(app_state(gw, "jobs")["resources"]["scheduled_jobs"]["status"], "scheduled")
+                port = gw.app_port("jobs")
+                wait_for(lambda: worker_pid(port) is None, 15, "dormant after the activation's validation start")
+                pb_data = root / "data" / "apps" / "jobs" / "pb_data"
+                app_id = app_identity(gw, "jobs")
+                self.assertIsNotNone(app_id)
+                # PocketBase's own log is already there (the validation start logged requests).
+                first = gw.api("GET", "/api/v1/apps/jobs/pocketbase-logs?limit=50")
+                wait_for(lambda: gw.api("GET", "/api/v1/apps/jobs/pocketbase-logs?limit=50")[0] == 200,
+                         10, f"native log readable once dormant (first {first[0]}: {first[2]})")
+                s, _, before = gw.api("GET", "/api/v1/apps/jobs/pocketbase-logs?limit=50")
+                self.assertEqual(s, 200, before)
+
+                # Read the native log across the dormant interval, as the dashboard does — up to
+                # the wake window's own start (30 s before due), so these reads are genuinely
+                # made while the app is dormant.
+                wake_at = due - dt.timedelta(seconds=30)
+                reads, stop = 0, (wake_at - dt.datetime.now(dt.timezone.utc)).total_seconds() - 1
+                self.assertGreater(stop, 5, "setup left too little dormant interval")
+                deadline = time.monotonic() + stop
+                while time.monotonic() < deadline:
+                    s, _, b = gw.api("GET", "/api/v1/apps/jobs/pocketbase-logs?limit=200")
+                    self.assertEqual(s, 200, b)
+                    self.assertIsNone(worker_pid(port), "a log read must never start the app")
+                    # Nothing the gateway opened may appear in the app's pb_data.
+                    ours = gateway_owned_sqlite_files(pb_data, app_id)
+                    self.assertEqual(ours, [], "the gateway left SQLite files in the app's pb_data")
+                    reads += 1
+                    time.sleep(0.2)
+                note(self, f"dormant_native_log_reads={reads}")
+                self.assertGreater(reads, 20, "the dormant interval was actually exercised")
+
+                # The next scheduled wake runs and persists its marker.
+                note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
+                wait_for(lambda: worker_pid(port), (due - dt.datetime.now(dt.timezone.utc)).total_seconds() + 5,
+                         "the scheduled wake")
+                start = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB start" in e["message"]],
+                                 45, "the job start")
+                ran = dt.datetime.fromisoformat(start[0]["message"].split()[-1].replace("Z", "+00:00"))
+                self.assertTrue(0 <= (ran - due).total_seconds() < 5, ran)
+                # Persisted: the marker is gone (the job ended) but its record survives in
+                # PocketBase's own log, and the app wrote it as its own identity.
+                end = wait_for(lambda: [e for e in logs(gw, "jobs", source="app") if "JOB end" in e["message"]],
+                               45, "the job end")
+                note(self, f"job_end_offset_seconds="
+                           f"{(dt.datetime.fromisoformat(end[0]['message'].split()[-1].replace('Z', '+00:00')) - due).total_seconds():.2f}")
+                self.assertEqual(gateway_owned_sqlite_files(pb_data, app_id), [])
+                # PocketBase's own log now holds the wake's rows, readable while it runs.
+                s, _, after = gw.api("GET", "/api/v1/apps/jobs/pocketbase-logs?limit=200")
+                self.assertEqual(s, 200, after)
+                self.assertTrue(after["entries"], "the native log is readable while the app runs")
+                self.assertNotIn("app.cron_wake_failed", events(gw, "jobs"))
+                self.assertNotIn("app.start_failed", events(gw, "jobs"))
             finally:
                 gw.stop()
 

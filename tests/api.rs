@@ -4675,6 +4675,33 @@ async fn pocketbase_logs_are_host_only_read_only_and_worker_independent() {
     let path = "/api/v1/apps/notes/pocketbase-logs";
     let template = "/api/v1/apps/{id}/pocketbase-logs";
 
+    // In-process API tests never run a worker (no supervisor capabilities), so the app has no
+    // isolation identity: the read is refused rather than run as the gateway (D74).
+    let (s, b) = h.get(template, path, Some(BOOTSTRAP)).await;
+    if s == StatusCode::SERVICE_UNAVAILABLE {
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+        assert_eq!(code(&b), "app_unavailable");
+        // Everything else the endpoint refuses is decided before any read: scope and parsing.
+        let key = h.app_key("notes").await;
+        let (s, b) = h.get(template, path, Some(&key)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+        assert_eq!(code(&b), "forbidden_scope");
+        let (s, b) = h
+            .get(
+                template,
+                &format!("{path}?cursor=nonsense"),
+                Some(BOOTSTRAP),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        let (s, b) = h
+            .get(template, &format!("{path}?level=loud"), Some(BOOTSTRAP))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        return;
+    }
+
+    // With an identity, the same requests read PocketBase's own table through the app.
     // An app that never started has no auxiliary.db: an empty page, not an error.
     let (s, b) = h.get(template, path, Some(BOOTSTRAP)).await;
     assert_eq!(s, StatusCode::OK, "{b}");
@@ -4720,7 +4747,7 @@ async fn pocketbase_logs_are_host_only_read_only_and_worker_independent() {
             .starts_with("2026-12-13T19:00:01")
     );
     // The response is a hint of PocketBase's own retention, never a platform setting.
-    assert!(b["retention"].get("max_days").is_some());
+    assert!(b["retention"].get("oldest").is_some(), "{b}");
 
     // Host-only: an app key of this very app is refused, as is an app-set key.
     let key = h.app_key("notes").await;

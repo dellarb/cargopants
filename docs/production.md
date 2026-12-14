@@ -484,7 +484,9 @@ inspected limits rather than assuming an override landed.
   (worker output and lifecycle entries, bounded by the host settings) and, on
   its second sub-tab, PocketBase's own log read from the app's
   `pb_data/auxiliary.db` (`_logs`). The second is host-only, read-only and bounded in size, time and
-  concurrency; it redacts only the app's current secret values (see D74 for what
+  concurrency, and it runs under the app's own identity rather than the
+  supervisor's (D82), so it leaves no file the app cannot open; it redacts only
+  the app's current secret values (see D74 for what
   that cannot catch, such as a secret rotated since the line was written):
   PocketBase owns that table and prunes it with its own `logs.maxDays` (5 days
   by default in the bundled version), so its bound is not the platform's and

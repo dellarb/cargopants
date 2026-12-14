@@ -1301,8 +1301,11 @@ paths:
         not matched; see D74). The file is untrusted: a page is bounded in rows,
         in total size (a short page carries `next_cursor`), in time (5 s) and in
         concurrent reads (4), and a symlinked, hard-linked, corrupt or too slow
-        database answers `503 app_unavailable`. These bytes count as PocketBase
-        data, not as the platform's `storage_bytes.logs`.
+        database answers `503 app_unavailable`. The query runs under the app's own
+        uid/gid through the platform's launcher, never as the gateway (D82): opening a
+        WAL database creates its `-wal`/`-shm` side files, so they must belong to the
+        app and never to the supervisor. These bytes count as PocketBase data, not as
+        the platform's `storage_bytes.logs`.
       x-status: implemented
       x-phase: 3
       x-scopes: [host]

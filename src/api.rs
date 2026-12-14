@@ -1464,6 +1464,7 @@ async fn pocketbase_logs(
     axum::extract::Query(params): axum::extract::Query<NativeLogParams>,
 ) -> Result<Response, ApiError> {
     require_app(&p, &id).await?;
+    let app = p.app_row(&id).await?;
     let bad = |m: &str| ApiError::bad_request(m.to_string());
     // Both bounds are compared lexicographically against PocketBase's stored
     // `YYYY-MM-DD HH:MM:SS.sssZ`, so they are normalised to exactly that form here.
@@ -1515,19 +1516,27 @@ async fn pocketbase_logs(
         .await
         .map_err(|e| ApiError::internal("native log secrets", e))?;
     let dir = p.app_dir(&id).join("pb_data");
-    let meta_dir = dir.clone();
-    let (page, meta) = tokio::task::spawn_blocking(move || {
+    // D74: the read runs as the app's own identity, never as the gateway. Opening a WAL
+    // database creates its `-wal`/`-shm` side files, owned by whoever opened it; a gateway
+    // read while the app was dormant left them gateway-owned and the app's next write failed
+    // with SQLITE_CANTOPEN. Running the query as the app makes every file that open creates
+    // the app's own, exactly as the worker's own opens do.
+    let reader =
+        crate::native_logs::Reader::new(app.uid, &dir, p.paths.clone(), p.isolation.landlock)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "app_unavailable",
+                    "the app has no isolation identity yet; retry after the next gateway restart",
+                )
+            })?;
+    let page = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let page = crate::native_logs::query(&dir, &query, &secrets);
-        let meta = (
-            crate::native_logs::max_days(&meta_dir),
-            crate::native_logs::oldest_at(&meta_dir),
-        );
-        (page, meta)
+        crate::native_logs::query(&reader, &query, &secrets)
     })
     .await
     .map_err(|e| ApiError::internal("native log task", e))?;
-    let (entries, next) = match page {
+    let page = match page {
         Ok(page) => page,
         Err(_) => {
             return Err(ApiError::new(
@@ -1537,7 +1546,8 @@ async fn pocketbase_logs(
             ));
         }
     };
-    let entries: Vec<serde_json::Value> = entries
+    let entries: Vec<serde_json::Value> = page
+        .entries
         .into_iter()
         .map(|e| {
             json!({
@@ -1550,8 +1560,8 @@ async fn pocketbase_logs(
         .collect();
     Ok(ok(json!({
         "entries": entries,
-        "next_cursor": next,
-        "retention": {"max_days": meta.0, "oldest": meta.1},
+        "next_cursor": page.next,
+        "retention": {"max_days": page.max_days, "oldest": page.oldest},
     })))
 }
 

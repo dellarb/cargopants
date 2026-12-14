@@ -20,6 +20,8 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # test_phase4.due_after) plus a real PocketBase job run, so back-to-back
 # they cost ~300 s of e2e wall — nearly the whole suite.
 # Sharding them into separate containers runs those waits concurrently; the
+# native-log regression (D82) waits out the same dormant interval, so it has a
+# shard of its own for the same reason; the
 # tests are independent (own gateway, own data dir, dynamic ports), and the
 # equality of the shard partition with the module is what keeps coverage
 # unchanged: every phase4 test runs exactly once across the shards.
@@ -43,6 +45,7 @@ SHARDS = {
     "phase4-scheduled-monitor": ("test_phase4", ["ScheduledJobs.test_wake_monitor_reports_readiness_lead_and_changes_nothing"]),
     "phase4-scheduled-gated": ("test_phase4", ["ScheduledJobs.test_sleep_allowed_discovery_wake_completion_restart_and_fallback"]),
     "phase4-scheduled-close": ("test_phase4", ["ScheduledJobs.test_a_schedule_started_worker_closes_when_its_job_ends_not_on_the_idle_timeout"]),
+    "phase4-scheduled-native-log": ("test_phase4", ["ScheduledJobs.test_a_native_log_read_while_dormant_leaves_no_gateway_owned_sqlite_files"]),
     "phase4-memory": ("test_phase4", ["MemoryLimit"]),
     "gateway-pb2": ("test_gateway", ["GatewayLifecycle.test_pb2_regressions_through_the_api"]),
     "gateway-rest": ("test_gateway", [

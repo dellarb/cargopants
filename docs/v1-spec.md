@@ -391,7 +391,9 @@ GET    /api/v1/apps/{id}/logs
   - The native PocketBase log DB is separate. State exactly what is counted
     and retained, and do not touch native internals unnecessarily. It is
     readable through a host-only, read-only endpoint (D74) that never writes,
-    prunes or checkpoints it and never starts an app to read it.
+    prunes or checkpoints it and never starts an app to read it. The read runs
+    under the app's own identity, never the supervisor's (D82), so it can never
+    leave files in the app's data directory that the app cannot open.
 
 ## 6. Portability, notifications and UI
 

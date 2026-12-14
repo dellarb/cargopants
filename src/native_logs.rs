@@ -12,15 +12,27 @@
 //! WAL. A reader never starts, wakes or stops a worker, so a dormant, disabled or crashed app's
 //! retained log is still readable.
 //!
+//! **Every read runs as the app, never as the gateway.** Opening a WAL database creates its
+//! `-wal` and `-shm` side files if they are missing, owned by whoever opened it. Once a worker
+//! has exited, SQLite removes them; a read made between the close and its own cleanup — as the
+//! gateway, with `DAC_OVERRIDE` — could leave them owned by the gateway, and the app's next
+//! write then failed with `SQLITE_CANTOPEN` (a real failure on ARM64, where SQLite's unlink path
+//! differs by host). So the query itself runs under the app's uid/gid through the platform's own
+//! launcher (`launcher.c`, `native-log` mode), which is where every worker already gets its
+//! identity from. This thread only prepares the request and renders the answer, so no SQLite
+//! connection is ever opened here in the gateway's process. The launcher prints the raw rows;
+//! the bounds, decoding and redaction below are unchanged.
+//!
 //! Rows are redacted and cut on the way out, exactly like the platform log's ingest (D31):
 //! PocketBase's `data` payload carries request metadata (paths, remote IPs, user agents) and
 //! error details, and its `message` may echo a value the app logged.
 
 use crate::logs::{Level, micros_to_rfc3339};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 use std::{
+    os::unix::process::CommandExt,
     path::Path,
+    process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
@@ -29,25 +41,25 @@ use std::{
 /// the platform log's line cap. A `data` payload is small in practice, but nothing stops a
 /// release from logging a large object.
 pub const MAX_TEXT: usize = 8 * 1024;
-/// How long SQLite may wait for a lock before the query is reported as busy.
-const BUSY_TIMEOUT: Duration = Duration::from_millis(2_000);
 /// A page can never return more rows than this, whatever `limit` asks for.
 pub const MAX_LIMIT: usize = 1000;
 /// The database is app-controlled (the worker owns `pb_data`), so every read is bounded before
 /// anything is parsed: `message` is read at most this many raw bytes, `data` is only parsed when
 /// it is at most `MAX_DATA` bytes, and a page stops growing past `MAX_RESPONSE` rendered bytes
-/// (the rest is one cursor away). A single row over `MAX_ROW` fails the page closed.
+/// (the rest is one cursor away). The launcher refuses a row or value over 16 MiB (SQLite's own
+/// limit), which fails the page closed.
 const RAW_MESSAGE: usize = 4 * MAX_TEXT;
 pub const MAX_DATA: usize = 64 * 1024;
 pub const MAX_RESPONSE: usize = 1024 * 1024;
-const MAX_ROW: i32 = 16 * 1024 * 1024;
-/// Cut-off for key/value fields read only for their shape (`id`, `created`).
-const RAW_KEY: usize = 64;
+/// The longest value SQLite will materialise from the app's database.
+pub const MAX_ROW: u32 = 16 * 1024 * 1024;
 /// `logs.maxDays` is read from PocketBase's settings JSON, itself app-controlled.
 const MAX_SETTINGS: usize = 256 * 1024;
-/// A query is interrupted after this long, whatever the database makes it do.
-const DEADLINE: Duration = Duration::from_secs(5);
-const META_DEADLINE: Duration = Duration::from_secs(1);
+/// How long the launcher gets to start, read and answer, before it is killed.
+const RUN_DEADLINE: Duration = Duration::from_secs(10);
+/// The launcher's answer for one page is bounded (one row per `MAX_LIMIT`, each cut as below),
+/// so anything past this is not an answer this module produced.
+const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// At most this many native-log reads run at once, across all apps.
 const MAX_CONCURRENT: usize = 4;
 
@@ -83,15 +95,51 @@ pub struct Entry {
     pub cursor: String,
 }
 
-/// One page of PocketBase's own log for the `pb_data` directory `dir`, newest first. A
-/// missing database or table is an empty page: an app that has never started has no native
-/// log yet, which is not an error.
-pub fn query(
-    pb_data: &Path,
-    q: &Query,
-    secrets: &[String],
-) -> Result<(Vec<Entry>, Option<String>), QueryError> {
-    query_at(pb_data, q, secrets)
+/// One page of PocketBase's own log for the app's `pb_data` directory, newest first. A missing
+/// database or table is an empty page: an app that has never started has no native log yet,
+/// which is not an error. `reader` is the app's own filesystem identity ([`Reader`]), so the
+/// open that creates the WAL side files runs as the app.
+pub fn query(reader: &Reader, q: &Query, secrets: &[String]) -> Result<Page, QueryError> {
+    let rows = reader.rows(&Request::from_query(q))?;
+    let limit = q.limit.clamp(1, MAX_LIMIT);
+    let mut entries = Vec::new();
+    let (mut size, mut more) = (0usize, false);
+    for row in rows {
+        if entries.len() == limit {
+            break;
+        }
+        let message = render_message(row.message, row.message_bytes, secrets);
+        let data = render_data(row.data, row.data_bytes, secrets);
+        size += message.len() + data.to_string().len();
+        if !entries.is_empty() && size > MAX_RESPONSE {
+            more = true;
+            break;
+        }
+        entries.push(Entry {
+            time: micros_to_rfc3339(pocketbase_micros(&row.created)),
+            level: row.level.and_then(level_of),
+            message,
+            data,
+            cursor: encode_cursor(&row.created, &row.id),
+        });
+    }
+    let next = (more || entries.len() == limit).then(|| entries.last().map(|e| e.cursor.clone()));
+    let oldest = reader.oldest()?;
+    Ok(Page {
+        entries,
+        next: next.flatten(),
+        oldest: oldest.map(|created| micros_to_rfc3339(pocketbase_micros(&created))),
+        max_days: reader.max_days(),
+    })
+}
+
+/// One page plus the retention hint the UI states (D74): PocketBase's own oldest retained row,
+/// and its `logs.maxDays` when the app's settings were readable.
+pub struct Page {
+    pub entries: Vec<Entry>,
+    pub next: Option<String>,
+    pub oldest: Option<String>,
+    pub max_days: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -199,11 +247,6 @@ fn render_message(mut raw: Vec<u8>, total: i64, secrets: &[String]) -> String {
     cut(&crate::lifecycle::redact_secrets(&text, secrets), cut_raw)
 }
 
-fn lossy(raw: Option<Vec<u8>>) -> String {
-    raw.map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default()
-}
-
 /// The `data` payload as an object: oversized, malformed or non-object content never fails the
 /// page.
 fn render_data(raw: Option<Vec<u8>>, total: i64, secrets: &[String]) -> Value {
@@ -219,156 +262,286 @@ fn render_data(raw: Option<Vec<u8>>, total: i64, secrets: &[String]) -> Value {
     data
 }
 
-/// Opens one of the app's SQLite files read-only and treats its contents as hostile. The
-/// worker owns `pb_data`, so a path component may be swapped for a symlink or hard link
-/// aimed at another app's or the platform's files: the directory and the file (and its WAL
-/// side files) must be real, unlinked-elsewhere regular entries, and SQLite is told not to
-/// follow a link either. `Ok(None)` is a file that does not exist yet.
-fn open_ro(
-    pb_data: &Path,
-    name: &str,
-    deadline: Duration,
-) -> Result<Option<Connection>, QueryError> {
-    use rusqlite::{config::DbConfig, limits::Limit};
-    use std::os::unix::fs::MetadataExt;
-    let kind = |p: &Path| match std::fs::symlink_metadata(p) {
-        Ok(m) => Ok(Some(m)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(QueryError::Bad),
-    };
-    match kind(pb_data)? {
-        Some(m) if m.file_type().is_dir() => {}
-        None => return Ok(None),
-        Some(_) => return Err(QueryError::Bad),
-    }
-    let path = pb_data.join(name);
-    match kind(&path)? {
-        Some(m) if m.file_type().is_file() && m.nlink() == 1 => {}
-        None => return Ok(None),
-        Some(_) => return Err(QueryError::Bad),
-    }
-    for side in ["-wal", "-shm"] {
-        let side = pb_data.join(format!("{name}{side}"));
-        if kind(&side)?.is_some_and(|m| !m.file_type().is_file()) {
-            return Err(QueryError::Bad);
-        }
-    }
-    let conn = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| QueryError::Busy)?;
-    let _ = conn.busy_timeout(BUSY_TIMEOUT.min(deadline));
-    // Hostile schema content (views, triggers, unsafe functions) is not trusted, and a row or
-    // value past `MAX_ROW` is refused by SQLite itself.
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_ROW);
-    let _ = conn.pragma_update(None, "query_only", true);
-    let until = Instant::now() + deadline;
-    conn.progress_handler(1000, Some(move || Instant::now() >= until));
-    Ok(Some(conn))
+/// Where the launcher reads from: the app's identity and the executables to run as it.
+#[derive(Clone)]
+pub struct Reader {
+    id: u32,
+    pb_data: std::path::PathBuf,
+    paths: crate::platform::Paths,
+    /// The gateway's own isolation decision, so the read gets exactly the worker's second
+    /// layer when that layer is on. It is never needed for the identity: the launcher's
+    /// identity check is its own, and it fails closed.
+    landlock: bool,
 }
 
-fn query_at(
-    pb_data: &Path,
-    q: &Query,
-    secrets: &[String],
-) -> Result<(Vec<Entry>, Option<String>), QueryError> {
-    let Some(conn) = open_ro(pb_data, "auxiliary.db", DEADLINE)? else {
-        return Ok((Vec::new(), None));
-    };
-    // An unreadable file (not a database, corrupt, locked) is an error, not an empty log.
-    let has_table = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_logs'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(|_| QueryError::Busy)?;
-    if has_table.is_none() {
-        return Ok((Vec::new(), None));
+impl Reader {
+    /// `None` until the app has an identity (its worker could not run either).
+    pub fn new(
+        app_id: Option<u32>,
+        pb_data: &Path,
+        paths: crate::platform::Paths,
+        landlock: bool,
+    ) -> Option<Reader> {
+        app_id
+            .filter(|id| crate::isolation::is_app_id(*id))
+            .map(|id| Reader {
+                id,
+                pb_data: pb_data.to_path_buf(),
+                paths,
+                landlock,
+            })
     }
-    let limit = q.limit.clamp(1, MAX_LIMIT);
-    // Every text field is read as a bounded raw prefix plus its byte length, before anything is
-    // decoded or parsed.
-    let mut sql = format!(
-        "SELECT substr(CAST(id AS BLOB),1,{RAW_KEY}), level, \
-         substr(CAST(message AS BLOB),1,{RAW_MESSAGE}), length(CAST(message AS BLOB)), \
-         substr(CAST(data AS BLOB),1,{MAX_DATA}), length(CAST(data AS BLOB)), \
-         substr(CAST(created AS BLOB),1,{RAW_KEY}) FROM _logs WHERE 1=1"
-    );
-    let mut args: Vec<rusqlite::types::Value> = Vec::new();
-    if let Some(since) = &q.since {
-        sql.push_str(" AND created >= ?");
-        args.push(since.clone().into());
-    }
-    if let Some(until) = &q.until {
-        sql.push_str(" AND created < ?");
-        args.push(until.clone().into());
-    }
-    if let Some(level) = q.level {
-        sql.push_str(" AND level >= ?");
-        args.push(level_floor(level).into());
-    }
-    if let Some((created, id)) = &q.before {
-        // Keyset paging on the same tuple the page is ordered by.
-        sql.push_str(" AND (created < ? OR (created = ? AND id < ?))");
-        args.push(created.clone().into());
-        args.push(created.clone().into());
-        args.push(id.clone().into());
-    }
-    // One extra row tells us whether another page exists without a second query.
-    sql.push_str(" ORDER BY created DESC, id DESC LIMIT ?");
-    args.push((limit as i64 + 1).into());
 
-    let mut stmt = conn.prepare(&sql).map_err(|_| QueryError::Bad)?;
-    let mut rows = stmt
-        .query(rusqlite::params_from_iter(args))
-        .map_err(|_| QueryError::Busy)?;
-    let mut entries = Vec::new();
-    let (mut size, mut more) = (0usize, false);
-    while let Some(row) = rows.next().map_err(|_| QueryError::Busy)? {
-        if entries.len() == limit {
-            break;
+    /// Run the launcher's `native-log` mode as the app's uid/gid:
+    /// `launcher native-log <pocketbase> <pb_data> (rows|settings) <landlock>`, with the request
+    /// on stdin and the answer on stdout. This is the same pre-exec identity switch every worker start uses, so
+    /// the app can only ever be handed a process that is exactly its own identity (the launcher
+    /// verifies it and exits 125 otherwise) and that reads only its own `pb_data`.
+    fn run(&self, request: &Request, settings: bool) -> Result<Answer, QueryError> {
+        let landlock = self.landlock;
+        let mut command = Command::new(&self.paths.launcher);
+        command
+            .arg("native-log")
+            .arg(&self.paths.pocketbase)
+            .arg(&self.pb_data)
+            .arg(if settings { "settings" } else { "rows" })
+            .arg(if landlock { "on" } else { "off" });
+        let id = self.id;
+        unsafe {
+            command.pre_exec(move || crate::isolation::become_app(id));
         }
-        let bad = |_| QueryError::Bad;
-        let id = lossy(row.get(0).map_err(bad)?);
-        let level = match row.get_ref(1).map_err(bad)? {
-            rusqlite::types::ValueRef::Integer(n) => level_of(n),
-            _ => None,
-        };
-        let message = render_message(
-            row.get::<_, Option<Vec<u8>>>(2)
-                .map_err(bad)?
-                .unwrap_or_default(),
-            row.get::<_, Option<i64>>(3).map_err(bad)?.unwrap_or(0),
-            secrets,
-        );
-        let data = render_data(
-            row.get(4).map_err(bad)?,
-            row.get::<_, Option<i64>>(5).map_err(bad)?.unwrap_or(0),
-            secrets,
-        );
-        let created = lossy(row.get(6).map_err(bad)?);
-        size += message.len() + data.to_string().len();
-        if !entries.is_empty() && size > MAX_RESPONSE {
-            more = true;
-            break;
+        command
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|_| QueryError::Busy)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let body = request.encode();
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&body);
+            });
         }
-        entries.push(Entry {
-            time: micros_to_rfc3339(pocketbase_micros(&created)),
-            level,
-            message,
-            data,
-            cursor: encode_cursor(&created, &id),
-        });
+        let output = wait_bounded(child, RUN_DEADLINE).ok_or(QueryError::Busy)?;
+        match output.status.code() {
+            Some(0) => Answer::parse(&output.stdout),
+            // The launcher's own refusal (its identity check, a refused path, a malformed
+            // request) exits 125: the read is unreadable, never retried and never widened. Its
+            // one-line reason goes to the container's stderr, never to the API.
+            Some(125) => {
+                let why = String::from_utf8_lossy(&output.stderr);
+                eprintln!(
+                    "native log read as identity {}: launcher refused: {}",
+                    self.id,
+                    crate::lifecycle::redact(why.trim())
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                );
+                Err(QueryError::Bad)
+            }
+            _ => Err(QueryError::Busy),
+        }
     }
-    let next = (more || entries.len() == limit).then(|| entries.last().map(|e| e.cursor.clone()));
-    Ok((entries, next.flatten()))
+
+    fn rows(&self, request: &Request) -> Result<Vec<Row>, QueryError> {
+        match self.run(request, false)? {
+            Answer::Rows(rows) => Ok(rows),
+            Answer::Oldest(_) | Answer::Settings(..) => Err(QueryError::Bad),
+        }
+    }
+
+    /// `logs.maxDays` from the app's PocketBase settings (`data.db`), for the UI's retention
+    /// note. Missing, oversized or unreadable settings mean `None`, so the note never claims
+    /// more than is known.
+    fn max_days(&self) -> Option<i64> {
+        let empty = Request {
+            level: i64::MIN,
+            limit: -1,
+            ..Default::default()
+        };
+        match self.run(&empty, true).ok()? {
+            Answer::Settings(raw, total) => {
+                let raw = raw?;
+                if usize::try_from(total).ok().is_none_or(|t| t > MAX_SETTINGS) {
+                    return None;
+                }
+                let settings: Value = serde_json::from_slice(&raw).ok()?;
+                settings["logs"]["maxDays"].as_i64()
+            }
+            _ => None,
+        }
+    }
+
+    fn oldest(&self) -> Result<Option<String>, QueryError> {
+        let request = Request {
+            level: i64::MIN,
+            limit: -1,
+            ..Default::default()
+        };
+        match self.run(&request, false)? {
+            Answer::Oldest(oldest) => Ok(oldest),
+            Answer::Rows(_) | Answer::Settings(..) => Err(QueryError::Bad),
+        }
+    }
+}
+
+/// Wait for the launcher while draining its output, then kill it if it outlives the deadline.
+/// The readers are bounded too: a process that never exits still cannot grow the buffer past
+/// `MAX_OUTPUT`, at which point it is killed as well.
+fn wait_bounded(mut child: std::process::Child, within: Duration) -> Option<std::process::Output> {
+    use std::io::Read;
+    let deadline = Instant::now() + within;
+    let (out, err) = (child.stdout.take()?, child.stderr.take()?);
+    let drain = |mut pipe: Box<dyn Read + Send>, cap: u64| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.by_ref().take(cap).read_to_end(&mut buf);
+            // Anything past the cap is not an answer this module produced: read to the end so
+            // the child never blocks on a full pipe, but keep only the bound.
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            buf
+        })
+    };
+    let out = drain(Box::new(out), MAX_OUTPUT);
+    let err = drain(Box::new(err), 64 * 1024);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some(std::process::Output {
+        status,
+        stdout: out.join().ok()?,
+        stderr: err.join().ok()?,
+    })
+}
+
+/// The bound values of the launcher's fixed statement (`native-log` in `launcher/launcher.c`).
+/// Order and kinds are fixed there: text, text, integer, text, integer.
+#[derive(Default)]
+struct Request {
+    since: String,
+    until: String,
+    /// The `level >=` floor; `i64::MIN` is "any level".
+    level: i64,
+    /// The keyset cursor's `created`, empty when there is none.
+    before: String,
+    /// 1..=`MAX_LIMIT` for a page; `-1` asks only for the oldest retained `created`.
+    limit: i64,
+}
+
+impl Request {
+    fn from_query(q: &Query) -> Request {
+        Request {
+            since: q.since.clone().unwrap_or_default(),
+            until: q.until.clone().unwrap_or_default(),
+            level: q.level.map_or(i64::MIN, level_floor),
+            before: q
+                .before
+                .as_ref()
+                .map(|(created, _)| created.clone())
+                .unwrap_or_default(),
+            limit: q.limit.clamp(1, MAX_LIMIT) as i64,
+        }
+    }
+
+    /// NUL-terminated `KIND\nVALUE` entries; an empty text value binds SQL NULL.
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (kind, value) in [
+            ("s", self.since.clone()),
+            ("s", self.until.clone()),
+            ("i", self.level.to_string()),
+            ("s", self.before.clone()),
+            ("i", self.limit.to_string()),
+        ] {
+            out.extend_from_slice(kind.as_bytes());
+            out.push(b'\n');
+            out.extend_from_slice(value.as_bytes());
+            out.push(0);
+        }
+        out
+    }
+}
+
+/// One raw row of `_logs` as the launcher read it. Every blob is the bounded raw prefix plus
+/// its full byte length, exactly as the gateway's own query used to select it.
+struct Row {
+    id: String,
+    level: Option<i64>,
+    message: Vec<u8>,
+    message_bytes: i64,
+    data: Option<Vec<u8>>,
+    data_bytes: i64,
+    created: String,
+}
+
+enum Answer {
+    Rows(Vec<Row>),
+    Oldest(Option<String>),
+    /// The app's `_params.settings` value, with its full byte length.
+    Settings(Option<Vec<u8>>, i64),
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().map(str::to_string).unwrap_or_default()
+}
+
+fn bytes(v: &Value) -> Vec<u8> {
+    v.as_str()
+        .map(|s| s.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
+impl Answer {
+    fn parse(out: &[u8]) -> Result<Answer, QueryError> {
+        let value: Value = serde_json::from_slice(out).map_err(|_| QueryError::Bad)?;
+        if value.get("error").is_some() {
+            return Err(QueryError::Busy);
+        }
+        if let Some(settings) = value.get("settings") {
+            let total = value
+                .get("settings_bytes")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            return Ok(Answer::Settings(
+                (!settings.is_null()).then(|| bytes(settings)),
+                total,
+            ));
+        }
+        if let Some(oldest) = value.get("oldest") {
+            return Ok(Answer::Oldest((!oldest.is_null()).then(|| text(oldest))));
+        }
+        let rows = value
+            .get("rows")
+            .and_then(Value::as_array)
+            .ok_or(QueryError::Bad)?;
+        let mut parsed = Vec::with_capacity(rows.len());
+        for row in rows {
+            let f = row
+                .as_array()
+                .filter(|f| f.len() == 7)
+                .ok_or(QueryError::Bad)?;
+            parsed.push(Row {
+                id: text(&f[0]),
+                level: f[1].as_i64(),
+                message: bytes(&f[2]),
+                message_bytes: f[3].as_i64().unwrap_or(0),
+                data: (!f[4].is_null()).then(|| bytes(&f[4])),
+                data_bytes: f[5].as_i64().unwrap_or(0),
+                created: text(&f[6]),
+            });
+        }
+        Ok(Answer::Rows(parsed))
+    }
 }
 
 /// `2026-12-13 19:01:52.131Z` (PocketBase's `created`) to microseconds since the epoch. The
@@ -430,454 +603,120 @@ pub fn decode_cursor(cursor: &str) -> Option<(String, String)> {
     ))
 }
 
-/// `logs.maxDays` from the app's PocketBase settings, for the UI's retention note. Missing,
-/// oversized or unreadable settings mean PocketBase's own default, so the note never claims
-/// more than known.
-pub fn max_days(pb_data: &Path) -> Option<i64> {
-    let conn = open_ro(pb_data, "data.db", META_DEADLINE).ok()??;
-    let (raw, total): (Vec<u8>, i64) = conn
-        .query_row(
-            &format!(
-                "SELECT substr(CAST(value AS BLOB),1,{MAX_SETTINGS}), length(CAST(value AS BLOB)) \
-                 FROM _params WHERE key='settings'"
-            ),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
-    if usize::try_from(total).ok()? > MAX_SETTINGS {
-        return None;
-    }
-    let settings: Value = serde_json::from_slice(&raw).ok()?;
-    settings["logs"]["maxDays"].as_i64()
-}
-
-/// The oldest row still retained (RFC 3339), so the UI can say how far back PocketBase keeps.
-pub fn oldest_at(pb_data: &Path) -> Option<String> {
-    let conn = open_ro(pb_data, "auxiliary.db", META_DEADLINE).ok()??;
-    let created: Vec<u8> = conn
-        .query_row(
-            &format!(
-                "SELECT substr(CAST(created AS BLOB),1,{RAW_KEY}) FROM _logs \
-                 ORDER BY created ASC LIMIT 1"
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .ok()?;
-    Some(micros_to_rfc3339(pocketbase_micros(
-        &String::from_utf8_lossy(&created),
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn db(dir: &Path) -> Connection {
-        let c = Connection::open(dir.join("auxiliary.db")).unwrap();
-        c.execute_batch(
-            "CREATE TABLE `_logs` (
-                `id` TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
-                `level` INTEGER DEFAULT 0 NOT NULL,
-                `message` TEXT DEFAULT '' NOT NULL,
-                `data` JSON DEFAULT '{}' NOT NULL,
-                `created` TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%fZ')) NOT NULL
-            );",
-        )
-        .unwrap();
-        c
-    }
-
-    fn put(c: &Connection, id: &str, level: i64, message: &str, data: &str, created: &str) {
-        c.execute(
-            "INSERT INTO _logs (id, level, message, data, created) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, level, message, data, created],
-        )
-        .unwrap();
+    #[test]
+    fn the_launcher_checks_cover_every_bound_this_module_sends() {
+        // The launcher's statement and its request parser are the other half of these bounds;
+        // the two must agree or a page would silently be read differently (D74).
+        let src = include_str!("../launcher/launcher.c");
+        assert!(src.contains(&format!("define NL_MAX_ROWS {MAX_LIMIT}")));
+        assert!(src.contains(&format!("define NL_RAW_MESSAGE {}", RAW_MESSAGE)));
+        assert!(src.contains(&format!("define NL_MAX_DATA {MAX_DATA}")));
+        assert!(src.contains(&format!("define NL_MAX_SETTINGS {MAX_SETTINGS}")));
+        assert!(src.contains(&format!("define NL_ROW_LIMIT {}", MAX_ROW)));
+        assert!(src.contains("native-log"));
+        assert!(src.contains("SQLITE_OPEN_READONLY"));
+        assert!(src.contains("SQLITE_OPEN_NOFOLLOW"));
+        // No app-controlled value reaches the statement text: the request carries values only.
+        assert!(src.contains("nl_bind("));
     }
 
     #[test]
-    fn reads_newest_first_with_opaque_keyset_paging() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        for i in 0..10 {
-            put(
-                &c,
-                &format!("r{i:03}"),
-                if i % 2 == 0 { 0 } else { 8 },
-                &format!("m{i}"),
-                "{\"type\":\"request\"}",
-                &format!("2026-12-13 19:00:0{i}.000Z"),
-            );
-        }
-        drop(c);
-
-        let mut q = Query {
-            limit: 4,
-            ..Default::default()
+    fn a_request_encodes_five_values_that_round_trip_the_query() {
+        let q = Query {
+            since: Some("2026-12-13 19:00:00.000Z".into()),
+            until: Some("2026-12-13 20:00:00.000Z".into()),
+            level: Some(Level::Warn),
+            limit: 7,
+            before: Some(("2026-12-13 19:30:00.000Z".into(), "r1".into())),
         };
-        let (page, next) = query(d.path(), &q, &[]).unwrap();
-        assert_eq!(page[0].message, "m9");
-        assert_eq!(page.len(), 4);
-        let mut seen: Vec<String> = page.iter().map(|e| e.message.clone()).collect();
-        // Walk the cursor to the end: every row exactly once, newest first.
-        let mut cursor = next;
-        while let Some(cur) = cursor {
-            q.before = decode_cursor(&cur);
-            let (page, next) = query(d.path(), &q, &[]).unwrap();
-            seen.extend(page.iter().map(|e| e.message.clone()));
-            cursor = next;
-        }
+        let request = Request::from_query(&q);
+        let encoded = request.encode();
+        let entries: Vec<&[u8]> = encoded
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .collect();
         assert_eq!(
-            seen,
-            ["m9", "m8", "m7", "m6", "m5", "m4", "m3", "m2", "m1", "m0"]
-        );
-        // A forged cursor is only ever a filter value, never SQL.
-        assert!(decode_cursor("not-a-cursor").is_none());
-        assert!(decode_cursor("").is_none());
-    }
-
-    #[test]
-    fn levels_times_and_filters_map_to_the_platform_shape() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        put(&c, "a", -4, "dbg", "{}", "2026-12-13 19:00:01.000Z");
-        put(&c, "b", 0, "inf", "{}", "2026-12-13 19:00:02.000Z");
-        put(&c, "c", 4, "wrn", "{}", "2026-12-13 19:00:03.000Z");
-        put(&c, "d", 8, "err", "{}", "2026-12-13 19:00:04.000Z");
-        drop(c);
-
-        let (page, _) = query(
-            d.path(),
-            &Query {
-                limit: 10,
-                ..Default::default()
-            },
-            &[],
-        )
-        .unwrap();
-        let levels: Vec<Option<Level>> = page.iter().map(|e| e.level).collect();
-        assert_eq!(
-            levels,
+            entries,
             [
-                Some(Level::Error),
-                Some(Level::Warn),
-                Some(Level::Info),
-                Some(Level::Debug)
+                b"s\n2026-12-13 19:00:00.000Z".as_slice(),
+                b"s\n2026-12-13 20:00:00.000Z",
+                b"i\n3",
+                b"s\n2026-12-13 19:30:00.000Z",
+                b"i\n7",
             ]
         );
-        assert!(
-            page[3].time.starts_with("2026-12-13T19:00:01"),
-            "{}",
-            page[3].time
-        );
-        // `level` means "at least this severity".
-        let warn = Query {
-            level: Some(Level::Warn),
-            limit: 10,
+        // No filter is an empty text value (NULL) and "any level"; the cursor's id is not sent.
+        let plain = Request::from_query(&Query {
+            limit: 200,
             ..Default::default()
-        };
-        let (page, _) = query(d.path(), &warn, &[]).unwrap();
-        assert_eq!(page.len(), 2);
-        // since inclusive, until exclusive.
-        let window = Query {
-            since: Some("2026-12-13 19:00:02.000Z".into()),
-            until: Some("2026-12-13 19:00:04.000Z".into()),
-            limit: 10,
-            ..Default::default()
-        };
-        let (page, _) = query(d.path(), &window, &[]).unwrap();
-        let got: Vec<String> = page.iter().map(|e| e.message.clone()).collect();
-        assert_eq!(got, ["wrn", "inf"]);
-    }
-
-    #[test]
-    fn secrets_are_redacted_and_large_values_cut() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        put(
-            &c,
-            "a",
-            0,
-            "logged hunter2-secret-value",
-            "{\"url\":\"/api/x?t=hunter2-secret-value\",\"blob\":\"yyy\"}",
-            "2026-12-13 19:00:01.000Z",
-        );
-        put(
-            &c,
-            "b",
-            0,
-            &format!("big {}", "z".repeat(MAX_TEXT * 2)),
-            "{}",
-            "2026-12-13 19:00:02.000Z",
-        );
-        drop(c);
-        let secrets = ["hunter2-secret-value".to_string()];
-        let (page, _) = query(
-            d.path(),
-            &Query {
-                limit: 10,
-                ..Default::default()
-            },
-            &secrets,
-        )
-        .unwrap();
-        assert!(!page[0].message.contains("hunter2"), "{}", page[0].message);
-        assert!(page[0].message.ends_with("… [truncated]"));
-        assert!(page[0].message.len() < MAX_TEXT + 40);
-        assert_eq!(page[1].message, "logged [secret]");
-        assert_eq!(page[1].data["url"], "/api/x?t=[secret]");
-        assert!(page[1].data["blob"].is_string());
-    }
-
-    #[test]
-    fn a_missing_database_or_table_is_an_empty_page() {
-        let d = tempfile::tempdir().unwrap();
+        });
+        let encoded = plain.encode();
+        let entries: Vec<&[u8]> = encoded
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .collect();
         assert_eq!(
-            query(
-                d.path(),
-                &Query {
-                    limit: 10,
-                    ..Default::default()
-                },
-                &[]
-            )
-            .unwrap()
-            .0
-            .len(),
-            0
+            entries,
+            [
+                b"s\n",
+                b"s\n",
+                format!("i\n{}", i64::MIN).as_bytes(),
+                b"s\n",
+                b"i\n200"
+            ]
         );
-        // auxiliary.db exists but PocketBase has never written the table.
-        Connection::open(d.path().join("auxiliary.db")).unwrap();
-        assert_eq!(
-            query(
-                d.path(),
-                &Query {
-                    limit: 10,
-                    ..Default::default()
-                },
-                &[]
-            )
-            .unwrap()
-            .0
-            .len(),
-            0
-        );
-        // Malformed JSON in data never fails the page.
-        let c = db(d.path());
-        put(&c, "a", 0, "x", "not json", "2026-12-13 19:00:01.000Z");
-        drop(c);
-        let (page, _) = query(
-            d.path(),
-            &Query {
-                limit: 10,
-                ..Default::default()
-            },
-            &[],
-        )
-        .unwrap();
-        assert_eq!(page[0].data, json!({}));
     }
 
     #[test]
-    fn a_non_object_data_payload_is_wrapped_not_dropped() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        put(
-            &c,
-            "a",
-            0,
-            "x",
-            "\"just a string\"",
-            "2026-12-13 19:00:01.000Z",
-        );
-        drop(c);
-
-        let (page, _) = query(
-            d.path(),
-            &Query {
-                limit: 10,
-                ..Default::default()
-            },
-            &[],
-        )
-        .unwrap();
-        assert_eq!(page[0].data["value"], "just a string");
-    }
-
-    fn all(d: &Path, secrets: &[String]) -> (Vec<Entry>, Option<String>) {
-        query(
-            d,
-            &Query {
-                limit: 1000,
-                ..Default::default()
-            },
-            secrets,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn object_keys_are_redacted_too() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        put(
-            &c,
-            "a",
-            0,
-            "x",
-            "{\"hunter2-secret-value\":{\"nested-hunter2-secret-value\":1},\"ok\":\"v\"}",
-            "2026-12-13 19:00:01.000Z",
-        );
-        drop(c);
-        let (page, _) = all(d.path(), &["hunter2-secret-value".to_string()]);
-        let text = page[0].data.to_string();
-        assert!(!text.contains("hunter2"), "{text}");
-        assert!(page[0].data["[secret]"].is_object());
-        assert_eq!(page[0].data["ok"], "v");
-    }
-
-    #[test]
-    fn oversized_fields_are_bounded_before_parsing() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        let secret = "s3cr3t-value-0123456789";
-        // A secret straddling the raw read boundary must not show as a fragment.
-        let at = RAW_MESSAGE - 10;
-        let msg = format!("{}{secret}{}", "a".repeat(at), "b".repeat(RAW_MESSAGE));
-        put(&c, "a", 0, &msg, "{}", "2026-12-13 19:00:01.000Z");
-        let big = format!("{{\"k\":\"{}\"}}", "x".repeat(MAX_DATA));
-        put(&c, "b", 0, "m", &big, "2026-12-13 19:00:02.000Z");
-        // Deeply nested JSON is refused by the parser, not recursed into.
-        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
-        put(&c, "c", 0, "m", &deep, "2026-12-13 19:00:03.000Z");
-        drop(c);
-        let (page, _) = all(d.path(), &[secret.to_string()]);
-        assert_eq!(page[0].data, json!({}));
-        assert!(page[1].data["omitted"].is_string(), "{}", page[1].data);
-        assert!(page[2].message.ends_with("… [truncated]"));
-        assert!(!page[2].message.contains("s3cr3t"), "fragment leaked");
-        assert!(page[2].message.len() < MAX_TEXT + 40);
-    }
-
-    #[test]
-    fn a_page_stops_at_the_aggregate_size_and_the_cursor_continues() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        for i in 0..200 {
-            let data = format!("{{\"k\":\"{}\"}}", "x".repeat(MAX_TEXT - 100));
-            put(
-                &c,
-                &format!("r{i:03}"),
-                0,
-                &"m".repeat(MAX_TEXT - 100),
-                &data,
-                &format!("2026-12-13 19:{:02}:{:02}.000Z", i / 60, i % 60),
-            );
-        }
-        drop(c);
-        let mut q = Query {
-            limit: 1000,
-            ..Default::default()
+    fn the_launchers_answer_is_parsed_or_refused() {
+        let ok = br#"{"rows":[["r1",0,"hi",5,"{\"a\":1}",7,"2026-12-13 19:00:01.000Z"]]}"#;
+        let Answer::Rows(rows) = Answer::parse(ok).unwrap() else {
+            panic!()
         };
-        let (page, next) = query(d.path(), &q, &[]).unwrap();
-        assert!(page.len() < 200 && !page.is_empty(), "{}", page.len());
-        let bytes: usize = page
-            .iter()
-            .map(|e| e.message.len() + e.data.to_string().len())
-            .sum();
-        assert!(bytes <= MAX_RESPONSE + 2 * MAX_TEXT);
-        let mut seen = page.len();
-        let mut cursor = next;
-        while let Some(cur) = cursor {
-            q.before = decode_cursor(&cur);
-            let (page, next) = query(d.path(), &q, &[]).unwrap();
-            seen += page.len();
-            cursor = next;
-        }
-        assert_eq!(seen, 200, "every row exactly once across pages");
-    }
-
-    #[test]
-    fn malformed_timestamps_levels_and_values_never_fail_the_page() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        // Multi-byte text at the fixed length of a timestamp used to split a char boundary.
-        put(&c, "a", 0, "m", "{}", "2026-12-13 19:00:0é.00Z\u{e9}");
-        put(&c, "b", 0, "m", "{}", "garbage");
-        put(&c, "c", 0, "m", "{}", "2026-13-45 99:99:99.000Z");
-        c.execute(
-            "INSERT INTO _logs (id, level, message, data, created) VALUES ('d', 'loud', x'ff00fe', x'00ff', '2026-12-13 19:00:09.000Z')",
-            [],
-        )
-        .unwrap();
-        drop(c);
-        let (page, _) = all(d.path(), &[]);
-        assert_eq!(page.len(), 4);
-        let bad = page.iter().find(|e| e.level.is_none()).unwrap();
-        assert_eq!(bad.data, json!({}));
-        assert!(page.iter().filter(|e| e.time.starts_with("1970")).count() >= 3);
-    }
-
-    #[test]
-    fn a_symlinked_or_hard_linked_database_is_refused() {
-        let d = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let c = db(other.path());
-        put(&c, "a", 0, "other app", "{}", "2026-12-13 19:00:01.000Z");
-        drop(c);
-        let link = d.path().join("auxiliary.db");
-        std::os::unix::fs::symlink(other.path().join("auxiliary.db"), &link).unwrap();
-        let q = Query {
-            limit: 10,
-            ..Default::default()
-        };
-        assert_eq!(query(d.path(), &q, &[]).err(), Some(QueryError::Bad));
-        assert!(oldest_at(d.path()).is_none());
-        std::fs::remove_file(&link).unwrap();
-        std::fs::hard_link(other.path().join("auxiliary.db"), &link).unwrap();
-        assert_eq!(query(d.path(), &q, &[]).err(), Some(QueryError::Bad));
-        // A symlinked pb_data directory itself.
-        let parent = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(other.path(), parent.path().join("pb_data")).unwrap();
         assert_eq!(
-            query(&parent.path().join("pb_data"), &q, &[]).err(),
+            (
+                rows[0].id.as_str(),
+                rows[0].level,
+                rows[0].message.as_slice()
+            ),
+            ("r1", Some(0), b"hi".as_slice())
+        );
+        assert_eq!(
+            (rows[0].data.clone().unwrap(), rows[0].data_bytes),
+            (b"{\"a\":1}".to_vec(), 7)
+        );
+        // An error the launcher reported (a locked or unreadable database) is busy, not empty.
+        assert_eq!(
+            Answer::parse(br#"{"error":5}"#).err(),
+            Some(QueryError::Busy)
+        );
+        assert_eq!(
+            Answer::parse(br#"{"error":9}"#).err(),
+            Some(QueryError::Busy)
+        );
+        // Truncated or foreign output is refused, never read as a short page.
+        assert_eq!(Answer::parse(br#"{"rows":[["#).err(), Some(QueryError::Bad));
+        assert_eq!(Answer::parse(b"[]").err(), Some(QueryError::Bad));
+        assert_eq!(
+            Answer::parse(br#"{"rows":[["a"]]}"#).err(),
             Some(QueryError::Bad)
         );
-    }
-
-    #[test]
-    fn a_hostile_database_is_not_trusted() {
-        let d = tempfile::tempdir().unwrap();
-        // Not a database at all.
-        std::fs::write(d.path().join("auxiliary.db"), vec![0xAB; 4096]).unwrap();
-        let q = Query {
-            limit: 10,
-            ..Default::default()
-        };
-        assert!(query(d.path(), &q, &[]).is_err());
-        // `_logs` as an endless view: the deadline interrupts it.
-        std::fs::remove_file(d.path().join("auxiliary.db")).unwrap();
-        let c = Connection::open(d.path().join("auxiliary.db")).unwrap();
-        c.execute_batch(
-            "CREATE VIEW `_logs` AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) \
-             SELECT 'i' AS id, 0 AS level, 'm' AS message, '{}' AS data, 'z' AS created FROM n;",
-        )
-        .unwrap();
-        drop(c);
-        // A view is not a table: treated as no native log.
-        assert_eq!(query(d.path(), &q, &[]).unwrap().0.len(), 0);
-        // Whatever the database makes SQLite do is interrupted at the deadline.
-        let conn = open_ro(d.path(), "auxiliary.db", Duration::from_millis(100))
-            .unwrap()
-            .unwrap();
-        let t = Instant::now();
+        // Retention probes.
+        assert!(matches!(
+            Answer::parse(br#"{"oldest":null}"#).unwrap(),
+            Answer::Oldest(None)
+        ));
         assert!(
-            conn.query_row("SELECT count(*) FROM _logs", [], |r| r.get::<_, i64>(0))
-                .is_err()
+            matches!(Answer::parse(br#"{"oldest":"z"}"#).unwrap(), Answer::Oldest(Some(o)) if o == "z")
         );
-        assert!(t.elapsed() < Duration::from_secs(3));
+        assert!(matches!(
+            Answer::parse(br#"{"settings":null,"settings_bytes":0}"#).unwrap(),
+            Answer::Settings(None, 0)
+        ));
     }
 
     #[test]

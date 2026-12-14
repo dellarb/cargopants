@@ -7,7 +7,8 @@
 # Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups;
 #                       plus the fan-out shards that scripts/test.sh runs in separate containers:
 #                       the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
-#                       phase4-scheduled-gated phase4-scheduled-close phase4-memory, and
+#                       phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log
+#                       phase4-memory, and
 #                       gateway-pb2 gateway-rest notifications-delivery notifications-rest
 #                       phase3-eviction phase3-rest releases-interrupted releases-rest)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:

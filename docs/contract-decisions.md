@@ -3102,7 +3102,10 @@ operator and to an agent.
   write, cannot recover or checkpoint a crashed worker's WAL, and cannot hold a
   write lock that would delay a worker. Verified on the pinned 0.43.1: read-only
   reads during live traffic (13 170 reads, no error, no stale view) and over a
-  crashed worker's hot WAL (the rows the WAL held were returned).
+  crashed worker's hot WAL (the rows the WAL held were returned). **D82** adds one
+  refinement: the query runs under the app's own identity rather than the gateway's,
+  because opening a WAL database creates its `-wal`/`-shm` side files, owned by
+  whoever opened it. Everything else here is unchanged.
 - **No lifecycle side effects.** A read never starts, wakes, stops or restarts a
   worker. A dormant, disabled, stopped or crashed app's retained log is readable;
   the platform's Clear (`DELETE /logs`) never touches `_logs`, and this endpoint
@@ -3310,3 +3313,51 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
 - **Dashboard.** A red `disabled` pill shows in the apps table and the app page, with an
   Enable / Disable button in each.
 
+### D82 — A native-log read runs as the app, never as the gateway (amends D74)
+
+**Choice.** Everything D74 established about PocketBase's own log — host-only,
+read-only, bounded, redacted, no lifecycle side effects, the same page shape — stands
+unchanged. What changes is *who* runs the query: the read is executed under the app's
+own uid/gid through the platform's existing launcher (`launcher/launcher.c`, a
+`native-log` mode), the same pre-exec identity switch every worker and provisioning
+step already goes through, instead of opening the database in the gateway's process.
+
+- **Why.** Opening a SQLite WAL database creates its `-wal` and `-shm` side files if
+  they are missing, owned by whoever opened it. A worker's exit removes them, but a
+  read made in the instant between the app's last close and that cleanup opened the
+  database **as the gateway** (which holds `DAC_OVERRIDE`) and could leave a
+  gateway-owned pair behind. The app's next write then failed with
+  `SQLITE_CANTOPEN`, so the next scheduled wake never ran. Reproduced on ARM64; the
+  failure is silent, so the rule is not narrowed to one platform.
+- **The fix, not a workaround.** The read's identity is the app's, so every file its
+  open creates is the app's own, exactly as the worker's own opens are. Nothing is
+  pre-created, chowned, deleted or repaired, no `immutable` mode is used on a live
+  database, and the scheduler, the worker-close path and the backup machinery are
+  untouched. Reading while stopped, dormant, disabled or crashed is unchanged, and a
+  read still never starts, wakes or stops a worker.
+- **What was wrong before, exactly.** The `mode=ro` read of `auxiliary.db`, and the
+  retention note's read of `data.db`, both opened the app's databases in the gateway's
+  process. Verified with the new e2e test run against the old code: reading the log of a
+  dormant app left `data.db-shm`/`data.db-wal` owned by uid 10001 (the gateway) in the
+  app's `pb_data`.
+- **The launcher mode.** `launcher native-log BINARY DATA_DIR (rows|settings) LANDLOCK`
+  verifies the app identity with the same `verify_identity()` every mode uses, runs the
+  same hardening (`no_new_privs`, 2 GiB file cap, 512 fds, private session and working
+  directory) and refuses anything else with exit 125. It applies the same Landlock policy
+  as `serve` when the gateway's mode uses it (`pb_data` read/write, so SQLite may create
+  the side files as the app) and needs no capabilities. The statement text there is fixed
+  and identical to the one the gateway used to run; the file checks are the same (regular
+  entry, `nlink == 1`, `NOFOLLOW`); the connection is read-only, `query_only`,
+  `DEFENSIVE`, with `trusted_schema` off, a 16 MiB value limit and the same 5 s
+  interrupt. Only bound *values* travel on stdin (`KIND\nVALUE\0` entries), so an
+  app-controlled value still cannot become SQL, and the raw rows come back as JSON.
+- **Unchanged bounds, decoding and output.** Raw field bounds (32 KiB message, 64 KiB
+  `data`, 64-byte `id`/`created`), lossy decoding, redaction, the 8 KiB text cut, the
+  1 MiB page cap and the four-read concurrency cap all stay in the gateway. Invalid
+  UTF-8 in the raw read becomes U+FFFD, which is what the lossy decode produced before.
+- **Failure.** An app without an identity yet (only before its first start assigns one)
+  answers `503 app_unavailable`; a launcher refusal is the same. A missing database is
+  still an empty page; a hostile, locked or slow one is still `503`.
+- **Retention note.** `retention.oldest` comes from the same launcher read;
+  `retention.max_days` is read the same way from `data.db` and is still `null` when
+  PocketBase's settings cannot be read, so the contract is unchanged.

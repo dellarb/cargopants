@@ -12,7 +12,9 @@ FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789
 # TARGETARCH (automatic under BuildKit) keys the cargo cache mounts below, so
 # amd64 and arm64 artifacts never share a target directory.
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
+# libseccomp: the launcher's network filter. libsqlite3-dev: the launcher's native-log mode
+# (D82) reads PocketBase's own log as the app, so libsqlite3-0 ships in the runtime image.
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -35,16 +37,16 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     cargo build --release --locked; \
     eval "$(target/release/gateway names | sed 's/^/export /')"; \
     mkdir -p /out/bin /out/libexec /out/test; \
-    gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
+    gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -lsqlite3 -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
     cp -r launcher/cron /out/libexec/cron; \
     gcc -static -O2 -Wall -Wextra -Werror launcher/native-check.c -o /out/test/native-check; \
-    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
+    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -lsqlite3 -o /out/test/launcher-abi99
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
