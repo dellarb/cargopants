@@ -1100,6 +1100,8 @@ async function main() {
     await page.getByRole("button", { name: "Import app" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.locator("input[type=file]").setInputFiles(exportedPath);
+    assert.equal(await dialog.getByLabel(/^Data if present/).isChecked(), true);
+    assert.equal(await dialog.getByLabel(/^Variables if present/).isChecked(), true);
     assert.equal(await dialog.getByPlaceholder(/passphrase/).count(), 0, "there is no passphrase any more");
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-copy");
     await dialog.getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");

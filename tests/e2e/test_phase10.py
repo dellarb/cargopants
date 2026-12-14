@@ -144,6 +144,13 @@ class DelegatedAdministration(unittest.TestCase):
             source_managed = original - humans
             self.assertEqual(len(source_managed), 1)
             self.exercise(source, legacy, record, collection, policy)
+            status, _, auth = source.host(HOST, "POST", "/api/collections/_superusers/auth-with-password",
+                                          body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+            self.assertEqual(status, 200)
+            status, _, _ = source.host(HOST, "PATCH", "/api/settings",
+                                        headers={"Authorization": auth["token"]},
+                                        body={"s3": {"enabled": False, "secret": "synthetic-storage-secret"}})
+            self.assertEqual(status, 200)
             self.request(source, "PUT", "/policy", 204, policy)
             self.request(source, "POST", "/identity/rotate", 204)
             self.assertEqual(source.host(HOST)[0], 200)
@@ -165,10 +172,8 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 200, blob[:300] if status != 200 else None)
             vanilla = root / "vanilla"
             with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-                managed_id = next(iter(source_managed)).encode()
-                for name in archive.namelist():
-                    if name.startswith("pb_data/data.db"):
-                        self.assertNotIn(managed_id, archive.read(name))
+                identity = json.loads(archive.read("identity.json"))["identity"]
+                self.assertEqual({identity["id"]}, source_managed)
                 for secret in (b"fixture-smtp-original-abcdef", b"fixture-smtp-replacement-fedcba"):
                     for name in archive.namelist():
                         self.assertNotIn(secret, archive.read(name))
@@ -183,28 +188,28 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 200, activation)
             self.assert_content(destination.port, DEST, record)
             self.assertEqual(destination.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, key=DEST_KEY)[0], 200)
-            # The import gets its own fresh identity: the source's is not carried and no
-            # delegated access exists until a host enrolls the app.
-            fresh = self.native_superusers(destination.port, DEST)
-            self.assertEqual(len(fresh), len(original))
-            self.assertEqual(fresh & original, original - source_managed)
-            self.request(destination, "GET", "/settings", 403, key=DEST_KEY)
-            self.request(destination, "PUT", "/policy", 204, policy, key=DEST_KEY)
-            self.assertEqual(destination.host(DEST)[0], 200)
-            self.assertEqual(self.native_superusers(destination.port, DEST), fresh)
+            self.assertEqual(self.native_superusers(destination.port, DEST), original)
             imported_settings = self.request(destination, "GET", "/settings", 200, key=DEST_KEY)
             self.assertEqual(imported_settings["appName"], "Synthetic display name")
             self.assertEqual(imported_settings["smtp"]["host"], "localhost")
 
+            hooks = vanilla / "pb_hooks"
+            hooks.mkdir()
+            (hooks / "check.pb.js").write_text(
+                'routerAdd("GET", "/check", (e) => { const s = $app.settings();'
+                'return e.json(200, [s.smtp.password === "fixture-smtp-replacement-fedcba",'
+                's.s3.secret === "synthetic-storage-secret"]) })')
             port = free_port()
             with subprocess.Popen([str(POCKETBASE), "serve", f"--http=127.0.0.1:{port}",
-                                   f"--dir={vanilla / 'pb_data'}", "--automigrate=false"],
+                                   f"--dir={vanilla / 'pb_data'}", f"--hooksDir={hooks}", "--automigrate=false", "--encryptionEnv=TEST_KEY"],
+                                  env={**os.environ, "TEST_KEY": identity["settings_key"]},
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
                 try:
                     wait_for(lambda: http(port, "GET", "/api/health", "127.0.0.1")[0] == 200,
                              10, "vanilla PocketBase readiness")
+                    self.assertEqual(http(port, "GET", "/check", "127.0.0.1")[2], [True, True])
                     self.assert_content(port, "127.0.0.1", record, admin=True)
-                    self.assertEqual(self.native_superusers(port, "127.0.0.1"), original - source_managed)
+                    self.assertEqual(self.native_superusers(port, "127.0.0.1"), original)
                 finally:
                     process.terminate()
 

@@ -40,12 +40,12 @@ routerAdd("GET", "/api/notes/hold", (e) => {
 CRON_HOOK = 'cronAdd("portable-schedule", "0 0 1 1 *", () => {})'
 
 
-def import_body(data, **options):
+def import_body(blob, **options):
     boundary = "local-phase5-boundary"
     chunks = [
         f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
         'Content-Type: application/zip\r\n\r\n'.encode(),
-        data,
+        blob,
         f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="options"\r\n'
         'Content-Type: application/json\r\n\r\n'.encode(),
         json.dumps(options).encode(),
@@ -114,7 +114,7 @@ class Portability(unittest.TestCase):
                                        "PLATFORM_IDLE_TIMEOUT": {"value": "2"},
                                        "PLATFORM_MEMORY_LIMIT": {"value": "268435456"},
                                        "PLATFORM_STORAGE_ALLOWANCE": {"value": allow},
-                                       # D66: a grant that must not survive an import.
+                                       # D66: carried unless overridden.
                                        "PLATFORM_LAN_EGRESS": {"value": "on"},
                                        "PLATFORM_ADMIN_UI": {"value": "on"}})
         self.assertEqual(s, 200, b)
@@ -201,7 +201,7 @@ class Portability(unittest.TestCase):
                 database = root / "exported.db"
                 database.write_bytes(z.read("pb_data/data.db"))
             with sqlite3.connect(database) as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM _superusers").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM _superusers").fetchone()[0], 1)
             dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
             status, _, imported = import_app(dst, blob)
             self.assertEqual(status, 201, imported)
@@ -280,7 +280,8 @@ class Portability(unittest.TestCase):
                 for name, digest in meta["files"].items():
                     self.assertEqual(sha256(z.read(name)).hexdigest(), digest)
                 for name in z.namelist():
-                    self.assertIn(name.split("/")[0], {"backup.json", "release", "pb_data", "variables.json"})
+                    self.assertIn(name.split("/")[0], {"backup.json", "release", "pb_data", "variables.json", "identity.json"})
+                identity = json.loads(z.read("identity.json"))["identity"]
                 z.extractall(vanilla)
             for sensitive in (src_key, BOOTSTRAP):
                 self.assertNotIn(sensitive.encode(), blob)
@@ -297,6 +298,8 @@ class Portability(unittest.TestCase):
             self.assertEqual((imported["hostname"], imported["state"]["lifecycle"], imported["state"]["mode"],
                               imported["resources"]["scheduled_jobs"]["status"]), (DEST, "undeployed", "on-demand", "unknown"))
             self.assertEqual(dst.host(DEST)[0], 503)
+            for folder, relative in [("release", "releases/1.0.0"), ("pb_data", "pb_data")]:
+                self.assertEqual(tree_hash(vanilla / folder), tree_hash(dst.data / "apps/notes" / relative))
             with dst.db() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM cron_schedules WHERE app_id='notes'").fetchone())
                 self.assertIsNone(db.execute("SELECT 1 FROM keys WHERE app_id='notes'").fetchone())
@@ -304,8 +307,8 @@ class Portability(unittest.TestCase):
             variables = dst.api("GET", "/api/v1/apps/notes/variables", key=DEST_KEY)[2]
             self.assertNotIn(SECRET, json.dumps(variables))
             vars_by_name = {v["name"]: v for v in variables["variables"]}
-            for k, v in {"PLATFORM_ADMIN_UI": "off", "PLATFORM_EGRESS": "off",
-                         "PLATFORM_LAN_EGRESS": "off",
+            for k, v in {"PLATFORM_ADMIN_UI": "on", "PLATFORM_EGRESS": "off",
+                         "PLATFORM_LAN_EGRESS": "on",
                          "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
                          "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():
                 self.assertEqual(vars_by_name[k]["value"], v)
@@ -322,16 +325,46 @@ class Portability(unittest.TestCase):
             info = dst.host(DEST, path="/api/notes/info")[2]
             self.assertEqual((info["greeting"], info["secret_sha256"]),
                              ("portable hello", sha256(SECRET.encode()).hexdigest()))
-            self.assertEqual(dst.host(DEST, path="/_/")[0], 403)
+            self.assertEqual(dst.host(DEST, path="/_/")[0], 200)
             self.assert_content(dst.port, DEST, record)
             self.assertEqual(dst.set_vars("notes", {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
             self.assertEqual(dst.host(DEST, "POST", "/api/collections/_superusers/auth-with-password",
                                      body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})[0], 200)
             self.assert_sibling(dst, sibling)
             self.clean(dst, ["notes", "sibling"])
+            for data in (True, False):
+                for variables in (True, False):
+                    app = f"copy{int(data)}{int(variables)}"
+                    status, _, result = import_app(dst, blob, id=app, data=data, variables=variables,
+                                                   security={"lan_egress": "off"})
+                    self.assertEqual(status, 201, result)
+                    rows = dst.api("GET", f"/api/v1/apps/{app}/variables", key=DEST_KEY)[2]["variables"]
+                    values = {v["name"]: v["value"] for v in rows}
+                    self.assertEqual(values["PLATFORM_LAN_EGRESS"], "off")
+                    self.assertEqual("NOTES_SECRET" in values, variables)
+                    if not variables:
+                        self.assertNotIn("NOTES_GREETING", values)
+                        self.assertEqual(dst.set_vars(app, {"NOTES_GREETING": {"value": "fresh"}}, DEST_KEY)[0], 200)
+                    self.assertEqual(dst.activate(app, "1.0.0", DEST_KEY)[0], 200)
+                    host = f"{app}.{DEST_BASE}"
+                    self.assertEqual(dst.host(host, path=f"{RECORDS}/{record[0]}")[0], 200 if data else 404)
+                    self.assertEqual(dst.host(host, path="/api/notes/info")[2]["greeting"],
+                                     "portable hello" if variables else "fresh")
             dst.stop()
             src.start()
             self.assertEqual(src.host(HOST, path=f"{RECORDS}/{record[0]}")[2]["title"], "portable note")
+            backup = src.api("GET", BACKUPS)[2]["backups"][0]["id"]
+            for data in (True, False):
+                for variables in (True, False):
+                    self.assertEqual(src.set_vars("notes", {"NOTES_GREETING": {"value": "later"}})[0], 200)
+                    self.assertEqual(src.host(HOST, "PATCH", f"{RECORDS}/{record[0]}", body={"title": "later"})[0], 200)
+                    status, _, result = src.api("POST", "/api/v1/apps/notes/restores",
+                                                {"id": backup, "confirm": True, "data": data, "variables": variables})
+                    self.assertEqual(status, 200, result)
+                    self.assertEqual(src.host(HOST, path=f"{RECORDS}/{record[0]}")[2]["title"],
+                                     "portable note" if data else "later")
+                    self.assertEqual(src.host(HOST, path="/api/notes/info")[2]["greeting"],
+                                     "portable hello" if variables else "later")
             src.stop()
 
             # An independent stock PocketBase process, using only extracted native data and release.
@@ -340,8 +373,8 @@ class Portability(unittest.TestCase):
             with subprocess.Popen([str(POCKETBASE), "serve", f"--http=127.0.0.1:{port}",
                                    f"--dir={vanilla / 'pb_data'}", f"--hooksDir={release / 'pb_hooks'}",
                                    f"--migrationsDir={release / 'pb_migrations'}",
-                                   f"--publicDir={release / 'pb_public'}"], stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, env={**os.environ, "HOME": str(vanilla)}) as pb:
+                                   f"--publicDir={release / 'pb_public'}", "--encryptionEnv=TEST_KEY"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, env={**os.environ, "HOME": str(vanilla), "TEST_KEY": identity["settings_key"]}) as pb:
                 try:
                     wait_for(lambda: http(port, "GET", "/api/health", "127.0.0.1")[0] == 200, 10, "vanilla readiness")
                     self.assert_content(port, "127.0.0.1", record, admin=True)
@@ -365,20 +398,6 @@ class Portability(unittest.TestCase):
             small_allowance = {**bad_settings, "PLATFORM_IDLE_TIMEOUT": "2", "PLATFORM_STORAGE_ALLOWANCE": "1048576"}
             too_much = rebuild_zip(blob, {"pb_data/synthetic.bin": b"x" * (1024 * 1024)},
                                    {"platform_settings": small_allowance}, repair_hashes=True)
-            without_user = root / "without-user"
-            with zipfile.ZipFile(io.BytesIO(blob)) as data:
-                for name in data.namelist():
-                    if name.startswith("pb_data/data.db"):
-                        data.extract(name, without_user)
-            database = without_user / "pb_data" / "data.db"
-            with sqlite3.connect(database) as conn:
-                conn.execute("DELETE FROM _superusers")
-            with sqlite3.connect(database) as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            no_superuser = rebuild_zip(blob, {
-                "pb_data/data.db": database.read_bytes(),
-                "pb_data/data.db-wal": None, "pb_data/data.db-shm": None,
-            }, repair_hashes=True)
             cases = [
                 (b"ordinary truncated file", {}, 422, "archive_invalid"),
                 (rebuild_zip(blob, {"readme.txt": b"unexpected"}), {}, 422, "archive_invalid"),
@@ -392,8 +411,8 @@ class Portability(unittest.TestCase):
                 (blob, {"id": "sibling"}, 409, "app_exists"),
                 (blob, {"hostnames": ["sibling.example.test"]}, 409, "hostname_taken"),
                 (blob, {"hostnames": [MGMT_HOST]}, 409, "hostname_taken"),
-                (blob, {"superuser": {"email": "admin@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
-                (blob, {"superuser": {"email": "ADMIN@example.test", "password": USER_PASSWORD}}, 409, "superuser_exists"),
+                (blob, {"superuser": {"email": "admin@example.test", "password": USER_PASSWORD}}, 422, "validation_failed"),
+                (blob, {"superuser": {"email": "ADMIN@example.test", "password": USER_PASSWORD}}, 422, "validation_failed"),
                 (too_much, {}, 507, "storage_allowance_exceeded"),
             ]
             for data, options, status, error in cases:
@@ -411,12 +430,12 @@ class Portability(unittest.TestCase):
                 self.clean(dst, ["sibling"])
                 self.assert_sibling(dst, sibling)
             self.assertEqual(dst.api("PATCH", "/api/v1/host/settings", {"storage_floor_bytes": 0}, key=DEST_KEY)[0], 200)
-            s, _, b = import_app(dst, blob, id="copy", hostnames=["copy.example.test"],
+            s, _, b = import_app(dst, blob, data=False, id="copy", hostnames=["copy.example.test"],
                                  superuser={"email": "added@example.test", "password": USER_PASSWORD})
             self.assertEqual(s, 201, b)
             self.assertEqual(dst.activate("copy", "1.0.0", DEST_KEY)[0], 200)
             self.assertEqual(dst.set_vars("copy", {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
-            for email, password in [("added@example.test", USER_PASSWORD), ("admin@example.test", SUPERUSER_PASSWORD)]:
+            for email, password in [("added@example.test", USER_PASSWORD)]:
                 self.assertEqual(dst.host("copy.example.test", "POST", "/api/collections/_superusers/auth-with-password",
                                          body={"identity": email, "password": password})[0], 200)
             self.assert_sibling(dst, sibling)

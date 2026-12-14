@@ -83,16 +83,6 @@ impl Provision for FakeProvisioner {
             Ok(())
         })
     }
-    fn provision_managed_unkeyed<'a>(
-        &'a self,
-        p: &'a Platform,
-        id: &'a str,
-        uid: u32,
-        path: &'a Path,
-        payload: Value,
-    ) -> BoxFuture<'a, Result<(), ProvisionError>> {
-        self.provision_managed(p, id, uid, path, payload, "")
-    }
     fn provision<'a>(
         &'a self,
         p: &'a Platform,

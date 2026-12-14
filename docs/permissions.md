@@ -77,10 +77,10 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | local backup settings, status and history; app keys cannot read them (D59) | |
 | PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers, retention and what each archive holds; nothing runs implicitly (D59, D80) | |
 | POST | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | manual archive now, variables and data optional; app keys refused (D80) | |
-| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the stored plain ZIP; app keys refused (D80) | |
+| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the private plaintext ZIP including selected credentials; app keys refused (D80) | |
 | DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | removes one archive of this app (D80) | |
 | POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive, data and variables optional; app keys refused (D59, D80) | |
-| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app from an archive, names checked before provisioning and at publication (D18, D51, D80) | |
+| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app with selected data and variables, destination routes and security overrides (D18, D51, D80) | |
 | PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
 | GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |

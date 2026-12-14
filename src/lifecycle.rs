@@ -439,15 +439,13 @@ pub enum StartReason {
     Rollback,
     /// A variable/settings change restarting a running worker (D11).
     SettingsRestart,
-    /// The relaunch after an export snapshot (D17).
-    ExportRestore,
     /// D59: the relaunch after a scheduled or pre-activation backup.
     BackupRestore,
     /// D59: the validation start of a restored data pair before it is kept.
     DataRestore,
 }
 impl StartReason {
-    pub const ALL: [StartReason; 13] = [
+    pub const ALL: [StartReason; 12] = [
         StartReason::Request,
         StartReason::RequestRecovery,
         StartReason::CronWake,
@@ -458,7 +456,6 @@ impl StartReason {
         StartReason::Activation,
         StartReason::Rollback,
         StartReason::SettingsRestart,
-        StartReason::ExportRestore,
         StartReason::BackupRestore,
         StartReason::DataRestore,
     ];
@@ -474,7 +471,6 @@ impl StartReason {
             StartReason::Activation => "activation",
             StartReason::Rollback => "rollback",
             StartReason::SettingsRestart => "settings_restart",
-            StartReason::ExportRestore => "export_restore",
             StartReason::BackupRestore => "backup_restore",
             StartReason::DataRestore => "data_restore",
         }
@@ -2515,12 +2511,6 @@ async fn run_provision(
             started.elapsed().as_millis()
         )
     };
-    // Sanitizing a snapshot can remove its only superuser. It is never served
-    // until import has provisioned a fresh identity.
-    let allow_empty = matches!(
-        request.get("managed").and_then(|v| v.as_str()),
-        Some("export" | "export_finish")
-    );
     let payload = zeroize::Zeroizing::new(serde_json::to_vec(&request).expect("json"));
     drop(request);
     let stderr = child.stderr.take().expect("piped launcher stderr");
@@ -2613,15 +2603,9 @@ async fn run_provision(
             (Some(s), Some(r))
                 if s.success()
                     && r["ok"] == true
-                    && r["count"].as_u64().is_some_and(|n| {
-                        if allow_empty {
-                            true
-                        } else if importing {
-                            n > 0
-                        } else {
-                            n == 1
-                        }
-                    }) =>
+                    && r["count"]
+                        .as_u64()
+                        .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
             {
                 Ok(())
             }

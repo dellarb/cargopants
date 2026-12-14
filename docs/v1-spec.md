@@ -401,18 +401,18 @@ GET    /api/v1/apps/{id}/logs
   variables and a consistent `pb_data` including files.
   - Creating one stops the worker for the copy, respects maintenance and state,
     and restores the prior mode afterwards.
-  - Excluded: API keys and host credentials.
-  - Nothing is encrypted and there is no passphrase: the ZIP carries native
-    `pb_data` (account records and password hashes) and, with the variables
-    part, every secret in plaintext, so an archive must be handled as
-    sensitive data by the operator.
+  - Carry backup settings and preserve all selected bytes. Data includes
+    native accounts, managed identity, pending rotation, policy and settings
+    key. Variables includes ordinary and secret values. Both default on.
+    ZIPs are plaintext. Protect them as credentials. Exclude host secrets,
+    management keys, host permissions and external storage objects (D80).
   - Import verifies integrity, compatibility, paths and limits, and stages
     before publishing. A collision is rejected unless an explicit new ID or
     custom hostnames are supplied; archived hostnames are never claimed.
   - Imported PocketBase credentials live in native data. Never overwrite them
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.
-    No cloning or full host backup. Per-app archives (D59, D80) are not a host
+    Full clones retain authentication state. Per-app archives (D59, D80) are not a host
     backup: they hold one app and are stored on the data mount.
 - **Notifications:** host-level, through three channels (D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy

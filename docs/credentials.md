@@ -307,7 +307,7 @@ the platform user (`10001`) into `<data>/backups`, mode `0600` inside `0700`
 directories. It is not encrypted at rest and it does not include the platform
 encryption key, the configured management key, host keys, app keys or any other
 platform secret — but it does include the app's own PocketBase data, including
-account records and password hashes, and (D80, on by default) the app's own
+account records, the managed credential and PocketBase settings key, and (D80, on by default) the app's own
 variables in **plaintext**, secret ones included. A backup can also leave out the
 variables or the data. Treat a copy of the
 archive as you would a copy of `pb_data`: keep it on storage only the runtime

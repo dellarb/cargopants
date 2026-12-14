@@ -177,7 +177,9 @@ restore with nothing changed. Afterwards the prior run/sleep/disabled behaviour
 is put back: always-on keeps its worker, on-demand keeps it only if it was
 running, disabled is validated and stopped. A restore keeps the previous data
 at `.restore-old` and the previous release as the active one until the restored
-pair passes readiness; a failure or an interrupted run puts the whole pair back
+pair passes readiness. A durable rollback row holds the prior configuration,
+backup settings, variables and managed identity until the intent clears.
+Then cleanup can discard both rollback copies. Before that point, a failure or an interrupted run puts the whole pair back
 and is never reported as an activation.
 
 ## Failure cases

@@ -985,12 +985,20 @@
       .filter(Boolean);
   }
 
+  function checkbox(labelText, checked) {
+    var input = el("input", { type: "checkbox" });
+    input.checked = !!checked;
+    return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
+  }
+
   function openImportDialog() {
+    var data = checkbox("Data if present, including accounts and managed credentials", true);
+    var variables = checkbox("Variables if present, including secrets", true);
     var alertSlot = el("div", null);
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
     var idInput = textInput({ placeholder: "optional new ID (default: archived ID)" });
     var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
-    var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional additional superuser email" });
+    var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional initial superuser email" });
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
     var modal = formDialog({
       title: "Import an app archive",
@@ -1000,12 +1008,14 @@
         el("p", { class: "muted small" }, "Creates a new, undeployed app from a backup archive; it never overwrites an existing app. To put a backup back over an existing app, use Restore on its row."),
         alertSlot,
         field("Archive (.zip)", fileInput),
+        el("div", { class: "stack" }, data.label, variables.label),
+        alertBox("warning", null, "Use only trusted ZIPs. App settings include backup schedules, network access and admin access. Clones with data retain credentials and sign-in state."),
         el("div", { class: "form-grid" },
           field("New app ID (optional)", idInput),
           field("Custom hostnames (optional)", hostInput),
-          field("Additional superuser email (optional)", suEmail),
-          field("Additional superuser password (optional)", suPw)),
-        el("p", { class: "small muted" }, "Give both superuser fields or neither. Superusers in the archive's data are kept; this adds one more."),
+          field("Initial superuser email (optional)", suEmail),
+          field("Initial superuser password (optional)", suPw)),
+        el("p", { class: "small muted" }, "Give both superuser fields or neither. Use these fields only when starting without data."),
       ],
       action: async function () {
         var file = fileInput.files && fileInput.files[0];
@@ -1017,13 +1027,15 @@
           return false;
         }
         var options = {};
+        if (!data.input.checked) options.data = false;
+        if (!variables.input.checked) options.variables = false;
         if (idInput.value.trim()) options.id = idInput.value.trim();
         var importNames = splitHostnames(hostInput.value);
         if (importNames.length) options.hostnames = importNames;
         var email = suEmail.value.trim();
         if (email || newPw) {
           if (!email || !newPw) {
-            alertSlot.appendChild(alertBox("error", null, "Give both the additional superuser email and password, or neither."));
+            alertSlot.appendChild(alertBox("error", null, "Give both the initial superuser email and password, or neither."));
             suPw.value = newPw;
             return false;
           }
@@ -1421,12 +1433,6 @@
         .catch(showError);
     }
 
-    function checkbox(labelText, checked) {
-      var input = el("input", { type: "checkbox" });
-      input.checked = !!checked;
-      return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
-    }
-
     function lensBoxes(variables, data) {
       return {
         variables: checkbox("Variables — every ordinary and secret value, in plaintext", variables),
@@ -1460,7 +1466,7 @@
       var cell = el("td", null);
       if (row.variables) cell.appendChild(badge("Variables", "warn"));
       if (row.data) cell.appendChild(badge("Data", ""));
-      if (!row.variables && !row.data) cell.appendChild(el("span", { class: "small muted" }, "Release only"));
+      if (!row.variables && !row.data) cell.appendChild(el("span", { class: "small muted" }, "Release and settings"));
       return cell;
     }
 
@@ -1537,9 +1543,9 @@
         body: el(
           "div",
           null,
-          el("p", null, "Restores release v" + row.release + " (" + row.trigger.replace("_", "-") + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, data and variables are put back."),
+          el("p", null, "Restores release v" + row.release + " (" + row.trigger.replace("_", "-") + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, configuration, data, identity and variables are put back."),
           el("div", { class: "stack" }, boxes.variables.label, boxes.data.label),
-          el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. Keys, routing and host settings are not changed."),
+          el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. App settings, including network access and backup schedules, always return to that moment. Host keys and routes stay unchanged."),
           el("p", { class: "mono small" }, "backup " + row.id)
         ),
         confirmLabel: "Restore this backup",
@@ -1565,7 +1571,7 @@
         nodes: [
           el("p", { class: "muted small" }, "Stops the app briefly, writes a verified archive on this host, and keeps it under the manual count. The release and app settings are always included."),
           el("div", { class: "stack" }, lens.variables.label, lens.data.label),
-          alertBox("warning", null, "Archives are not encrypted. They contain password hashes and, with variables, every secret. Protect them yourself."),
+          alertBox("warning", null, "Archives are not encrypted. Data includes credentials and the PocketBase settings key. Variables include every secret. Protect them yourself."),
           el("div", { class: "stack" }, dl.label),
         ],
         action: async function () {

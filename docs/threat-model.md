@@ -49,7 +49,7 @@ Each must be backed by a test.
 | I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
 | I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address, or a live host grant (a signed-in host's dashboard session; one hostname, 30 minutes, bounded by that session; D76). PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
 | I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. |
-| I15 | Archives contain no keys or host credentials. They are plain: variables, when included, are plaintext, so an archive is sensitive data the operator protects (D80). Imports never overwrite. |
+| I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
 | I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
@@ -78,16 +78,18 @@ than trusting archive directory entries.
 - **Only the platform user can read them.** Archives are created `0600` inside
   `0700` directories owned by the runtime user. Workers run as their own
   identity with no capabilities, so an app cannot read another app's archive,
-  its own archive, or the backup directory. There is no HTTP download route.
+  its own archive, or the backup directory. Only host authority can download it.
 - **No new privileged component.** The ZIP is written by the gateway itself
   with the data access it already has; there is no backup daemon, tool
   running with extra capabilities, repository credential or remote backend.
   The copy is only taken while the app's worker is stopped under its
   operation lock.
-- **Archives are unencrypted.** They carry the same sensitivity as `pb_data`
-  (including password hashes). The residual exposure is the same as the data
-  mount itself: anyone who can read `/data` can read them, so the data mount
-  and any copy of it must be protected at the host level.
+- **Plaintext credentials.** Data includes the managed password and settings
+  key, which unlocks mail and storage credentials. Variables includes secrets.
+  Protect the mount, downloads and extracted files. A clone retains authentication
+  state, app permissions and network settings. Review trust and override access
+  before activation. ZIP checksums detect corruption but anyone able to edit
+  an archive can recompute them. Import only from trusted sources.
 - **Restore is bounded and validated.** Only a recorded archive of the same app
   and the exact 64-hex ID can be restored; the ZIP is verified entry by entry
   (paths, sizes, digests), the PocketBase database must pass

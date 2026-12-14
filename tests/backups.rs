@@ -1,6 +1,7 @@
-//! D59 local backups: opt-in settings, an atomically published archive, count rotation
-//! per app and trigger, safe skips, and the staged restore with rollback and interruption
-//! recovery. The launcher does not exist in this harness, so a restore can validate and
+//! D59/D80 local backups: opt-in settings, an atomically published archive, count
+//! rotation per app and trigger, safe skips, lossless capture of data, variables, configuration
+//! and managed identity, and the staged restore with rollback of every component and
+//! interruption recovery. The launcher does not exist in this harness, so a restore can validate and
 //! swap but cannot pass readiness; the container e2e suite covers the successful path with
 //! real PocketBase.
 
@@ -121,9 +122,11 @@ fn archives(h: &Harness, app: &str, trigger: &str) -> Vec<String> {
     names
 }
 
+fn open_zip(path: &Path) -> zip::ZipArchive<std::fs::File> {
+    zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap()
+}
 fn zip_names(path: &Path) -> Vec<String> {
-    let f = std::fs::File::open(path).unwrap();
-    let mut z = zip::ZipArchive::new(f).unwrap();
+    let mut z = open_zip(path);
     (0..z.len())
         .map(|i| z.by_index(i).unwrap().name().unwrap().to_string())
         .collect()
@@ -166,14 +169,66 @@ async fn create_backup(h: &Harness, app: &str, body: Value) -> (StatusCode, Valu
     .await
 }
 
-fn zip_text(path: &Path, name: &str) -> Option<String> {
+fn zip_bytes(path: &Path, name: &str) -> Option<Vec<u8>> {
     use std::io::Read;
-    let f = std::fs::File::open(path).unwrap();
-    let mut z = zip::ZipArchive::new(f).unwrap();
+    let mut z = open_zip(path);
     let mut entry = z.by_name(name).ok()?;
-    let mut out = String::new();
-    entry.read_to_string(&mut out).unwrap();
+    let mut out = Vec::new();
+    entry.read_to_end(&mut out).unwrap();
     Some(out)
+}
+
+fn zip_text(path: &Path, name: &str) -> Option<String> {
+    zip_bytes(path, name).map(|b| String::from_utf8(b).unwrap())
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// A managed identity row as the platform stores it, sealed with this host's key. `next`
+/// is a pending rotation password.
+async fn seed_identity(h: &Harness, app: &str, next: Option<&str>, policy: Option<&str>) {
+    let identity = json!({
+        "id": "abcdef012345678", "email": "managed-1@example.invalid",
+        "password": "native-password-1", "next": next,
+        "settings_key": "0123456789abcdef0123456789abcdef",
+    });
+    let sealed = h.p.crypto.seal(
+        identity.to_string().as_bytes(),
+        &platform_gateway::crypto::aad(app, "delegated.identity"),
+    );
+    let (idc, policy) = (app.to_string(), policy.map(str::to_string));
+    h.p.db
+        .run(move |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO delegated_admin(app_id,identity,policy) VALUES(?1,?2,?3)",
+                rusqlite::params![idc, sealed, policy],
+            )
+        })
+        .await
+        .unwrap();
+}
+
+/// Every file under `dir`, relative path to SHA-256, for byte-for-byte comparisons.
+fn tree_hashes(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(root).unwrap().display().to_string(),
+                    sha256(&std::fs::read(&path).unwrap()),
+                );
+            }
+        }
+    }
+    let mut out = Default::default();
+    walk(dir, dir, &mut out);
+    out
 }
 
 async fn set_variables(h: &Harness, app: &str, vars: Value) {
@@ -688,8 +743,15 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
 
     let (s, b) = patch_settings(&h, "alpha", json!({"keep_manual": 10})).await;
     assert_eq!(s, StatusCode::OK, "{b}");
+    seed_identity(
+        &h,
+        "alpha",
+        Some("pending-rotation-password"),
+        Some(r#"{"collections":{"posts":["title"]}}"#),
+    )
+    .await;
 
-    // Everything: release, settings, variables in plaintext, and data.
+    // Everything: release, configuration, variables, data and the managed identity.
     let (s, full) = create_backup(&h, "alpha", json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{full}");
     assert_eq!(full["trigger"], "manual");
@@ -708,6 +770,7 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
     for expected in [
         "backup.json",
         "variables.json",
+        "identity.json",
         "pb_data/data.db",
         "release/manifest.json",
     ] {
@@ -719,7 +782,7 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
     let vars = zip_text(&path, "variables.json").unwrap();
     assert!(
         vars.contains("s3cret-value-9"),
-        "the variables lens is plaintext by design"
+        "the variables part carries secrets exactly, inside the ZIP"
     );
     assert!(
         vars.contains("ordinary") && !vars.contains("PLATFORM_"),
@@ -729,6 +792,39 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
     assert_eq!(meta["variables"], true);
     assert_eq!(meta["data"], true);
     assert_eq!(meta["platform_settings"]["PLATFORM_MODE"], "disabled");
+    assert_eq!(meta["format_version"], 2);
+    assert_eq!(
+        meta["backup_settings"]["keep_manual"], 10,
+        "backup settings travel"
+    );
+    // The identity is carried exactly: credential, pending rotation, settings key, policy.
+    let identity: Value = serde_json::from_str(&zip_text(&path, "identity.json").unwrap()).unwrap();
+    assert_eq!(identity["identity"]["password"], "native-password-1");
+    assert_eq!(identity["identity"]["next"], "pending-rotation-password");
+    assert_eq!(
+        identity["identity"]["settings_key"],
+        "0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(identity["policy"]["collections"]["posts"][0], "title");
+    // The data files are the live files, byte for byte.
+    let live = tree_hashes(&alpha);
+    for (name, digest) in &live {
+        assert_eq!(
+            meta["files"][format!("pb_data/{name}")].as_str(),
+            Some(digest.as_str()),
+            "{name}"
+        );
+    }
+    // Nothing of the host is in it.
+    let everything = names.join("\n") + &vars + &meta.to_string() + &identity.to_string();
+    for host_only in [
+        "platform.db",
+        "encryption.key",
+        "bootstrap",
+        "host_settings",
+    ] {
+        assert!(!everything.contains(host_only), "{host_only}");
+    }
 
     // Each lens is independent; the release and settings are always there.
     let (s, no_vars) = create_backup(&h, "alpha", json!({"variables": false})).await;
@@ -739,6 +835,10 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
             .join("alpha/manual")
             .join(format!("{}.zip", no_vars["id"].as_str().unwrap()));
     assert!(zip_text(&p2, "variables.json").is_none());
+    assert!(
+        zip_text(&p2, "identity.json").is_some(),
+        "the identity belongs to the data"
+    );
     assert!(!zip_text(&p2, "backup.json").unwrap().contains("s3cret"));
     assert!(zip_names(&p2).iter().any(|n| n == "pb_data/data.db"));
 
@@ -755,6 +855,10 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
         zip_names(&p3)
     );
     assert!(zip_text(&p3, "variables.json").is_some());
+    assert!(
+        zip_text(&p3, "identity.json").is_none(),
+        "no data, no identity, however many variables"
+    );
     assert_eq!(no_data["data"], false);
 
     let (s, bare) = create_backup(&h, "alpha", json!({"variables": false, "data": false})).await;
@@ -978,101 +1082,333 @@ async fn restore_takes_only_the_parts_asked_for_and_puts_variables_back_on_failu
     );
 }
 
+/// What a restore can change in the platform DB, as one comparable value.
+async fn app_state(h: &Harness, app: &str) -> Value {
+    let idc = app.to_string();
+    let state =
+        h.p.db
+            .run(move |c| platform_gateway::db::capture_app_state(c, &idc))
+            .await
+            .unwrap();
+    let mut value = serde_json::to_value(state).unwrap();
+    // The attempt status belongs to the backup's own bookkeeping, not to the restore.
+    for field in ["last_attempt_at", "last_outcome", "last_error"] {
+        value["backup_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    value
+}
+
+async fn restore_state_rows(h: &Harness) -> i64 {
+    h.p.db
+        .run(|c| c.query_row("SELECT count(*) FROM app_restore_state", [], |r| r.get(0)))
+        .await
+        .unwrap()
+}
+
+fn staging(h: &Harness, app: &str) -> Vec<String> {
+    std::fs::read_dir(h.p.app_dir(app).join("tmp"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("staging-"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tokio::test]
-async fn archived_data_is_made_portable_on_a_private_copy_and_restore_puts_the_account_back() {
+async fn nothing_is_sanitised_or_provisioned_and_a_failed_restore_puts_every_component_back() {
     let h = Harness::new().await;
     let pb_data = deployed(&h, "alpha", "1", "alpha-v1").await;
-    let steps = |h: &Harness| {
-        h.prov
-            .managed
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(app, ..)| app == "alpha")
-            .map(|(_, op, ..)| op.clone())
-            .collect::<Vec<_>>()
-    };
-    let staging = |h: &Harness| -> Vec<String> {
-        std::fs::read_dir(h.p.app_dir("alpha").join("tmp"))
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.starts_with("staging-"))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    set_variables(
+        &h,
+        "alpha",
+        json!({"ORD": {"value": "at-backup"}, "TOKEN": {"value": "s3cret-at-backup", "secret": true},
+               "PLATFORM_EGRESS": {"value": "on"}}),
+    )
+    .await;
+    let (s, b) = patch_settings(
+        &h,
+        "alpha",
+        json!({"keep_manual": 7, "scheduled_data": false}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    seed_identity(&h, "alpha", Some("pending"), None).await;
+    let captured_data = tree_hashes(&pb_data);
+    let captured_state = app_state(&h, "alpha").await;
     h.prov.managed.lock().unwrap().clear();
 
-    // No data, nothing to make portable.
-    let (s, b) = create_backup(&h, "alpha", json!({"data": false})).await;
-    assert_eq!(s, StatusCode::CREATED, "{b}");
-    assert!(steps(&h).is_empty(), "{:?}", steps(&h));
-
-    // Data: the copy is sanitised (the managed account out, settings readable), then removed.
+    // Capture runs no provisioning at all and leaves no staged copy of the data.
     let (s, full) = create_backup(&h, "alpha", json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{full}");
-    assert_eq!(steps(&h), vec!["export", "export_finish"]);
-    assert!(staging(&h).is_empty(), "{:?}", staging(&h));
-    let (marker, _) = read_data(&pb_data);
-    assert_eq!(
-        marker, "alpha-v1",
-        "the live data is never the one sanitised"
-    );
-
-    // A sanitising failure is a failed backup: no archive, no leftover, the app untouched.
-    h.prov
-        .fail_managed
-        .store(1, std::sync::atomic::Ordering::SeqCst);
-    let before = archives(&h, "alpha", "manual");
-    let (s, e) = create_backup(&h, "alpha", json!({})).await;
-    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{e}");
-    assert_eq!(e["error"]["code"], "backup_failed");
-    assert_eq!(archives(&h, "alpha", "manual"), before);
-    assert!(staging(&h).is_empty());
-    let after = settings(&h, "alpha").await;
-    assert_eq!(after["status"]["last_outcome"], "failed", "{after}");
-
-    // Restoring data puts the app's own managed account back before anything starts. The
-    // harness has no launcher, so the start fails and the previous data comes back.
-    h.prov.managed.lock().unwrap().clear();
-    write_data(&pb_data, "after");
-    let id = full["id"].as_str().unwrap().to_string();
-    let (s, e) = h
-        .send(
-            "POST",
-            R,
-            "/api/v1/apps/alpha/restores",
-            BOOTSTRAP,
-            json!({"id": id, "confirm": true}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
-    assert_eq!(steps(&h), vec!["ensure"]);
-    let (marker, _) = read_data(&pb_data);
-    assert_eq!(marker, "after");
-
-    // If the account cannot be put back, nothing is swapped in for good.
-    h.prov
-        .fail_managed
-        .store(1, std::sync::atomic::Ordering::SeqCst);
-    let (s, e) = h
-        .send(
-            "POST",
-            R,
-            "/api/v1/apps/alpha/restores",
-            BOOTSTRAP,
-            json!({"id": id, "confirm": true}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
     assert!(
-        e["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("could not be applied")),
-        "{e}"
+        h.prov.managed.lock().unwrap().is_empty(),
+        "{:?}",
+        h.prov.managed.lock().unwrap()
     );
-    let (marker, _) = read_data(&pb_data);
-    assert_eq!(marker, "after");
-    assert!(!h.p.app_dir("alpha").join(".restore-old").exists());
+    assert!(staging(&h, "alpha").is_empty());
+    assert_eq!(
+        tree_hashes(&pb_data),
+        captured_data,
+        "the live data is untouched"
+    );
+    let id = full["id"].as_str().unwrap().to_string();
+    let path =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{id}.zip"));
+    // The archive's files are the live files, byte for byte (SHA-256).
+    let mut z = open_zip(&path);
+    for (name, digest) in &captured_data {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut z.by_name(&format!("pb_data/{name}")).unwrap(),
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(&sha256(&bytes), digest, "{name}");
+    }
+
+    // Every Data/Variables combination: the restore cannot start a worker in this harness,
+    // so each is rolled back, and every platform component must be exactly as it was.
+    for (variables, data) in [(true, true), (true, false), (false, true), (false, false)] {
+        set_variables(
+            &h,
+            "alpha",
+            json!({"ORD": {"value": "newer"}, "EXTRA": {"value": "x"},
+                   "PLATFORM_EGRESS": {"value": "off"}}),
+        )
+        .await;
+        let (s, b) = patch_settings(&h, "alpha", json!({"keep_manual": 2})).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        seed_identity(&h, "alpha", None, Some(r#"{"collections":{"c":["f"]}}"#)).await;
+        write_data(&pb_data, "after");
+        let (data_before, state_before) = (tree_hashes(&pb_data), app_state(&h, "alpha").await);
+        assert_ne!(state_before, captured_state);
+        h.prov.managed.lock().unwrap().clear();
+        let (s, e) = h
+            .send(
+                "POST",
+                R,
+                "/api/v1/apps/alpha/restores",
+                BOOTSTRAP,
+                json!({"id": id, "confirm": true, "variables": variables, "data": data}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert_eq!(e["error"]["code"], "restore_failed");
+        assert_eq!(
+            tree_hashes(&pb_data),
+            data_before,
+            "data {variables} {data}"
+        );
+        assert_eq!(
+            app_state(&h, "alpha").await,
+            state_before,
+            "state {variables} {data}"
+        );
+        assert!(
+            h.prov.managed.lock().unwrap().is_empty(),
+            "restore provisions nothing"
+        );
+        assert_eq!(
+            restore_state_rows(&h).await,
+            0,
+            "no saved state outlives the restore"
+        );
+        assert!(!h.p.app_dir("alpha").join(".restore-old").exists());
+    }
+
+    // A restore that cannot be applied (a hostile destination override) moves nothing.
+    let state_before = app_state(&h, "alpha").await;
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true, "security": {"egress": "maybe"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(app_state(&h, "alpha").await, state_before);
+    assert_eq!(
+        tree_hashes(&pb_data)["storage/upload.bin"],
+        sha256(b"after")
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_restore_puts_the_database_state_back_with_the_data() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "original").await;
+    set_variables(&h, "alpha", json!({"ORD": {"value": "original"}})).await;
+    seed_identity(&h, "alpha", None, None).await;
+    let before = app_state(&h, "alpha").await;
+    let previous = {
+        let idc = "alpha".to_string();
+        h.p.db
+            .run(move |c| platform_gateway::db::capture_app_state(c, &idc))
+            .await
+            .unwrap()
+    };
+    // What a restore got as far as doing: new data in place, the original aside, the new
+    // variables, configuration and identity written, the previous ones saved, intent recorded.
+    let app_dir = h.p.app_dir("alpha");
+    std::fs::rename(&pb_data, app_dir.join(".restore-old")).unwrap();
+    write_data(&pb_data, "staged");
+    set_variables(
+        &h,
+        "alpha",
+        json!({"ORD": {"value": "restored"}, "NEW": {"value": "n"}}),
+    )
+    .await;
+    seed_identity(
+        &h,
+        "alpha",
+        Some("other"),
+        Some(r#"{"collections":{"c":["f"]}}"#),
+    )
+    .await;
+    let idc = "alpha".to_string();
+    let intent = json!({"kind": "restore", "attempt_id": "a_x", "attempted_version": "1",
+        "previous_version": "1", "started_at": "2026-01-01T00:00:00Z"})
+    .to_string();
+    h.p.db
+        .run(move |c| -> rusqlite::Result<()> {
+            let tx = c.transaction()?;
+            platform_gateway::db::save_restore_state(&tx, &idc, &previous)?;
+            tx.execute(
+                "UPDATE apps SET lifecycle='maintenance', activation_intent=?2 WHERE id=?1",
+                rusqlite::params![idc, intent],
+            )?;
+            tx.commit()
+        })
+        .await
+        .unwrap();
+    assert_ne!(app_state(&h, "alpha").await, before);
+    // A saved state whose restore committed (no intent) is dropped, not applied.
+    h.set_base_domain("example.test").await;
+    h.create_app("beta").await;
+    h.p.db
+        .run(|c| {
+            c.execute(
+                "INSERT INTO app_restore_state(app_id,state,created_at) VALUES('beta','{}','x')",
+                [],
+            )
+        })
+        .await
+        .unwrap();
+
+    h.p.startup_recovery().await.unwrap();
+
+    assert_eq!(read_data(&pb_data).0, "original");
+    assert_eq!(
+        app_state(&h, "alpha").await,
+        before,
+        "variables, configuration, identity"
+    );
+    assert_eq!(restore_state_rows(&h).await, 0);
+}
+
+#[tokio::test]
+async fn tampered_truncated_or_foreign_archives_never_restore() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "alpha-v1").await;
+    set_variables(
+        &h,
+        "alpha",
+        json!({"TOKEN": {"value": "s3cret-value-9", "secret": true}}),
+    )
+    .await;
+    let (s, full) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{full}");
+    let id = full["id"].as_str().unwrap().to_string();
+    let path =
+        h.p.backups
+            .root
+            .join("alpha/manual")
+            .join(format!("{id}.zip"));
+    let good = std::fs::read(&path).unwrap();
+    let (data_before, state_before) = (tree_hashes(&pb_data), app_state(&h, "alpha").await);
+
+    let mut flipped = good.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0x01;
+    let mut header = good.clone();
+    header[0] ^= 1;
+    for (what, bytes) in [
+        ("a flipped byte", flipped),
+        ("a damaged header", header),
+        ("a truncated file", good[..good.len() - 40].to_vec()),
+        ("an empty file", Vec::new()),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let (s, e) = h
+            .send(
+                "POST",
+                R,
+                "/api/v1/apps/alpha/restores",
+                BOOTSTRAP,
+                json!({"id": id, "confirm": true}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {e}");
+        assert_eq!(e["error"]["code"], "restore_failed", "{what}");
+        assert_eq!(tree_hashes(&pb_data), data_before, "{what}");
+        assert_eq!(app_state(&h, "alpha").await, state_before, "{what}");
+        assert!(
+            !h.p.app_dir("alpha").join(".restore-old").exists(),
+            "{what}"
+        );
+        let left: Vec<_> = std::fs::read_dir(h.p.app_dir("alpha"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".restore-"))
+            .collect();
+        assert!(left.is_empty());
+    }
+}
+#[tokio::test]
+async fn failed_capture_leaves_only_private_finished_archives() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "alpha-v1").await;
+    set_variables(
+        &h,
+        "alpha",
+        json!({"TOKEN": {"value": "s3cret-value-9", "secret": true}}),
+    )
+    .await;
+    // A link in the data makes the capture fail half way.
+    let link = pb_data.join("storage/link");
+    std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
+    let (s, e) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{e}");
+    std::fs::remove_file(&link).unwrap();
+    let (s, _) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED);
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                walk(&e.path(), found);
+            } else {
+                found.push(e.path());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&h.p.backups.root, &mut files);
+    assert_eq!(files.len(), 1, "{files:?}: the failed capture left nothing");
+    for f in files {
+        open_zip(&f);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

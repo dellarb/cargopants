@@ -266,6 +266,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE app_backup_settings ADD COLUMN pre_variables INTEGER NOT NULL DEFAULT 1 CHECK (pre_variables IN (0,1));
     ALTER TABLE app_backup_settings ADD COLUMN pre_data INTEGER NOT NULL DEFAULT 1 CHECK (pre_data IN (0,1));
     ",
+    // 16: Preserve previous app state until restore commits or rolls back.
+    "
+    CREATE TABLE app_restore_state (
+        app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    ) STRICT;
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -2445,7 +2453,7 @@ pub const DEFAULT_KEEP_PRE_ACTIVATION: u32 = 1;
 pub const DEFAULT_KEEP_MANUAL: u32 = 3;
 pub const MAX_BACKUP_KEEP: u32 = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackupSettings {
     pub scheduled: bool,
     pub interval_minutes: u32,
@@ -2709,6 +2717,188 @@ pub fn delete_backups(c: &Connection, app_id: &str, snapshots: &[String]) -> rus
 }
 
 /// The apps with a restore operation recorded but not finished (startup recovery).
+/// What a restore can change in the platform DB, as it was before: every variable row
+/// (platform settings included) exactly as stored, the backup settings, and the managed
+/// identity row (sealed by this host's key). Putting it back is the restore's rollback.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AppState {
+    pub variables: Vec<StoredVar>,
+    pub backup_settings: BackupSettings,
+    pub identity: Option<StoredIdentity>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoredVar {
+    pub name: String,
+    pub value: Option<String>,
+    /// Base64 of the sealed value.
+    pub sealed: Option<String>,
+    pub secret: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoredIdentity {
+    /// Base64 of the sealed identity.
+    pub sealed: String,
+    pub policy: Option<String>,
+}
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+pub fn capture_app_state(c: &Connection, app_id: &str) -> rusqlite::Result<AppState> {
+    use base64::Engine;
+    let variables = list_variables(c, app_id)?
+        .into_iter()
+        .map(|r| StoredVar {
+            name: r.name,
+            value: r.value,
+            sealed: r.sealed.map(|b| b64().encode(b)),
+            secret: r.secret,
+            updated_at: r.updated_at,
+        })
+        .collect();
+    let identity = c
+        .query_row(
+            "SELECT identity,policy FROM delegated_admin WHERE app_id=?1",
+            [app_id],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+        .map(|(sealed, policy)| StoredIdentity {
+            sealed: b64().encode(sealed),
+            policy,
+        });
+    Ok(AppState {
+        variables,
+        backup_settings: backup_settings(c, app_id)?,
+        identity,
+    })
+}
+
+/// Replace the app's variables, backup settings and managed identity with `state`, verbatim:
+/// sealed values are written as they are, so nothing is unsealed on the way. The caller holds
+/// the app's operation lock and runs this in one transaction.
+pub fn write_app_state(tx: &Transaction, app_id: &str, state: &AppState) -> rusqlite::Result<()> {
+    use base64::Engine;
+    let bad = |e: base64::DecodeError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+    tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [app_id])?;
+    for v in &state.variables {
+        let sealed = v
+            .sealed
+            .as_ref()
+            .map(|s| b64().decode(s))
+            .transpose()
+            .map_err(bad)?;
+        upsert_var(
+            tx,
+            app_id,
+            &v.name,
+            v.value.as_deref(),
+            sealed.as_deref(),
+            v.secret,
+            &v.updated_at,
+        )?;
+    }
+    put_backup_settings(tx, app_id, &state.backup_settings)?;
+    match &state.identity {
+        Some(i) => {
+            let sealed = b64().decode(&i.sealed).map_err(bad)?;
+            tx.execute(
+                "INSERT INTO delegated_admin(app_id,identity,policy) VALUES(?1,?2,?3)
+                 ON CONFLICT(app_id) DO UPDATE SET identity=excluded.identity,policy=excluded.policy",
+                params![app_id, sealed, i.policy],
+            )?;
+        }
+        None => {
+            tx.execute("DELETE FROM delegated_admin WHERE app_id = ?1", [app_id])?;
+        }
+    }
+    Ok(())
+}
+
+/// Record `before` as the state a restore must put back, in the same transaction that applies
+/// the restore's changes.
+pub fn save_restore_state(
+    tx: &Transaction,
+    app_id: &str,
+    before: &AppState,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO app_restore_state(app_id,state,created_at) VALUES(?1,?2,?3)",
+        params![
+            app_id,
+            serde_json::to_string(before).expect("app state"),
+            now_string()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn clear_restore_state(c: &Connection, app_id: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM app_restore_state WHERE app_id = ?1", [app_id])?;
+    Ok(())
+}
+
+/// Roll back: write the recorded state and forget it, atomically. `false` when none was kept.
+pub fn rollback_restore_state(c: &mut Connection, app_id: &str) -> rusqlite::Result<bool> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(text) = tx
+        .query_row(
+            "SELECT state FROM app_restore_state WHERE app_id = ?1",
+            [app_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let state: AppState = serde_json::from_str(&text)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    write_app_state(&tx, app_id, &state)?;
+    tx.execute("DELETE FROM app_restore_state WHERE app_id = ?1", [app_id])?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Drop saved restore states whose restore is not pending: those restores committed.
+pub fn clear_stale_restore_states(c: &Connection, pending: &[String]) -> rusqlite::Result<()> {
+    let mut stmt = c.prepare("SELECT app_id FROM app_restore_state")?;
+    let ids = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in ids.iter().filter(|id| !pending.contains(id)) {
+        clear_restore_state(c, id)?;
+    }
+    Ok(())
+}
+
+/// The stored form of the variables a validated change list sets (deletes carry no row).
+pub fn stored_vars(changes: Vec<VarChange>) -> Vec<StoredVar> {
+    use base64::Engine;
+    let at = now_string();
+    changes
+        .into_iter()
+        .filter_map(|c| match c.op {
+            VarOp::Set {
+                value,
+                sealed,
+                secret,
+                ..
+            } => Some(StoredVar {
+                name: c.name,
+                value,
+                sealed: sealed.map(|b| b64().encode(b)),
+                secret,
+                updated_at: at.clone(),
+            }),
+            VarOp::Delete => None,
+        })
+        .collect()
+}
+
 pub fn pending_restores(c: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt =
         c.prepare("SELECT id, activation_intent FROM apps WHERE activation_intent IS NOT NULL")?;
@@ -2820,9 +3010,7 @@ pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>>
                 o.insert("finished_at".into(), at.clone().into());
                 o.insert("outcome".into(), "interrupted".into());
                 o.insert("recovery".into(), serde_json::Value::Null);
-                let data_may_have_changed =
-                    o.get("kind").and_then(|kind| kind.as_str()) != Some("export");
-                o.insert("data_may_have_changed".into(), data_may_have_changed.into());
+                o.insert("data_may_have_changed".into(), true.into());
             }
             record.to_string()
         });

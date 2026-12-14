@@ -246,11 +246,8 @@ the sandboxed hook to create an additional account. Duplicate emails return
 `409 superuser_exists`. Existing accounts and managed credentials are preserved.
 A stopped worker wakes normally on the next request.
 
-Imports: native superusers come from the imported `pb_data`. A
-`superuser` in the import request is optional; it is **created only if the
-email does not already exist** (otherwise `409 superuser_exists`), and the
-import always provisions a fresh managed identity (D70). A sanitized export with no human superuser contains no
-superusers and should be imported through the platform before serving it.
+Imports with Data preserve all native accounts (D80). Only a fresh database
+accepts an optional human superuser and provisions a new managed identity.
 
 *Rationale:* stock `superuser upsert` takes the password in argv. A hook run
 by stock PocketBase under the sandbox needs no fork, no blanket bypass and no
@@ -552,69 +549,37 @@ A failure after step 1 returns `500 deletion_incomplete` listing what remains.
 On start, the platform resumes any `deleting` row and removes leftover
 `.deleted-*` directories, logging each. A disabled app is not a deleted app.
 
-### D80 — One archive: backup, download, restore and import (supersedes D17, amends D18 and D59)
+### D80 — Lossless application ZIP (supersedes D17 and amends D6, D18, D42, D59, D66 and D70)
 
-- **Problem.** An app could be copied out two ways: a passphrase-encrypted *export* and a
-  local *backup*, in two formats with two code paths and two dashboard cards. Neither could
-  do what the other did: a backup could not move to another host, an export could not be
-  kept and restored.
-- **Decision: one archive.** The archive D59 writes is the only app archive. It always holds
-  the active `release/` and `backup.json` (format version 1, app ID, release, PocketBase
-  version, the app's `PLATFORM_*` settings, the release note, a per-file digest list and the
-  two lens flags). Two optional parts are chosen per archive: **variables**
-  (`variables.json`, the app's ordinary and secret variables as a JSON array of
-  `{name, value, secret}`, **in plaintext**) and **data** (`pb_data/`). Both default to on.
-  An archive without data imports an app with an empty database; one without variables
-  imports an app with none. Archives written before D80 carry data and no variables and
-  still restore; they lack the settings an import needs and are refused there.
-- **No passphrase and no encryption.** Archives are plain ZIPs mode 0600 in 0700
-  directories, as in D59, and a downloaded copy is plain too. The operator owns its
-  security: the dashboard and docs say that an archive holds PocketBase account data and
-  password hashes and, with the variables part, every secret. The platform key is never in
-  an archive, so a plaintext secret is the one thing D80 adds to what the data mount holds
-  (before, secrets sat in `platform.db` sealed by the platform key).
-- **Triggers.** Scheduled, pre-activation and a new **manual** trigger, each with its own
-  count retention (`keep_manual`, default 3, 1–100) and, for the two automatic ones, its
-  own variables and data switches (default on). A manual archive is taken with
-  `POST /api/v1/apps/{id}/backups` (`variables`, `data`, both default true) under the same
-  operation lock, maintenance, 5 s drain, worker stop and verified publication as D59, and
-  puts the prior run behaviour back. A busy app is `409 operation_in_progress`, an app
-  without an active release `409 app_undeployed`.
-- **Download and delete.** `GET /api/v1/apps/{id}/backups/{backup}/download` streams the
-  stored file (host only; the exact 64-hex ID recorded for that app). It takes no lock and
-  does not touch the worker, because a stored archive is a finished file. `DELETE
-  /api/v1/apps/{id}/backups/{backup}` removes the row and then the file. A dashboard
-  "export" is therefore create, then download.
-- **Restore takes lenses.** `POST /api/v1/apps/{id}/restores` accepts optional `variables` and
-  `data` (default: whatever the archive holds; asking for a part it lacks is `400`). The release
-  and the validation are unchanged. Restoring data swaps `pb_data` as in D59. Restoring
-  variables replaces the app's ordinary variables (not `PLATFORM_*`) with the archive's
-  just before the restored pair starts, in one transaction; if the pair does not pass
-  readiness, the previous variables are put back with the data and the release.
-- **Data in an archive is portable.** What D17 did for an export is now done for every archive
-  that holds data, on a **private copy** taken while the worker is stopped (never the live
-  data): the app's managed PocketBase account is removed, the stored PocketBase settings are
-  rewritten readable without this host's per-app settings key, the delegated SMTP password
-  is dropped, and PocketBase's own `pb_data/backups` is left out. A failure of that step is a
-  failed backup (no archive is published). The cost is a temporary copy of `pb_data` under the
-  app's `tmp` and two short PocketBase runs per archive with data, inside the same bounded
-  maintenance; the copy is removed on every path and by the startup sweep.
-- **Restore puts the managed account back.** Because an archive's data has no managed
-  account, a restore that includes data runs the platform's own idempotent `ensure` on the
-  restored data before anything starts (then the variables, then the readiness check). If
-  that fails the previous data is put back and the restore fails. Archives written before D80
-  still hold the account and restore unchanged. After a restore the app's PocketBase SMTP
-  password must be entered again.
-- **Import.** `POST /api/v1/imports` reads the same archive with the same path, size and
-  digest checks and the same collision, hostname, safety-setting and managed-identity
-  rules as D18, minus the passphrase. The app arrives undeployed with a fresh managed
-  identity; nothing of the source's is carried.
-- **Removed.** `POST /api/v1/apps/{id}/export`, `ExportRequest`, the `passphrase` import
-  option, its error code, `export.json`, `variables.age` and the `age` dependency.
-  An in-flight export intent recorded by an older build is still recovered at start.
-- **Dashboard.** One Backups card: a table of archives (Created, Trigger, Contents,
-  Release, Size, Actions: Download, Restore, Delete), a status line, and Backup settings,
-  Create backup and Import buttons above it. The Export card is gone.
+Manual, scheduled and pre-activation backups use one stopped-worker capture.
+The host-only GET download streams the stored ZIP unchanged. Protect it as a
+credential. No passphrase is required. Files are private (0600 in 0700 directories),
+verified before atomic publication and rotated by app and trigger. Version 1
+archives remain downloadable under normal retention. Take a new backup after
+upgrade. Only version 2 supports restore and import because older copies may
+already have discarded credentials.
+
+- Always carry the active release tree, release note, runtime version, app
+  configuration and backup settings. Hostnames come from the destination (D51).
+  Explicit `security` overrides for `admin_ui`, `egress` and `lan_egress` take
+  precedence. Otherwise the archived settings apply, including network grants.
+- Data and Variables default on for capture. Restore and import default to all
+  available parts. Variables carries ordinary and secret values in `variables.json`.
+  Data carries the complete unchanged `pb_data/` and, for apps with a managed
+  identity, `identity.json` with its credential, pending rotation, settings key
+  and app delegation policy. No provisioning or database rewriting occurs on
+  that path. Destination storage seals identity and secret variables under
+  the local master key and app ID.
+- Restore retains unselected parts. Import starts with no omitted variables
+  and provisions a fresh database and managed identity only when Data is omitted.
+  Imports receive fresh local runtime resources. Management keys, host permissions,
+  infrastructure credentials, routing, backup history and external object storage
+  stay outside the ZIP. App-level storage and mail credentials travel with Data.
+- Validate paths, limits, compatibility and per-file SHA-256 from `backup.json`
+  before publication. These checks detect corruption. They cannot authenticate
+  the sender. Only import trusted archives. Clones retain authentication state.
+  Restore also verifies the stored release and rolls back the data tree and
+  saved app state together on failure or interruption.
 
 ### D17 — Export passphrase and format (superseded by D80)
 
@@ -656,12 +621,8 @@ On start, the platform resumes any `deleting` row and removes leftover
 
 ### D18 — Import collisions (amended by D80)
 
-> **Amended by D80.** Import reads the D80 archive and takes no passphrase, so the
-> passphrase error below no longer exists. Everything else stands.
-
-`POST /api/v1/imports`, `multipart/form-data` with parts `archive`
-(`application/zip`) and `options` (`application/json` with the export
-`passphrase` and optional `id`, `hostnames` and `superuser`). The ID defaults
+`POST /api/v1/imports` accepts multipart parts `archive` (application/zip)
+and `options` (application/json, D80). The ID defaults
 to the exported ID. The destination derives its own generated name and adds
 only the custom names supplied in `hostnames` (D51). Archived names are
 never claimed implicitly. An existing ID returns `409 app_exists`. A name
@@ -671,14 +632,9 @@ Import never overwrites or merges apps.
 The imported app arrives **`undeployed`** with its release stored but not
 active, and its exported mode preserved. The caller then runs the normal
 `PUT /apps/{id}/active`, so imported code is validated by the one activation
-path. Safety settings (`PLATFORM_EGRESS`, `PLATFORM_ADMIN_UI`) are reset to
-their defaults (off); host-specific settings are re-validated. New keys are
-issued separately. Native accounts are imported (D6). If none is a superuser,
-a fresh managed identity is provisioned before publication. Schedules are
-discovered at first activation under the existing D36 policy. Version 1
-always has an encrypted variable payload, so missing or incorrect
-passphrases returned a `422` (gone with D80). Manifest and file digest
-mismatches return `422 integrity_failed`.
+path. D80 governs configuration, identity and credential transport. Issue
+new keys separately. Discover schedules at first activation under D36.
+File digest mismatches return `422 integrity_failed`.
 
 The host floor applies before and during archive staging and extraction
 (D32), with 4 KiB per entry or directory of headroom before extraction.
@@ -1124,8 +1080,8 @@ fallback; D38 is the capability matrix.
   unprivileged single container cannot provide without a proxy or a fork.
   The spec's fallback applies.
 - `PLATFORM_EGRESS`: `off` (default) or `on`; host keys only (D5). A change
-  restarts a running worker once (D11); dormant apps stay dormant. Export /
-  import resets it to `off` (D18).
+  restarts a running worker once (D11). Dormant apps stay dormant. D80
+  preserves this setting unless explicitly overridden.
 - **Off** denies connect with EACCES via seccomp and permits only TCP
   stream sockets. Active Landlock also denies connect.
 - **On.** The launcher adds connect to the mandatory bind notification
@@ -1535,26 +1491,14 @@ The platform owns one random distinct managed superuser per enrolled app,
 created through the image-owned private provisioning path using the stock
 PocketBase record API. A collision fails closed. Passwords are sealed in
 the platform database. Rotation is resumable and changes only the matching
-managed account. Backend auth tokens stay request-local. Export sanitizes
-a stopped staged snapshot using the stock PocketBase runtime. One
-sandboxed step removes the managed account and collects the sanitized
-settings. The model API removes the account when other superusers remain.
-PocketBase refuses to remove its last superuser through that API, so the
-private export hook deletes the verified managed record by ID with a bound
-SQL statement when it is the sole superuser. It verifies the count is zero.
-The staged snapshot is never served, and import provisions a new identity
-before publication. The private hook also replaces the staged settings row
-with sanitized plaintext so a second sandboxed step can load it without the
-source host's encryption key and compact the staged native database.
-Local native backups are excluded from enrolled exports. Imports have no
-delegation policy and always get a fresh managed identity (D70). Existing
-native accounts are preserved.
+managed account. Backend auth tokens stay request-local. D80 carries the
+managed identity and app policy with Data, without running a provisioning hook.
 
 App settings expose only display name and approved SMTP fields. SMTP
 passwords are write-only. Changing the SMTP destination or login parameters
 requires a replacement password or explicit empty password in that request.
-PocketBase encrypts its settings at rest for enrolled workers. Exports
-write portable native settings with the SMTP password removed. The delegated
+PocketBase encrypts its settings at rest for enrolled workers. D80 carries
+the settings and their key, including SMTP credentials. The delegated
 API exposes no email test or send route. Normal app mail follows existing
 app egress policy.
 
@@ -2161,13 +2105,12 @@ the layer that hides what UID separation cannot.
   (the explicit restart operation), `activation` (an activation launching
   its target release), `rollback` (an activation relaunching the previous
   release after the target failed), `settings_restart` (a variable or
-  runtime-setting change restarting a running worker, D11) and
-  `export_restore` (the relaunch after an export snapshot, D17),
+  runtime-setting change restarting a running worker, D11),
   `backup_restore` (the relaunch after a scheduled or pre-activation backup,
   D59) and `data_restore` (the validation start of a restored data pair before
   it is kept, D59).
 - **Stop reasons** keep their existing values: `idle`, `scheduled`,
-  `evicted`, `stop_now`, `restart`, `activation`, `export`, `backup`,
+  `evicted`, `stop_now`, `restart`, `activation`, `backup`,
   `restore`, `deleted`,
   `shutdown`, `mode_disabled`, `not_routable`, `pocketbase_identity`,
   `superuser_provisioning`, `memory_limit`, `storage_limit`. Three
@@ -2776,10 +2719,7 @@ the layer that hides what UID separation cannot.
   the changed names) and refused destinations keep the existing
   `app.egress_blocked` log entry, whose message now names the private-network
   allowance when it is on.
-- **Export / import.** `PLATFORM_LAN_EGRESS` is a safety setting like
-  `PLATFORM_EGRESS` (D18): it is exported with the app's settings but an
-  import always resets it to `off`, so an archive cannot carry a network
-  grant into another host.
+- **Import.** D80 preserves LAN egress unless explicitly overridden.
 - **Dashboard.** The app's platform-settings card gains **Allow LAN egress**
   beside *Outbound network*, with the helper text "Allows this application to
   connect to private network services. Enable only for trusted
@@ -3007,9 +2947,7 @@ delegated routes still answer `403` until a host enrolls the app (D42).
 - **Atomic.** The identity is provisioned before publication and its row commits in
   the same transaction as the app row. A failure at any step discards the staged
   directory and stores no credential.
-- **Imports carry nothing over.** Export sanitization (D42) is unchanged; the
-  import never reads a source identity or policy, and native human accounts are
-  preserved.
+- **Imports.** D80 keeps the managed identity and policy with Data.
 - **Existing apps.** No backfill and no restart on upgrade. An app without an
   identity gets one, once, on the first authorized operation that already stops its
   worker for it: host superuser recovery, enrollment, or rotation. An existing

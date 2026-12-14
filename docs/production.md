@@ -351,8 +351,8 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
   bound fails the backup closed (recorded in the app's backup status and its
   lifecycle log) rather than producing an archive the platform cannot restore.
-- **Downtime.** A backup stops the app's worker for the copy (an archive with data also makes a
-  private copy of `pb_data` portable, which adds a temporary copy and two short PocketBase runs): the app enters
+- **Downtime.** The gateway reads the stopped app directly without a second
+  data copy or provisioning runs. The app enters
   `maintenance` (new requests get `503`, deploys and restores get `409`),
   ordinary requests drain for at most 5 s, and the worker is stopped with its
   normal graceful signal. On-demand apps that were not running stay asleep;
@@ -372,9 +372,17 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   newer-writes warning first, and lets you choose the archive's variables and
   data). It verifies the archive, a consistent PocketBase database and the
   release pair, keeps the original until the restored pair starts, and rolls
-  the pair (and the variables) back on failure. It does not roll back the
-  platform DB, keys, notifications or host settings — an app deleted or renamed
-  since the backup is not recreated.
+  release, data, configuration, identity and variables back on failure.
+  Host settings, routes and management keys remain local.
+- **Migration.** Take new backups after upgrading. Legacy ZIPs remain downloadable
+  until rotation but cannot supply missing credentials. Import a trusted v2 ZIP
+  with `options` set to `{}` for a full clone. Use `{"data":false,"variables":false}`
+  for a clean template. Both retain backup schedules and access settings. Use
+  `security` to override network and admin access before activation. A full clone
+  keeps authentication state and can access the same external services. Copy
+  external objects separately. For standalone PocketBase, extract the ZIP privately
+  and pass the `identity.settings_key` from `identity.json` via an environment
+  variable named by `--encryptionEnv` when present.
 - **Interruptions.** An interrupted restore is rolled back at the next start
   (a `.restore-old` directory is restored over the staged data), stale staging
   directories and incomplete `.incoming-*.zip` files are removed, and archives

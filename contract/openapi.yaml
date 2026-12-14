@@ -1329,23 +1329,22 @@ paths:
       operationId: importApp
       summary: Import an app archive as a new app (D18, D80). Never overwrites.
       description: >
-        Accepts the archive a backup writes (D80): its release and settings,
-        plus its variables and native data when it holds them. An archive
-        without data imports an app with an empty database. There is no
-        passphrase: the archive is plain, so it must be handled as sensitive
-        data. The ID defaults to the archived value. The app routes its
+        Accepts the same unencrypted ZIP v2 a backup writes. Both optional
+        parts default to included when present. Requesting an absent part
+        returns 422 archive_invalid. Only import trusted files. The ID
+        defaults to the archived value. The app routes its
         generated hostname (`<id>.<app base>`) plus any `hostnames` given in
         the options; the archived hostnames are never claimed. A name that is
         reserved or routed to another app is `409 hostname_taken` with
         `details.conflicts` listing every offender, and nothing is imported.
         Names are checked before provisioning and again at publication.
-        Publishes an undeployed app
-        with the preserved mode, egress, LAN egress and native admin access
-        off (D66: safety settings are never restored from an archive), and no
-        keys or derived schedules. The destination floor and the imported
-        storage allowance are enforced before publication. If the archive has
-        no native superuser and none is supplied, a fresh private managed
-        superuser is provisioned before publication.
+        Publishes an undeployed app with the archived configuration including
+        backup settings, subject to explicit security overrides. No API keys,
+        host permissions or derived schedules travel. Storage limits apply.
+        Data preserves all native accounts, authentication state, managed identity,
+        policy and the PocketBase settings key. Without Data a fresh database
+        and managed identity are created. Only then may superuser be supplied.
+        Without Variables the app starts with no user variables or secrets.
       x-status: implemented
       x-phase: 5
       x-scopes: [host]
@@ -1441,9 +1440,10 @@ paths:
         The manual trigger. Enters the app's exclusive `maintenance`, drains
         ordinary requests for at most 5 s, stops the worker, writes and verifies
         one archive and restores the prior run behaviour, exactly as a scheduled
-        backup does. The archive always holds the active release and the app
-        settings; `variables` adds every ordinary and secret variable in
-        **plaintext** and `data` adds `pb_data`. Both default to true. An app
+        backup does. The archive always holds the active release, app settings
+        and backup settings. The variables part includes every ordinary and secret value.
+        Data includes unmodified pb_data and managed credentials if present.
+        The ZIP is plaintext. Both default to true. An app
         another operation holds is `409 operation_in_progress` and nothing is
         touched; an app without an active release is `409 app_undeployed`.
       x-status: implemented
@@ -1504,10 +1504,9 @@ paths:
       description: |
         Streams the stored ZIP. No worker is touched and no operation lock is
         taken: an archive is a finished file. The ZIP is **not encrypted** and
-        holds PocketBase account data and password hashes (and plaintext
-        variables when it carries them), so it must be handled as sensitive
-        data. It imports as a new app (`POST /imports`) or restores over this
-        app (`POST /apps/{id}/restores`).
+        can expose all app credentials including the settings key and secrets.
+        Protect every copy. Legacy ZIPs remain downloadable until normal rotation
+        or deletion. Only v2 imports as a new app or restores over this app.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1538,12 +1537,12 @@ paths:
         `pb_data/data.db` integrity, and the archived release hashing to the
         stored release row) before `pb_data` is swapped. `data` and `variables`
         choose which of the archive's optional parts are restored (default: all
-        it holds; asking for a part it lacks is `400`). The original data is kept
-        as `.restore-old`, and the app's previous variables in memory, until the
-        restored pair starts and passes readiness; any failure or interruption
-        puts the previous release, data and variables back. No host state, key,
-        routing setting or platform DB row is changed, and data is never rolled
-        back independently of its code.
+        it holds; asking for a part it lacks is 400). Configuration and backup
+        settings are always restored, subject to explicit security overrides.
+        Omitting Data retains the current database and managed identity.
+        Omitting Variables retains existing ordinary variables and secrets.
+        The original tree and saved database state allow rollback of every
+        replaced component on failure or interruption. Host keys and routing stay unchanged.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -3095,11 +3094,22 @@ components:
           items: {$ref: "#/components/schemas/PocketbaseLogEntry"}
         next_cursor: {type: [string, "null"]}
         retention: {$ref: "#/components/schemas/PocketbaseLogRetention"}
+    ArchiveSecurity:
+      type: object
+      additionalProperties: false
+      description: Explicit destination overrides. Omitted settings retain their archived values.
+      properties:
+        admin_ui: {type: string, enum: ["on", "off"]}
+        egress: {type: string, enum: ["on", "off"]}
+        lan_egress: {type: string, enum: ["on", "off"]}
     ImportOptions:
       type: object
       additionalProperties: false
       properties:
         id: {$ref: "#/components/schemas/AppId"}
+        security: {$ref: "#/components/schemas/ArchiveSecurity"}
+        data: {type: boolean, description: Use archived data and identity if present by default.}
+        variables: {type: boolean, description: Use archived variables and secrets if present by default.}
         hostnames:
           type: array
           maxItems: 16
@@ -3218,10 +3228,11 @@ components:
       additionalProperties: false
       required: [id, confirm]
       description: |
-        D59. A restore replaces the app's data with the archive's copy. The
+        D80. A restore replaces configuration and selected components. The
         caller states the exact backup ID and confirms explicitly; the dashboard
         also shows the capture time, release and the newer-writes warning.
       properties:
+        security: {$ref: "#/components/schemas/ArchiveSecurity"}
         id: {type: string, pattern: "^[0-9a-f]{64}$"}
         confirm: {type: boolean, description: Must be true; false is refused and changes nothing.}
         variables: {type: boolean, description: "Restore the archive's variables over the app's own. Default: the archive holds them. true for an archive without them is 400."}

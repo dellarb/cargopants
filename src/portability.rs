@@ -1,5 +1,5 @@
-//! D18/D80 import of an app archive (the same archive a backup writes). Keep long copies
-//! off the async executor and finish publication even if the client disconnects.
+//! D18/D80 import of an app archive (the same archive a backup writes). Keep long
+//! copies off the async executor and finish publication even if the client disconnects.
 
 pub(crate) mod archive;
 
@@ -42,11 +42,52 @@ static VALIDATION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportOptions {
+    data: Option<bool>,
+    variables: Option<bool>,
     id: Option<String>,
-    /// D51: custom FQDNs for the imported app, beside its generated name. The exported
+    /// D51: custom FQDNs for the imported app, beside its generated name. The archived
     /// hostnames are never claimed implicitly.
     hostnames: Option<Vec<String>>,
+    /// D80: destination security-policy overrides for the archived configuration.
+    security: Option<Security>,
+    /// Only for an archive without data, which starts with a fresh database.
     superuser: Option<SuperuserReq>,
+}
+
+/// D80: the app's security settings travel with its configuration. These are the explicit
+/// destination overrides: each present value replaces the archived one, validated like the
+/// setting itself.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Security {
+    admin_ui: Option<String>,
+    egress: Option<String>,
+    lan_egress: Option<String>,
+}
+
+/// Turn an archive's `PLATFORM_*` settings (and any destination overrides) into validated
+/// platform changes. Used by an import and by a restore.
+pub(crate) fn config_changes(
+    mut settings: std::collections::BTreeMap<String, String>,
+    security: Option<&Security>,
+) -> Result<Vec<db::VarChange>, ApiError> {
+    // D51: a hostname is never carried; hostnames are the destination's own.
+    settings.remove("PLATFORM_HOSTNAME");
+    if let Some(security) = security {
+        for (name, value) in [
+            ("PLATFORM_ADMIN_UI", &security.admin_ui),
+            ("PLATFORM_EGRESS", &security.egress),
+            ("PLATFORM_LAN_EGRESS", &security.lan_egress),
+        ] {
+            if let Some(value) = value {
+                settings.insert(name.into(), value.clone());
+            }
+        }
+    }
+    settings
+        .into_iter()
+        .map(|(name, value)| reserved_change(&name, &json!({"value": value})))
+        .collect()
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -159,7 +200,7 @@ pub(crate) async fn import(
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| media_error("send multipart/form-data with ZIP and JSON parts"))?;
+        .ok_or_else(|| media_error("send multipart/form-data with archive and JSON parts"))?;
     let boundary = multer::parse_boundary(content_type)
         .map_err(|_| media_error("send multipart/form-data with a boundary"))?;
     let max_upload = archive::ARCHIVE_BYTES + OPTIONS_BYTES + 64 * 1024;
@@ -256,7 +297,10 @@ struct Imported {
     mode: String,
     storage_allowance: Option<u64>,
     changes: Vec<db::VarChange>,
+    backup_settings: db::BackupSettings,
     release: db::ReleaseRow,
+    identity: Option<db::StoredIdentity>,
+    data: bool,
 }
 
 /// Turn an archive's variables into validated platform changes for `id`: names are checked,
@@ -306,13 +350,12 @@ fn import_settings(
         metadata,
         release,
         variables,
+        identity,
     } = unpacked;
     validate::app_id(&metadata.app_id).map_err(ApiError::validation)?;
     let id = options.id.clone().unwrap_or(metadata.app_id);
     validate::app_id(&id).map_err(ApiError::validation)?;
     let mut settings = metadata.platform_settings;
-    // D51: a hostname is never carried; the import gets its own generated name.
-    settings.remove("PLATFORM_HOSTNAME");
     let hostnames = crate::api::custom_hostnames(options.hostnames.as_deref().unwrap_or_default())?;
     let mode = settings
         .remove("PLATFORM_MODE")
@@ -321,33 +364,25 @@ fn import_settings(
     let storage_allowance = settings
         .get("PLATFORM_STORAGE_ALLOWANCE")
         .and_then(|v| v.parse().ok());
-    let mut changes = Vec::new();
-    for (name, value) in settings {
-        // Validate the source setting and replace safety settings below.
-        let change = reserved_change(&name, &json!({"value": value}))?;
-        // D18/D66: safety settings are never restored from an archive.
-        if !matches!(
-            name.as_str(),
-            "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS"
-        ) {
-            changes.push(change);
-        }
-    }
-    for name in [
-        "PLATFORM_ADMIN_UI",
-        "PLATFORM_EGRESS",
-        "PLATFORM_LAN_EGRESS",
-    ] {
-        changes.push(reserved_change(name, &serde_json::Value::Null)?);
-    }
+    let mut changes = config_changes(settings, options.security.as_ref())?;
     changes.extend(archive_changes(p, &id, variables)?);
+    let mut backup_settings = db::BackupSettings::default();
+    metadata.backup_settings.apply_to(&mut backup_settings);
+    crate::backup::validate_settings(&backup_settings)?;
+    // The identity is resealed under the new app's ID with this host's key.
+    let identity = identity
+        .map(|bytes| crate::delegated::reseal_identity(p, &id, &bytes))
+        .transpose()?;
     Ok(Imported {
         id,
         hostnames,
         mode,
         storage_allowance,
         changes,
+        backup_settings,
         release,
+        identity,
+        data: metadata.data,
     })
 }
 
@@ -363,7 +398,17 @@ async fn import_app(
     let (app, stage, options, imported) = tokio::task::spawn_blocking({
         let p = p.clone();
         move || {
-            let unpacked = archive::unpack(&p, &archive_path, app.path(), deadline)?;
+            let unpacked = archive::unpack(
+                &p,
+                &archive_path,
+                app.path(),
+                options.data,
+                options.variables,
+                deadline,
+            )?;
+            if unpacked.metadata.data {
+                archive::check_data_db(&app.path().join(archive::NATIVE_DATA))?;
+            }
             let imported = import_settings(&p, &options, unpacked)?;
             drop(permit);
             archive::check_deadline(deadline)?;
@@ -379,50 +424,58 @@ async fn import_app(
         mode,
         storage_allowance,
         changes,
+        backup_settings,
         release,
+        identity,
+        data,
     } = imported;
     check_allowance(app.path(), storage_allowance)?;
     p.check_space(64 * 1024)?;
     if let Some(su) = &options.superuser {
+        if data {
+            return Err(ApiError::validation(
+                "an archive with data keeps its own PocketBase accounts; import it without a superuser, or without its data",
+            ));
+        }
         validate::email(&su.email)
             .and_then(|_| validate::superuser_password(&su.password))
             .map_err(|m| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m))?;
     }
-    let credentials = options
-        .superuser
-        .as_ref()
-        .map(|su| (su.email.as_str(), su.password.as_str()));
     // D49: the imported app's own identity, reserved before its data is handed to it.
     let uid = crate::api::reserve_new_app_uid(&p, &id, &hostnames).await?;
-    let provisioned = provision_superuser(&p, &id, uid, app.path(), credentials, true).await;
+    // D80: an archive with data already holds every account, the managed identity's included,
+    // and the identity row travels with it: nothing is provisioned. Only an archive without
+    // data starts a fresh PocketBase, and gets a fresh superuser and managed identity.
+    let fresh = if data {
+        None
+    } else {
+        if let Some(su) = &options.superuser {
+            let credentials = Some((su.email.as_str(), su.password.as_str()));
+            if let Err(e) = provision_superuser(&p, &id, uid, app.path(), credentials, true).await {
+                return Err(match e {
+                    ProvisionError::Exists => ApiError::new(
+                        StatusCode::CONFLICT,
+                        "superuser_exists",
+                        "the native superuser email already exists",
+                    ),
+                    ProvisionError::Rejected(m) => {
+                        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
+                    }
+                    ProvisionError::Failed(_) => {
+                        invalid("PocketBase could not open and verify the staged data")
+                    }
+                    ProvisionError::Storage(e) => e,
+                    ProvisionError::Required | ProvisionError::Drift => {
+                        invalid("could not create the requested superuser")
+                    }
+                });
+            }
+        }
+        Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
+    };
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
     }
-    // Every import gets a fresh managed identity (D42); nothing of the source's is carried.
-    let managed = match provisioned {
-        Ok(()) | Err(ProvisionError::Required) => {
-            Some(crate::delegated::provision_new_identity(&p, &id, uid, app.path()).await?)
-        }
-        Err(e) => {
-            return Err(match e {
-                ProvisionError::Exists => ApiError::new(
-                    StatusCode::CONFLICT,
-                    "superuser_exists",
-                    "the native superuser email already exists",
-                ),
-                ProvisionError::Rejected(m) => {
-                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "superuser_invalid", m)
-                }
-                ProvisionError::Failed(_) => {
-                    invalid("PocketBase could not open and verify the staged data")
-                }
-                ProvisionError::Storage(e) => e,
-                // D71: drift names the managed identity's native record, which a staged
-                // import tree has not got; it is never this path's answer.
-                ProvisionError::Required | ProvisionError::Drift => unreachable!(),
-            });
-        }
-    };
     archive::check_deadline(deadline)?;
     check_allowance(app.path(), storage_allowance)?;
     // Reserve room for SQLite rows and their journal as well as the staged files.
@@ -448,9 +501,13 @@ async fn import_app(
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             db::insert_app_rows(&tx, &idc, &hostnames, &mode, &p.cfg.management_host, uid)
                 .map_err(create_error)?;
-            if let Some(sealed) = managed {
-                crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
+            if let Some(sealed) = &fresh {
+                crate::delegated::insert_new_identity(&tx, &idc, sealed)?;
             }
+            if let Some(identity) = &identity {
+                crate::delegated::insert_stored_identity(&tx, &idc, identity)?;
+            }
+            db::put_backup_settings(&tx, &idc, &backup_settings)?;
             db::apply_variables_in(&tx, &idc, &changes).map_err(|e| match e {
                 db::PatchError::Db(e) => ApiError::from(e),
                 _ => invalid("invalid imported app settings"),

@@ -63,6 +63,16 @@ impl Identity {
         }
     }
 
+    fn clone_for_archive(&self) -> Identity {
+        Identity {
+            id: self.id.clone(),
+            email: self.email.clone(),
+            password: self.password.clone(),
+            next: self.next.clone(),
+            settings_key: self.settings_key.clone(),
+        }
+    }
+
     fn request(&self, operation: &str) -> Value {
         json!({"managed": operation, "id": self.id, "email": self.email,
             "password": self.password, "next": self.next})
@@ -169,6 +179,23 @@ pub(crate) fn insert_new_identity(
     Ok(())
 }
 
+/// D80: store an identity that came with an archive's data (already resealed for this host).
+pub(crate) fn insert_stored_identity(
+    c: &rusqlite::Connection,
+    app: &str,
+    identity: &db::StoredIdentity,
+) -> Result<(), ApiError> {
+    use base64::Engine;
+    let sealed = base64::engine::general_purpose::STANDARD
+        .decode(&identity.sealed)
+        .map_err(|_| failed())?;
+    c.execute(
+        "INSERT INTO delegated_admin(app_id,identity,policy) VALUES(?1,?2,?3)",
+        params![app, sealed, identity.policy],
+    )?;
+    Ok(())
+}
+
 /// Identity existence is separate from policy. An app that predates default provisioning
 /// gets its identity (no policy, no access) the first time an authorized operation that
 /// already stops its worker needs it; an existing identity is never replaced. The sealed
@@ -264,42 +291,69 @@ pub async fn settings_key(p: &Platform, app: &str) -> Result<Option<Zeroizing<St
         .map(|e| Zeroizing::new(e.identity.settings_key.clone())))
 }
 
-pub async fn sanitize_snapshot(
+/// D80: the managed identity exactly as this host holds it, for an archive that carries the
+/// app's data: the account PocketBase's data already contains, the pending rotation password
+/// if any, the settings-encryption key and the delegated policy. `None` when the app never
+/// had one (its data has no managed account either).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchivedIdentity {
+    identity: Identity,
+    policy: Option<Policy>,
+}
+
+pub(crate) async fn archive_identity(
     p: &Platform,
     app: &str,
-    uid: u32,
-    stage: &std::path::Path,
-) -> Result<(), ApiError> {
-    let Some(enrolled) = enrollment(p, app).await? else {
-        return Ok(());
-    };
-    let tmp = stage.join("tmp");
-    std::fs::create_dir(&tmp).map_err(|_| failed())?;
-    // Native backups can themselves contain a data.db with the managed account.
-    match std::fs::symlink_metadata(stage.join("pb_data/backups")) {
-        Ok(m) if m.is_dir() => {
-            std::fs::remove_dir_all(stage.join("pb_data/backups")).map_err(|_| failed())?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Err(failed()),
-    }
-    p.provisioner
-        .provision_managed(
-            p,
-            app,
-            uid,
-            stage,
-            enrolled.identity.request("export"),
-            &enrolled.identity.settings_key,
+) -> Result<Option<Zeroizing<Vec<u8>>>, ApiError> {
+    Ok(enrollment(p, app).await?.map(|e| {
+        Zeroizing::new(
+            serde_json::to_vec(&ArchivedIdentity {
+                identity: e.identity.clone_for_archive(),
+                policy: e.policy,
+            })
+            .expect("managed identity"),
         )
-        .await
-        .map_err(|_| conflict())?;
-    p.provisioner
-        .provision_managed_unkeyed(p, app, uid, stage, json!({"managed": "export_finish"}))
-        .await
-        .map_err(|_| conflict())?;
-    crate::release::remove_tree(&tmp).map_err(|_| failed())?;
-    Ok(())
+    }))
+}
+
+/// D80: seal a transported identity for `app` with this host's master key, exactly as its own
+/// provisioning would have: `(sealed identity, policy)` for the `delegated_admin` row. The
+/// content is validated; nothing is provisioned, because the data it belongs to already holds
+/// the account.
+pub(crate) fn reseal_identity(
+    p: &Platform,
+    app: &str,
+    archived: &[u8],
+) -> Result<db::StoredIdentity, ApiError> {
+    use base64::Engine;
+    let invalid = || {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "archive_invalid",
+            "the archive's managed identity is not valid",
+        )
+    };
+    let parsed: ArchivedIdentity = serde_json::from_slice(archived).map_err(|_| invalid())?;
+    let id = &parsed.identity;
+    if id.id.is_empty()
+        || id.email.is_empty()
+        || id.password.is_empty()
+        || id.settings_key.is_empty()
+        || id.next.as_ref().is_some_and(String::is_empty)
+    {
+        return Err(invalid());
+    }
+    let bytes = Zeroizing::new(serde_json::to_vec(&parsed.identity).expect("managed identity"));
+    Ok(db::StoredIdentity {
+        sealed: base64::engine::general_purpose::STANDARD.encode(
+            p.crypto
+                .seal(&bytes, &crypto::aad(app, "delegated.identity")),
+        ),
+        policy: parsed
+            .policy
+            .map(|policy| serde_json::to_string(&policy).expect("policy")),
+    })
 }
 
 fn route(p: &Platform, app: &db::AppRow) -> Result<Arc<AppRoute>, ApiError> {

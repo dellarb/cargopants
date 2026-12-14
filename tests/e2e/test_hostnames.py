@@ -157,6 +157,7 @@ class Hostnames(unittest.TestCase):
             # Later migrations' tables must not survive the rewind either: a real version 7
             # database never had them (nor D60's key_app_scopes), and a truthful user_version
             # is what migration assumes.
+            c.execute("DROP TABLE IF EXISTS app_restore_state")
             c.execute("DROP TABLE IF EXISTS app_backups")
             c.execute("DROP TABLE IF EXISTS app_backup_settings")
             c.execute("DROP TABLE IF EXISTS key_app_management")
