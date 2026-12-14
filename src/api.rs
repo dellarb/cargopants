@@ -441,6 +441,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(create_superuser).with_state(r.p.clone()),
     );
+    r.add(
+        "POST",
+        "/api/v1/apps/{id}/admin-access",
+        &[Host],
+        post(mint_admin_access).with_state(r.p.clone()),
+    );
     use crate::delegated;
     r.add(
         "PUT",
@@ -2678,6 +2684,49 @@ async fn create_app_inner(
         v["superuser"] = json!({"email": email, "created": true});
     }
     Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// D76: a host's dashboard session asks for a one-time code that opens that app's native
+/// admin on the app hostname. The code is shown once and only its hash is stored.
+async fn mint_admin_access(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    let Caller::Host {
+        session: Some(session),
+        ..
+    } = caller
+    else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden_scope",
+            "opening the native admin needs a dashboard session, not a bearer key",
+        ));
+    };
+    p.app_row(&id).await?;
+    let code = sessions::new_token();
+    let (hash, grant_id, app, session_id) = (
+        sessions::hash(&code),
+        sessions::new_grant_id(),
+        id.clone(),
+        session.id,
+    );
+    let expires = db::fmt(db::now() + time::Duration::seconds(sessions::GRANT_CODE_SECONDS));
+    p.db.run(move |c| db::insert_admin_grant(c, &grant_id, &hash, &app, &session_id, &expires))
+        .await?;
+    eprintln!("app {id}: native admin grant minted");
+    let mut resp = (
+        StatusCode::CREATED,
+        Json(json!({
+            "path": format!("{}{code}", sessions::GRANT_PATH_PREFIX),
+            "expires_in": sessions::GRANT_CODE_SECONDS,
+        })),
+    )
+        .into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(resp)
 }
 
 async fn create_superuser(

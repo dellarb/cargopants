@@ -2459,6 +2459,70 @@
         }
       }
     },
+    "/api/v1/apps/{id}/admin-access": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "createAdminAccess",
+        "summary": "Mint a one-time code that opens the app's native admin for a signed-in host (D76).",
+        "description": "Host scope through a dashboard session cookie only (with the CSRF token); a bearer key of any scope is `403 forbidden_scope`. Returns a gateway path to open on any hostname of that app. Redeeming it (`GET`, once, within `expires_in` seconds) sets a grant cookie scoped to that one hostname and redirects to `/_/`. While the grant is live (30 minutes, never past the issuing session, and only while that session is neither expired nor idle) the app's native administration surface is reachable from that browser whatever `PLATFORM_ADMIN_UI` says. The grant does not sign anyone in to PocketBase and does not touch the policy, other addresses or other apps. The code is shown once, stored only as a hash, and never logged. An unknown app is `404 app_not_found`.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Code minted; send `Cache-Control` no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "expires_in"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "`/_/grant/<code>`; open it on the app's hostname."
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "description": "Seconds the code can be redeemed."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/pocketbase/policy": {
       "parameters": [
         {

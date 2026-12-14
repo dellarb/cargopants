@@ -33,6 +33,8 @@ symbolic names below, never the literal values.
 | `KEY_TOKEN_PREFIX` | `esky` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
 | `SESSION_COOKIE_SECURE` | `__Host-esky_session` | Dashboard session cookie (secure mode) | D10 |
 | `SESSION_COOKIE_INSECURE` | `esky_session` | Dashboard session cookie (plain-HTTP local mode) | D10 |
+| `ADMIN_GRANT_COOKIE_SECURE` | `__Host-esky_admin_grant` | Native-admin grant cookie on an app hostname (secure mode) | D76 |
+| `ADMIN_GRANT_COOKIE_INSECURE` | `esky_admin_grant` | Native-admin grant cookie (plain-HTTP local mode) | D76 |
 | `SKILL_NAME` | `pocketbase-hosting` | `name:` in `/SKILL.md` front matter (neutral, not product-derived) | Contract set |
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |

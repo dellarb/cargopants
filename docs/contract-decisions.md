@@ -58,7 +58,9 @@ an atomic swap avoids a half-moved host.
 - The management listener in separate mode answers only the management host;
   anything else is `421 misdirected_request`.
 - App hosts never reach management code: every path, including `/api/v1/*`,
-  `/openapi.json` and `/SKILL.md`, is proxied to that app's PocketBase.
+  `/openapi.json` and `/SKILL.md`, is proxied to that app's PocketBase (the one
+  exception, D76, is the gateway's own redemption path `/_/grant/<code>` inside the
+  already reserved `/_`).
 - Unknown hosts get `404 unknown_host` with no app inventory hints and never
   wake anything. Missing/duplicate/malformed `Host` → `400`.
 - Both listeners reject absolute-form targets, CONNECT and protocol upgrades
@@ -798,6 +800,8 @@ routing) depends on it.
   its client (`127.0.0.1`); forwarded addresses are not passed to it.
 
 ### D29 — Native dashboard policy: `PLATFORM_ADMIN_UI` (I13)
+
+_Amended by D76: a live host grant (a signed-in host's dashboard session) also passes the gate; the policy itself is unchanged._
 
 - Values: `off` (default and the value when unset), `on`, or a comma-separated
   list of up to 32 IPs/CIDRs (`203.0.113.7`, `198.51.100.0/24`, `2001:db8::/32`).
@@ -3113,3 +3117,59 @@ account when an operator or agent meets the row in a native `_superusers` list.
   returned by the API (D69) and remains reserved: no human account may take it, in
   either format, because the check compares against the stored identity's own email
   rather than a pattern.
+
+### D76 — A host's dashboard session opens any app's native admin (amends D29, D19, I1, I13)
+
+**Choice.** A host signed in to the dashboard can always open an app's stock PocketBase
+admin from **Open PocketBase Admin**, whatever that app's `PLATFORM_ADMIN_UI` says. The gate
+of D29 is not removed or weakened for anyone else: a request to the native administration
+surface now passes if the policy allows the client address **or** the request carries a live
+host grant for that app. PocketBase still asks for a human superuser's password; nothing is
+signed in on the host's behalf (D72 is unchanged) and the managed identity is never used.
+
+- **Why a link cannot do it.** The block is in the gateway before any worker wakes, and the
+  dashboard session cookie is host-only for the management hostname (D10), so the browser
+  never sends it to an app hostname.
+- **Mint.** `POST /api/v1/apps/{id}/admin-access`: host scope **through a dashboard session
+  cookie** with the CSRF token and `Origin` rule of every dashboard write. A bearer key of any
+  scope (including a host key) is `403 forbidden_scope`; app and app-set keys are `403`, an
+  anonymous caller `401`. It returns `{path, expires_in}` (`Cache-Control: no-store`): 32
+  random bytes, shown once, stored only as a hash, redeemable once within 60 seconds, bound
+  to the app and to the issuing session. The code is never logged; one platform log line
+  names only the app.
+- **Redeem.** `GET /_/grant/<code>` on any hostname of that app. It lives inside `/_`, the
+  path the gateway already reserves for the native admin (D29), so no ordinary app path is
+  taken. Exactly one redemption of a code wins. On success: `303` to `/_/`, with
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the grant cookie. Anything
+  else (another method, a malformed, spent, expired or wrong-app code, a dead session) is not
+  answered specially: the request continues through the ordinary policy, so a stranger gets
+  the same `403 admin_ui_blocked` as for any other `/_/` path and learns nothing.
+- **Grant cookie.** `ADMIN_GRANT_COOKIE_*` (`docs/naming.md`): `HttpOnly`, no `Domain` (one
+  hostname), `Path=/`, `Secure` and the `__Host-` prefix exactly when the session cookie has
+  them, **`SameSite=Lax`** (not `Strict`: the exchange is a top-level navigation that starts
+  on the management host and ends on the app host through a redirect, and browsers withhold
+  `Strict` cookies from every request of such a chain). The value is a second random token;
+  only its hash is stored.
+- **Lifetime.** 30 minutes from redemption, never past the issuing session's absolute
+  expiry, and only while that session is neither expired nor idle (D10: 30 minutes without a
+  dashboard request) and its key is still live. Sign-out, key revocation or expiry, and
+  deleting the app end every grant it issued at once. A grant on an idle session therefore
+  lapses even if the admin tab is busy: the host keeps the dashboard open or reopens the
+  admin from it.
+- **Decision.** Looked up only for a request that carries the cookie and would otherwise be
+  blocked, on the `Admin` surface and the superuser-credential `Batch` surface of D29 alike
+  (the admin interface needs both). Any failure to decide leaves the request blocked. The
+  cookie is removed from the request before it is proxied; the app never sees it, and
+  ordinary traffic never consults it.
+- **Scope of the grant.** One app hostname in one browser. It does not change the policy,
+  does not let any other address, key or app in, and does not bind to the client address
+  (a roaming host keeps working; a stolen cookie is limited by its 30 minutes, its session
+  and PocketBase's own sign-in).
+- **Rejected.** Widening the dashboard cookie to the parent domain (puts the host session in
+  front of every app and misses custom hostnames, contradicting D10); signing in as the
+  managed identity (credential exposure, breaks D72); dropping the address gate and relying
+  on PocketBase's sign-in alone (exposes `/_/` and `_superusers` authentication to
+  internet-wide guessing).
+- **Amendments.** D19/I1: an app hostname still proxies every path to PocketBase except this
+  one redemption path inside `/_`. D29/I13: the allow-list is no longer the only way past the
+  gate; a host grant is the second.

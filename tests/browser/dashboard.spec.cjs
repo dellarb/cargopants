@@ -536,7 +536,6 @@ async function main() {
     assert.equal(settings.status, 200, JSON.stringify(settings));
     assert.equal(settings.body.appName, "Browser delegated fixture");
     assert.equal(Object.hasOwn(settings.body.smtp, "password"), false);
-    assert.equal(await page.getByRole("button", { name: "Open PocketBase Admin" }).count(), 0);
     await assertNoPersistentCredentials();
   });
 
@@ -554,14 +553,15 @@ async function main() {
     await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
   });
 
-  await step("detail top bar starts/stops, and the PocketBase Admin shortcut follows PLATFORM_ADMIN_UI", async () => {
+  await step("detail top bar starts/stops, and a host can open the PocketBase Admin whatever PLATFORM_ADMIN_UI says (D76)", async () => {
     // Arrived here from the always-on row step: running, native admin off.
     const startApp = page.getByRole("button", { name: "Start app", exact: true });
     const stopApp = page.getByRole("button", { name: "Stop app", exact: true });
     assert.equal(await startApp.isDisabled(), true, "Start is disabled while running");
     assert.equal(await stopApp.isEnabled(), true);
-    await page.getByText(/Native admin \(\/_\/\) is off/).waitFor();
-    assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0);
+    const adminButton = page.getByRole("button", { name: "Open PocketBase Admin", exact: true });
+    await adminButton.waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0, "it is a button, not a bare link to a blocked address");
 
     await stopApp.click();
     assert.equal(await page.locator(".modal").count(), 0, "the top bar Stop opens no dialog");
@@ -585,17 +585,13 @@ async function main() {
     };
     await setAdminUi("on");
     await page.locator('.tabs a[href*="tab=overview"]').click();
-    const admin = page.getByRole("link", { name: "Open PocketBase Admin", exact: true });
-    await admin.waitFor();
+    await page.getByRole("button", { name: "Open PocketBase Admin", exact: true }).waitFor();
     const expected = new URL(page.url()).protocol + "//notes.manage.example.test/_/";
-    assert.equal(await admin.getAttribute("href"), expected);
-    assert.equal(await admin.getAttribute("target"), "_blank");
 
     await page.getByRole("link", { name: "All apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
-    const rowAdmin = row.getByRole("link", { name: "Open PocketBase Admin for notes" });
+    const rowAdmin = row.getByRole("button", { name: "Open PocketBase Admin for notes" });
     await rowAdmin.waitFor();
-    assert.equal(await rowAdmin.getAttribute("href"), expected);
     const rowStop = row.getByRole("button", { name: "Stop notes", exact: true });
     assert.equal(await rowStop.innerText(), "", "the row Start/Stop control is icon-only");
     assert.equal(await rowStop.getAttribute("title"), "Stop notes");
@@ -603,8 +599,24 @@ async function main() {
     await row.getByRole("link", { name: "Manage notes" }).click();
     await setAdminUi("off");
     await page.locator('.tabs a[href*="tab=overview"]').click();
-    await page.getByText(/Native admin \(\/_\/\) is off/).waitFor();
-    assert.equal(await page.getByRole("link", { name: "Open PocketBase Admin", exact: true }).count(), 0);
+    // D76: with the policy off, the host still opens the admin: the click mints a grant and
+    // the new tab is pointed at the one-time path on the app's own hostname. The browser
+    // lanes do not serve app hostnames, so the navigation is answered locally; the real
+    // redemption against PocketBase is in the container e2e suite.
+    const redeemed = [];
+    await context.route(/\/_\/grant\//, (route) => {
+      redeemed.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "text/plain", body: "granted" });
+    });
+    const adminOff = page.getByRole("button", { name: "Open PocketBase Admin", exact: true });
+    await adminOff.waitFor();
+    const [popup] = await Promise.all([context.waitForEvent("page"), adminOff.click()]);
+    await popup.waitForURL(/\/_\/grant\/[A-Za-z0-9_-]{43}$/, { timeout: 30000 });
+    assert.equal(redeemed.length, 1);
+    assert.ok(redeemed[0].startsWith(new URL(page.url()).protocol + "//notes.manage.example.test/_/grant/"), redeemed[0]);
+    assert.equal(await popup.evaluate(() => window.opener), null, "the new tab has no opener");
+    await popup.close();
+    await context.unroute(/\/_\/grant\//);
   });
 
   if (process.env.CLIENT_IP_PROBE) {

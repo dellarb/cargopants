@@ -216,6 +216,24 @@ const MIGRATIONS: &[&str] = &[
     UPDATE keys SET app_permissions = app_permissions & ~16 WHERE app_permissions & 16 != 0;
     UPDATE key_app_scopes SET permissions = permissions & ~16 WHERE permissions & 16 != 0;
     ",
+    // 13: D76 host grants for an app's native admin. One row per mint: the single-use
+    // exchange code (hash only) and, once exchanged, the grant cookie (hash only). A grant
+    // disappears with the dashboard session that issued it, or with its app.
+    "
+    CREATE TABLE admin_grants (
+        id TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL UNIQUE,
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        code_expires_at TEXT NOT NULL,
+        used_at TEXT,
+        cookie_hash TEXT UNIQUE,
+        expires_at TEXT
+    ) STRICT;
+    CREATE INDEX admin_grants_session ON admin_grants(session_id);
+    CREATE INDEX admin_grants_app ON admin_grants(app_id);
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -839,6 +857,102 @@ pub fn touch_session(c: &Connection, id: &str, at: &str) -> rusqlite::Result<()>
 pub fn delete_session(c: &Connection, id: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- admin grants (D76)
+
+/// SQL: the issuing session is live (not expired, not idle) and its key still active.
+const GRANT_SESSION_LIVE: &str = "s.expires_at > ?1 AND s.last_seen_at > ?2 \
+    AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?1)";
+
+fn idle_cutoff() -> String {
+    fmt(now() - Duration::seconds(crate::sessions::IDLE_TIMEOUT_SECONDS))
+}
+
+/// Stores one unexchanged grant. Spent and expired rows are only garbage and go here.
+pub fn insert_admin_grant(
+    c: &Connection,
+    id: &str,
+    code_hash: &str,
+    app_id: &str,
+    session_id: &str,
+    code_expires_at: &str,
+) -> rusqlite::Result<()> {
+    let stamp = now_string();
+    c.execute(
+        "DELETE FROM admin_grants WHERE (cookie_hash IS NULL AND code_expires_at <= ?1) \
+         OR (expires_at IS NOT NULL AND expires_at <= ?1)",
+        [&stamp],
+    )?;
+    c.execute(
+        "INSERT INTO admin_grants(id,code_hash,app_id,session_id,created_at,code_expires_at) \
+         VALUES(?1,?2,?3,?4,?5,?6)",
+        params![id, code_hash, app_id, session_id, stamp, code_expires_at],
+    )?;
+    Ok(())
+}
+
+/// Exchanges a code for a grant: exactly one caller wins a given code. Valid only for the
+/// app it was minted for, before its short expiry, while its session is live. The grant
+/// lasts `ttl` and never outlives the issuing session. Returns the grant's expiry.
+pub fn consume_admin_grant(
+    c: &mut Connection,
+    code_hash: &str,
+    app_id: &str,
+    cookie_hash: &str,
+    ttl: Duration,
+) -> rusqlite::Result<Option<String>> {
+    let (stamp, idle) = (now_string(), idle_cutoff());
+    let tx = c.transaction()?;
+    let found: Option<(String, String)> = tx
+        .query_row(
+            &format!(
+                "SELECT g.id, s.expires_at FROM admin_grants g \
+                 JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+                 WHERE g.code_hash = ?3 AND g.app_id = ?4 AND g.used_at IS NULL \
+                 AND g.code_expires_at > ?1 AND {GRANT_SESSION_LIVE}"
+            ),
+            params![stamp, idle, code_hash, app_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, session_expires)) = found else {
+        return Ok(None);
+    };
+    let wanted = fmt(now() + ttl);
+    let expires = if session_expires < wanted {
+        session_expires
+    } else {
+        wanted
+    };
+    let won = tx.execute(
+        "UPDATE admin_grants SET used_at = ?2, cookie_hash = ?3, expires_at = ?4 \
+         WHERE id = ?1 AND used_at IS NULL",
+        params![id, stamp, cookie_hash, expires],
+    )?;
+    tx.commit()?;
+    Ok((won == 1).then_some(expires))
+}
+
+/// Whether this grant cookie is live for this app right now.
+pub fn admin_grant_valid(
+    c: &Connection,
+    cookie_hash: &str,
+    app_id: &str,
+) -> rusqlite::Result<bool> {
+    let (stamp, idle) = (now_string(), idle_cutoff());
+    c.query_row(
+        &format!(
+            "SELECT 1 FROM admin_grants g \
+             JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+             WHERE g.cookie_hash = ?3 AND g.app_id = ?4 AND g.expires_at > ?1 \
+             AND {GRANT_SESSION_LIVE}"
+        ),
+        params![stamp, idle, cookie_hash, app_id],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|r| r.is_some())
 }
 
 pub enum RevokeOutcome {

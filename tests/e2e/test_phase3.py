@@ -206,6 +206,62 @@ class DashboardPolicy(unittest.TestCase):
             finally:
                 gw.stop()
 
+    def test_host_grant_opens_the_native_admin_under_off_for_one_browser_only(self):
+        """D76: a signed-in host's one-time code opens /_/ whatever the policy says."""
+        grant_cookie = NAMES["ADMIN_GRANT_COOKIE_SECURE"]
+        csrf_header = NAMES["CSRF_HEADER"]
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["notes", "other"])
+            host, other_host = f"notes.{BASE}", f"other.{BASE}"
+            try:
+                s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
+                self.assertEqual(s, 201, body)
+                session = {"Cookie": hd["set-cookie"].split(";")[0], csrf_header: body["csrf_token"]}
+                # Policy off (default): a stranger is blocked and no worker is woken.
+                self.assertEqual(code(gw.host(host, path="/_/")[2]), "admin_ui_blocked")
+                self.assertIsNone(worker_pid(gw.app_port("notes")))
+                # A bearer host key cannot mint: a grant needs a dashboard session.
+                s, _, b = gw.api("POST", "/api/v1/apps/notes/admin-access", {})
+                self.assertEqual((s, code(b)), (403, "forbidden_scope"))
+                s, _, b = gw.api("POST", "/api/v1/apps/notes/admin-access", {}, key=None, headers=session)
+                self.assertEqual(s, 201, b)
+                path = b["path"]
+                self.assertRegex(path, r"^/_/grant/[A-Za-z0-9_-]{43}$")
+                # Redeem on the app hostname: a redirect to /_/ and a hardened host-only cookie.
+                s, hd, _ = gw.host(host, path=path)
+                self.assertEqual((s, hd["location"]), (303, "/_/"))
+                self.assertEqual(hd["cache-control"], "no-store")
+                set_cookie = hd["set-cookie"]
+                self.assertTrue(set_cookie.startswith(grant_cookie + "="), set_cookie)
+                for flag in ("HttpOnly", "SameSite=Lax", "Path=/", "Secure"):
+                    self.assertIn(flag, set_cookie)
+                self.assertNotIn("Domain", set_cookie)
+                jar = {"Cookie": set_cookie.split(";")[0]}
+                # With the cookie, PocketBase's own admin answers; without it, still blocked.
+                s, _, page = gw.host(host, path="/_/", headers=jar)
+                self.assertEqual(s, 200)
+                self.assertIn("PocketBase", page)
+                s, _, b = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
+                                  headers=jar, body={"identity": "admin@example.test", "password": "wrong-password-123"})
+                self.assertEqual(s, 400, b)  # reached PocketBase, which still wants the password
+                s, _, auth = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
+                                     headers=jar, body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual(s, 200, auth)
+                self.assertEqual(gw.host(host, path="/api/settings",
+                                         headers={**jar, "Authorization": auth["token"]})[0], 200)
+                self.assertEqual(code(gw.host(host, path="/_/")[2]), "admin_ui_blocked", "a fresh browser")
+                self.assertEqual(code(gw.host(host, path=path)[2]), "admin_ui_blocked", "the code is single use")
+                self.assertEqual(code(gw.host(other_host, path="/_/", headers=jar)[2]), "admin_ui_blocked",
+                                 "one app only")
+                # The app never sees the grant cookie (an echo of what PocketBase received is not
+                # available, so the platform unit tests carry the exact header rewrite).
+                # Signing out ends the grant at once.
+                s, _, _ = gw.api("DELETE", "/api/v1/sessions/current", key=None, headers=session)
+                self.assertEqual(s, 204)
+                self.assertEqual(code(gw.host(host, path="/_/", headers=jar)[2]), "admin_ui_blocked")
+            finally:
+                gw.stop()
+
 
 class Logs(unittest.TestCase):
     def test_capture_redaction_flood_retention_and_a_slow_reader(self):

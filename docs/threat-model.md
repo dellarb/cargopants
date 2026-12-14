@@ -36,7 +36,7 @@ Each must be backed by a test.
 
 | # | Invariant |
 | --- | --- |
-| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase; unknown hosts wake nothing. |
+| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase except the redemption path `/_/grant/<code>` inside the reserved `/_` (D76); unknown hosts wake nothing. |
 | I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. |
 | I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. |
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. |
@@ -48,7 +48,7 @@ Each must be backed by a test.
 | I10 | Releases are immutable after publish; the active one cannot be deleted. |
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). |
 | I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
-| I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address. PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
+| I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address, or a live host grant (a signed-in host's dashboard session; one hostname, 30 minutes, bounded by that session; D76). PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
 | I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. |
 | I15 | Exports contain no keys or host credentials; secrets are only passphrase-encrypted. Imports never overwrite. |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
@@ -61,8 +61,9 @@ Each must be backed by a test.
 
 The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and the
 dashboard at `/`. Nothing on it falls through to an app. On app hosts
-the platform reserves **no** paths; the only interception is the native
-dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes.
+the platform reserves **no** paths; the only interceptions are the native
+dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes, and the
+host grant redemption `GET /_/grant/<code>` inside `/_` (D76).
 The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`; re-verify it on every version bump.
 

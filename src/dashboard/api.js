@@ -76,18 +76,13 @@
     return "allow-list";
   }
 
-  /* Whether the dashboard may offer the plain "Open PocketBase Admin" shortcut
-   * (a link to the app's own /_/; never an auth boundary — PocketBase and the
-   * gateway's PLATFORM_ADMIN_UI gate still decide). Offered only to a host
-   * caller, and only when the effective policy permits it: "on" freely, an
-   * allow-list as a restricted shortcut. "off" and an unreadable policy
-   * (null) are never offered. */
-  function pocketBaseAdminLink(info, policy) {
-    if (!isHostCaller(info)) return { visible: false, restricted: false, reason: "not-host" };
-    if (policy === "on") return { visible: true, restricted: false, reason: null };
-    if (policy === "allow-list") return { visible: true, restricted: true, reason: null };
-    if (policy === "off") return { visible: false, restricted: false, reason: "off" };
-    return { visible: false, restricted: false, reason: "unknown" };
+  /* Whether the dashboard offers "Open PocketBase Admin" (D76). A host caller always
+   * gets it, whatever PLATFORM_ADMIN_UI says: the click asks the server for a short
+   * one-time grant (never an auth boundary here — the gateway and PocketBase decide).
+   * Every other caller never does. */
+  function pocketBaseAdminLink(info) {
+    if (!isHostCaller(info)) return { visible: false, reason: "not-host" };
+    return { visible: true, reason: null };
   }
 
   /* Start/Stop availability from one app's state — the single rule behind the

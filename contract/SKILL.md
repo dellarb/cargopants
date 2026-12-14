@@ -502,7 +502,10 @@ operation on the same app is running: wait and re-read state.
   hostname (`403 admin_ui_blocked`). The host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
   client that can reach the hostname can reach the admin interface, and
-  PocketBase enforces its own superuser authentication. Behind a TLS proxy
+  PocketBase enforces its own superuser authentication. A host signed in to the
+  dashboard can always open the admin from **Open PocketBase Admin** (a short,
+  session-bound grant, D76; `POST /api/v1/apps/{id}/admin-access`, dashboard session
+  only, so not available to an API key). Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
   in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
   clients apart. Your app's own PocketBase (`e.realIP()`, rate limits,

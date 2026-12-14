@@ -13,6 +13,9 @@ pub const IMAGE_NAME: &str = "esky";
 pub const KEY_TOKEN_PREFIX: &str = "esky";
 pub const SESSION_COOKIE_SECURE: &str = "__Host-esky_session";
 pub const SESSION_COOKIE_INSECURE: &str = "esky_session";
+/// D76: the host's native-admin grant cookie on an app hostname.
+pub const ADMIN_GRANT_COOKIE_SECURE: &str = "__Host-esky_admin_grant";
+pub const ADMIN_GRANT_COOKIE_INSECURE: &str = "esky_admin_grant";
 pub const SKILL_NAME: &str = "pocketbase-hosting";
 
 // Names fixed by the spec (not product-derived).
@@ -69,6 +72,8 @@ pub fn render_names() -> String {
         ("KEY_TOKEN_PREFIX", KEY_TOKEN_PREFIX),
         ("SESSION_COOKIE_SECURE", SESSION_COOKIE_SECURE),
         ("SESSION_COOKIE_INSECURE", SESSION_COOKIE_INSECURE),
+        ("ADMIN_GRANT_COOKIE_SECURE", ADMIN_GRANT_COOKIE_SECURE),
+        ("ADMIN_GRANT_COOKIE_INSECURE", ADMIN_GRANT_COOKIE_INSECURE),
         ("CSRF_HEADER", CSRF_HEADER),
         ("NOTES_HEADER", NOTES_HEADER),
         ("PLATFORM_DB_FILE", PLATFORM_DB_FILE),

@@ -121,19 +121,19 @@ fn maintenance() -> Response {
 
 /// D29: the native dashboard and superuser API are blocked unless the app's policy allows
 /// the client address (D28). Evaluated before any worker is woken.
-fn admin_blocked(
+fn admin_gate(
     p: &Platform,
     route: &AppRoute,
     peer: Option<std::net::IpAddr>,
     req: &Request<Body>,
-) -> bool {
+) -> Gate {
     use crate::access::{NativeSurface, batch_requires_admin, native_surface};
     match native_surface(req.uri().path()) {
-        NativeSurface::Ordinary => return false,
+        NativeSurface::Ordinary => return Gate::Open,
         NativeSurface::Batch
             if req.method() != Method::POST || !batch_requires_admin(req.headers()) =>
         {
-            return false;
+            return Gate::Open;
         }
         NativeSurface::Admin | NativeSurface::Batch => {}
     }
@@ -145,7 +145,84 @@ fn admin_blocked(
         .map(|v| v.to_str().unwrap_or("?"))
         .collect();
     let client = crate::access::client_ip(peer, &p.cfg.trusted_proxies, &lines);
-    !route.admin_ui.allows(client)
+    if route.admin_ui.allows(client) {
+        return Gate::Open;
+    }
+    // D76: a live host grant is the other way in. It is looked up only for a request that
+    // carries the cookie.
+    match crate::sessions::grant_from_cookies(req.headers(), p.cfg.cookie_secure) {
+        Some(token) => Gate::Grant(crate::sessions::hash(&token)),
+        None => Gate::Blocked,
+    }
+}
+
+enum Gate {
+    Open,
+    Blocked,
+    /// Blocked unless this grant-cookie hash is live for the app.
+    Grant(String),
+}
+
+/// D76: any failure to decide leaves the request blocked.
+async fn admin_blocked(p: &Platform, route: &AppRoute, gate: Gate) -> bool {
+    match gate {
+        Gate::Open => false,
+        Gate::Blocked => true,
+        Gate::Grant(hash) => {
+            let app = route.id.clone();
+            !matches!(
+                p.db.run(move |c| crate::db::admin_grant_valid(c, &hash, &app))
+                    .await,
+                Ok(true)
+            )
+        }
+    }
+}
+
+/// D76: `GET /_/grant/<code>` on an app hostname redeems a host's one-time code: it sets the
+/// grant cookie and redirects to the native admin. Anything that does not redeem (wrong
+/// method, malformed or spent code, another app, a dead session) is not answered here: the
+/// request falls through to the ordinary policy, so a stranger learns nothing from it.
+async fn redeem_grant(p: &Platform, route: &AppRoute, code: Option<String>) -> Option<Response> {
+    use crate::sessions::GRANT_LIFETIME_SECONDS;
+    let code = code?;
+    let code = code.as_str();
+    let token = crate::sessions::new_token();
+    let (code_hash, cookie_hash) = (crate::sessions::hash(code), crate::sessions::hash(&token));
+    let app = route.id.clone();
+    let expires =
+        p.db.run(move |c| {
+            crate::db::consume_admin_grant(
+                c,
+                &code_hash,
+                &app,
+                &cookie_hash,
+                time::Duration::seconds(GRANT_LIFETIME_SECONDS),
+            )
+        })
+        .await
+        .ok()??;
+    let remaining = crate::db::parse_time(&expires)
+        .map_or(0, |t| (t - crate::db::now()).whole_seconds())
+        .clamp(0, GRANT_LIFETIME_SECONDS);
+    eprintln!("app {}: native admin grant redeemed", route.id);
+    let mut r = Response::new(Body::empty());
+    *r.status_mut() = StatusCode::SEE_OTHER;
+    let h = r.headers_mut();
+    h.insert(header::LOCATION, HeaderValue::from_static("/_/"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&crate::sessions::grant_set_cookie(
+        &token,
+        p.cfg.cookie_secure,
+        remaining,
+    )) {
+        h.insert(header::SET_COOKIE, v);
+    }
+    Some(r)
 }
 
 pub async fn proxy(
@@ -168,7 +245,20 @@ pub async fn proxy(
             "no application is served on this host",
         );
     };
-    if admin_blocked(&p, &route, peer, &req) {
+    let code = (req.method() == Method::GET)
+        .then(|| {
+            req.uri()
+                .path()
+                .strip_prefix(crate::sessions::GRANT_PATH_PREFIX)
+        })
+        .flatten()
+        .filter(|c| crate::sessions::plausible_token(c))
+        .map(str::to_string);
+    if let Some(redirect) = redeem_grant(&p, &route, code).await {
+        return redirect;
+    }
+    let gate = admin_gate(&p, &route, peer, &req);
+    if admin_blocked(&p, &route, gate).await {
         return err(
             StatusCode::FORBIDDEN,
             "admin_ui_blocked",
@@ -293,6 +383,8 @@ pub async fn proxy(
         .unwrap_or("/");
     let url = format!("http://127.0.0.1:{}{}", route.runtime.port, path);
     let mut headers = clean_headers(&parts.headers, true);
+    // D76: the grant is the gateway's; the app never sees it.
+    crate::sessions::strip_grant_cookies(&mut headers);
     headers.remove(header::CONTENT_LENGTH);
     headers.insert(
         header::HOST,

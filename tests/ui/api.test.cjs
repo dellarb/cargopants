@@ -322,7 +322,7 @@ test("app-set wizard scope: zero apps only for a creating key; the cap counts th
  * offered only to a host caller and only when the effective PLATFORM_ADMIN_UI
  * policy permits it. An allow-list still offers it (restricted); off and an
  * unreadable policy never do. */
-test("PocketBase Admin link: host-only, and only when PLATFORM_ADMIN_UI permits", () => {
+test("PocketBase Admin link: every host caller (D76), no other caller", () => {
   const vars = (value) => [{ name: "PLATFORM_ADMIN_UI", value }];
   assert.equal(api.adminUiPolicyKind(vars("on")), "on");
   assert.equal(api.adminUiPolicyKind(vars("  on  ")), "on");
@@ -335,14 +335,15 @@ test("PocketBase Admin link: host-only, and only when PLATFORM_ADMIN_UI permits"
 
   const host = hostInfo();
   const appSet = { caller: { key_id: "k_cccccccccccccccc", scope: { type: "apps", apps: [{ app: "notes" }] }, via: "session" } };
-  assert.deepEqual(api.pocketBaseAdminLink(host, "on"), { visible: true, restricted: false, reason: null });
-  assert.deepEqual(api.pocketBaseAdminLink(host, "allow-list"), { visible: true, restricted: true, reason: null });
-  assert.equal(api.pocketBaseAdminLink(host, "off").visible, false);
-  assert.equal(api.pocketBaseAdminLink(host, null).visible, false, "unreadable policy is not offered");
-  assert.equal(api.pocketBaseAdminLink(host, undefined).visible, false);
+  // D76: a host always gets it, whatever the app's policy (or whether it could be read).
+  for (const policy of ["on", "allow-list", "off", null, undefined]) {
+    assert.deepEqual(api.pocketBaseAdminLink(host, policy), { visible: true, reason: null }, String(policy));
+  }
   for (const info of [appInfo(), appSet, null, {}, { caller: {} }]) {
-    assert.equal(api.pocketBaseAdminLink(info, "on").visible, false, "non-host callers never get the shortcut");
-    assert.equal(api.pocketBaseAdminLink(info, "on").reason, "not-host");
+    for (const policy of ["on", "off"]) {
+      assert.equal(api.pocketBaseAdminLink(info, policy).visible, false, "non-host callers never get the shortcut");
+      assert.equal(api.pocketBaseAdminLink(info, policy).reason, "not-host");
+    }
   }
 });
 

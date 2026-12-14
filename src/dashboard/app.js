@@ -406,6 +406,32 @@
     return appUrl(app.hostname) + "_/";
   }
 
+  /* D76: Open PocketBase Admin. A tab is opened synchronously (a popup blocker only
+   * allows that inside the click), then pointed at the one-time grant path the server
+   * mints; the grant opens the app's own /_/ on its hostname. The password prompt is
+   * still PocketBase's. The code is only ever in this one navigation. */
+  async function openAdmin(app) {
+    var win = window.open("", "_blank");
+    if (!win) {
+      toast("error", "The browser blocked the new tab. Allow pop-ups for this site and try again.");
+      return;
+    }
+    try {
+      var grant = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/admin-access", { method: "POST", body: {} });
+      win.opener = null;
+      win.location.replace(appUrl(app.hostname).replace(/\/$/, "") + grant.path);
+    } catch (err) {
+      win.close();
+      toast("error", "Could not open the PocketBase admin: " + api.messageOf(err));
+    }
+  }
+
+  function adminButton(app, label, className, children) {
+    var button = el("button", { type: "button", class: className, title: label, "aria-label": label }, children);
+    button.addEventListener("click", function () { openAdmin(app); });
+    return button;
+  }
+
   /* The app's current native-admin policy, read from the effective settings (host-only
    * platform settings). Returns a short phrase for the operator; never changes anything. */
   async function adminUiPolicy(appId) {
@@ -583,9 +609,6 @@
     replaceMain(page);
 
     var rows = new Map();
-    /* Each app's PLATFORM_ADMIN_UI policy is fetched once per visit to this
-     * list (not on every poll); a failed read is retried on a later poll. */
-    var adminPoliciesRequested = new Set();
     var loaded = false;
     var floorRequested = false;
     var controller = null;
@@ -622,21 +645,7 @@
       });
       rows = next;
       loaded = true;
-      ensureAdminPolicies(apps);
       applyFilter();
-    }
-
-    function ensureAdminPolicies(apps) {
-      if (!isHostCaller()) return;
-      apps.forEach(function (app) {
-        if (adminPoliciesRequested.has(app.id)) return;
-        adminPoliciesRequested.add(app.id);
-        adminUiPolicy(app.id).then(function (policy) {
-          if (policy === null) adminPoliciesRequested.delete(app.id);
-          var row = rows.get(app.id);
-          if (row && row.node.isConnected) row.setAdminPolicy(policy);
-        });
-      });
     }
 
     function canRefresh() {
@@ -772,11 +781,13 @@
     var memory = el("span", null);
     var data = el("span", null);
     var toggle = el("button", { class: "button small app-toggle", type: "button" });
-    /* PocketBase Admin shortcut: hidden until this app's effective policy is
-     * known to permit it for a host caller (see setAdminPolicy). */
-    var adminLink = el("a", {
-      class: "button small app-admin", target: "_blank", rel: "noopener noreferrer", hidden: true,
+    /* PocketBase Admin (D76): offered to every host caller; the click mints a grant. */
+    var adminLink = el("button", {
+      class: "button small app-admin", type: "button", hidden: true,
     }, externalLinkIcon());
+    adminLink.addEventListener("click", function () {
+      openAdmin({ id: id, hostname: (row.app && row.app.hostname) || host.textContent });
+    });
     var manage = el("a", {
       class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
     }, gearIcon());
@@ -791,20 +802,12 @@
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage))) };
 
     function applyAdminLink() {
-      var vis = api.pocketBaseAdminLink({ caller: state.caller }, row.adminPolicy);
+      var vis = api.pocketBaseAdminLink({ caller: state.caller });
       adminLink.hidden = !vis.visible;
       if (!vis.visible) return;
-      var target = (row.app && row.app.hostname) || host.textContent;
-      adminLink.href = adminUrl({ hostname: target });
       adminLink.setAttribute("aria-label", "Open PocketBase Admin for " + id);
-      adminLink.title = "Open PocketBase Admin for " + id
-        + (vis.restricted ? " — restricted to an IP allow-list" : "");
+      adminLink.title = "Open PocketBase Admin for " + id;
     }
-
-    row.setAdminPolicy = function (policy) {
-      row.adminPolicy = policy;
-      applyAdminLink();
-    };
 
     row.update = function (app, fresh) {
       row.app = app;
@@ -1067,24 +1070,21 @@
     if (first) first.focus();
   }
 
-  /* After success: offer the app's stock admin only when its policy allows it, and say
-   * plainly when it does not. Nothing here ever changes the policy. */
+  /* After success: offer the app's stock admin (D76: a host can always open it from here)
+   * and say what its policy is for everyone else. Nothing here changes the policy. */
   async function showLoginCreated(app, email) {
     var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, change it from that admin, not from here.")];
     var policy = await adminUiPolicy(app.id);
     var url = adminUrl(app);
     var actions = [el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "button" }, "Close")];
-    if (policy === "on" || policy === "allow-list") {
-      nodes.push(el("p", { class: "small muted" }, "Native admin (/_/) is " +
-        (policy === "on" ? "on for this app." : "restricted to an IP allow-list for this app, so open it from an allowed address.")));
-      actions.unshift(el("a", { href: url, target: "_blank", rel: "noopener noreferrer", class: "button primary" }, "Open PocketBase Admin"));
-      nodes.push(el("p", { class: "small muted mono" }, url));
-    } else if (policy === "off") {
-      nodes.push(el("p", { class: "small" }, "Native admin (/_/) is off for this app, so the address " + url + " answers 403 until a host turns it on under Variables & settings → Platform settings (PLATFORM_ADMIN_UI). That was not changed here."));
-    } else {
-      nodes.push(el("p", { class: "small muted" }, "The native-admin policy could not be read. Check PLATFORM_ADMIN_UI under Variables & settings before opening " + url + "."));
-      actions.unshift(el("a", { href: url, target: "_blank", rel: "noopener noreferrer", class: "button" }, "Open " + url));
-    }
+    var open = adminButton(app, "Open PocketBase Admin", "button primary", "Open PocketBase Admin");
+    actions.unshift(open);
+    var forOthers = policy === "on" ? "on for this app."
+      : policy === "off" ? "off for other visitors of this app (they get 403)."
+      : policy === "allow-list" ? "restricted to an IP allow-list for other visitors of this app."
+      : "governed by PLATFORM_ADMIN_UI (it could not be read just now).";
+    nodes.push(el("p", { class: "small muted" }, "Native admin (/_/) is " + forOthers + (policy === "on" ? "" : " Open PocketBase Admin opens it for you from this dashboard session for a short time; the setting is not changed.")));
+    nodes.push(el("p", { class: "small muted mono" }, url));
     var closeBtn = actions[0];
     var modal = el("div", { class: "modal modal-wide", role: "dialog", "aria-modal": "true" });
     modal.appendChild(el("h2", null, "Login created"));
@@ -1217,24 +1217,10 @@
     });
     var adminSlot = el("span", null);
     titleRow.appendChild(el("div", { class: "actions row" }, startBtn, stopBtn, restartBtn, adminSlot));
-    /* Open PocketBase Admin, next to Restart: a plain shortcut link, offered
-     * only to a host caller and only when the effective PLATFORM_ADMIN_UI
-     * policy permits it. Off (or unreadable) says so here instead of linking. */
+    /* Open PocketBase Admin (D76), next to Restart: offered to every host caller,
+     * whatever PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
     if (isHostCaller()) {
-      adminUiPolicy(app.id).then(function (policy) {
-        if (!page.isConnected) return;
-        var vis = api.pocketBaseAdminLink({ caller: state.caller }, policy);
-        if (vis.visible) {
-          adminSlot.appendChild(el("a", {
-            href: adminUrl(app), target: "_blank", rel: "noopener noreferrer", class: "button",
-            title: vis.restricted ? "Restricted to an IP allow-list (PLATFORM_ADMIN_UI)" : null,
-          }, "Open PocketBase Admin"));
-        } else if (policy === "off") {
-          adminSlot.appendChild(el("span", { class: "small muted" }, "Native admin (/_/) is off for this app (PLATFORM_ADMIN_UI)."));
-        } else {
-          adminSlot.appendChild(el("span", { class: "small muted" }, "The native-admin policy could not be read; check PLATFORM_ADMIN_UI."));
-        }
-      });
+      adminSlot.appendChild(adminButton(app, "Open PocketBase Admin", "button", "Open PocketBase Admin"));
     }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });

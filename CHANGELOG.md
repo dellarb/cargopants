@@ -3,7 +3,14 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D73)
+## V1 candidate (decisions D1–D76)
+
+- A signed-in host can always open an app's native admin (D76): **Open PocketBase Admin**
+  is offered for every app whatever `PLATFORM_ADMIN_UI` says, by minting a one-time code
+  (`POST /api/v1/apps/{id}/admin-access`, dashboard session only) that sets a short
+  host-only grant cookie on that app's hostname. The grant lasts 30 minutes, ends with the
+  issuing session, opens only the gate in front of PocketBase's own sign-in, and changes no
+  policy. Everyone else still gets `403 admin_ui_blocked`.
 
 - The scoped app-key wizard's step 2 is one grid with no prose beneath it: an app is in
   the key's set exactly when at least one of its five switches is ticked (the separate

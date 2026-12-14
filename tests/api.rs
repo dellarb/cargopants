@@ -493,6 +493,14 @@ async fn scopes_are_enforced_centrally_for_every_route() {
                 (StatusCode::UNAUTHORIZED, "unauthorized"),
                 "bearer DELETE /api/v1/sessions/current"
             );
+        } else if host_ok && r.path == "/api/v1/apps/{id}/admin-access" {
+            // D76: a grant is bound to a dashboard session, which a bearer key does not have.
+            let (s, _, b) = call(path.clone(), Some(BOOTSTRAP.to_string())).await;
+            assert_eq!(
+                (s, code(&b)),
+                (StatusCode::FORBIDDEN, "forbidden_scope"),
+                "bearer POST /api/v1/apps/{{id}}/admin-access"
+            );
         } else if host_ok {
             let (s, _, b) = call(path.clone(), Some(BOOTSTRAP.to_string())).await;
             assert!(
