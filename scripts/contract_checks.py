@@ -93,7 +93,7 @@ def check_operations(spec):
             if capability not in ("create_apps", "delete_apps") or "app" not in scopes or permission is not None:
                 problems.append(f"{where}: invalid app capability")
         elif "app" in scopes and path != "/api/v1/info":
-            allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy"}
+            allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy", "administer_app"} if op.get("x-phase") == 11 else {"deploy"}
             if permission not in allowed:
                 problems.append(f"{where}: missing or invalid app permission")
         elif permission is not None:

@@ -7,7 +7,7 @@
  * variables with a masked secret, ZIP upload, activation, logs, key
  * creation/revocation, host settings, notification settings (masked,
  * test reports failure honestly against a loopback discard port),
- * backups (create, settings, download, delete) and import, the deletion danger zone and a
+ * backups (create, download, delete, the host Backups page) and import, the deletion danger zone and a
  * mobile-viewport pass.
  *
  * The same spec runs in two lanes (scripts/browser-test.sh):
@@ -1065,23 +1065,11 @@ async function main() {
     assert.equal(bytes.subarray(0, 2).toString(), "PK");
     const row = card.locator("tbody tr").first();
     await row.waitFor();
-    assert.match(await row.innerText(), /manual/);
+    assert.match(await row.innerText(), /Manual/);
     assert.match(await row.innerText(), /Variables/);
     assert.match(await row.innerText(), /Data/);
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(evidenceDir, "backups-card.png") });
-  });
-
-  await step("backup settings save from a dialog", async () => {
-    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
-    await card.getByRole("button", { name: "Backup settings" }).click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Scheduled backups").check();
-    await dialog.getByRole("button", { name: "Save backup settings" }).click();
-    await page.locator(".toast.success").filter({ hasText: "Backup settings saved" }).waitFor();
-    await card.getByRole("button", { name: "Backup settings" }).click();
-    assert.equal(await page.getByRole("dialog").getByLabel("Scheduled backups").isChecked(), true, "the setting persisted");
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   });
 
   await step("a backup row downloads again and deletes after a confirmation", async () => {
@@ -1093,6 +1081,42 @@ async function main() {
     await row.getByRole("button", { name: "Delete…" }).click();
     await page.locator(".modal .button.danger").click();
     await card.getByText("No backups yet").waitFor();
+  });
+
+  await step("host Backups page: add a schedule, set the deploy policy, run now and read the history", async () => {
+    await page.goto(baseUrl + "/#/backups");
+    await page.getByRole("heading", { name: "Scheduled backups" }).waitFor();
+    await page.getByRole("button", { name: "Add schedule" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name", { exact: true }).fill("Nightly");
+    await dialog.getByRole("button", { name: "Weekdays" }).click();
+    await dialog.getByText("Weekdays at 02:00").waitFor();
+    await dialog.getByText(/^Next:/).waitFor();
+    await page.screenshot({ path: path.join(evidenceDir, "backup-schedule-dialog.png") });
+    await dialog.getByRole("button", { name: "Add schedule" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Schedule added" }).waitFor();
+    const row = page.locator(".schedule-table tbody tr", { hasText: "Nightly" });
+    assert.match(await row.innerText(), /Weekdays at 02:00/);
+    assert.match(await row.innerText(), /3 per app/);
+    await row.getByRole("button", { name: "Run now" }).click();
+    await page.locator(".toast.success").filter({ hasText: /1 backed up/ }).waitFor({ timeout: 60000 });
+    const history = page.locator(".backup-table tbody tr").first();
+    await history.waitFor();
+    assert.match(await history.innerText(), /notes[\s\S]*Scheduled[\s\S]*Nightly/);
+    await page.getByText(/^Total backup storage:/).waitFor();
+    await page.getByLabel("Filter by type").selectOption("manual");
+    await page.getByText("No backups match.").waitFor();
+    await page.getByLabel("Filter by type").selectOption("");
+    const deploy = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Deploy backups" }) });
+    assert.equal(await deploy.getByLabel("Auto Backup On Deploy").isChecked(), true, "deploy backups default on");
+    await deploy.getByRole("button", { name: "Save deploy policy" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Deploy policy saved" }).waitFor();
+    await page.screenshot({ path: path.join(evidenceDir, "backups-page.png"), fullPage: true });
+    await row.getByRole("button", { name: "Delete…" }).click();
+    await page.locator(".modal .button.danger").click();
+    await page.locator(".schedule-table").getByText("No scheduled backups").waitFor();
+    // The backup it made stays after the schedule is gone.
+    assert.equal(await page.locator(".backup-table tbody tr").count() >= 1, true);
   });
 
   await step("import the archive as a new app through the UI", async () => {

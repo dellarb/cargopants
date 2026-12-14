@@ -417,46 +417,106 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         put(activate).with_state(p.clone()),
     );
+    // D83: backup policy is host-only; an app's own backups need Administer on that app.
     r.add(
         "GET",
-        "/api/v1/apps/{id}/backups",
+        "/api/v1/backups",
         &[Host],
-        get(crate::backup::view).with_state(p.clone()),
+        get(crate::backup::history).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/backup-schedules",
+        &[Host],
+        get(crate::backup::list_schedules).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/backup-schedules/preview",
+        &[Host],
+        get(crate::backup::preview_schedule),
+    );
+    r.add(
+        "POST",
+        "/api/v1/backup-schedules",
+        &[Host],
+        post(crate::backup::create_schedule).with_state(p.clone()),
     );
     r.add(
         "PATCH",
-        "/api/v1/apps/{id}/backups",
+        "/api/v1/backup-schedules/{schedule}",
         &[Host],
-        patch(crate::backup::patch).with_state(p.clone()),
-    );
-    r.add(
-        "POST",
-        "/api/v1/apps/{id}/backups",
-        &[Host],
-        post(crate::backup::create).with_state(p.clone()),
-    );
-    r.add(
-        "GET",
-        "/api/v1/apps/{id}/backups/{backup}/download",
-        &[Host],
-        get(crate::backup::download).with_state(p.clone()),
+        patch(crate::backup::patch_schedule).with_state(p.clone()),
     );
     r.add(
         "DELETE",
-        "/api/v1/apps/{id}/backups/{backup}",
+        "/api/v1/backup-schedules/{schedule}",
         &[Host],
-        delete(crate::backup::delete).with_state(p.clone()),
+        delete(crate::backup::delete_schedule).with_state(p.clone()),
     );
     r.add(
         "POST",
-        "/api/v1/apps/{id}/restores",
+        "/api/v1/backup-schedules/{schedule}/run",
         &[Host],
-        post(crate::backup::restore).with_state(p.clone()),
+        post(crate::backup::run_schedule_now).with_state(p.clone()),
     );
     r.add(
+        "GET",
+        "/api/v1/backup-deploy",
+        &[Host],
+        get(crate::backup::get_deploy).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/backup-deploy",
+        &[Host],
+        patch(crate::backup::patch_deploy).with_state(p.clone()),
+    );
+    for (method, path, handler) in [
+        (
+            "GET",
+            "/api/v1/apps/{id}/backups",
+            get(crate::backup::view).with_state(p.clone()),
+        ),
+        (
+            "POST",
+            "/api/v1/apps/{id}/backups",
+            post(crate::backup::create).with_state(p.clone()),
+        ),
+        (
+            "PATCH",
+            "/api/v1/apps/{id}/backups/{backup}",
+            patch(crate::backup::patch_notes).with_state(p.clone()),
+        ),
+        (
+            "GET",
+            "/api/v1/apps/{id}/backups/{backup}/download",
+            get(crate::backup::download).with_state(p.clone()),
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/{id}/backups/{backup}",
+            delete(crate::backup::delete).with_state(p.clone()),
+        ),
+        (
+            "POST",
+            "/api/v1/apps/{id}/restores",
+            post(crate::backup::restore).with_state(p.clone()),
+        ),
+    ] {
+        r.add_permission(
+            method,
+            path,
+            &[Host, App],
+            Some(AppPermission::AdministerApp),
+            None,
+            handler,
+        );
+    }
+    r.add_capability(
         "POST",
         "/api/v1/imports",
-        &[Host],
+        AppCapability::CreateApps,
         post(crate::portability::import).with_state(p),
     );
     r.add(
@@ -2596,7 +2656,7 @@ pub(crate) fn hostname_conflict_error(conflicts: &[db::NameConflict]) -> ApiErro
 }
 
 /// D64: a slot or delete refusal as the API states it.
-fn slot_error(e: db::SlotError) -> ApiError {
+pub(crate) fn slot_error(e: db::SlotError) -> ApiError {
     match e {
         db::SlotError::Key(k) => key_error(k),
         db::SlotError::NotAllowed => ApiError::forbidden_scope(),

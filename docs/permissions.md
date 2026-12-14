@@ -74,13 +74,22 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | GET | /api/v1/apps/{id}/pocketbase-logs | – | ✓ | – | 3 | PocketBase's own `_logs`, read-only (D74), host only | |
-| GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | local backup settings, status and history; app keys cannot read them (D59) | |
-| PATCH | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | opt-in triggers, retention and what each archive holds; nothing runs implicitly (D59, D80) | |
-| POST | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | manual archive now, variables and data optional; app keys refused (D80) | |
-| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the private plaintext ZIP including selected credentials; app keys refused (D80) | |
-| DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | removes one archive of this app (D80) | |
-| POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive, data and variables optional; app keys refused (D59, D80) | |
-| POST | /api/v1/imports | – | ✓ | – | 5 | staged new app with selected data and variables, destination routes and security overrides (D18, D51, D80) | |
+| GET | /api/v1/backups | – | ✓ | – | 11 | every app's backups, filters, total storage (D83) | |
+| GET | /api/v1/backup-schedules | – | ✓ | – | 11 | scheduled backups; host only (D83) | |
+| GET | /api/v1/backup-schedules/preview | – | ✓ | – | 11 | next runs of a cron expression in the host timezone, for the editor (D83) | |
+| POST | /api/v1/backup-schedules | – | ✓ | – | 11 | add a schedule; host only (D83) | |
+| PATCH | /api/v1/backup-schedules/{schedule} | – | ✓ | – | 11 | edit, enable or disable; host only (D83) | |
+| DELETE | /api/v1/backup-schedules/{schedule} | – | ✓ | – | 11 | existing backups stay; host only (D83) | |
+| POST | /api/v1/backup-schedules/{schedule}/run | – | ✓ | – | 11 | Run Now with the schedule's own contents and retention; host only (D83) | |
+| GET | /api/v1/backup-deploy | – | ✓ | – | 11 | the deploy backup policy; host only (D83) | |
+| PATCH | /api/v1/backup-deploy | – | ✓ | – | 11 | change the deploy backup policy; host only (D83) | |
+| GET | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | this app's history and the read-only policies that apply to it (D83) | administer_app |
+| POST | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | manual archive now, variables, data and notes optional (D80, D83) | administer_app |
+| PATCH | /api/v1/apps/{id}/backups/{backup} | – | ✓ | ✓ | 11 | edit notes, database only (D83) | administer_app |
+| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | ✓ | 11 | streams the private plaintext ZIP including selected credentials (D80) | administer_app |
+| DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | ✓ | 11 | removes one archive of any type (D80, D83) | administer_app |
+| POST | /api/v1/apps/{id}/restores | – | ✓ | ✓ | 11 | manual, confirmed restore of this app's archive, data and variables optional (D59, D80) | administer_app |
+| POST | /api/v1/imports | – | ✓ | ✓ | 5 | staged new app with selected data and variables; an app-set key needs the create duty and cannot set hostnames, security overrides or a superuser (D18, D51, D80, D83) | |
 | PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
 | GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |

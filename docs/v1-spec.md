@@ -132,8 +132,9 @@ Known gaps:
     the apps they name, and nothing else; an app outside the set is as
     unreachable as a missing one, and no two apps' permissions combine. With
     Deploy on an app they may also start, stop or restart that app (D64). They
-    can never change platform-admin settings, hostnames, import,
-    backups or PocketBase delegation. An app-set key issued with the optional
+    can never change platform-admin settings, hostnames, backup policy or
+    PocketBase delegation; import needs the create duty, and an app's own
+    backups need Administer on it (D83). An app-set key issued with the optional
     app-management duties may create apps (capped, Deploy-only grant) or
     delete apps already in its set (D64); a single-app key never can.
   - Only host keys issue and revoke keys (D4).
@@ -284,7 +285,7 @@ GET    /api/v1/apps/{id}/logs
     (undeployed / failed / disabled) is part of the state machine
     ([`state-machine.md`](state-machine.md), D14).
   - No migration rollback, automatic database rollback or recovery engine.
-    (Opt-in per-app local backups and the manual same-app restore are the D59
+    (Host-scheduled local backups and the manual same-app restore are the D59
     add-on below; an activation failure still never rolls data back.)
     Applied migrations are never undone, and code rollback is never reported
     as data rollback.
@@ -403,7 +404,7 @@ GET    /api/v1/apps/{id}/logs
   variables and a consistent `pb_data` including files.
   - Creating one stops the worker for the copy, respects maintenance and state,
     and restores the prior mode afterwards.
-  - Carry backup settings and preserve all selected bytes. Data includes
+  - Preserve all selected bytes. Backup policy is host state and never travels. Data includes
     native accounts, managed identity, pending rotation, policy and settings
     key. Variables includes ordinary and secret values. Both default on.
     ZIPs are plaintext. Protect them as credentials. Exclude host secrets,
@@ -467,7 +468,7 @@ GET    /api/v1/apps/{id}/logs
       are reported visibly.
     - A soft disable is never treated as a delete.
 
-## 7. Local backups and same-app restore (D59 add-on)
+## 7. Local backups and same-app restore (D59 add-on, D83 policy)
 
 This add-on extends V1 with platform-owned local backups. It adds no second
 service, mount, package, daemon or remote backend, and it does not become a
@@ -484,11 +485,13 @@ recovery engine.
   the existing single bind mount, mode 0600 inside 0700 directories owned by
   the platform user. Archives are unencrypted ZIPs with PB data sensitivity;
   there is no download endpoint and no off-host integration.
-- **Triggers and retention are per app and opt-in**, both off by default: an
-  interval (bounded) and a required pre-activation backup. Retention is
-  count-based and separate per trigger (defaults 3 scheduled, 1
-  pre-activation), runs only after a verified archive is published, and obeys
-  the existing host free-space floor and a documented archive bound.
+- **Policy is host-level (D83).** Named schedules (cron in the host timezone, an
+  app selector, contents, a count per app) and one deploy policy (on by default,
+  every app, three kept) decide what runs; there are no per-app settings. Three
+  types: Manual (kept until deleted), Scheduled (per schedule and app) and Deploy
+  (per app). Retention is count-based, runs only after a verified archive is
+  published, and obeys the host free-space floor and a documented archive bound.
+  Notes are database metadata and never rewrite an archive.
 - **Offline capture.** A trigger takes the app's existing operation lock and
   `maintenance` lifecycle, refuses new work, drains ordinary requests for at
   most 5 s, then stops the worker with its normal graceful signal. A bounded
@@ -499,8 +502,8 @@ recovery engine.
   flushed, reopened and verified, then published by rename. An incomplete
   write is removed, records a failure and changes nothing; the last complete
   archive is retained until its replacement is complete.
-- **Pre-activation.** For an app that already has an active release, an
-  enabled pre-activation backup runs inside the same activation operation
+- **Deploy backup.** For an app that already has an active release, an
+  applicable deploy policy runs inside the same activation operation
   after maintenance, drain and stop and before the target release starts. A
   failure aborts the activation with the previous release and data intact.
   A first deploy has no prior pair and never invents a checkpoint.

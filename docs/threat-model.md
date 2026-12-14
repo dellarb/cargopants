@@ -15,7 +15,7 @@ sandbox allows and never claims more.
 | Configured management key | `<ENV>_MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
-| App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key can download or delete them |
+| App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key, or an app key with Administer on that app, can download or delete them |
 | Release code | `apps/<id>/releases/<version>` (immutable) |
 
 ## Actors
@@ -78,7 +78,7 @@ than trusting archive directory entries.
 - **Only the platform user can read them.** Archives are created `0600` inside
   `0700` directories owned by the runtime user. Workers run as their own
   identity with no capabilities, so an app cannot read another app's archive,
-  its own archive, or the backup directory. Only host authority can download it.
+  its own archive, or the backup directory. Only host authority, or an app key holding Administer on that app (D69, D83), can download it.
 - **No new privileged component.** The ZIP is written by the gateway itself
   with the data access it already has; there is no backup daemon, tool
   running with extra capabilities, repository credential or remote backend.
@@ -254,7 +254,7 @@ check that counts every app the key reaches, publishes the app and a
 Deploy-only grant in one transaction and re-checks the key (live, duty held,
 slot free) at that moment; deletion needs the duty, the app in scope and the
 usual exact confirmation. Hostnames, superuser provisioning, host settings, key
-issuance, import, backups and PocketBase delegation stay host-only.
+issuance, backup policy and PocketBase delegation stay host-only (import needs the create duty; an app's own backups need Administer on it, D83).
 - **Archive and migration paths held.** The hostile migration got the same
 permission and fork denials as hooks; a symlink/escape archive was refused
 `422 archive_invalid` and a compression-ratio bomb `413 payload_too_large`.

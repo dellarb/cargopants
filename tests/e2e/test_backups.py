@@ -61,12 +61,16 @@ class LocalBackups(unittest.TestCase):
         s, _, b = gw.activate(app, version)
         self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
 
-    def settings(self, gw, app="notes", **patch):
+    def settings(self, gw, app="notes"):
+        """The app's backup view: history and the host policies that apply to it."""
         s, _, b = gw.api("GET", f"/api/v1/apps/{app}/backups")
         self.assertEqual(s, 200, b)
-        if patch:
-            s, _, b = gw.api("PATCH", f"/api/v1/apps/{app}/backups", patch)
-            self.assertEqual(s, 200, b)
+        return b
+
+    def schedule(self, gw, **body):
+        """Add a host schedule that runs every minute unless told otherwise."""
+        s, _, b = gw.api("POST", "/api/v1/backup-schedules", {"name": "every minute", "cron": "* * * * *", **body})
+        self.assertEqual(s, 201, b)
         return b
 
     def release_hashes(self, gw, app="notes"):
@@ -91,15 +95,16 @@ class LocalBackups(unittest.TestCase):
             pb_data = gw.data / "apps" / "notes" / "pb_data"
             write_data(pb_data, "before")
 
-            b = self.settings(gw, scheduled=True, interval_minutes=1, keep_scheduled=1)
-            self.assertEqual(b["settings"]["pre_activation"], False, "both triggers start off")
+            sched = self.schedule(gw, keep=1)
             first = self.wait_for_archive(gw)
             row = first["backups"][0]
-            self.assertEqual((row["trigger"], row["release"]), ("scheduled", "1.0.0"))
+            self.assertEqual((row["type"], row["release"], row["schedule_id"], row["notes"]),
+                             ("scheduled", "1.0.0", sched["id"], "every minute"))
             self.assertRegex(row["id"], r"^[0-9a-f]{64}$")
             self.assertGreater(row["size_bytes"], 0)
             self.assertEqual(row["files"] >= 2, True)
-            self.assertEqual(first["status"]["last_outcome"], "snapshot")
+            s, _, listed = gw.api("GET", "/api/v1/backup-schedules")
+            self.assertEqual(listed["schedules"][0]["last_result"], "ok", listed)
 
             # Private archive next to the data, never served over HTTP.
             archive = self.backups_dir(gw) / f"{row['id']}.zip"
@@ -115,6 +120,11 @@ class LocalBackups(unittest.TestCase):
             self.assertNotIn("password", json.dumps(body).lower())
 
             # Newer writes, then a deliberate restore of that moment.
+            def policy():
+                return (gw.api("GET", "/api/v1/backup-deploy")[2],
+                        [{k: v for k, v in x.items() if not k.startswith(("last_", "next_"))}
+                         for x in gw.api("GET", "/api/v1/backup-schedules")[2]["schedules"]])
+            policy_before = policy()
             write_data(pb_data, "after")
             (pb_data / "storage" / "newer.bin").write_text("newer")
             s, _, result = gw.api("POST", "/api/v1/apps/notes/restores",
@@ -122,6 +132,7 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual((s, result["outcome"]), (200, "restored"), result)
             self.assertEqual(result["previous_release"], "1.0.0")
             self.assertEqual(result["captured_at"], row["created_at"])
+            self.assertEqual(policy(), policy_before, "a restore never changes the host's backup policy")
             marker, upload = read_data(pb_data)
             self.assertEqual((marker, upload), ("before", "before"))
             self.assertFalse((pb_data / "storage" / "newer.bin").exists(),
@@ -154,7 +165,7 @@ class LocalBackups(unittest.TestCase):
             self.deploy(gw, "notes", "1.0.0")
             pb_data = gw.data / "apps" / "notes" / "pb_data"
             write_data(pb_data, "before")
-            self.settings(gw, scheduled=True, interval_minutes=1, keep_scheduled=2)
+            self.schedule(gw, keep=2)
             row = self.wait_for_archive(gw)["backups"][0]
             release_dir = gw.data / "apps" / "notes" / "releases" / "1.0.0"
             recorded = self.release_hashes(gw)
@@ -207,14 +218,14 @@ class LocalBackups(unittest.TestCase):
             self.deploy(gw, "notes", "1.0.0")
             pb_data = gw.data / "apps" / "notes" / "pb_data"
             write_data(pb_data, "v1")
-            b = self.settings(gw, pre_activation=True)
-            self.assertEqual(b["settings"]["scheduled"], False, "triggers are independent")
+            s, _, policy = gw.api("GET", "/api/v1/backup-deploy")
+            self.assertEqual((s, policy["enabled"], policy["selection"], policy["keep"]), (200, True, "all", 3))
 
             # Activating a second release captures the pair it replaces, in the same operation.
             self.deploy(gw, "notes", "2.0.0")
             pre = wait_for(lambda: (lambda b: b if b["backups"] else None)(self.settings(gw)),
                            seconds=30, what="a pre-activation backup")
-            self.assertEqual(pre["backups"][0]["trigger"], "pre_activation")
+            self.assertEqual((pre["backups"][0]["type"], pre["backups"][0]["notes"]), ("deploy", "v1.0.0 \u2192 v2.0.0"))
             self.assertEqual(pre["backups"][0]["release"], "1.0.0")
             write_data(pb_data, "v2")
 
@@ -235,8 +246,7 @@ class LocalBackups(unittest.TestCase):
             still = self.settings(gw)["backups"]
             self.assertEqual([r["release"] for r in still], ["1.0.0"], "no incomplete archive is recorded")
             self.assertEqual(read_data(pb_data), ("v2", "v2"), "the data is untouched")
-            self.assertEqual(self.settings(gw)["status"]["last_outcome"], "failed")
-            self.assertIn("cannot be backed up", self.settings(gw)["status"]["last_error"] or "")
+            self.assertIn("cannot be backed up", json.dumps(failure["error"]["details"]["errors"]))
             s, _, app = gw.api("GET", "/api/v1/apps/notes")
             self.assertEqual((app["state"]["active_version"], app["state"]["lifecycle"]), ("2.0.0", "deployed"))
             s, _, body = gw.host(HOST, "GET", "/")
@@ -248,4 +258,4 @@ class LocalBackups(unittest.TestCase):
             s, _, b = gw.activate("notes", "3.0.0")
             self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
             releases = [r["release"] for r in self.settings(gw)["backups"]]
-            self.assertEqual(releases[0], "2.0.0", "the newest pre-activation backup captures v2")
+            self.assertEqual(releases[0], "2.0.0", "the newest deploy backup captures v2")

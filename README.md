@@ -87,9 +87,11 @@ can still use the API directly for their app).
   (write-only — a secret is shown as bullets and must be re-entered to
   change), plus the `PLATFORM_*` settings with reset-to-default.
 - **Logs:** filtered, paged browsing and clearing.
-- **Backups:** one table of app archives (release and settings, optionally
-  variables and data) with Create backup, Download, Restore and Delete, backup
-  settings in a dialog, and Import as a new app. Archives are plain ZIPs.
+- **Backups:** a host Backups page for scheduled backups (a calendar editor, apps
+  selector, contents and a count per app), the deploy backup policy and one
+  history of every app's archives. Each app page keeps Create backup, Import as a
+  new app and its own history with Download, Restore, Notes and Delete. Archives are
+  plain ZIPs.
 - **Danger zone:** permanent deletion requires typing the exact app ID
   and confirming in a separate dialog.
 - **Hostnames:** the generated name, custom names, add/remove and Make primary.

@@ -3,7 +3,20 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D80)
+## V1 candidate (decisions D1–D83)
+
+- Backup policy is host-level (D83). A **Backups** page holds scheduled backups (a calendar
+  editor writing cron, an app selector with all / include / exclude, variables and data,
+  a count kept per app), the deploy backup policy (on by default, every app, three kept) and
+  one history of every app's archives with filters and total storage. Per-app backup
+  settings are gone, and an app's page keeps Create backup, Import and its own history
+  beside a read-only list of the policies that apply. Backups have three types (Manual,
+  Scheduled, Deploy), editable notes that never rewrite the archive, and a schedule ID;
+  retention is per schedule and app, per app for Deploy, and never for Manual. An app key
+  with Administer manages its own app's backups completely. Old interval schedules are not
+  migrated; existing archives stay (pre-activation ones are Deploy). Removed:
+  `PATCH /apps/{id}/backups` and the `trigger`, `settings`, `status` and `store` fields;
+  added: `/backup-schedules`, `/backup-deploy`, `GET /backups`, `PATCH …/backups/{backup}`.
 
 - Export and backup are one thing (D80). The Backups card is a table of archives with
   **Backup settings** (a dialog), **Create backup** and **Import** above it; each row has

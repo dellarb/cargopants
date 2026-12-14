@@ -101,17 +101,35 @@ class RealFilesPass(unittest.TestCase):
         self.assertEqual(op["x-app-capability"], "delete_apps")
         self.assertNotIn("x-app-permission", op)
 
-    def test_app_keys_never_manage_keys_hostnames_or_backups(self):
+    def test_app_keys_never_manage_keys_hostnames_or_backup_policy(self):
         host_only = [("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/{key_id}"),
-                     ("GET", "/api/v1/keys"), ("POST", "/api/v1/apps/{id}/backups"),
-                     ("GET", "/api/v1/apps/{id}/backups/{backup}/download"),
-                     ("DELETE", "/api/v1/apps/{id}/backups/{backup}"),
-                     ("POST", "/api/v1/imports"), ("POST", "/api/v1/apps/{id}/hostnames"),
-                     ("POST", "/api/v1/apps/{id}/superusers"), ("POST", "/api/v1/apps/{id}/restores"),
+                     ("GET", "/api/v1/keys"), ("GET", "/api/v1/backups"),
+                     ("GET", "/api/v1/backup-schedules"), ("POST", "/api/v1/backup-schedules"),
+                     ("PATCH", "/api/v1/backup-schedules/{schedule}"),
+                     ("DELETE", "/api/v1/backup-schedules/{schedule}"),
+                     ("POST", "/api/v1/backup-schedules/{schedule}/run"),
+                     ("GET", "/api/v1/backup-schedules/preview"),
+                     ("GET", "/api/v1/backup-deploy"), ("PATCH", "/api/v1/backup-deploy"),
+                     ("POST", "/api/v1/apps/{id}/hostnames"),
+                     ("POST", "/api/v1/apps/{id}/superusers"),
                      ("PUT", "/api/v1/apps/{id}/pocketbase/policy"), ("PATCH", "/api/v1/host/settings")]
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in host_only:
             self.assertNotIn("app", ops[key]["x-scopes"], key)
+
+    def test_an_apps_own_backups_need_administer_and_import_needs_the_create_duty(self):
+        # D83: no new permission; Administer (D69) covers every backup operation of the app.
+        ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
+        for key in [("GET", "/api/v1/apps/{id}/backups"), ("POST", "/api/v1/apps/{id}/backups"),
+                    ("PATCH", "/api/v1/apps/{id}/backups/{backup}"),
+                    ("GET", "/api/v1/apps/{id}/backups/{backup}/download"),
+                    ("DELETE", "/api/v1/apps/{id}/backups/{backup}"),
+                    ("POST", "/api/v1/apps/{id}/restores")]:
+            self.assertEqual(ops[key]["x-scopes"], ["host", "app"], key)
+            self.assertEqual(ops[key]["x-app-permission"], "administer_app", key)
+        self.assertNotIn(("PATCH", "/api/v1/apps/{id}/backups"), ops)
+        imp = ops[("POST", "/api/v1/imports")]
+        self.assertEqual((imp["x-scopes"], imp["x-app-capability"]), (["host", "app"], "create_apps"))
 
     def test_app_management_and_lifecycle_routes_are_declared_for_app_keys(self):
         # D64: create is a capability, start/stop/restart ride the Deploy permission.
@@ -216,7 +234,7 @@ class ChecksCatchDefects(unittest.TestCase):
 
     def test_detects_matrix_scope_drift(self):
         spec = self.mutated()
-        spec["paths"]["/api/v1/apps/{id}/backups"]["post"]["x-scopes"] = ["host", "app"]
+        spec["paths"]["/api/v1/backup-schedules"]["post"]["x-scopes"] = ["host", "app"]
         self.assertTrue(cc.check_permission_matrix(spec, DOCS["permissions.md"]))
 
     def test_detects_undocumented_endpoint(self):

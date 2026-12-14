@@ -1,7 +1,7 @@
 //! D59/D80: platform-owned local archives and deliberate same-app restore.
 //!
 //! An archive is one ZIP of the app's **active release** (`release/`) and its
-//! configuration (`backup.json`: the `PLATFORM_*` settings and the backup settings), plus two
+//! configuration (`backup.json`: the `PLATFORM_*` settings), plus two
 //! independent optional parts: its variables (`variables.json`, secrets included) and its
 //! native data (`pb_data`, byte for byte, with `identity.json`: the managed PocketBase
 //! identity, its settings-encryption key and any pending rotation). Everything is captured
@@ -16,8 +16,10 @@
 //! infrastructure credentials, logs, other apps, the backup directory itself and any external
 //! storage an app's own settings point at.
 //!
-//! Triggers are per-app and off by default: a bounded interval and a required pre-activation
-//! backup. Retention is separate per trigger and bounded. Restore is manual only, requires an
+//! D83: backup policy is host-level. Named schedules (cron, an app selector, a per-app
+//! count) and one deploy policy (a backup before each activation) decide what runs; manual
+//! archives are never pruned. Retention is a count per app: per schedule, and for Deploy.
+//! Restore is manual only, requires an
 //! explicit confirmation, binds the archive to its app, stages and validates the exact
 //! archive before any rename, keeps the original until the restored pair passes readiness,
 //! and recovers a coherent pair (data, variables, configuration, identity) after an
@@ -39,7 +41,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -55,9 +57,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const ARCHIVE_EXT: &str = "zip";
 
-use crate::portability::archive::{
-    self, ArchivedBackupSettings, ArchivedVariable, BLOCK, Metadata as BackupMetadata,
-};
+use crate::portability::archive::{self, ArchivedVariable, BLOCK, Metadata as BackupMetadata};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -70,7 +70,7 @@ const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const INCOMING_PREFIX: &str = ".incoming-";
 const RESTORE_STAGE_PREFIX: &str = ".restore-stage-";
 const RESTORE_OLD: &str = ".restore-old";
-const LEDGER_LIMIT: u32 = 200;
+const HISTORY_LIMIT: u32 = 1000;
 
 /// Why one backup attempt did not produce a usable archive. Safe to log and return: it never
 /// contains a credential, file contents or an absolute host path.
@@ -115,28 +115,38 @@ enum Refusal {
     Failed(Failure),
 }
 
-/// Which trigger produced an archive. The value is part of the archive's immutable identity.
+/// Which trigger produced an archive. The value is part of the archive's immutable identity;
+/// `Deploy` keeps its stored name `pre_activation` so older archives and paths stay valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     Scheduled,
-    PreActivation,
+    Deploy,
     Manual,
 }
 impl Trigger {
     pub fn as_str(self) -> &'static str {
         match self {
             Trigger::Scheduled => "scheduled",
-            Trigger::PreActivation => "pre_activation",
+            Trigger::Deploy => "pre_activation",
             Trigger::Manual => "manual",
         }
     }
     fn parse(s: &str) -> Option<Trigger> {
         match s {
             "scheduled" => Some(Trigger::Scheduled),
-            "pre_activation" => Some(Trigger::PreActivation),
+            "pre_activation" => Some(Trigger::Deploy),
             "manual" => Some(Trigger::Manual),
             _ => None,
         }
+    }
+}
+
+/// The user-facing backup type of a stored trigger.
+fn kind(trigger: &str) -> &str {
+    if trigger == "pre_activation" {
+        "deploy"
+    } else {
+        trigger
     }
 }
 
@@ -147,24 +157,80 @@ pub struct Scope {
     pub data: bool,
 }
 
-impl db::BackupSettings {
-    /// The lenses the settings give one automatic trigger.
-    fn scope_for(&self, trigger: Trigger) -> Scope {
-        match trigger {
-            Trigger::Scheduled => Scope {
-                variables: self.scheduled_variables,
-                data: self.scheduled_data,
-            },
-            Trigger::PreActivation => Scope {
-                variables: self.pre_variables,
-                data: self.pre_data,
-            },
-            Trigger::Manual => Scope {
-                variables: true,
-                data: true,
-            },
-        }
+const FULL: Scope = Scope {
+    variables: true,
+    data: true,
+};
+
+/// What the history records about one backup beyond its trigger: the schedule that made it
+/// and the notes it starts with.
+#[derive(Clone, Debug, Default)]
+pub struct Origin {
+    schedule_id: Option<String>,
+    notes: Option<String>,
+}
+
+// ------------------------------------------------------------------ host timezone
+
+fn local_tm(at: time::OffsetDateTime) -> Option<libc::tm> {
+    let t: libc::time_t = at.unix_timestamp();
+    // SAFETY: `localtime_r` writes only into the zeroed `tm` it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
+/// The host's UTC offset at `at` (libc: `TZ` or `/etc/localtime`), UTC when it has none.
+fn local_offset(at: time::OffsetDateTime) -> time::UtcOffset {
+    local_tm(at)
+        .and_then(|tm| time::UtcOffset::from_whole_seconds(tm.tm_gmtoff as i32).ok())
+        .unwrap_or(time::UtcOffset::UTC)
+}
+
+/// How the timezone cron expressions are read in is shown: `UTC` or `CEST (UTC+02:00)`.
+fn tz_label() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    let off = local_offset(now).whole_seconds();
+    // SAFETY: `tm_zone` points at libc's static zone abbreviation.
+    let abbr = local_tm(now)
+        .filter(|tm| !tm.tm_zone.is_null())
+        .map(|tm| {
+            unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) }
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    if off == 0 && (abbr.is_empty() || abbr == "UTC" || abbr == "GMT") {
+        return "UTC".into();
     }
+    let sign = if off < 0 { '-' } else { '+' };
+    let (h, m) = (off.abs() / 3600, off.abs() % 3600 / 60);
+    format!("{abbr} (UTC{sign}{h:02}:{m:02})")
+        .trim_start()
+        .to_string()
+}
+
+/// `timezone` (a label) and `utc_offset_seconds` (now) for responses that show schedule times,
+/// so the dashboard can show every time on the clock the cron expressions are read in.
+fn tz_fields() -> (String, i32) {
+    (
+        tz_label(),
+        local_offset(time::OffsetDateTime::now_utc()).whole_seconds(),
+    )
+}
+
+/// The first cron match strictly after `after`, read on the host's wall clock.
+fn next_run(cron: &str, after: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
+    let schedule = crate::cron::Schedule::parse(cron)?;
+    let from = (after + time::Duration::minutes(1))
+        .replace_second(0)
+        .ok()?
+        .replace_nanosecond(0)
+        .ok()?
+        .to_offset(time::UtcOffset::UTC);
+    let wall = |off: time::UtcOffset| time::Duration::seconds(i64::from(off.whole_seconds()));
+    let next_wall = schedule.next_due(from + wall(local_offset(from)))?;
+    let guess = next_wall - wall(local_offset(from));
+    Some(next_wall - wall(local_offset(guess)))
 }
 
 /// Backup bookkeeping shared by every app: nothing global is locked (each app's own
@@ -174,6 +240,8 @@ pub struct Backups {
     pub root: PathBuf,
     /// One logged skip per app per minute instead of one per scheduler tick.
     skips: StdMutex<HashMap<String, Instant>>,
+    /// Schedules run one at a time, whether the clock or Run Now started them.
+    run: tokio::sync::Mutex<()>,
 }
 
 impl Backups {
@@ -181,11 +249,8 @@ impl Backups {
         Backups {
             root: data.join(crate::naming::BACKUP_DIR),
             skips: StdMutex::new(HashMap::new()),
+            run: tokio::sync::Mutex::new(()),
         }
-    }
-
-    pub fn repo_label(&self) -> String {
-        crate::naming::BACKUP_DIR.to_string()
     }
 
     /// `<data>/backups/<app>/<trigger>` — the immutable identity is in the path.
@@ -213,43 +278,124 @@ impl Backups {
     }
 }
 
-// ------------------------------------------------------------------ settings and views
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SettingsPatch {
-    scheduled: Option<bool>,
-    interval_minutes: Option<u32>,
-    pre_activation: Option<bool>,
-    keep_scheduled: Option<u32>,
-    keep_pre_activation: Option<u32>,
-    keep_manual: Option<u32>,
-    scheduled_variables: Option<bool>,
-    scheduled_data: Option<bool>,
-    pre_activation_variables: Option<bool>,
-    pre_activation_data: Option<bool>,
+/// Due when the first cron match after the schedule's cursor has arrived. A run missed while
+/// the gateway was down therefore runs once at the next tick, never as a backlog.
+fn schedule_due(s: &db::BackupSchedule, now: time::OffsetDateTime) -> bool {
+    db::parse_time(&s.cursor_at)
+        .and_then(|cursor| next_run(&s.cron, cursor))
+        .is_some_and(|next| next <= now)
 }
 
-fn settings_json(s: &db::BackupSettings) -> Value {
-    json!({
-        "scheduled": s.scheduled,
-        "interval_minutes": s.interval_minutes,
-        "pre_activation": s.pre_activation,
-        "keep_scheduled": s.keep_scheduled,
-        "keep_pre_activation": s.keep_pre_activation,
-        "keep_manual": s.keep_manual,
-        "scheduled_variables": s.scheduled_variables,
-        "scheduled_data": s.scheduled_data,
-        "pre_activation_variables": s.pre_variables,
-        "pre_activation_data": s.pre_data,
-    })
+// ------------------------------------------------------------------ policy API and views
+
+/// Trim notes; empty clears them. The archive is never touched.
+fn clean_notes(notes: Option<&str>) -> Result<Option<String>, ApiError> {
+    let n = notes.map(str::trim).filter(|n| !n.is_empty());
+    if n.is_some_and(|n| n.chars().count() > db::MAX_BACKUP_NOTES) {
+        return Err(ApiError::validation(format!(
+            "notes may be at most {} characters",
+            db::MAX_BACKUP_NOTES
+        ))
+        .details(json!({"field": "notes"})));
+    }
+    Ok(n.map(str::to_string))
+}
+
+fn check_keep(keep: u32) -> Result<(), ApiError> {
+    if !(1..=db::MAX_BACKUP_KEEP).contains(&keep) {
+        return Err(ApiError::validation(format!(
+            "keep must be between 1 and {}",
+            db::MAX_BACKUP_KEEP
+        ))
+        .details(json!({"field": "keep"})));
+    }
+    Ok(())
+}
+
+/// Apply a requested selection (mode and/or list) to a selector and validate the result.
+fn apply_selector(
+    sel: &mut db::Selector,
+    mode: Option<String>,
+    apps: Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    if let Some(m) = mode {
+        sel.mode = m;
+    }
+    if let Some(a) = apps {
+        sel.apps = a;
+    }
+    let field = |f: &str, m: String| ApiError::validation(m).details(json!({"field": f}));
+    if !["all", "include", "exclude"].contains(&sel.mode.as_str()) {
+        return Err(field(
+            "selection",
+            "selection must be all, include or exclude".into(),
+        ));
+    }
+    if sel.mode == "all" {
+        sel.apps.clear();
+    }
+    sel.apps.sort();
+    sel.apps.dedup();
+    if sel.apps.len() > 500 {
+        return Err(field("apps", "at most 500 apps may be listed".into()));
+    }
+    for a in &sel.apps {
+        crate::validate::app_id(a).map_err(|m| field("apps", m))?;
+    }
+    if sel.mode == "include" && sel.apps.is_empty() {
+        return Err(field("apps", "select at least one app".into()));
+    }
+    Ok(())
+}
+
+fn schedule_not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "schedule_not_found",
+        "no such backup schedule",
+    )
+}
+
+/// The schedule as the API shows it. An app's own view drops the selection, which would
+/// otherwise name other apps.
+fn schedule_json(s: &db::BackupSchedule, with_selection: bool) -> Value {
+    let next = s
+        .enabled
+        .then(|| next_run(&s.cron, db::parse_time(&s.cursor_at)?))
+        .flatten()
+        .map(db::fmt);
+    let mut v = json!({
+        "id": s.id,
+        "name": s.name,
+        "cron": s.cron,
+        "variables": s.variables,
+        "data": s.data,
+        "keep": s.keep,
+        "enabled": s.enabled,
+        "next_run_at": next,
+        "last_run_at": s.last_run_at,
+        "last_result": s.last_result,
+        "last_detail": s.last_detail,
+    });
+    if with_selection {
+        v["selection"] = json!(s.selector.mode);
+        v["apps"] = json!(s.selector.apps);
+    }
+    v
+}
+
+fn deploy_json(d: &db::DeployPolicy) -> Value {
+    json!({"enabled": d.enabled, "selection": d.selector.mode, "apps": d.selector.apps, "keep": d.keep})
 }
 
 fn backup_json(r: &db::BackupRow) -> Value {
     json!({
         "id": r.snapshot,
         "short_id": r.snapshot.chars().take(8).collect::<String>(),
-        "trigger": r.trigger,
+        "app_id": r.app_id,
+        "type": kind(&r.trigger),
+        "schedule_id": r.schedule_id,
+        "notes": r.notes,
         "release": r.release,
         "created_at": r.created_at,
         "size_bytes": r.size_bytes,
@@ -259,8 +405,250 @@ fn backup_json(r: &db::BackupRow) -> Value {
     })
 }
 
-/// `GET /apps/{id}/backups`: settings, last-attempt status and the recorded history. No
-/// archive is opened here, so a long backup cannot stall a read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleBody {
+    name: Option<String>,
+    selection: Option<String>,
+    apps: Option<Vec<String>>,
+    cron: Option<String>,
+    variables: Option<bool>,
+    data: Option<bool>,
+    keep: Option<u32>,
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeployBody {
+    enabled: Option<bool>,
+    selection: Option<String>,
+    apps: Option<Vec<String>>,
+    keep: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotesBody {
+    /// A string, or `null` to clear. Required, so an empty body cannot clear by accident.
+    notes: Value,
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    app: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+/// `GET /backups`: the consolidated history of every app, with the host's total backup
+/// storage. Optional `app` and `type` (manual, scheduled, deploy) filters.
+pub async fn history(
+    State(p): State<Arc<Platform>>,
+    axum::extract::Query(q): axum::extract::Query<HistoryQuery>,
+) -> Result<Response, ApiError> {
+    let trigger = match q.kind.as_deref() {
+        None => None,
+        Some("manual") => Some("manual"),
+        Some("scheduled") => Some("scheduled"),
+        Some("deploy") => Some("pre_activation"),
+        Some(_) => {
+            return Err(
+                ApiError::validation("type must be manual, scheduled or deploy")
+                    .details(json!({"field": "type"})),
+            );
+        }
+    };
+    let (app, trigger) = (q.app, trigger);
+    let (rows, total) =
+        p.db.run(move |c| {
+            Ok::<_, rusqlite::Error>((
+                db::list_backups(c, app.as_deref(), trigger, HISTORY_LIMIT)?,
+                db::backup_bytes(c)?,
+            ))
+        })
+        .await?;
+    let (timezone, utc_offset_seconds) = tz_fields();
+    Ok(Json(json!({
+        "timezone": timezone,
+        "utc_offset_seconds": utc_offset_seconds,
+        "total_bytes": total,
+        "backups": rows.iter().map(backup_json).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+/// `GET /backup-schedules`: every schedule, with its next run in the host's timezone.
+pub async fn list_schedules(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    let schedules = p.db.run(|c| db::list_schedules(c)).await?;
+    let (timezone, utc_offset_seconds) = tz_fields();
+    Ok(Json(json!({
+        "timezone": timezone,
+        "utc_offset_seconds": utc_offset_seconds,
+        "schedules": schedules.iter().map(|s| schedule_json(s, true)).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+fn apply_schedule(s: &mut db::BackupSchedule, b: ScheduleBody) -> Result<(), ApiError> {
+    if let Some(n) = b.name {
+        let n = n.trim().to_string();
+        if n.is_empty() || n.chars().count() > 80 {
+            return Err(ApiError::validation("name must be 1 to 80 characters")
+                .details(json!({"field": "name"})));
+        }
+        s.name = n;
+    }
+    if let Some(c) = b.cron {
+        let c = c.split_whitespace().collect::<Vec<_>>().join(" ");
+        if crate::cron::Schedule::parse(&c).is_none() {
+            return Err(ApiError::validation(
+                "cron must be five fields (minute hour day month weekday) or a macro such as @daily",
+            )
+            .details(json!({"field": "cron"})));
+        }
+        s.cron = c;
+    }
+    apply_selector(&mut s.selector, b.selection, b.apps)?;
+    s.variables = b.variables.unwrap_or(s.variables);
+    s.data = b.data.unwrap_or(s.data);
+    s.enabled = b.enabled.unwrap_or(s.enabled);
+    if let Some(k) = b.keep {
+        s.keep = k;
+    }
+    check_keep(s.keep)
+}
+
+#[derive(Deserialize)]
+pub struct PreviewQuery {
+    cron: String,
+}
+
+/// `GET /backup-schedules/preview?cron=`: the next three runs of an expression in the host
+/// timezone, so the calendar editor never carries a scheduling engine of its own.
+pub async fn preview_schedule(
+    axum::extract::Query(q): axum::extract::Query<PreviewQuery>,
+) -> Result<Response, ApiError> {
+    let cron = q.cron.split_whitespace().collect::<Vec<_>>().join(" ");
+    if crate::cron::Schedule::parse(&cron).is_none() {
+        return Err(
+            ApiError::validation("not a valid cron expression").details(json!({"field": "cron"}))
+        );
+    }
+    let mut at = time::OffsetDateTime::now_utc();
+    let mut next_runs = Vec::new();
+    while next_runs.len() < 3 {
+        let Some(t) = next_run(&cron, at) else { break };
+        next_runs.push(db::fmt(t));
+        at = t;
+    }
+    let (timezone, utc_offset_seconds) = tz_fields();
+    Ok(Json(json!({"timezone": timezone, "utc_offset_seconds": utc_offset_seconds, "next_runs": next_runs})).into_response())
+}
+
+/// `POST /backup-schedules`: nothing runs until the first cron match after now.
+pub async fn create_schedule(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<ScheduleBody>,
+) -> Result<Response, ApiError> {
+    if body.name.is_none() || body.cron.is_none() {
+        return Err(ApiError::validation("name and cron are required"));
+    }
+    let now = db::now_string();
+    let mut s = db::BackupSchedule {
+        id: format!("bs_{}", &random_hex()[..16]),
+        name: String::new(),
+        selector: db::Selector {
+            mode: "all".into(),
+            apps: vec![],
+        },
+        cron: String::new(),
+        variables: true,
+        data: true,
+        keep: 3,
+        enabled: true,
+        created_at: now.clone(),
+        cursor_at: now,
+        last_run_at: None,
+        last_result: None,
+        last_detail: None,
+    };
+    apply_schedule(&mut s, body)?;
+    let stored = s.clone();
+    p.db.run(move |c| db::put_schedule(c, &stored)).await?;
+    Ok((StatusCode::CREATED, Json(schedule_json(&s, true))).into_response())
+}
+
+/// `PATCH /backup-schedules/{schedule}`: changing the cron or enabling restarts the clock
+/// from now, so a stale schedule never fires a backlog. Existing backups are untouched.
+pub async fn patch_schedule(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+    JsonBody(body): JsonBody<ScheduleBody>,
+) -> Result<Response, ApiError> {
+    let idc = id.clone();
+    let mut s =
+        p.db.run(move |c| db::get_schedule(c, &idc))
+            .await?
+            .ok_or_else(schedule_not_found)?;
+    let (was_enabled, was_cron) = (s.enabled, s.cron.clone());
+    apply_schedule(&mut s, body)?;
+    if s.cron != was_cron || (s.enabled && !was_enabled) {
+        s.cursor_at = db::now_string();
+    }
+    let stored = s.clone();
+    p.db.run(move |c| db::put_schedule(c, &stored)).await?;
+    Ok(Json(schedule_json(&s, true)).into_response())
+}
+
+/// `DELETE /backup-schedules/{schedule}`: the backups it made stay.
+pub async fn delete_schedule(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+) -> Result<Response, ApiError> {
+    if !p.db.run(move |c| db::delete_schedule(c, &id)).await? {
+        return Err(schedule_not_found());
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `POST /backup-schedules/{schedule}/run`: run the schedule now with its own apps, contents
+/// and retention, and answer with the outcome. A disabled schedule can still be run.
+pub async fn run_schedule_now(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+) -> Result<Response, ApiError> {
+    // A dropped connection must not abandon the run half way.
+    let s = tokio::spawn(async move { p.run_schedule(&id, None).await })
+        .await
+        .map_err(|e| ApiError::internal("backup run", e))??
+        .ok_or_else(schedule_not_found)?;
+    Ok(Json(schedule_json(&s, true)).into_response())
+}
+
+/// `GET /backup-deploy`: the deploy policy.
+pub async fn get_deploy(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    let d = p.db.run(|c| db::deploy_policy(c)).await?;
+    Ok(Json(deploy_json(&d)).into_response())
+}
+
+/// `PATCH /backup-deploy`.
+pub async fn patch_deploy(
+    State(p): State<Arc<Platform>>,
+    JsonBody(b): JsonBody<DeployBody>,
+) -> Result<Response, ApiError> {
+    let mut d = p.db.run(|c| db::deploy_policy(c)).await?;
+    apply_selector(&mut d.selector, b.selection, b.apps)?;
+    d.enabled = b.enabled.unwrap_or(d.enabled);
+    d.keep = b.keep.unwrap_or(d.keep);
+    check_keep(d.keep)?;
+    let stored = d.clone();
+    p.db.run(move |c| db::put_deploy_policy(c, &stored)).await?;
+    Ok(Json(deploy_json(&d)).into_response())
+}
+
+/// `GET /apps/{id}/backups`: the app's history and the automatic policies that apply to it.
+/// No archive is opened here, so a long backup cannot stall a read.
 pub async fn view(
     State(p): State<Arc<Platform>>,
     AppPath(id): AppPath<String>,
@@ -268,24 +656,26 @@ pub async fn view(
     Ok(Json(p.backups_view(&id).await?).into_response())
 }
 
-/// `PATCH /apps/{id}/backups`: settings are pure platform state; nothing runs implicitly.
-pub async fn patch(
+/// `PATCH /apps/{id}/backups/{backup}`: edit the notes (database only).
+pub async fn patch_notes(
     State(p): State<Arc<Platform>>,
-    AppPath(id): AppPath<String>,
-    JsonBody(body): JsonBody<std::collections::BTreeMap<String, Value>>,
+    AppPath((id, backup)): AppPath<(String, String)>,
+    JsonBody(body): JsonBody<NotesBody>,
 ) -> Result<Response, ApiError> {
-    let patch: SettingsPatch = serde_json::from_value(Value::Object(body.into_iter().collect()))
-        .map_err(|e| ApiError::bad_request(format!("invalid backup settings: {e}")))?;
-    if serde_json::to_value(&patch)
-        .ok()
-        .and_then(|v| v.as_object().map(|o| o.values().all(Value::is_null)))
-        .unwrap_or(false)
-    {
-        return Err(ApiError::bad_request(
-            "at least one backup setting is required",
-        ));
-    }
-    Ok(Json(p.patch_backup_settings(&id, patch).await?).into_response())
+    let notes = match &body.notes {
+        Value::Null => None,
+        Value::String(s) => clean_notes(Some(s))?,
+        _ => {
+            return Err(ApiError::validation("notes must be a string or null")
+                .details(json!({"field": "notes"})));
+        }
+    };
+    let (mut row, _) = p.recorded_archive(&id, &backup).await?;
+    let (idc, snap, stored) = (id, row.snapshot.clone(), notes.clone());
+    p.db.run(move |c| db::set_backup_notes(c, &idc, &snap, stored.as_deref()))
+        .await?;
+    row.notes = notes;
+    Ok(Json(backup_json(&row)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -311,6 +701,8 @@ pub struct CreateRequest {
     variables: Option<bool>,
     /// Include the app's native data and managed identity. Default true.
     data: Option<bool>,
+    /// Optional free text, editable later.
+    notes: Option<String>,
 }
 
 /// `POST /apps/{id}/backups`: take one manual archive now.
@@ -323,9 +715,13 @@ pub async fn create(
         variables: body.variables.unwrap_or(true),
         data: body.data.unwrap_or(true),
     };
+    let origin = Origin {
+        schedule_id: None,
+        notes: clean_notes(body.notes.as_deref())?,
+    };
     // A dropped connection must not abandon the capture half way: the app would stay in
     // maintenance with its worker stopped. The task runs to its own end either way.
-    let row = tokio::spawn(async move { p.manual_backup(&id, scope).await })
+    let row = tokio::spawn(async move { p.manual_backup(&id, origin, scope).await })
         .await
         .map_err(|e| ApiError::internal("backup task", e))??;
     Ok((StatusCode::CREATED, Json(backup_json(&row))).into_response())
@@ -440,50 +836,6 @@ pub(crate) fn valid_backup_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Due when the last attempt is at least one interval old; a never-attempted enabled app is
-/// due at the next tick. Intervals are bounded (1 minute to 7 days).
-fn due(now: time::OffsetDateTime, last_attempt: Option<&str>, interval_minutes: u32) -> bool {
-    match last_attempt.and_then(db::parse_time) {
-        None => true,
-        Some(at) => now >= at + time::Duration::minutes(i64::from(interval_minutes)),
-    }
-}
-
-fn next_due(last_attempt: Option<&str>, interval_minutes: u32) -> Option<String> {
-    Some(db::fmt(
-        last_attempt.and_then(db::parse_time)?
-            + time::Duration::minutes(i64::from(interval_minutes)),
-    ))
-}
-
-/// Validate settings before they are stored, so the scheduler and retention can trust them.
-pub(crate) fn validate_settings(s: &db::BackupSettings) -> Result<(), ApiError> {
-    let bounds = |field: &str, v: u32, lo: u32, hi: u32| {
-        if !(lo..=hi).contains(&v) {
-            return Err(
-                ApiError::validation(format!("{field} must be between {lo} and {hi}"))
-                    .details(json!({"field": field})),
-            );
-        }
-        Ok(())
-    };
-    bounds(
-        "interval_minutes",
-        s.interval_minutes,
-        db::MIN_BACKUP_INTERVAL_MINUTES,
-        db::MAX_BACKUP_INTERVAL_MINUTES,
-    )?;
-    bounds("keep_scheduled", s.keep_scheduled, 1, db::MAX_BACKUP_KEEP)?;
-    bounds(
-        "keep_pre_activation",
-        s.keep_pre_activation,
-        1,
-        db::MAX_BACKUP_KEEP,
-    )?;
-    bounds("keep_manual", s.keep_manual, 1, db::MAX_BACKUP_KEEP)?;
-    Ok(())
-}
-
 // ------------------------------------------------------------------ archive I/O (blocking)
 
 struct Built {
@@ -499,7 +851,6 @@ struct Capture {
     variables: Option<Zeroizing<Vec<u8>>>,
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
-    backup_settings: ArchivedBackupSettings,
     release_notes: Option<String>,
 }
 
@@ -651,7 +1002,7 @@ fn build_archive(
         variables: capture.variables.is_some(),
         data: scope.data,
         platform_settings: capture.platform_settings,
-        backup_settings: capture.backup_settings,
+        backup_settings: None,
         release_notes: capture.release_notes,
     };
     let bytes = serde_json::to_vec(&metadata)
@@ -728,7 +1079,6 @@ struct Staged {
     variables: Vec<ArchivedVariable>,
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
-    backup_settings: ArchivedBackupSettings,
     /// D81: the release the archive rebuilt, when the app's own stored copy is missing or
     /// damaged. Verified in the staging directory already; publication is one rename.
     recovered: Option<Recovered>,
@@ -770,114 +1120,35 @@ impl Platform {
     pub(crate) async fn backups_view(&self, id: &str) -> Result<Value, ApiError> {
         let app = self.app_row(id).await?;
         let idc = id.to_string();
-        let (settings, rows) = self
+        let (rows, schedules, deploy) = self
             .db
             .run(move |c| {
                 Ok::<_, rusqlite::Error>((
-                    db::backup_settings(c, &idc)?,
-                    db::list_backups(c, &idc, LEDGER_LIMIT)?,
+                    db::list_backups(c, Some(&idc), None, HISTORY_LIMIT)?,
+                    db::list_schedules(c)?,
+                    db::deploy_policy(c)?,
                 ))
             })
             .await?;
-        let next = settings
-            .scheduled
-            .then(|| {
-                next_due(
-                    settings.last_attempt_at.as_deref(),
-                    settings.interval_minutes,
-                )
-            })
-            .flatten();
+        let (timezone, utc_offset_seconds) = tz_fields();
         Ok(json!({
             "app_id": app.id,
-            "settings": settings_json(&settings),
-            "status": {
-                "last_attempt_at": settings.last_attempt_at,
-                "last_outcome": settings.last_outcome,
-                "last_error": settings.last_error,
-                "next_scheduled_at": next,
-            },
-            "store": {
-                "path": self.backups.repo_label(),
-                "initialized": self.backups.root.is_dir(),
-                "backups": rows.len(),
+            "timezone": timezone,
+            "utc_offset_seconds": utc_offset_seconds,
+            "total_bytes": rows.iter().map(|r| r.size_bytes).sum::<i64>(),
+            "policies": {
+                "schedules": schedules
+                    .iter()
+                    .filter(|s| s.selector.selects(&app.id))
+                    .map(|s| schedule_json(s, false))
+                    .collect::<Vec<_>>(),
+                "deploy": {
+                    "enabled": deploy.enabled && deploy.selector.selects(&app.id),
+                    "keep": deploy.keep,
+                },
             },
             "backups": rows.iter().map(backup_json).collect::<Vec<_>>(),
         }))
-    }
-
-    pub(crate) async fn patch_backup_settings(
-        &self,
-        id: &str,
-        patch: SettingsPatch,
-    ) -> Result<Value, ApiError> {
-        let app = self.app_row(id).await?;
-        // Serialize settings changes with capture and rollback to avoid lost edits.
-        let rt = self.runtime_for(&app.id, app.port);
-        let _op = rt.op_lock.lock().await;
-        let idc = app.id.clone();
-        let changed = self
-            .db
-            .run(move |c| {
-                let mut s = db::backup_settings(c, &idc)?;
-                if let Some(v) = patch.scheduled {
-                    s.scheduled = v;
-                }
-                if let Some(v) = patch.interval_minutes {
-                    s.interval_minutes = v;
-                }
-                if let Some(v) = patch.pre_activation {
-                    s.pre_activation = v;
-                }
-                if let Some(v) = patch.keep_scheduled {
-                    s.keep_scheduled = v;
-                }
-                if let Some(v) = patch.keep_pre_activation {
-                    s.keep_pre_activation = v;
-                }
-                if let Some(v) = patch.keep_manual {
-                    s.keep_manual = v;
-                }
-                if let Some(v) = patch.scheduled_variables {
-                    s.scheduled_variables = v;
-                }
-                if let Some(v) = patch.scheduled_data {
-                    s.scheduled_data = v;
-                }
-                if let Some(v) = patch.pre_activation_variables {
-                    s.pre_variables = v;
-                }
-                if let Some(v) = patch.pre_activation_data {
-                    s.pre_data = v;
-                }
-                Ok::<_, rusqlite::Error>(s)
-            })
-            .await?;
-        validate_settings(&changed)?;
-        let idc = app.id.clone();
-        let stored = changed.clone();
-        self.db
-            .run(move |c| db::put_backup_settings(c, &idc, &stored))
-            .await?;
-        self.logs.lifecycle(
-            &app.id,
-            Level::Info,
-            "backup settings changed".into(),
-            json!({
-                "operation": "backup_settings",
-                "scheduled": changed.scheduled,
-                "interval_minutes": changed.interval_minutes,
-                "pre_activation": changed.pre_activation,
-                "keep_scheduled": changed.keep_scheduled,
-                "keep_pre_activation": changed.keep_pre_activation,
-                "keep_manual": changed.keep_manual,
-                "scheduled_variables": changed.scheduled_variables,
-                "scheduled_data": changed.scheduled_data,
-                "pre_activation_variables": changed.pre_variables,
-                "pre_activation_data": changed.pre_data,
-            }),
-        );
-        self.backups_view(&app.id).await
     }
 
     /// Read what the archive carries beyond the trees: the app's configuration and release
@@ -886,14 +1157,10 @@ impl Platform {
     /// written into the archive.
     async fn capture(&self, id: &str, version: &str, scope: Scope) -> Result<Capture, Failure> {
         let (idc, v) = (id.to_string(), version.to_string());
-        let (rows, release, settings) = self
+        let (rows, release) = self
             .db
             .run(move |c| -> rusqlite::Result<_> {
-                Ok((
-                    db::list_variables(c, &idc)?,
-                    db::get_release(c, &idc, &v)?,
-                    db::backup_settings(c, &idc)?,
-                ))
+                Ok((db::list_variables(c, &idc)?, db::get_release(c, &idc, &v)?))
             })
             .await
             .map_err(|e| Failure::new(format!("reading the app's settings: {e}")))?;
@@ -950,18 +1217,6 @@ impl Platform {
             variables,
             identity,
             platform_settings,
-            backup_settings: ArchivedBackupSettings {
-                scheduled: settings.scheduled,
-                interval_minutes: settings.interval_minutes,
-                pre_activation: settings.pre_activation,
-                keep_scheduled: settings.keep_scheduled,
-                keep_pre_activation: settings.keep_pre_activation,
-                keep_manual: settings.keep_manual,
-                scheduled_variables: settings.scheduled_variables,
-                scheduled_data: settings.scheduled_data,
-                pre_activation_variables: settings.pre_variables,
-                pre_activation_data: settings.pre_data,
-            },
             release_notes: release.and_then(|r| r.notes),
         })
     }
@@ -974,6 +1229,7 @@ impl Platform {
         id: &str,
         version: &str,
         trigger: Trigger,
+        origin: Origin,
         scope: Scope,
     ) -> Result<db::BackupRow, Failure> {
         let app_dir = self.app_dir(id);
@@ -1017,15 +1273,12 @@ impl Platform {
             files: built.files,
             variables: scope.variables,
             data: scope.data,
+            schedule_id: origin.schedule_id,
+            notes: origin.notes,
         };
         let stored = row.clone();
-        let at = db::now_string();
-        let idc = id.to_string();
         self.db
-            .run(move |c| {
-                db::insert_backup(c, &stored)?;
-                db::record_backup_attempt(c, &idc, &at, "snapshot", None)
-            })
+            .run(move |c| db::insert_backup(c, &stored))
             .await
             .map_err(|e| Failure::new(format!("recording the backup: {e}")))?;
         self.logs.lifecycle(
@@ -1047,9 +1300,6 @@ impl Platform {
                 "data": scope.data,
             }),
         );
-        // Rotation only ever runs after a complete archive is published, so the last good
-        // backup is never removed by a failed attempt.
-        self.retain_in_background(&row.app_id, trigger);
         Ok(row)
     }
 
@@ -1079,105 +1329,147 @@ impl Platform {
         Ok((row, path))
     }
 
-    /// Count-based rotation for one app and trigger: delete the rows and files beyond the
-    /// configured count. Runs off the request/deploy path.
-    fn retain_in_background(self: &Arc<Self>, app_id: &str, trigger: Trigger) {
-        let p = self.clone();
-        let id = app_id.to_string();
-        tokio::spawn(async move {
-            let idc = id.clone();
-            let settings = match p.db.run(move |c| db::backup_settings(c, &idc)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("app {id}: backup retention: reading settings: {e}");
-                    return;
-                }
-            };
-            let keep = match trigger {
-                Trigger::Scheduled => settings.keep_scheduled,
-                Trigger::PreActivation => settings.keep_pre_activation,
-                Trigger::Manual => settings.keep_manual,
-            };
-            let idc = id.clone();
-            let old = match p
+    /// Count-based rotation for one app: delete the rows and files beyond `keep` for this
+    /// trigger (and schedule). Only called after a complete archive is published, so a failed
+    /// attempt never removes the last good backup.
+    async fn retain(&self, id: &str, trigger: Trigger, schedule_id: Option<&str>, keep: u32) {
+        let (idc, sched) = (id.to_string(), schedule_id.map(str::to_string));
+        let old = match self
+            .db
+            .run(move |c| db::backups_beyond(c, &idc, trigger.as_str(), sched.as_deref(), keep))
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("app {id}: backup retention: reading history: {e}");
+                return;
+            }
+        };
+        for row in old {
+            // Rows first: a crash here leaves an orphan file the startup sweep removes,
+            // never a history entry whose archive is already gone.
+            let (idc, snap) = (id.to_string(), row.snapshot.clone());
+            if let Err(e) = self
                 .db
-                .run(move |c| db::backups_beyond(c, &idc, trigger.as_str(), keep))
+                .run(move |c| db::delete_backups(c, &idc, std::slice::from_ref(&snap)))
                 .await
             {
-                Ok(rows) => rows,
-                Err(e) => {
-                    eprintln!("app {id}: backup retention: reading history: {e}");
-                    return;
-                }
-            };
-            for row in old {
-                // Rows first: a crash here leaves an orphan file the startup sweep removes,
-                // never a history entry whose archive is already gone.
-                let idc = id.clone();
-                let snap = row.snapshot.clone();
-                if let Err(e) =
-                    p.db.run(move |c| db::delete_backups(c, &idc, std::slice::from_ref(&snap)))
-                        .await
-                {
-                    eprintln!("app {id}: backup retention: deleting a row: {e}");
-                    return;
-                }
-                let path = p.backups.archive(
-                    &id,
-                    Trigger::parse(&row.trigger).unwrap_or(Trigger::Scheduled),
-                    &row.snapshot,
-                );
-                if let Err(e) = tokio::task::spawn_blocking(move || release::remove_tree(&path))
-                    .await
-                    .expect("backup removal")
-                {
-                    eprintln!("app {id}: backup retention: removing an archive: {e}");
-                }
+                eprintln!("app {id}: backup retention: deleting a row: {e}");
+                return;
             }
-        });
+            let path = self.backups.archive(id, trigger, &row.snapshot);
+            if let Err(e) = tokio::task::spawn_blocking(move || release::remove_tree(&path))
+                .await
+                .expect("backup removal")
+            {
+                eprintln!("app {id}: backup retention: removing an archive: {e}");
+            }
+        }
     }
 
-    /// D59: one scheduled pass. Opt-in apps only, one at a time, and a busy app is a logged
-    /// skip that leaves its state exactly as it was.
+    /// One scheduler pass: run every enabled schedule whose next cron match has arrived.
     pub async fn backup_tick(self: &Arc<Self>, now: time::OffsetDateTime) {
         if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let rows = match self.db.run(|c| db::all_backup_settings(c)).await {
+        let schedules = match self.db.run(|c| db::list_schedules(c)).await {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("backup scheduler: reading settings: {e}");
+                eprintln!("backup scheduler: reading schedules: {e}");
                 return;
             }
         };
-        for (id, settings) in rows {
-            if !settings.scheduled
-                || !due(
-                    now,
-                    settings.last_attempt_at.as_deref(),
-                    settings.interval_minutes,
-                )
-            {
-                continue;
+        for s in schedules
+            .iter()
+            .filter(|s| s.enabled && schedule_due(s, now))
+        {
+            if let Err(e) = self.run_schedule(&s.id, Some(now)).await {
+                eprintln!("backup scheduler: {}: {}", s.id, e.message);
             }
-            let Ok(app) = self.app_row(&id).await else {
-                continue;
-            };
-            if app.lifecycle != "deployed" || app.active_version.is_none() {
-                continue;
-            }
-            self.scheduled_backup(&id, settings.scope_for(Trigger::Scheduled))
-                .await;
         }
     }
 
-    /// A scheduled backup: a logged skip when the app is busy, a recorded failure otherwise.
-    async fn scheduled_backup(self: &Arc<Self>, id: &str, scope: Scope) {
-        match self.offline_backup(id, Trigger::Scheduled, scope).await {
-            Ok(_) => {}
-            Err(Refusal::Busy(reason)) => self.note_skip(id, &reason),
-            Err(Refusal::Undeployed | Refusal::Failed(_)) => {}
+    /// Run one schedule: each app it covers, one at a time, in a lock every schedule shares.
+    /// `due` is the clock's tick (the run is skipped if the schedule changed meanwhile);
+    /// `None` is Run Now, which also takes the lock without waiting for a long run to end.
+    /// A busy app is a logged skip and a failure is recorded; the rest still run.
+    async fn run_schedule(
+        self: &Arc<Self>,
+        id: &str,
+        due: Option<time::OffsetDateTime>,
+    ) -> Result<Option<db::BackupSchedule>, ApiError> {
+        let _run = match due {
+            Some(_) => self.backups.run.lock().await,
+            None => self.backups.run.try_lock().map_err(|_| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "backup_in_progress",
+                    "a scheduled backup is already running; try again when it finishes",
+                )
+            })?,
+        };
+        let idc = id.to_string();
+        let Some(s) = self.db.run(move |c| db::get_schedule(c, &idc)).await? else {
+            return Ok(None);
+        };
+        if due.is_some_and(|now| !s.enabled || !schedule_due(&s, now)) {
+            return Ok(Some(s));
         }
+        let started = due.map_or_else(db::now_string, db::fmt);
+        let apps = self.db.run(|c| db::list_apps(c)).await?;
+        let scope = Scope {
+            variables: s.variables,
+            data: s.data,
+        };
+        let (mut done, mut failed, mut skipped) = (0, 0, 0);
+        let mut reason = None;
+        for app in apps.iter().filter(|a| {
+            s.selector.selects(&a.id) && a.lifecycle == "deployed" && a.active_version.is_some()
+        }) {
+            if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let origin = Origin {
+                schedule_id: Some(s.id.clone()),
+                notes: Some(s.name.clone()),
+            };
+            match self
+                .offline_backup(&app.id, Trigger::Scheduled, origin, scope)
+                .await
+            {
+                Ok(_) => {
+                    done += 1;
+                    self.retain(&app.id, Trigger::Scheduled, Some(&s.id), s.keep)
+                        .await;
+                }
+                Err(Refusal::Busy(why)) => {
+                    skipped += 1;
+                    self.note_skip(&app.id, &why);
+                }
+                Err(Refusal::Undeployed) => skipped += 1,
+                Err(Refusal::Failed(f)) => {
+                    failed += 1;
+                    reason.get_or_insert_with(|| format!("{}: {}", app.id, f.reason));
+                }
+            }
+        }
+        let result = if failed > 0 {
+            "failed"
+        } else if done == 0 && skipped > 0 {
+            "skipped"
+        } else {
+            "ok"
+        };
+        let mut detail = format!("{done} backed up, {failed} failed, {skipped} skipped");
+        if let Some(r) = reason {
+            detail = format!("{detail}; {r}");
+        }
+        let (idc, at, result, detail_c) = (id.to_string(), started, result, detail);
+        self.db
+            .run(move |c| db::record_schedule_run(c, &idc, &at, result, &detail_c))
+            .await?;
+        let idc = id.to_string();
+        Ok(self.db.run(move |c| db::get_schedule(c, &idc)).await?)
     }
 
     /// `POST /apps/{id}/backups`: the same offline capture on demand. A busy app is an
@@ -1185,10 +1477,14 @@ impl Platform {
     pub(crate) async fn manual_backup(
         self: &Arc<Self>,
         id: &str,
+        origin: Origin,
         scope: Scope,
     ) -> Result<db::BackupRow, ApiError> {
         self.app_row(id).await?;
-        match self.offline_backup(id, Trigger::Manual, scope).await {
+        match self
+            .offline_backup(id, Trigger::Manual, origin, scope)
+            .await
+        {
             Ok(row) => Ok(row),
             Err(Refusal::Busy(reason)) => Err(ApiError::new(
                 StatusCode::CONFLICT,
@@ -1220,6 +1516,7 @@ impl Platform {
         self: &Arc<Self>,
         id: &str,
         trigger: Trigger,
+        origin: Origin,
         scope: Scope,
     ) -> Result<db::BackupRow, Refusal> {
         let Ok(app) = self.app_row(id).await else {
@@ -1286,7 +1583,9 @@ impl Platform {
             Some(w) => Some(self.stop_worker(&rt, w, "backup").await),
             None => None,
         };
-        let result = self.backup_stopped(id, &version, trigger, scope).await;
+        let result = self
+            .backup_stopped(id, &version, trigger, origin, scope)
+            .await;
         // Put the prior behaviour back exactly: restart only a worker that was running. A
         // backup changes neither code nor data, so a dormant, sleeping or disabled app is
         // left as it was and needs no validation start.
@@ -1330,13 +1629,6 @@ impl Platform {
         match result {
             Ok(row) => Ok(row),
             Err(f) => {
-                let at = db::now_string();
-                let reason = f.reason.clone();
-                let idc = id.to_string();
-                let _ = self
-                    .db
-                    .run(move |c| db::record_backup_attempt(c, &idc, &at, "failed", Some(&reason)))
-                    .await;
                 let level = if f.space || f.too_large {
                     Level::Warn
                 } else {
@@ -1379,61 +1671,50 @@ impl Platform {
         }
     }
 
-    /// Whether this app opted into the required pre-activation backup (default off).
-    pub(crate) async fn pre_activation_backup_enabled(&self, id: &str) -> bool {
-        let idc = id.to_string();
-        self.db
-            .run(move |c| db::backup_settings(c, &idc))
-            .await
-            .map(|s| s.pre_activation)
-            .unwrap_or(false)
+    /// The deploy policy's count when it requires a backup before this app's activation.
+    pub(crate) async fn deploy_backup_keep(&self, id: &str) -> Option<u32> {
+        let policy = self.db.run(|c| db::deploy_policy(c)).await.ok()?;
+        (policy.enabled && policy.selector.selects(id)).then_some(policy.keep)
     }
 
-    /// The required pre-activation backup, taken inside the activation operation that has
-    /// already entered maintenance, drained and stopped the worker. A failure is returned as
-    /// a start error, so activation aborts before the target release runs and the previous
-    /// code and data stay exactly as they were.
+    /// The required deploy backup of the pair about to be replaced (`previous`, then
+    /// `target`), taken inside the activation operation that has already entered
+    /// maintenance, drained and stopped the worker. A failure is returned as a start error,
+    /// so activation aborts before the target release runs and the previous code and data
+    /// stay exactly as they were. Always core, variables and data.
     pub(crate) async fn pre_activation_backup(
         self: &Arc<Self>,
         id: &str,
-        version: &str,
+        previous: &str,
+        target: &str,
+        keep: u32,
     ) -> Result<db::BackupRow, crate::lifecycle::StartError> {
-        let idc = id.to_string();
-        let scope = self
-            .db
-            .run(move |c| db::backup_settings(c, &idc))
-            .await
-            .map(|s| s.scope_for(Trigger::PreActivation))
-            .unwrap_or(Scope {
-                variables: true,
-                data: true,
-            });
+        let origin = Origin {
+            schedule_id: None,
+            notes: Some(format!("v{previous} \u{2192} v{target}")),
+        };
         match self
-            .backup_stopped(id, version, Trigger::PreActivation, scope)
+            .backup_stopped(id, previous, Trigger::Deploy, origin, FULL)
             .await
         {
-            Ok(row) => Ok(row),
+            Ok(row) => {
+                self.retain(id, Trigger::Deploy, None, keep).await;
+                Ok(row)
+            }
             Err(f) => {
-                let at = db::now_string();
-                let reason = f.reason.clone();
-                let idc = id.to_string();
-                let _ = self
-                    .db
-                    .run(move |c| db::record_backup_attempt(c, &idc, &at, "failed", Some(&reason)))
-                    .await;
                 self.logs.lifecycle(
                     id,
                     Level::Error,
                     format!(
-                        "pre-activation backup failed; activation aborted: {}",
+                        "deploy backup failed; activation aborted: {}",
                         f.reason
                     ),
-                    json!({"operation": "backup", "trigger": "pre_activation", "release": version}),
+                    json!({"operation": "backup", "trigger": "pre_activation", "release": previous}),
                 );
                 Err(crate::lifecycle::StartError {
-                    version: version.to_string(),
+                    version: previous.to_string(),
                     stage: "snapshot",
-                    message: format!("the required pre-activation backup failed: {}", f.reason),
+                    message: format!("the required deploy backup failed: {}", f.reason),
                     spawned: false,
                 })
             }
@@ -2033,7 +2314,6 @@ impl Platform {
                     variables: std::mem::take(&mut opened.variables),
                     identity: opened.identity.take(),
                     platform_settings: std::mem::take(&mut opened.metadata.platform_settings),
-                    backup_settings: opened.metadata.backup_settings.clone(),
                     recovered,
                 })
             }
@@ -2155,7 +2435,6 @@ impl Platform {
             variables,
             identity,
             platform_settings,
-            backup_settings,
             ..
         } = staged;
         let mut rows: Vec<db::StoredVar> = previous
@@ -2173,9 +2452,6 @@ impl Platform {
                 self, id, variables,
             )?));
         }
-        let mut settings = previous.backup_settings.clone();
-        backup_settings.apply_to(&mut settings);
-        validate_settings(&settings)?;
         let identity = if want_data {
             identity
                 .map(|bytes| crate::delegated::reseal_identity(self, id, &bytes))
@@ -2185,12 +2461,11 @@ impl Platform {
         };
         Ok(db::AppState {
             variables: rows,
-            backup_settings: settings,
             identity,
         })
     }
 
-    /// Roll the DB half of a failed restore back: variables, configuration, backup settings
+    /// Roll the DB half of a failed restore back: variables, configuration
     /// and managed identity exactly as they were, in one transaction.
     async fn put_back_state(&self, id: &str) -> Result<(), ApiError> {
         let idc = id.to_string();
@@ -2339,7 +2614,7 @@ impl Platform {
             let idc = app.id.clone();
             let rows = self
                 .db
-                .run(move |c| db::list_backups(c, &idc, u32::MAX))
+                .run(move |c| db::list_backups(c, Some(&idc), None, u32::MAX))
                 .await?;
             for row in rows {
                 known.insert((app.id.clone(), row.trigger, row.snapshot));
@@ -2407,33 +2682,74 @@ mod tests {
         assert!(!valid_backup_id(&"a".repeat(63)));
     }
 
-    #[test]
-    fn schedule_is_interval_based() {
-        let now = db::parse_time("2026-01-02T03:04:05Z").unwrap();
-        assert!(due(now, None, 1440));
-        assert!(!due(now, Some("2026-01-02T00:00:00Z"), 1440));
-        assert!(due(now, Some("2026-01-01T02:00:00Z"), 1440));
-        assert!(due(now, Some("not a time"), 15));
-        assert_eq!(
-            next_due(Some("2026-01-01T00:00:00Z"), 60).as_deref(),
-            Some("2026-01-01T01:00:00Z")
-        );
-        assert_eq!(next_due(None, 60), None);
+    fn schedule(cron: &str, cursor: &str) -> db::BackupSchedule {
+        db::BackupSchedule {
+            id: "bs_x".into(),
+            name: "n".into(),
+            selector: db::Selector {
+                mode: "all".into(),
+                apps: vec![],
+            },
+            cron: cron.into(),
+            variables: true,
+            data: true,
+            keep: 3,
+            enabled: true,
+            created_at: cursor.into(),
+            cursor_at: cursor.into(),
+            last_run_at: None,
+            last_result: None,
+            last_detail: None,
+        }
     }
 
     #[test]
-    fn settings_are_bounded() {
-        let mut s = db::BackupSettings::default();
-        assert!(validate_settings(&s).is_ok());
-        s.interval_minutes = db::MIN_BACKUP_INTERVAL_MINUTES - 1;
-        assert!(validate_settings(&s).is_err());
-        s.interval_minutes = db::MAX_BACKUP_INTERVAL_MINUTES + 1;
-        assert!(validate_settings(&s).is_err());
-        s = db::BackupSettings::default();
-        s.keep_scheduled = 0;
-        assert!(validate_settings(&s).is_err());
-        s.keep_scheduled = db::MAX_BACKUP_KEEP + 1;
-        assert!(validate_settings(&s).is_err());
+    fn a_schedule_is_due_at_the_first_match_after_its_cursor() {
+        let at = |s| db::parse_time(s).unwrap();
+        let daily = schedule("0 3 * * *", "2026-01-02T02:00:00Z");
+        assert!(!schedule_due(&daily, at("2026-01-02T02:59:59Z")));
+        assert!(schedule_due(&daily, at("2026-01-02T03:00:20Z")));
+        // A run missed while the gateway was down still runs once; one already taken does not.
+        assert!(schedule_due(&daily, at("2026-01-05T00:00:00Z")));
+        let done = schedule("0 3 * * *", "2026-01-02T03:00:10Z");
+        assert!(!schedule_due(&done, at("2026-01-02T03:30:00Z")));
+        assert_eq!(
+            next_run("*/15 * * * *", at("2026-01-02T03:04:05Z")),
+            Some(at("2026-01-02T03:15:00Z"))
+        );
+        assert!(!schedule_due(
+            &schedule("not cron", "2026-01-01T00:00:00Z"),
+            at("2026-02-01T00:00:00Z")
+        ));
+    }
+
+    #[test]
+    fn selectors_and_counts_are_validated() {
+        let mut sel = db::Selector {
+            mode: "all".into(),
+            apps: vec![],
+        };
+        assert!(apply_selector(&mut sel, Some("include".into()), None).is_err());
+        assert!(apply_selector(&mut sel, None, Some(vec!["Bad_Id".into()])).is_err());
+        assert!(apply_selector(&mut sel, Some("some".into()), None).is_err());
+        let mut sel = db::Selector {
+            mode: "all".into(),
+            apps: vec![],
+        };
+        apply_selector(
+            &mut sel,
+            Some("exclude".into()),
+            Some(vec!["beta".into(), "alpha".into(), "beta".into()]),
+        )
+        .unwrap();
+        assert_eq!(sel.apps, ["alpha", "beta"]);
+        assert!(!sel.selects("alpha") && sel.selects("gamma"));
+        apply_selector(&mut sel, Some("all".into()), None).unwrap();
+        assert!(sel.apps.is_empty() && sel.selects("alpha"));
+        assert!(check_keep(0).is_err() && check_keep(db::MAX_BACKUP_KEEP + 1).is_err());
+        assert!(check_keep(1).is_ok() && check_keep(db::MAX_BACKUP_KEEP).is_ok());
+        assert_eq!(clean_notes(Some("  ")).unwrap(), None);
+        assert!(clean_notes(Some(&"x".repeat(db::MAX_BACKUP_NOTES + 1))).is_err());
     }
 
     #[test]
@@ -2472,26 +2788,20 @@ mod tests {
     }
 
     #[test]
-    fn automatic_triggers_read_their_own_lenses() {
-        let s = db::BackupSettings {
-            scheduled_data: false,
-            pre_variables: false,
-            ..Default::default()
-        };
-        assert_eq!(
-            s.scope_for(Trigger::Scheduled),
-            Scope {
-                variables: true,
-                data: false
-            }
+    fn archives_of_earlier_builds_still_parse_and_never_carry_settings_forward() {
+        let m: BackupMetadata = serde_json::from_str(
+            r#"{"format_version":2,"app_id":"a","release":"1","trigger":"pre_activation",
+            "captured_at":"2026-01-01T00:00:00Z","pocketbase":"0.0.0","files":{},
+            "variables":true,"data":true,"platform_settings":{},
+            "backup_settings":{"scheduled":true,"interval_minutes":5}}"#,
+        )
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&m)
+                .unwrap()
+                .contains("backup_settings")
         );
-        assert_eq!(
-            s.scope_for(Trigger::PreActivation),
-            Scope {
-                variables: false,
-                data: true
-            }
-        );
+        assert_eq!(kind("pre_activation"), "deploy");
     }
 
     #[test]
@@ -2505,7 +2815,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            b.archive("alpha", Trigger::PreActivation, &"b".repeat(64)),
+            b.archive("alpha", Trigger::Deploy, &"b".repeat(64)),
             PathBuf::from(format!(
                 "/data/backups/alpha/pre_activation/{}.zip",
                 "b".repeat(64)

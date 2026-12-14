@@ -274,6 +274,39 @@ const MIGRATIONS: &[&str] = &[
         created_at TEXT NOT NULL
     ) STRICT;
     ",
+    // 17: D83 host-level backup policy. Per-app settings are gone: named schedules and one
+    // deploy policy (seeded enabled, all apps, 3 kept) live on the host. Existing archives
+    // stay as they are: scheduled ones keep no schedule (so no schedule's retention touches
+    // them) and pre-activation ones are the Deploy type. Old interval schedules are dropped.
+    "
+    CREATE TABLE backup_schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+        selection TEXT NOT NULL CHECK (selection IN ('all','include','exclude')),
+        apps TEXT NOT NULL,
+        cron TEXT NOT NULL,
+        variables INTEGER NOT NULL CHECK (variables IN (0,1)),
+        data INTEGER NOT NULL CHECK (data IN (0,1)),
+        keep INTEGER NOT NULL CHECK (keep BETWEEN 1 AND 100),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+        created_at TEXT NOT NULL,
+        cursor_at TEXT NOT NULL,
+        last_run_at TEXT,
+        last_result TEXT CHECK (last_result IS NULL OR last_result IN ('ok','failed','skipped')),
+        last_detail TEXT
+    ) STRICT;
+    CREATE TABLE backup_policy (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+        selection TEXT NOT NULL CHECK (selection IN ('all','include','exclude')),
+        apps TEXT NOT NULL,
+        keep INTEGER NOT NULL CHECK (keep BETWEEN 1 AND 100)
+    ) STRICT;
+    INSERT INTO backup_policy(id,enabled,selection,apps,keep) VALUES (1,1,'all','[]',3);
+    ALTER TABLE app_backups ADD COLUMN schedule_id TEXT;
+    ALTER TABLE app_backups ADD COLUMN notes TEXT CHECK (notes IS NULL OR length(notes) <= 500);
+    DROP TABLE app_backup_settings;
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -2470,171 +2503,170 @@ pub fn all_release_versions(c: &Connection) -> rusqlite::Result<Vec<(String, Str
         .collect()
 }
 
-// ---------------------------------------------------------------- local snapshots (D59)
+// ---------------------------------------------------------------- local backups (D59, D83)
 
-/// D59 defaults: both triggers off, a daily interval, and separate retention (3 scheduled,
-/// 1 pre-activation). A row exists only after the operator changes something.
-pub const DEFAULT_BACKUP_INTERVAL_MINUTES: u32 = 1440;
-pub const MIN_BACKUP_INTERVAL_MINUTES: u32 = 1;
-pub const MAX_BACKUP_INTERVAL_MINUTES: u32 = 10080;
-pub const DEFAULT_KEEP_SCHEDULED: u32 = 3;
-pub const DEFAULT_KEEP_PRE_ACTIVATION: u32 = 1;
-pub const DEFAULT_KEEP_MANUAL: u32 = 3;
 pub const MAX_BACKUP_KEEP: u32 = 100;
+pub const MAX_BACKUP_NOTES: usize = 500;
 
+/// Which apps a policy covers: all of them (new apps included), only the listed ones, or all
+/// but the listed ones. One selector serves schedules and the deploy policy.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct BackupSettings {
-    pub scheduled: bool,
-    pub interval_minutes: u32,
-    pub pre_activation: bool,
-    pub keep_scheduled: u32,
-    pub keep_pre_activation: u32,
-    pub keep_manual: u32,
-    /// D80: what each automatic trigger puts in its archive (the app itself is always in).
-    pub scheduled_variables: bool,
-    pub scheduled_data: bool,
-    pub pre_variables: bool,
-    pub pre_data: bool,
-    /// The last attempt (success, failure or logged skip); drives the schedule and status.
-    pub last_attempt_at: Option<String>,
-    /// `snapshot`, `failed` or `skipped`.
-    pub last_outcome: Option<String>,
-    /// A short reason for the last failure or skip. Never a credential or command line.
-    pub last_error: Option<String>,
+pub struct Selector {
+    pub mode: String,
+    pub apps: Vec<String>,
 }
-impl Default for BackupSettings {
-    fn default() -> BackupSettings {
-        BackupSettings {
-            scheduled: false,
-            interval_minutes: DEFAULT_BACKUP_INTERVAL_MINUTES,
-            pre_activation: false,
-            keep_scheduled: DEFAULT_KEEP_SCHEDULED,
-            keep_pre_activation: DEFAULT_KEEP_PRE_ACTIVATION,
-            keep_manual: DEFAULT_KEEP_MANUAL,
-            scheduled_variables: true,
-            scheduled_data: true,
-            pre_variables: true,
-            pre_data: true,
-            last_attempt_at: None,
-            last_outcome: None,
-            last_error: None,
+impl Selector {
+    pub fn selects(&self, app_id: &str) -> bool {
+        let listed = self.apps.iter().any(|a| a == app_id);
+        match self.mode.as_str() {
+            "include" => listed,
+            "exclude" => !listed,
+            _ => true,
         }
     }
 }
 
-fn backup_settings_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSettings> {
-    Ok(BackupSettings {
-        scheduled: r.get::<_, i64>(1)? == 1,
-        interval_minutes: r.get(2)?,
-        pre_activation: r.get::<_, i64>(3)? == 1,
-        keep_scheduled: r.get(4)?,
-        keep_pre_activation: r.get(5)?,
-        last_attempt_at: r.get(6)?,
-        last_outcome: r.get(7)?,
-        last_error: r.get(8)?,
-        keep_manual: r.get(9)?,
-        scheduled_variables: r.get::<_, i64>(10)? == 1,
-        scheduled_data: r.get::<_, i64>(11)? == 1,
-        pre_variables: r.get::<_, i64>(12)? == 1,
-        pre_data: r.get::<_, i64>(13)? == 1,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSchedule {
+    pub id: String,
+    pub name: String,
+    pub selector: Selector,
+    pub cron: String,
+    pub variables: bool,
+    pub data: bool,
+    pub keep: u32,
+    pub enabled: bool,
+    pub created_at: String,
+    /// The last moment this schedule was evaluated as due; the next run is the first cron
+    /// match after it, so a restart neither forgets nor repeats a run.
+    pub cursor_at: String,
+    pub last_run_at: Option<String>,
+    /// `ok`, `failed` or `skipped`, with a short `last_detail`.
+    pub last_result: Option<String>,
+    pub last_detail: Option<String>,
+}
+
+const SCHEDULE_COLS: &str = "id,name,selection,apps,cron,variables,data,keep,enabled,created_at,cursor_at,last_run_at,last_result,last_detail";
+
+fn schedule_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSchedule> {
+    Ok(BackupSchedule {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        selector: Selector {
+            mode: r.get(2)?,
+            apps: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+        },
+        cron: r.get(4)?,
+        variables: r.get::<_, i64>(5)? == 1,
+        data: r.get::<_, i64>(6)? == 1,
+        keep: r.get(7)?,
+        enabled: r.get::<_, i64>(8)? == 1,
+        created_at: r.get(9)?,
+        cursor_at: r.get(10)?,
+        last_run_at: r.get(11)?,
+        last_result: r.get(12)?,
+        last_detail: r.get(13)?,
     })
 }
 
-const BACKUP_SETTINGS_COLS: &str = "app_id,scheduled,interval_minutes,pre_activation,keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error,keep_manual,scheduled_variables,scheduled_data,pre_variables,pre_data";
-
-/// The app's settings, or the documented defaults when it has no row yet.
-pub fn backup_settings(c: &Connection, app_id: &str) -> rusqlite::Result<BackupSettings> {
-    Ok(c.query_row(
-        &format!("SELECT {BACKUP_SETTINGS_COLS} FROM app_backup_settings WHERE app_id = ?1"),
-        [app_id],
-        backup_settings_row,
-    )
-    .optional()?
-    .unwrap_or_default())
-}
-
-/// Every app with a settings row (the scheduler only looks at apps that opted in).
-pub fn all_backup_settings(c: &Connection) -> rusqlite::Result<Vec<(String, BackupSettings)>> {
+pub fn list_schedules(c: &Connection) -> rusqlite::Result<Vec<BackupSchedule>> {
     let mut stmt = c.prepare(&format!(
-        "SELECT {BACKUP_SETTINGS_COLS} FROM app_backup_settings ORDER BY app_id"
+        "SELECT {SCHEDULE_COLS} FROM backup_schedules ORDER BY created_at, id"
     ))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, backup_settings_row(r)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    stmt.query_map([], schedule_row)?.collect()
 }
 
-/// Write the operator-settable fields; the attempt fields are preserved.
-pub fn put_backup_settings(
-    c: &Connection,
-    app_id: &str,
-    s: &BackupSettings,
-) -> rusqlite::Result<()> {
+pub fn get_schedule(c: &Connection, id: &str) -> rusqlite::Result<Option<BackupSchedule>> {
+    c.query_row(
+        &format!("SELECT {SCHEDULE_COLS} FROM backup_schedules WHERE id = ?1"),
+        [id],
+        schedule_row,
+    )
+    .optional()
+}
+
+/// Insert or replace every operator-settable field (and the cursor); the last-run fields
+/// are written only by `record_schedule_run`.
+pub fn put_schedule(c: &Connection, s: &BackupSchedule) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backup_settings(app_id,scheduled,interval_minutes,pre_activation,
-             keep_scheduled,keep_pre_activation,keep_manual,scheduled_variables,scheduled_data,
-             pre_variables,pre_data,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
-         ON CONFLICT(app_id) DO UPDATE SET scheduled=excluded.scheduled,
-             interval_minutes=excluded.interval_minutes, pre_activation=excluded.pre_activation,
-             keep_scheduled=excluded.keep_scheduled,
-             keep_pre_activation=excluded.keep_pre_activation,
-             keep_manual=excluded.keep_manual,
-             scheduled_variables=excluded.scheduled_variables,
-             scheduled_data=excluded.scheduled_data, pre_variables=excluded.pre_variables,
-             pre_data=excluded.pre_data, updated_at=excluded.updated_at",
+        "INSERT INTO backup_schedules(id,name,selection,apps,cron,variables,data,keep,enabled,created_at,cursor_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name, selection=excluded.selection,
+             apps=excluded.apps, cron=excluded.cron, variables=excluded.variables,
+             data=excluded.data, keep=excluded.keep, enabled=excluded.enabled,
+             cursor_at=excluded.cursor_at",
         params![
-            app_id,
-            i64::from(s.scheduled),
-            s.interval_minutes,
-            i64::from(s.pre_activation),
-            s.keep_scheduled,
-            s.keep_pre_activation,
-            s.keep_manual,
-            i64::from(s.scheduled_variables),
-            i64::from(s.scheduled_data),
-            i64::from(s.pre_variables),
-            i64::from(s.pre_data),
-            now_string()
+            s.id,
+            s.name,
+            s.selector.mode,
+            serde_json::to_string(&s.selector.apps).unwrap_or_else(|_| "[]".into()),
+            s.cron,
+            i64::from(s.variables),
+            i64::from(s.data),
+            s.keep,
+            i64::from(s.enabled),
+            s.created_at,
+            s.cursor_at
         ],
     )?;
     Ok(())
 }
 
-/// Record what the last attempt did. A row is created with the current defaults when the
-/// app has none, so a status is never lost.
-pub fn record_backup_attempt(
+/// Deleting a schedule never touches the backups it made (they keep its id as history).
+pub fn delete_schedule(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(c.execute("DELETE FROM backup_schedules WHERE id = ?1", [id])? > 0)
+}
+
+/// Move the cursor to `at` and record what that run did.
+pub fn record_schedule_run(
     c: &Connection,
-    app_id: &str,
+    id: &str,
     at: &str,
-    outcome: &str,
-    error: Option<&str>,
+    result: &str,
+    detail: &str,
 ) -> rusqlite::Result<()> {
-    let s = backup_settings(c, app_id)?;
     c.execute(
-        "INSERT INTO app_backup_settings(app_id,scheduled,interval_minutes,pre_activation,
-             keep_scheduled,keep_pre_activation,last_attempt_at,last_outcome,last_error,updated_at,
-             keep_manual,scheduled_variables,scheduled_data,pre_variables,pre_data)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?7,?10,?11,?12,?13,?14)
-         ON CONFLICT(app_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
-             last_outcome=excluded.last_outcome, last_error=excluded.last_error",
+        "UPDATE backup_schedules SET cursor_at = ?2, last_run_at = ?2, last_result = ?3,
+             last_detail = ?4 WHERE id = ?1",
+        params![id, at, result, detail],
+    )?;
+    Ok(())
+}
+
+/// The host's deploy policy: whether a backup precedes each activation, for which apps, and
+/// how many per app are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployPolicy {
+    pub enabled: bool,
+    pub selector: Selector,
+    pub keep: u32,
+}
+
+pub fn deploy_policy(c: &Connection) -> rusqlite::Result<DeployPolicy> {
+    c.query_row(
+        "SELECT enabled,selection,apps,keep FROM backup_policy WHERE id = 1",
+        [],
+        |r| {
+            Ok(DeployPolicy {
+                enabled: r.get::<_, i64>(0)? == 1,
+                selector: Selector {
+                    mode: r.get(1)?,
+                    apps: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                },
+                keep: r.get(3)?,
+            })
+        },
+    )
+}
+
+pub fn put_deploy_policy(c: &Connection, p: &DeployPolicy) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE backup_policy SET enabled=?1, selection=?2, apps=?3, keep=?4 WHERE id = 1",
         params![
-            app_id,
-            i64::from(s.scheduled),
-            s.interval_minutes,
-            i64::from(s.pre_activation),
-            s.keep_scheduled,
-            s.keep_pre_activation,
-            at,
-            outcome,
-            error,
-            s.keep_manual,
-            i64::from(s.scheduled_variables),
-            i64::from(s.scheduled_data),
-            i64::from(s.pre_variables),
-            i64::from(s.pre_data)
+            i64::from(p.enabled),
+            p.selector.mode,
+            serde_json::to_string(&p.selector.apps).unwrap_or_else(|_| "[]".into()),
+            p.keep
         ],
     )?;
     Ok(())
@@ -2644,6 +2676,8 @@ pub fn record_backup_attempt(
 pub struct BackupRow {
     pub app_id: String,
     pub snapshot: String,
+    /// `manual`, `scheduled` or `pre_activation` (the Deploy type; the stored name is part
+    /// of the archive's path and metadata, so it never changes).
     pub trigger: String,
     pub release: String,
     pub created_at: String,
@@ -2652,10 +2686,14 @@ pub struct BackupRow {
     /// D80: the archive's lenses. `variables.json` is present / `pb_data/` is present.
     pub variables: bool,
     pub data: bool,
+    /// The schedule that made a scheduled backup; empty for older archives and other types.
+    pub schedule_id: Option<String>,
+    /// Free text kept in this table only; editing it never rewrites the archive.
+    pub notes: Option<String>,
 }
 
 const BACKUP_COLS: &str =
-    "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data";
+    "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -2668,14 +2706,16 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         files: r.get(6)?,
         variables: r.get::<_, i64>(7)? == 1,
         data: r.get::<_, i64>(8)? == 1,
+        schedule_id: r.get(9)?,
+        notes: r.get(10)?,
     })
 }
 
 /// Record one successful snapshot. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(app_id,snapshot) DO NOTHING",
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
             row.snapshot,
@@ -2685,22 +2725,37 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             row.size_bytes,
             row.files,
             i64::from(row.variables),
-            i64::from(row.data)
+            i64::from(row.data),
+            row.schedule_id,
+            row.notes
         ],
     )?;
     Ok(())
 }
 
-/// Newest first, bounded.
-pub fn list_backups(c: &Connection, app_id: &str, limit: u32) -> rusqlite::Result<Vec<BackupRow>> {
+/// Newest first, bounded; optionally one app and/or one stored trigger.
+pub fn list_backups(
+    c: &Connection,
+    app_id: Option<&str>,
+    trigger: Option<&str>,
+    limit: u32,
+) -> rusqlite::Result<Vec<BackupRow>> {
     let mut stmt = c.prepare(&format!(
-        "SELECT {BACKUP_COLS} FROM app_backups WHERE app_id = ?1
-         ORDER BY created_at DESC, rowid DESC LIMIT ?2"
+        "SELECT {BACKUP_COLS} FROM app_backups
+         WHERE (?1 IS NULL OR app_id = ?1) AND (?2 IS NULL OR trigger = ?2)
+         ORDER BY created_at DESC, rowid DESC LIMIT ?3"
     ))?;
-    let rows = stmt
-        .query_map(params![app_id, limit], backup_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    stmt.query_map(params![app_id, trigger, limit], backup_row)?
+        .collect()
+}
+
+/// Bytes of every recorded archive on the host.
+pub fn backup_bytes(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row(
+        "SELECT COALESCE(SUM(size_bytes),0) FROM app_backups",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// One recorded snapshot, scoped to its app (the ownership binding for restore).
@@ -2717,21 +2772,36 @@ pub fn backup_by_snapshot(
     .optional()
 }
 
-/// Rows beyond the newest `keep` for one app and trigger (count-based retention).
+/// Notes are metadata only: `None` clears them.
+pub fn set_backup_notes(
+    c: &Connection,
+    app_id: &str,
+    snapshot: &str,
+    notes: Option<&str>,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE app_backups SET notes = ?3 WHERE app_id = ?1 AND snapshot = ?2",
+        params![app_id, snapshot, notes],
+    )?;
+    Ok(())
+}
+
+/// Rows beyond the newest `keep` for one app and trigger (count-based retention). With a
+/// `schedule_id` only that schedule's backups count, so schedules never prune each other.
 pub fn backups_beyond(
     c: &Connection,
     app_id: &str,
     trigger: &str,
+    schedule_id: Option<&str>,
     keep: u32,
 ) -> rusqlite::Result<Vec<BackupRow>> {
     let mut stmt = c.prepare(&format!(
-        "SELECT {BACKUP_COLS} FROM app_backups WHERE app_id = ?1 AND trigger = ?2
-         ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?3"
+        "SELECT {BACKUP_COLS} FROM app_backups
+         WHERE app_id = ?1 AND trigger = ?2 AND (?3 IS NULL OR schedule_id = ?3)
+         ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?4"
     ))?;
-    let rows = stmt
-        .query_map(params![app_id, trigger, keep], backup_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    stmt.query_map(params![app_id, trigger, schedule_id, keep], backup_row)?
+        .collect()
 }
 
 /// Forget history rows for snapshots a retention pass removed.
@@ -2747,12 +2817,11 @@ pub fn delete_backups(c: &Connection, app_id: &str, snapshots: &[String]) -> rus
 
 /// The apps with a restore operation recorded but not finished (startup recovery).
 /// What a restore can change in the platform DB, as it was before: every variable row
-/// (platform settings included) exactly as stored, the backup settings, and the managed
+/// (platform settings included) exactly as stored, and the managed
 /// identity row (sealed by this host's key). Putting it back is the restore's rollback.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AppState {
     pub variables: Vec<StoredVar>,
-    pub backup_settings: BackupSettings,
     pub identity: Option<StoredIdentity>,
 }
 
@@ -2802,12 +2871,11 @@ pub fn capture_app_state(c: &Connection, app_id: &str) -> rusqlite::Result<AppSt
         });
     Ok(AppState {
         variables,
-        backup_settings: backup_settings(c, app_id)?,
         identity,
     })
 }
 
-/// Replace the app's variables, backup settings and managed identity with `state`, verbatim:
+/// Replace the app's variables and managed identity with `state`, verbatim:
 /// sealed values are written as they are, so nothing is unsealed on the way. The caller holds
 /// the app's operation lock and runs this in one transaction.
 pub fn write_app_state(tx: &Transaction, app_id: &str, state: &AppState) -> rusqlite::Result<()> {
@@ -2831,7 +2899,6 @@ pub fn write_app_state(tx: &Transaction, app_id: &str, state: &AppState) -> rusq
             &v.updated_at,
         )?;
     }
-    put_backup_settings(tx, app_id, &state.backup_settings)?;
     match &state.identity {
         Some(i) => {
             let sealed = b64().decode(&i.sealed).map_err(bad)?;

@@ -3361,3 +3361,53 @@ step already goes through, instead of opening the database in the gateway's proc
 - **Retention note.** `retention.oldest` comes from the same launcher read;
   `retention.max_days` is read the same way from `data.db` and is still `null` when
   PocketBase's settings cannot be read, so the contract is unchanged.
+
+### D83 — Backup policy belongs to the host (amends D59 and D80)
+
+Automatic backups are configured in one place, the host's Backups page. Per-app backup
+settings, inheritance and overrides no longer exist. The backup engine, the archive
+format and restore are unchanged (D80, D81).
+
+- **Three types.** Manual, Scheduled and Deploy. Deploy is the stored trigger
+  `pre_activation`, kept so older archives, their paths and their metadata stay valid.
+  Every backup row carries optional free-text `notes` (at most 500 characters), editable
+  at any time and stored only in the platform database, so an edit never rewrites the
+  archive. A scheduled backup stores its originating `schedule_id` and starts with the
+  schedule's name as its notes; a deploy backup starts with the version transition
+  (`v1 → v2`); a manual one starts with whatever the caller gave, if anything.
+- **Schedules.** A named schedule has a cron expression (the existing PocketBase grammar
+  of `src/cron.rs`, read in the host timezone: `TZ` through libc, UTC when none is
+  configured, shown with every schedule), an app selector (all apps, including apps
+  created later; only the listed apps; or all but the listed apps), Variables and Data
+  switches (both on by default; the core is always in), a count kept per app and an
+  enabled flag. The dashboard's calendar editor only writes the cron expression.
+- **Clock and persistence.** Each schedule stores a cursor, the last moment it ran or was
+  created or re-enabled or re-timed. A schedule is due when the first cron match after
+  its cursor has arrived, so a restart neither forgets nor repeats a run, a run missed
+  while the gateway was down happens once, and a re-enabled schedule never fires a
+  backlog. Due schedules run one after another under one lock (Run Now takes the same
+  lock and answers `409 backup_in_progress` instead of waiting). Within a run each app
+  goes through the unchanged offline capture (operation lock, maintenance, quiet-window
+  drain, lifecycle logs). A busy app is a logged skip, a failure is recorded and the
+  next app still runs; the schedule keeps `last_run_at`, `last_result` (`ok`, `failed`
+  when any app failed, `skipped` when every app was busy) and a one-line detail.
+- **Deploy policy.** One host policy: enabled, an app selector, a count per app. Default
+  enabled, every app, three kept. Before an app that already has a release is activated,
+  the pair about to be replaced is captured with core, variables and data. The first
+  deployment is skipped. A failed backup blocks activation exactly as the required
+  pre-activation backup did.
+- **Retention.** Counted per app, after the replacement archive is complete and verified:
+  Scheduled per schedule and app, Deploy per app, Manual never. Deleting or disabling a
+  schedule keeps what it made. Scheduled archives that predate schedules have no
+  schedule ID and are therefore never pruned by one; pre-activation archives count as
+  Deploy.
+- **Permissions.** Host keys alone read or change schedules and the deploy policy and
+  run Run Now. An app key with Administer on an app (D69) manages that app's backups
+  completely, any type (read, create, download, restore, edit notes, delete), and sees
+  the policies that cover the app without their app lists; it cannot change them. Import
+  as a new app uses the existing create duty (D64) and the same restrictions as app
+  creation. No new permission or role exists.
+- **Migration.** Per-app settings are dropped and the deploy policy is seeded with its
+  defaults; old interval schedules are not converted. Existing archives stay. Archive
+  metadata that still carries `backup_settings` is accepted and ignored, new archives do
+  not write it, and neither a restore nor an import ever changes a host policy.

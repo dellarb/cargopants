@@ -721,16 +721,20 @@ impl Platform {
         };
         let keep = |m: Mode| m == Mode::AlwaysOn || (m == Mode::OnDemand && running);
         let mut errors = Vec::new();
-        // D59: a required pre-activation backup of the pair that is about to be replaced,
+        // D59/D83: a required deploy backup (host policy) of the pair that is about to be replaced,
         // under this same exclusive operation and after the worker stopped. An existing
         // deployed app only: a first deploy has no prior pair to capture. A failure aborts
         // before the target release runs, and the code-only revert below puts the previous
         // release back with its data untouched.
         let backup_failure = match previous.as_deref() {
-            Some(prev) if self.pre_activation_backup_enabled(id).await => {
-                self.pre_activation_backup(id, prev).await.err()
-            }
-            _ => None,
+            Some(prev) => match self.deploy_backup_keep(id).await {
+                Some(keep) => self
+                    .pre_activation_backup(id, prev, version, keep)
+                    .await
+                    .err(),
+                None => None,
+            },
+            None => None,
         };
         let started = match backup_failure {
             Some(e) => Err((e, capacity)),

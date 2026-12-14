@@ -427,3 +427,47 @@ test("only a host caller is offered human login creation (D71)", () => {
   assert.equal(api.isHostCaller({ caller: {} }), false);
   assert.equal(api.isHostCaller({ caller: { scope: {} } }), false);
 });
+
+test("the backup calendar writes and reads cron expressions (D83)", () => {
+  const cal = (o) => Object.assign({ mode: "daily", minute: 0, hour: 3, days: [0, 1, 2, 3, 4, 5, 6], dom: 1 }, o);
+  assert.equal(api.cronFromCalendar(cal({})), "0 3 * * *");
+  assert.equal(api.cronFromCalendar(cal({ days: [5, 1, 3], minute: 30, hour: 22 })), "30 22 * * 1,3,5");
+  assert.equal(api.cronFromCalendar(cal({ mode: "hourly", minute: 15 })), "15 * * * *");
+  assert.equal(api.cronFromCalendar(cal({ mode: "monthly", dom: 14 })), "0 3 14 * *");
+  assert.equal(api.cronFromCalendar({ mode: "custom", cron: "  */5   * * * * " }), "*/5 * * * *");
+  // Everything the calendar writes opens again as the same calendar.
+  for (const c of [cal({}), cal({ days: [1, 2, 3, 4, 5], hour: 2 }), cal({ mode: "hourly", minute: 7 }), cal({ mode: "monthly", dom: 28, minute: 5 })]) {
+    const back = api.calendarFromCron(api.cronFromCalendar(c));
+    assert.equal(api.cronFromCalendar(back), api.cronFromCalendar(c));
+    assert.equal(back.mode, c.mode);
+  }
+  // What it cannot show is Custom, never a misread.
+  for (const odd of ["*/15 * * * *", "0 3 1 * 1", "0 3 * 6 *", "61 3 * * *", "0 24 * * *", "0 3 * * 7", "nonsense"]) {
+    assert.equal(api.calendarFromCron(odd).mode, "custom", odd);
+  }
+  assert.equal(api.calendarFromCron("@daily").mode, "daily");
+});
+
+test("backup schedules are described in plain words (D83)", () => {
+  assert.equal(api.describeCron("0 3 * * *"), "Every day at 03:00");
+  assert.equal(api.describeCron("0 2 * * 1,2,3,4,5"), "Weekdays at 02:00");
+  assert.equal(api.describeCron("30 4 * * 0,6"), "Weekends at 04:30");
+  assert.equal(api.describeCron("0 3 * * 0"), "Every Sun at 03:00");
+  assert.equal(api.describeCron("0 3 * * 1,3,5"), "Every Mon, Wed, Fri at 03:00");
+  assert.equal(api.describeCron("0 * * * *"), "Every hour, on the hour");
+  assert.equal(api.describeCron("15 * * * *"), "Every hour at 15 minutes past");
+  assert.equal(api.describeCron("0 3 1 * *"), "Day 1 of every month at 03:00");
+  assert.equal(api.describeCron("*/10 * * * *"), "Every 10 minutes");
+  assert.equal(api.describeCron("0 3 * 6 *"), "Custom schedule: 0 3 * 6 *");
+  assert.equal(api.selectionSummary("all", []), "All apps");
+  assert.equal(api.selectionSummary("include", ["a", "b"]), "a, b");
+  assert.equal(api.selectionSummary("exclude", ["a"]), "All except a");
+  assert.equal(api.parseRoute("#/backups").view, "backups");
+});
+
+test("schedule times show the host's wall clock, not the browser's (D83)", () => {
+  assert.equal(api.formatHostTime("2026-12-15T02:00:00Z", 0), "15 Dec 2026, 02:00");
+  assert.equal(api.formatHostTime("2026-06-30T22:30:00Z", 7200), "1 Jul 2026, 00:30");
+  assert.equal(api.formatHostTime("2026-01-01T00:05:00Z", -18000), "31 Dec 2025, 19:05");
+  assert.equal(api.formatHostTime(null, 0), "");
+});

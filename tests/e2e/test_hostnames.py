@@ -160,6 +160,8 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE IF EXISTS app_restore_state")
             c.execute("DROP TABLE IF EXISTS app_backups")
             c.execute("DROP TABLE IF EXISTS app_backup_settings")
+            c.execute("DROP TABLE IF EXISTS backup_schedules")
+            c.execute("DROP TABLE IF EXISTS backup_policy")
             c.execute("DROP TABLE IF EXISTS key_app_management")
             c.execute("DROP TABLE IF EXISTS key_app_scopes")
             c.execute("DROP TABLE IF EXISTS admin_grants")

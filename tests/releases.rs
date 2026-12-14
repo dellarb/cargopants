@@ -526,6 +526,18 @@ async fn first_activation_preflight_and_failure_without_a_previous_release() {
 async fn failed_target_and_failed_revert_disable_the_app_and_keep_the_previous_selection() {
     let h = Harness::new().await;
     app_with_base(&h, "notes").await;
+    // This is about the target and the revert; the host's deploy backup (on by default, D83)
+    // has no data to copy in this fixture and is covered by tests/backups.rs.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/backup-deploy",
+            "/api/v1/backup-deploy",
+            BOOTSTRAP,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
     for v in ["1", "2"] {
         assert_eq!(
             h.upload("notes", BOOTSTRAP, release_zip(v, "", &[]))

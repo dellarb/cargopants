@@ -95,7 +95,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 `{app, permissions}` entry each). App keys can upload releases, activate them,
 set ordinary variables and secrets, and read/clear logs for the apps they
 name; with Deploy on an app they may also start, stop or restart it. They
-cannot issue keys, change `PLATFORM_*` settings or hostnames, import, or touch backups.
+cannot issue keys, change `PLATFORM_*` settings or hostnames, or change backup policy; import needs the create duty, and backups need Administer on the app.
 An app-set key issued with `scope.app_management` (D64) may also
 `POST /api/v1/apps` (`{"id": "..."}` only, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
@@ -313,8 +313,8 @@ when you activate it and stays disabled; only a host key can change
 (`data_may_have_changed: true`). Write migrations that the previous version
 can tolerate, or that are safe to re-run. `data_may_have_changed: true` means
 the data can only be rolled back by hand or not at all. Only a host key can
-take a snapshot first (`pre_activation` backups, below): an app key cannot, so
-ask the host to enable it before shipping a second release that changes schema
+take a snapshot first: the host's deploy policy (backups, below) does it automatically
+when enabled, so ask the host to keep it on before shipping a second release that changes schema
 on anything you care about.
 
 ## 4b. Enabling and disabling an app (D79)
@@ -578,17 +578,20 @@ An archive is the one portable form of an app: the same ZIP a backup writes.
    native admin access default off, and scheduled jobs are rediscovered on activation.
    Issue fresh app keys on the destination.
 
-## Local backups and same-app restore (host key, D59, D80)
+## Backups and same-app restore (D59, D80, D83)
 
-Backups are per app, local and opt-in; both triggers are off until a host key
-turns them on with `PATCH /api/v1/apps/$APP/backups`:
+Backup policy belongs to the host. A host key adds named schedules and sets one deploy
+policy; there are no per-app backup settings.
 
 ```bash
-curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"scheduled":true,"interval_minutes":1440,"pre_activation":true,
-       "keep_scheduled":3,"keep_pre_activation":1,"keep_manual":3,
-       "scheduled_variables":true,"scheduled_data":true}' \
-  "$API/api/v1/apps/notes/backups"
+# A schedule: cron in the host timezone (GET /api/v1/backup-schedules shows it), apps
+# "all" (new apps join), "include" or "exclude" a list, contents, and a count kept per app.
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"name":"Nightly","cron":"0 3 * * *","selection":"all","variables":true,"data":true,"keep":3}' \
+  "$API/api/v1/backup-schedules"
+# PATCH/DELETE /api/v1/backup-schedules/$ID, POST .../$ID/run (Run Now),
+# GET /api/v1/backups?app=&type= (every app's history and total bytes),
+# GET|PATCH /api/v1/backup-deploy  (enabled, selection, apps, keep; default on, all apps, 3)
 ```
 
 - **What is captured.** One ZIP of the app's active release tree and settings, plus
@@ -607,24 +610,30 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   they hold variables), have no passphrase, and are never uploaded anywhere.
   `GET …/backups/$ID/download` streams one; `DELETE …/backups/$ID` removes one.
   Protect the data mount and every copy.
-- **Triggers.** `scheduled` runs every `interval_minutes` (1–10080, measured
-  from the last attempt) and never before the next scheduler tick; a busy app
-  is a logged skip and is retried at the following tick, not sooner.
-  `pre_activation` requires a successful backup of the existing pair before an
-  activation replaces it; a failure aborts the activation (422
-  `activation_failed` with `stage: "snapshot"`) with the previous release and
-  data intact. A first deploy has no prior pair and takes no backup.
-- **Retention.** Count-based per app **and** trigger: the newest
-  `keep_scheduled` (default 3), `keep_pre_activation` (default 1) and `keep_manual`
-  (default 3) are kept;
-  older archives are deleted only after a new one is written and verified. A
-  failed attempt keeps everything and records `failed` in the status.
-  Backups obey the host free-space floor (`storage_floor_bytes`) and a 3 GiB / 20 000 entry / 1 GiB
-  per-file bound; above it the backup fails closed.
-- **Status and history.** `GET /api/v1/apps/$APP/backups` returns the
-  settings, the last attempt (with a safe error), the next scheduled time and
-  the history newest first (id, trigger, release, size). App keys cannot read
-  or change any of this.
+- **Types.** `manual` (`POST /api/v1/apps/$APP/backups`, optional `notes`), `scheduled`
+  (made by a schedule, which stores its ID and starts with its name as the notes) and
+  `deploy` (before an activation replaces an existing release; notes start as
+  `v1 → v2`). A schedule's clock is persisted: a restart neither forgets nor repeats a
+  run, and a run missed while down happens once. Schedules run one after another; a busy
+  app is a logged skip, a failure is recorded in the schedule's `last_result` /
+  `last_detail`, and the remaining apps still run. A deploy backup always holds core,
+  variables and data; a failure aborts the activation (422 `activation_failed` with
+  `stage: "snapshot"`) with the previous release and data intact. A first deploy takes no
+  backup.
+- **Retention.** Count-based per app: `scheduled` per schedule, `deploy` per the deploy
+  policy, `manual` never (delete explicitly). Older archives are deleted only after a new
+  one is written and verified; a failed attempt keeps everything. Deleting or disabling a
+  schedule keeps its backups. Backups obey the host free-space floor
+  (`storage_floor_bytes`) and a 3 GiB / 20 000 entry / 1 GiB per-file bound; above it the
+  backup fails closed.
+- **History and notes.** `GET /api/v1/apps/$APP/backups` returns the app's history (id,
+  type, schedule_id, notes, release, contents, size) plus the policies that apply to it,
+  read-only. `PATCH /api/v1/apps/$APP/backups/$ID` with `{"notes": "…"}` edits the notes in
+  the database only; the archive is never rewritten.
+- **Who.** Only host keys read or change schedules and the deploy policy. An app key with
+  Administer on an app (D69) manages that app's backups completely (create, download,
+  restore, edit notes, delete any type, read the applicable policies) and, with the create
+  duty (D64), imports as a new app. No other app key touches backups.
 - **Restore.** `POST /api/v1/apps/$APP/restores` with the exact 64-hex `id`
   from the history and `"confirm": true`, optionally `"data"` and `"variables"` to
   choose which of the archive's parts are restored (default: all it holds). The archive
@@ -753,7 +762,7 @@ must be the management host; otherwise `403 csrf_failed`.
 Everything in this guide is in the UI: apps (provision, status/resources,
 restart), releases (upload ZIP, activate with timeout polling, delete
 inactive), variables and `PLATFORM_*` settings (secrets masked and
-write-only), logs (filter, page, clear), import, backups (create, download, delete, restore, opt-in triggers, retention), host settings and
+write-only), logs (filter, page, clear), import, backups (history, create, download, notes, delete, restore), the host Backups page (schedules, deploy policy), host settings and
 status (with each limit's true enforcement kind), and keys (token shown
 once at creation, with Edit, Revoke and Rotate controls per row). Permanent app deletion lives in a danger zone that
 requires typing the exact app ID and confirming again. Notification

@@ -72,7 +72,7 @@ establish compatibility with all container profiles.
    app base is set). Startup reports skipped names, including conflicts
    with another app and additions that would exceed 16 names; to make
    room, remove an unused alias and reapply the app base. Schemas 9–12
-   (D59 backup settings and history, D60 multi-app key scopes, D64
+   (D59 backup history, D60 multi-app key scopes, D64
    app-management duties, D69 the full Administer-this-app grant) are
    additive and need no operator action. The gateway normalizes `/data`
    and `apps` to 0711 for traversal, makes control files private, gates
@@ -324,28 +324,30 @@ missing-default case, plus an image-only `docker run` cold boot.
 
 ## Local backups (D59)
 
-Backups are per app and opt-in; nothing runs until an operator turns a trigger
-on for that app (dashboard **Backups** card, or `PATCH
-/api/v1/apps/<id>/backups`). They add no service, mount, package or daemon: an
+Backup policy is host-level (D83): the dashboard **Backups** page holds named
+schedules and the deploy policy (API: `/api/v1/backup-schedules`,
+`/api/v1/backup-deploy`). Deploy backups are on by default for every app, three
+kept; no schedule exists until you add one. Schedules read their cron in the host
+timezone, UTC unless the container sets `TZ` (and has tzdata); the page shows which.
+Backups add no service, mount, package or daemon: an
 archive is a plain ZIP under `/data/backups` on the existing bind mount.
 
 - **Layout.** `/data/backups/<app>/<trigger>/<backup id>.zip`, with the trigger
-  `scheduled`, `pre_activation` or `manual`. Directories are `0700`, archives
+  `scheduled`, `pre_activation` (the Deploy type) or `manual`. Directories are `0700`, archives
   `0600`, owned by the platform user (`10001`). App workers run as their own
   identity and cannot read them. A host key can download or delete an archive
   (dashboard **Backups** card), and the same archive imports as a new app.
 - **What is in one (D80).** The active release and the app settings always;
   the app's variables (plaintext, secret ones included) and its `pb_data` are
-  optional, chosen per manual archive and per automatic trigger, both on by
-  default.
+  optional, chosen per manual archive and per schedule, both on by default
+  (a deploy backup always holds both).
 - **Storage cost is a full copy each time.** Archives are not deduplicated or
   compressed beyond ZIP's stored entries: a backup is roughly as large as that
-  app's `pb_data` plus its active release tree. Count-based rotation keeps the
-  newest `keep_scheduled` (default 3), `keep_pre_activation` (default 1) and
-  `keep_manual` (default 3) archives per app and trigger; older ones are deleted only after a new archive
-  has been written and verified. A never-attempted enabled app runs on the next
-  scheduler tick (20 s); a scheduled trigger measures its interval from the
-  last *attempt*, so a failing app does not retry faster than its interval.
+  app's `pb_data` plus its active release tree. Count-based rotation is per app:
+  each schedule keeps its own newest `keep` archives, the deploy policy keeps its
+  own count, and manual archives are never pruned; older ones are deleted only
+  after a new archive has been written and verified. Deleting or disabling a
+  schedule keeps what it made. The Backups page shows the total storage used.
 - **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
   1 GiB per file, and every write must leave the host free-space floor
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
@@ -358,7 +360,7 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   normal graceful signal. On-demand apps that were not running stay asleep;
   always-on apps and apps that were serving are restarted afterwards. A
   PocketBase cron job running at that moment is interrupted exactly as on any
-  other stop (PocketBase does not catch up). Expect one pause per interval
+  other stop (PocketBase does not catch up). Expect one pause per scheduled run
   while the copy is written, longest for the largest `pb_data`.
 - **Encryption.** Archives are **not encrypted** and there is no passphrase:
   like the native `pb_data` they contain account records and password hashes,
@@ -377,7 +379,7 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
 - **Migration.** Take new backups after upgrading. Legacy ZIPs remain downloadable
   until rotation but cannot supply missing credentials. Import a trusted v2 ZIP
   with `options` set to `{}` for a full clone. Use `{"data":false,"variables":false}`
-  for a clean template. Both retain backup schedules and access settings. Use
+  for a clean template. Both retain access settings; backup policy is host state and never travels. Use
   `security` to override network and admin access before activation. A full clone
   keeps authentication state and can access the same external services. Copy
   external objects separately. For standalone PocketBase, extract the ZIP privately

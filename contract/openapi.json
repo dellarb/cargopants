@@ -2143,12 +2143,14 @@
         ],
         "operationId": "importApp",
         "summary": "Import an app archive as a new app (D18, D80). Never overwrites.",
-        "description": "Accepts the same unencrypted ZIP v2 a backup writes. Both optional parts default to included when present. Requesting an absent part returns 422 archive_invalid. Only import trusted files. The ID defaults to the archived value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the archived hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the archived configuration including backup settings, subject to explicit security overrides. No API keys, host permissions or derived schedules travel. Storage limits apply. Data preserves all native accounts, authentication state, managed identity, policy and the PocketBase settings key. Without Data a fresh database and managed identity are created. Only then may superuser be supplied. Without Variables the app starts with no user variables or secrets.\n",
+        "description": "Accepts the same unencrypted ZIP v2 a backup writes. Both optional parts default to included when present. Requesting an absent part returns 422 archive_invalid. Only import trusted files. The ID defaults to the archived value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the archived hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the archived configuration, subject to explicit security overrides. Backup policy is host state and never travels: no archive changes a schedule or the deploy policy. No API keys, host permissions or derived schedules travel. Storage limits apply. Data preserves all native accounts, authentication state, managed identity, policy and the PocketBase settings key. Without Data a fresh database and managed identity are created. Only then may superuser be supplied. Without Variables the app starts with no user variables or secrets. An app-set key (D64) needs `scope.app_management.create_apps` (the same duty as creating an app) and owns the imported app; `hostnames`, `security` and `superuser` are host-only for it (`403 forbidden_scope`).\n",
         "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-capability": "create_apps",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -2226,31 +2228,42 @@
         }
       }
     },
-    "/api/v1/apps/{id}/backups": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/AppIdPath"
-        }
-      ],
+    "/api/v1/backups": {
       "get": {
         "tags": [
           "backups"
         ],
-        "operationId": "getAppBackups",
-        "summary": "Local backup settings, last attempt, history and archive store (D59). Host only.",
-        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. The scheduled and pre-activation triggers are off\nby default; retention and what an archive holds (variables, data) are\nset per trigger. App keys cannot read or change backups.\n",
+        "operationId": "listBackups",
+        "summary": "Every app's backups in one history, with total storage (D83). Host only.",
+        "description": "Newest first, bounded to 1000 rows. `app` and `type` (manual, scheduled,\ndeploy) filter the rows; `total_bytes` is the whole host's backup\nstorage, not just the rows shown. `timezone` is the host timezone the\nschedules are read in.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
           "host"
         ],
+        "parameters": [
+          {
+            "name": "app",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/BackupType"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Settings, status, repository state and the history (newest first, bounded).",
+            "description": "The history.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Backups"
+                  "$ref": "#/components/schemas/BackupHistory"
                 }
               }
             }
@@ -2261,18 +2274,50 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
           }
         }
-      },
-      "patch": {
+      }
+    },
+    "/api/v1/backup-schedules": {
+      "get": {
         "tags": [
           "backups"
         ],
-        "operationId": "updateAppBackups",
-        "summary": "Change opt-in backup settings (D59). Host only.",
-        "description": "Settings are platform state: no worker is touched and no backup is taken\nimplicitly. Bounds are `interval_minutes` 1–10080, `keep_scheduled`,\n`keep_pre_activation` and `keep_manual` 1–100.\n",
+        "operationId": "listBackupSchedules",
+        "summary": "Scheduled backups (D83). Host only.",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every schedule with its next run, and the host timezone cron expressions are read in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupSchedules"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "createBackupSchedule",
+        "summary": "Add a scheduled backup (D83). Host only.",
+        "description": "`name` and `cron` are required. Defaults: every app (new apps included),\nvariables and data on, three kept per app, enabled. Nothing runs until\nthe first cron match after now. The core (release and app settings) is\nalways in the archive.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -2288,18 +2333,148 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BackupSettingsPatch"
+                "$ref": "#/components/schemas/BackupScheduleInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The stored schedule.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/backup-schedules/preview": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "previewBackupSchedule",
+        "summary": "The next runs of a cron expression (D83). Host only.",
+        "description": "Evaluated by the same engine the scheduler uses, in the host timezone, so the dashboard's calendar editor needs no engine of its own.",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "name": "cron",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to three upcoming runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "timezone",
+                    "utc_offset_seconds",
+                    "next_runs"
+                  ],
+                  "properties": {
+                    "timezone": {
+                      "type": "string"
+                    },
+                    "utc_offset_seconds": {
+                      "type": "integer"
+                    },
+                    "next_runs": {
+                      "type": "array",
+                      "maxItems": 3,
+                      "items": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/backup-schedules/{schedule}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SchedulePath"
+        }
+      ],
+      "patch": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "updateBackupSchedule",
+        "summary": "Edit, enable or disable a schedule (D83). Host only.",
+        "description": "Changing the cron or enabling a schedule restarts its clock from now, so\na stale schedule never fires a backlog. Backups already made are untouched.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupScheduleInput"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The stored settings with the current status and history.",
+            "description": "The stored schedule.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Backups"
+                  "$ref": "#/components/schemas/BackupSchedule"
                 }
               }
             }
@@ -2324,18 +2499,231 @@
           }
         }
       },
-      "post": {
+      "delete": {
         "tags": [
           "backups"
         ],
-        "operationId": "createAppBackup",
-        "summary": "Take one archive of this app now (D80). Host only.",
-        "description": "The manual trigger. Enters the app's exclusive `maintenance`, drains\nordinary requests for at most 5 s, stops the worker, writes and verifies\none archive and restores the prior run behaviour, exactly as a scheduled\nbackup does. The archive always holds the active release, app settings\nand backup settings. The variables part includes every ordinary and secret value.\nData includes unmodified pb_data and managed credentials if present.\nThe ZIP is plaintext. Both default to true. An app\nanother operation holds is `409 operation_in_progress` and nothing is\ntouched; an app without an active release is `409 app_undeployed`.\n",
+        "operationId": "deleteBackupSchedule",
+        "summary": "Delete a schedule (D83). Host only.",
+        "description": "The backups it made stay, with their notes and schedule ID, and are never pruned by another schedule.",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
           "host"
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The schedule is gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/backup-schedules/{schedule}/run": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SchedulePath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "runBackupSchedule",
+        "summary": "Run a schedule now (D83). Host only.",
+        "description": "Backs up each app the schedule covers, one at a time, with the schedule's\nown contents, notes and retention, and answers when the run has finished\n(a long run can take minutes). A disabled schedule can be run. A busy app\nis a logged skip and a failure is recorded in `last_result` and\n`last_detail`; the remaining apps still run. While another schedule run\nis in progress the answer is `409 backup_in_progress`.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule with the outcome of this run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupSchedule"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/backup-deploy": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "getBackupDeployPolicy",
+        "summary": "The deploy backup policy (D83). Host only.",
+        "description": "One host policy. Default: enabled, every app, three kept per app. Before\nan app that already has a release is activated, a backup of the pair about\nto be replaced (core, variables and data) is taken and activation is\nblocked if it fails. The first deployment is skipped.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "responses": {
+          "200": {
+            "description": "The policy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDeploy"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "updateBackupDeployPolicy",
+        "summary": "Change the deploy backup policy (D83). Host only.",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupDeployPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored policy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDeploy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/backups": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "getAppBackups",
+        "summary": "This app's backups and the automatic policies that apply to it (D83).",
+        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. `policies` is read-only: the schedules that cover\nthis app (without their app lists) and whether and how many deploy backups\nare kept. Backup policy is configured only by host keys. An app key needs\nAdminister on the app.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "responses": {
+          "200": {
+            "description": "Policies and the history (newest first, bounded).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backups"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "createAppBackup",
+        "summary": "Take one archive of this app now (D80). Host, or an app key with Administer.",
+        "description": "The manual trigger. Enters the app's exclusive `maintenance`, drains\nordinary requests for at most 5 s, stops the worker, writes and verifies\none archive and restores the prior run behaviour, exactly as a scheduled\nbackup does. The archive always holds the active release, app settings\nand optional notes. The variables part includes every ordinary and secret value.\nData includes unmodified pb_data and managed credentials if present.\nThe ZIP is plaintext. Both default to true. An app\nanother operation holds is `409 operation_in_progress` and nothing is\ntouched; an app without an active release is `409 app_undeployed`.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -2401,18 +2789,80 @@
           "$ref": "#/components/parameters/BackupIdPath"
         }
       ],
+      "patch": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "updateAppBackupNotes",
+        "summary": "Edit a backup's notes (D83). Host, or an app key with Administer.",
+        "description": "Notes live in the platform database only; the archive is never rewritten.",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupNotes"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The backup with its new notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      },
       "delete": {
         "tags": [
           "backups"
         ],
         "operationId": "deleteAppBackup",
-        "summary": "Delete one archive before rotation would (D80). Host only.",
-        "description": "Removes the history row, then the file, of the exact 64-character ID\nrecorded for **this** app. The app is not touched.\n",
+        "summary": "Delete one archive of any type (D80). Host, or an app key with Administer.",
+        "description": "Removes the history row, then the file, of the exact 64-character ID\nrecorded for **this** app, whatever its type. The app is not touched.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -2451,13 +2901,15 @@
           "backups"
         ],
         "operationId": "downloadAppBackup",
-        "summary": "Download one archive exactly as stored (D80). Host only.",
+        "summary": "Download one archive exactly as stored (D80). Host, or an app key with Administer.",
         "description": "Streams the stored ZIP. No worker is touched and no operation lock is\ntaken: an archive is a finished file. The ZIP is **not encrypted** and\ncan expose all app credentials including the settings key and secrets.\nProtect every copy. Legacy ZIPs remain downloadable until normal rotation\nor deletion. Only v2 imports as a new app or restores over this app.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "The archive.",
@@ -2496,13 +2948,15 @@
           "backups"
         ],
         "operationId": "restoreAppBackup",
-        "summary": "Restore one recorded backup of this app (D59, D80). Host only, manual and confirmed.",
-        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The archive is\nself-contained (D81): when the app's release row or tree is missing or no\nlonger matches the recorded content hash, the release is rebuilt from the\nverified archive, published by rename and recorded, and `release_recovered`\nreports it; a rebuilt tree must still hash to the stored row when that row\nsurvives, and the publication is rolled back with the restore. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is 400). Configuration and backup\nsettings are always restored, subject to explicit security overrides.\nOmitting Data retains the current database and managed identity.\nOmitting Variables retains existing ordinary variables and secrets.\nThe original tree and saved database state allow rollback of every\nreplaced component on failure or interruption. Host keys and routing stay unchanged.\n",
+        "summary": "Restore one recorded backup of this app (D59, D80). Manual and confirmed; host, or an app key with Administer.",
+        "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, the bundled PocketBase version,\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The archive is\nself-contained (D81): when the app's release row or tree is missing or no\nlonger matches the recorded content hash, the release is rebuilt from the\nverified archive, published by rename and recorded, and `release_recovered`\nreports it; a rebuilt tree must still hash to the stored row when that row\nsurvives, and the publication is rolled back with the restore. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is 400). Configuration\nis always restored, subject to explicit security overrides.\nOmitting Data retains the current database and managed identity.\nOmitting Variables retains existing ordinary variables and secrets.\nThe original tree and saved database state allow rollback of every\nreplaced component on failure or interruption. Host keys and routing stay unchanged.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4242,6 +4696,15 @@
           "pattern": "^[0-9a-f]{64}$"
         }
       },
+      "SchedulePath": {
+        "name": "schedule",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^bs_[0-9a-f]{16}$"
+        }
+      },
       "VersionPath": {
         "name": "version",
         "in": "path",
@@ -4312,7 +4775,7 @@
         }
       },
       "NotFound": {
-        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `not_found` (no such endpoint).",
+        "description": "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint).",
         "content": {
           "application/json": {
             "schema": {
@@ -4322,7 +4785,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83).",
         "content": {
           "application/json": {
             "schema": {
@@ -6348,140 +6811,237 @@
           }
         }
       },
-      "BackupSettings": {
+      "BackupType": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "scheduled",
+          "deploy"
+        ],
+        "description": "D83. Manual archives are kept until deleted; scheduled ones by their schedule's count per app; deploy ones by the deploy policy's count per app."
+      },
+      "BackupSelection": {
+        "type": "string",
+        "enum": [
+          "all",
+          "include",
+          "exclude"
+        ],
+        "description": "Every app (new apps included), only the listed apps, or every app but the listed ones."
+      },
+      "BackupScheduleInput": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "scheduled",
-          "interval_minutes",
-          "pre_activation",
-          "keep_scheduled",
-          "keep_pre_activation",
-          "keep_manual",
-          "scheduled_variables",
-          "scheduled_data",
-          "pre_activation_variables",
-          "pre_activation_data"
-        ],
-        "description": "D59, D80. Independent per-app opt-in triggers, both off by default, with\na bounded interval, separate count-based retention per trigger (the\nmanual trigger has one too) and, per automatic trigger, whether its\narchive holds the app's variables and its native data (both default true).\n",
+        "description": "Create needs `name` and `cron`; an edit sends only what changes.",
         "properties": {
-          "scheduled": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "cron": {
+            "type": "string",
+            "description": "Five fields (minute hour day month weekday) or a macro such as @daily, read in the host timezone."
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BackupSelection"
+          },
+          "apps": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          "variables": {
             "type": "boolean",
-            "description": "Take a backup when the interval has elapsed. Default false."
+            "description": "Include every variable, secret ones in plaintext. Default true."
           },
-          "interval_minutes": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 10080,
-            "description": "Measured from the last attempt. Default 1440."
-          },
-          "pre_activation": {
+          "data": {
             "type": "boolean",
-            "description": "Require a successful backup before activating an existing deployed app. Default false."
+            "description": "Include pb_data and the managed identity. Default true."
           },
-          "keep_scheduled": {
+          "keep": {
             "type": "integer",
             "minimum": 1,
             "maximum": 100,
-            "description": "Scheduled archives kept after a new one is published. Default 3."
+            "description": "Backups kept per app from this schedule. Default 3."
           },
-          "keep_pre_activation": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100,
-            "description": "Pre-activation archives kept after a new one is published. Default 1."
-          },
-          "keep_manual": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100,
-            "description": "Manual archives kept after a new one is published. Default 3."
-          },
-          "scheduled_variables": {
+          "enabled": {
             "type": "boolean",
-            "description": "Scheduled archives hold the variables, secret ones in plaintext. Default true."
-          },
-          "scheduled_data": {
-            "type": "boolean",
-            "description": "Scheduled archives hold pb_data. Default true."
-          },
-          "pre_activation_variables": {
-            "type": "boolean",
-            "description": "Pre-activation archives hold the variables in plaintext. Default true."
-          },
-          "pre_activation_data": {
-            "type": "boolean",
-            "description": "Pre-activation archives hold pb_data. Default true."
+            "description": "Default true."
           }
         }
       },
-      "BackupStatus": {
+      "BackupSchedule": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "last_attempt_at",
-          "last_outcome",
-          "last_error",
-          "next_scheduled_at"
+          "id",
+          "name",
+          "cron",
+          "selection",
+          "apps",
+          "variables",
+          "data",
+          "keep",
+          "enabled",
+          "next_run_at",
+          "last_run_at",
+          "last_result",
+          "last_detail"
         ],
         "properties": {
-          "last_attempt_at": {
+          "id": {
+            "type": "string",
+            "pattern": "^bs_[0-9a-f]{16}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BackupSelection"
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          "variables": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "boolean"
+          },
+          "keep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null while disabled."
+          },
+          "last_run_at": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time"
           },
-          "last_outcome": {
+          "last_result": {
             "type": [
               "string",
               "null"
             ],
             "enum": [
-              "snapshot",
+              "ok",
               "failed",
               "skipped",
               null
-            ]
+            ],
+            "description": "`failed` when any app failed, `skipped` when every app was busy."
           },
-          "last_error": {
+          "last_detail": {
             "type": [
               "string",
               "null"
             ],
-            "description": "A safe reason; never a credential or a file's contents."
-          },
-          "next_scheduled_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time",
-            "description": "Null when the scheduled trigger is off or nothing has been attempted yet."
+            "description": "A safe summary such as `2 backed up",
+            "1 failed": null,
+            "0 skipped` and the first failure's reason.": null
           }
         }
       },
-      "BackupStore": {
+      "BackupSchedules": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "path",
-          "initialized",
-          "backups"
+          "timezone",
+          "utc_offset_seconds",
+          "schedules"
         ],
         "properties": {
-          "path": {
+          "timezone": {
             "type": "string",
-            "description": "Relative to the data directory (`backups`)."
+            "description": "The host timezone cron expressions are read in, `UTC` when none is configured (set TZ)."
           },
-          "initialized": {
-            "type": "boolean",
-            "description": "True once the private backup directory exists."
-          },
-          "backups": {
+          "utc_offset_seconds": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Recorded archives for this app (bounded history)."
+            "description": "The host's offset from UTC right now",
+            "for showing times on the schedule's clock.": null
+          },
+          "schedules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupSchedule"
+            }
+          }
+        }
+      },
+      "BackupDeploy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "selection",
+          "apps",
+          "keep"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BackupSelection"
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          "keep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Deploy backups kept per app."
+          }
+        }
+      },
+      "BackupDeployPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BackupSelection"
+          },
+          "apps": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/AppId"
+            }
+          },
+          "keep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
           }
         }
       },
@@ -6491,7 +7051,10 @@
         "required": [
           "id",
           "short_id",
-          "trigger",
+          "app_id",
+          "type",
+          "schedule_id",
+          "notes",
           "release",
           "created_at",
           "size_bytes",
@@ -6503,20 +7066,33 @@
           "id": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "The immutable backup ID; the archive is `<data>/backups/<app>/<trigger>/<id>.zip`."
+            "description": "The immutable backup ID; the archive is `<data>/backups/<app>/<stored type>/<id>.zip`."
           },
           "short_id": {
             "type": "string",
             "description": "The first eight characters",
             "for display only; never accepted by restore.": null
           },
-          "trigger": {
-            "type": "string",
-            "enum": [
-              "scheduled",
-              "pre_activation",
-              "manual"
-            ]
+          "app_id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "type": {
+            "$ref": "#/components/schemas/BackupType"
+          },
+          "schedule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The schedule that made a scheduled backup. Null for other types and for scheduled backups made before schedules existed."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500,
+            "description": "Free text kept in the platform database only. Scheduled: the schedule's name; deploy: the version transition (`v1 → v2`)."
           },
           "variables": {
             "type": "boolean",
@@ -6545,80 +7121,191 @@
           }
         }
       },
-      "Backups": {
+      "BackupHistory": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "app_id",
-          "settings",
-          "status",
-          "store",
+          "timezone",
+          "utc_offset_seconds",
+          "total_bytes",
           "backups"
         ],
         "properties": {
-          "app_id": {
-            "$ref": "#/components/schemas/AppId"
+          "timezone": {
+            "type": "string"
           },
-          "settings": {
-            "$ref": "#/components/schemas/BackupSettings"
+          "utc_offset_seconds": {
+            "type": "integer"
           },
-          "status": {
-            "$ref": "#/components/schemas/BackupStatus"
-          },
-          "store": {
-            "$ref": "#/components/schemas/BackupStore"
+          "total_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Storage used by every recorded backup on the host."
           },
           "backups": {
             "type": "array",
-            "maxItems": 200,
+            "maxItems": 1000,
             "items": {
               "$ref": "#/components/schemas/BackupEntry"
             }
           }
         }
       },
-      "BackupSettingsPatch": {
+      "AppBackupSchedule": {
         "type": "object",
         "additionalProperties": false,
-        "minProperties": 1,
+        "required": [
+          "id",
+          "name",
+          "cron",
+          "variables",
+          "data",
+          "keep",
+          "enabled",
+          "next_run_at",
+          "last_run_at",
+          "last_result",
+          "last_detail"
+        ],
+        "description": "A schedule that covers this app. The selection is left out so an app key never learns other apps' names.",
         "properties": {
-          "scheduled": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "variables": {
             "type": "boolean"
           },
-          "interval_minutes": {
+          "data": {
+            "type": "boolean"
+          },
+          "keep": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "ok",
+              "failed",
+              "skipped",
+              null
+            ]
+          },
+          "last_detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Backups": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app_id",
+          "timezone",
+          "utc_offset_seconds",
+          "total_bytes",
+          "policies",
+          "backups"
+        ],
+        "properties": {
+          "app_id": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "utc_offset_seconds": {
+            "type": "integer"
+          },
+          "total_bytes": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 10080
+            "minimum": 0
           },
-          "pre_activation": {
-            "type": "boolean"
+          "policies": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schedules",
+              "deploy"
+            ],
+            "description": "Read-only: the automatic policies that apply to this app.",
+            "properties": {
+              "schedules": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AppBackupSchedule"
+                }
+              },
+              "deploy": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled",
+                  "keep"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "A backup precedes each activation of this app."
+                  },
+                  "keep": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
           },
-          "keep_scheduled": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          },
-          "keep_pre_activation": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          },
-          "keep_manual": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          },
-          "scheduled_variables": {
-            "type": "boolean"
-          },
-          "scheduled_data": {
-            "type": "boolean"
-          },
-          "pre_activation_variables": {
-            "type": "boolean"
-          },
-          "pre_activation_data": {
-            "type": "boolean"
+          "backups": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/BackupEntry"
+            }
+          }
+        }
+      },
+      "BackupNotes": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "notes"
+        ],
+        "properties": {
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500,
+            "description": "Replaces the notes; null or an empty string clears them. The archive is not rewritten."
           }
         }
       },
@@ -6634,6 +7321,14 @@
           "data": {
             "type": "boolean",
             "description": "Include pb_data."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500,
+            "description": "Optional free text."
           }
         }
       },

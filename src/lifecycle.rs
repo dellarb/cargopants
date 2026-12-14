@@ -439,7 +439,7 @@ pub enum StartReason {
     Rollback,
     /// A variable/settings change restarting a running worker (D11).
     SettingsRestart,
-    /// D59: the relaunch after a scheduled or pre-activation backup.
+    /// D59: the relaunch after a scheduled, manual or deploy backup.
     BackupRestore,
     /// D59: the validation start of a restored data pair before it is kept.
     DataRestore,

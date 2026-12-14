@@ -546,7 +546,87 @@
     }
     if (parts[0] === "host") return { view: "host", query: query };
     if (parts[0] === "keys") return { view: "keys", query: query };
+    if (parts[0] === "backups") return { view: "backups", query: query };
     return { view: "apps", query: query };
+  }
+
+  /* D83: the backup schedule calendar. The editor only writes a cron expression the server's
+     own engine evaluates; these pure helpers turn calendar choices into that expression and
+     read a stored one back, so an expression the calendar cannot show opens as Custom. */
+  var WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+  function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+  }
+
+  function cronFromCalendar(c) {
+    if (c.mode === "custom") return String(c.cron || "").trim().replace(/\s+/g, " ");
+    if (c.mode === "hourly") return c.minute + " * * * *";
+    if (c.mode === "monthly") return c.minute + " " + c.hour + " " + c.dom + " * *";
+    var days = (c.days || []).slice().sort();
+    return c.minute + " " + c.hour + " * * " + (days.length === 0 || days.length === 7 ? "*" : days.join(","));
+  }
+
+  function calendarFromCron(cron) {
+    var expr = String(cron || "").trim().replace(/\s+/g, " ");
+    var custom = { mode: "custom", cron: expr, minute: 0, hour: 3, days: [0, 1, 2, 3, 4, 5, 6], dom: 1 };
+    var macros = { "@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *" };
+    var m = /^(\d{1,2}) (\d{1,2}) (\*|\d{1,2}) \* (\*|[0-6](?:,[0-6])*)$/.exec(macros[expr] || expr);
+    var hourly = /^(\d{1,2}) \* \* \* \*$/.exec(macros[expr] || expr);
+    var out = { mode: "daily", cron: expr, minute: 0, hour: 3, days: [0, 1, 2, 3, 4, 5, 6], dom: 1 };
+    if (hourly && +hourly[1] < 60) {
+      out.mode = "hourly";
+      out.minute = +hourly[1];
+      return out;
+    }
+    if (!m || +m[1] > 59 || +m[2] > 23) return custom;
+    out.minute = +m[1];
+    out.hour = +m[2];
+    if (m[3] !== "*") {
+      // A day of the month cannot combine with weekdays in the calendar.
+      if (m[4] !== "*" || +m[3] < 1 || +m[3] > 31) return custom;
+      out.mode = "monthly";
+      out.dom = +m[3];
+      return out;
+    }
+    out.days = m[4] === "*" ? [0, 1, 2, 3, 4, 5, 6] : m[4].split(",").map(Number);
+    return out;
+  }
+
+  /* A plain-language reading of an expression, "Every day at 03:00". */
+  function describeCron(cron) {
+    var c = calendarFromCron(cron);
+    var time = pad2(c.hour) + ":" + pad2(c.minute);
+    if (c.mode === "custom") {
+      var every = /^\*\/(\d+) \* \* \* \*$/.exec(c.cron);
+      if (every) return "Every " + every[1] + " minutes";
+      return "Custom schedule: " + c.cron;
+    }
+    if (c.mode === "hourly") return c.minute === 0 ? "Every hour, on the hour" : "Every hour at " + pad2(c.minute) + " minutes past";
+    if (c.mode === "monthly") return "Day " + c.dom + " of every month at " + time;
+    var d = c.days.slice().sort().join(",");
+    if (d === "0,1,2,3,4,5,6") return "Every day at " + time;
+    if (d === "1,2,3,4,5") return "Weekdays at " + time;
+    if (d === "0,6") return "Weekends at " + time;
+    return "Every " + c.days.slice().sort().map(function (n) { return WEEKDAY_NAMES[n].slice(0, 3); }).join(", ") + " at " + time;
+  }
+
+  /* Schedule and history times shown on the host's clock (the one cron expressions are read
+     in), not the browser's: "15 Dec 2026, 02:00". `offsetSeconds` is the host's UTC offset. */
+  function formatHostTime(iso, offsetSeconds) {
+    var t = Date.parse(iso);
+    if (isNaN(t)) return String(iso || "");
+    var d = new Date(t + (offsetSeconds || 0) * 1000);
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + d.getUTCFullYear() + ", " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+  }
+
+  /* Which apps a policy covers, for a table cell. */
+  function selectionSummary(selection, apps) {
+    var list = apps || [];
+    if (selection === "include") return list.join(", ");
+    if (selection === "exclude") return "All except " + list.join(", ");
+    return "All apps";
   }
 
   /* D64: the app-set key wizard's rules, kept pure so they are unit-tested. `duties` is
@@ -612,6 +692,12 @@
     formatAgo: formatAgo,
     utf8ByteLength: utf8ByteLength,
     parseRoute: parseRoute,
+    cronFromCalendar: cronFromCalendar,
+    calendarFromCron: calendarFromCron,
+    describeCron: describeCron,
+    selectionSummary: selectionSummary,
+    formatHostTime: formatHostTime,
+    WEEKDAY_NAMES: WEEKDAY_NAMES,
     MASK: MASK,
     INFO_PATH: INFO_PATH,
     SESSIONS_PATH: SESSIONS_PATH,

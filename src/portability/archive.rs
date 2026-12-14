@@ -64,43 +64,14 @@ pub(crate) struct Metadata {
     pub data: bool,
     /// App settings (`PLATFORM_*`) at capture time, exactly as stored.
     pub platform_settings: BTreeMap<String, String>,
-    /// The app's backup settings at capture time (selection switches included).
-    pub backup_settings: ArchivedBackupSettings,
+    /// Per-app backup settings written by earlier archives. Accepted and ignored: backup
+    /// policy lives on the host (D83), so no archive can reinstate it. Never written.
+    #[serde(default, skip_serializing)]
+    #[allow(dead_code)]
+    pub backup_settings: Option<serde::de::IgnoredAny>,
     /// The release note of the archived release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
-}
-
-/// The app's backup configuration as carried by an archive (never the last-attempt state).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ArchivedBackupSettings {
-    pub scheduled: bool,
-    pub interval_minutes: u32,
-    pub pre_activation: bool,
-    pub keep_scheduled: u32,
-    pub keep_pre_activation: u32,
-    pub keep_manual: u32,
-    pub scheduled_variables: bool,
-    pub scheduled_data: bool,
-    pub pre_activation_variables: bool,
-    pub pre_activation_data: bool,
-}
-
-impl ArchivedBackupSettings {
-    /// Put the archived configuration into `settings`; the last-attempt state stays.
-    pub(crate) fn apply_to(&self, settings: &mut crate::db::BackupSettings) {
-        settings.scheduled = self.scheduled;
-        settings.interval_minutes = self.interval_minutes;
-        settings.pre_activation = self.pre_activation;
-        settings.keep_scheduled = self.keep_scheduled;
-        settings.keep_pre_activation = self.keep_pre_activation;
-        settings.keep_manual = self.keep_manual;
-        settings.scheduled_variables = self.scheduled_variables;
-        settings.scheduled_data = self.scheduled_data;
-        settings.pre_variables = self.pre_activation_variables;
-        settings.pre_data = self.pre_activation_data;
-    }
 }
 
 /// One variable of `variables.json`.

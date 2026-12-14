@@ -194,8 +194,15 @@ fn multipart_error(e: multer::Error) -> ApiError {
 
 pub(crate) async fn import(
     State(p): State<Arc<Platform>>,
+    axum::Extension(caller): axum::Extension<crate::api::Caller>,
     req: Request,
 ) -> Result<Response, ApiError> {
+    // D83: an app-set key imports with its create duty (checked before the body is read) and
+    // then owns the new app; hostnames, security overrides and a superuser stay host-only.
+    let creator = match &caller {
+        crate::api::Caller::Apps { key_id, .. } => Some(key_id.clone()),
+        _ => None,
+    };
     let content_type = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -285,7 +292,23 @@ pub(crate) async fn import(
     })
     .await
     .map_err(|_| ApiError::bad_request("the import upload was not received within 600 s"))??;
-    let result = tokio::spawn(import_app(p, stage, archive_path, options))
+    if creator.is_some()
+        && (options.hostnames.is_some()
+            || options.security.is_some()
+            || options.superuser.is_some())
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden_scope",
+            "an app-creating key cannot set hostnames, security overrides or a superuser; those are host-only",
+        ));
+    }
+    if let Some(key) = creator.clone() {
+        p.db.run(move |c| Ok::<_, ApiError>(db::check_app_slot(c, &key)))
+            .await?
+            .map_err(crate::api::slot_error)?;
+    }
+    let result = tokio::spawn(import_app(p, stage, archive_path, options, creator))
         .await
         .map_err(|e| ApiError::internal("import task", e))??;
     Ok((StatusCode::CREATED, Json(result)).into_response())
@@ -297,7 +320,6 @@ struct Imported {
     mode: String,
     storage_allowance: Option<u64>,
     changes: Vec<db::VarChange>,
-    backup_settings: db::BackupSettings,
     release: db::ReleaseRow,
     identity: Option<db::StoredIdentity>,
     data: bool,
@@ -366,9 +388,6 @@ fn import_settings(
         .and_then(|v| v.parse().ok());
     let mut changes = config_changes(settings, options.security.as_ref())?;
     changes.extend(archive_changes(p, &id, variables)?);
-    let mut backup_settings = db::BackupSettings::default();
-    metadata.backup_settings.apply_to(&mut backup_settings);
-    crate::backup::validate_settings(&backup_settings)?;
     // The identity is resealed under the new app's ID with this host's key.
     let identity = identity
         .map(|bytes| crate::delegated::reseal_identity(p, &id, &bytes))
@@ -379,7 +398,6 @@ fn import_settings(
         mode,
         storage_allowance,
         changes,
-        backup_settings,
         release,
         identity,
         data: metadata.data,
@@ -391,6 +409,7 @@ async fn import_app(
     stage: Stage,
     archive_path: PathBuf,
     options: ImportOptions,
+    creator: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
     let app = Stage::new(&p, stage.path(), "app-")?;
     let deadline = Instant::now() + WORK_TIMEOUT;
@@ -424,7 +443,6 @@ async fn import_app(
         mode,
         storage_allowance,
         changes,
-        backup_settings,
         release,
         identity,
         data,
@@ -501,13 +519,15 @@ async fn import_app(
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             db::insert_app_rows(&tx, &idc, &hostnames, &mode, &p.cfg.management_host, uid)
                 .map_err(create_error)?;
+            if let Some(key) = &creator {
+                db::grant_created_app(&tx, key, &idc).map_err(crate::api::slot_error)?;
+            }
             if let Some(sealed) = &fresh {
                 crate::delegated::insert_new_identity(&tx, &idc, sealed)?;
             }
             if let Some(identity) = &identity {
                 crate::delegated::insert_stored_identity(&tx, &idc, identity)?;
             }
-            db::put_backup_settings(&tx, &idc, &backup_settings)?;
             db::apply_variables_in(&tx, &idc, &changes).map_err(|e| match e {
                 db::PatchError::Db(e) => ApiError::from(e),
                 _ => invalid("invalid imported app settings"),

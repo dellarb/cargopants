@@ -126,7 +126,7 @@ class DashboardServing(unittest.TestCase):
             self.assertIn("entries", b)
             # Backup -> download -> import round trip with a fresh ID, as the UI does.
             s, _, created = http(gw.port, "POST", "/api/v1/apps/notes/backups", MGMT_HOST, {}, BOOTSTRAP, timeout=60)
-            self.assertEqual((s, created["trigger"], created["variables"], created["data"]), (201, "manual", True, True), created)
+            self.assertEqual((s, created["type"], created["variables"], created["data"]), (201, "manual", True, True), created)
             s, _, blob = http(gw.port, "GET", f"/api/v1/apps/notes/backups/{created['id']}/download", MGMT_HOST,
                               None, BOOTSTRAP, timeout=60, raw=True)
             self.assertEqual((s, blob[:2]), (200, b"PK"))
