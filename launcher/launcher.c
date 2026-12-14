@@ -8,8 +8,7 @@
  *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT HOOKS_DIR EGRESS MEMORY LANDLOCK
  *                      < NAME=VALUE\0...   (I8; D35-D37, D49)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR LANDLOCK  (D6: no TCP)
- *   launcher native-log BINARY DATA_DIR (rows|settings) LANDLOCK
- *                      < request\0 (D82: a host-only read of PocketBase's own log)
+ *   launcher native-log GATEWAY DATA_DIR LANDLOCK QUERY   (D82: execs `GATEWAY native-log-read DATA_DIR QUERY`)
  *
  * D49: the gateway starts this program already switched to the app's own uid/gid (one
  * persistent pair per app, no supplementary groups). The launcher refuses to run unless that
@@ -29,14 +28,10 @@
  * an inherited PB_TRUSTED_PROXY_HEADERS with any other value, or the gateway's
  * PB_CLIENT_ADDRESS with any value other than the header name, exits 125 and no worker runs.
  *
- * D82: native-log mode runs the gateway's fixed native-log query against the app's own pb_data
- * as the app's identity and prints the raw rows as JSON on stdout. Opening a WAL database
- * creates its `-wal`/`-shm` side files, owned by whoever opened it, so a read under any other
- * identity (the gateway's, which also holds DAC_OVERRIDE) could leave them gateway-owned and
- * the app's next write would fail with SQLITE_CANTOPEN. Running the read as the app makes every
- * file its open creates the app's own. The statement text is fixed here and the caller supplies
- * only bound values, so nothing app-controlled can become SQL; the second argument may be
- * `settings`, which reads the retention note's `_params` row from data.db instead.
+ * D82: native-log mode runs the gateway binary's `native-log-read` child as the app's identity,
+ * so the -wal/-shm side files that opening a WAL database creates are the app's own, never the
+ * gateway's (which also holds DAC_OVERRIDE). It has the worker's hardening and Landlock policy
+ * (pb_data plus the loader's libraries only) and no TCP.
  *
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
  *
@@ -71,9 +66,7 @@
 #include <sys/types.h>
 #include <grp.h>
 #include <linux/capability.h>
-#include <sqlite3.h>
 #include <sys/uio.h>
-#include <time.h>
 #include <unistd.h>
 
 #define BIT(n) (UINT64_C(1) << (n))
@@ -387,239 +380,6 @@ static void require_landlock(void) {
     if (abi < 0) die("Landlock unavailable");
     if (abi < REQUIRED_ABI) { fprintf(stderr, "Landlock ABI %d; require >=%d\n", abi, REQUIRED_ABI); exit(125); }
 }
-/* D82: the native-log query, run as the app. The bounds mirror src/native_logs.rs, which
- * produces this program's request and parses its answer: `message` is read as at most 32 KiB of
- * raw bytes plus its length, `data` at most 64 KiB plus its length, `id` and `created` at most
- * 64 bytes. The answer is one JSON object — `{"rows": [[id, level, message, message_bytes, data,
- * data_bytes, created], ...]}`, `{"oldest": <created|null>}` for a retention probe, or
- * `{"settings": <value|null>, "settings_bytes": n}` — with every blob a JSON string and
- * `{"error": <sqlite code>}` when the database cannot answer. Decoding, bounds and redaction
- * stay in the gateway, exactly where they were. */
-#define NL_RAW_MESSAGE 32768
-#define NL_MAX_DATA 65536
-#define NL_MAX_SETTINGS 262144
-#define NL_ROW_LIMIT 16777216
-#define NL_MAX_ROWS 1000
-#define NL_DEADLINE_SECONDS 5
-#define NL_REQUEST_MAX (1024 * 1024)
-#define NL_STR2(x) #x
-#define NL_STR(x) NL_STR2(x)
-#define NL_ROWS_SQL \
-    "SELECT substr(CAST(id AS BLOB),1,64), level, " \
-    "substr(CAST(message AS BLOB),1," NL_STR(NL_RAW_MESSAGE) "), length(CAST(message AS BLOB)), " \
-    "substr(CAST(data AS BLOB),1," NL_STR(NL_MAX_DATA) "), length(CAST(data AS BLOB)), " \
-    "substr(CAST(created AS BLOB),1,64) FROM _logs" \
-    " WHERE (substr(CAST(created AS BLOB),1,64) >= ?1 OR ?1 IS NULL)" \
-    " AND (substr(CAST(created AS BLOB),1,64) < ?2 OR ?2 IS NULL)" \
-    " AND (CAST(level AS INTEGER) >= ?3)" \
-    " AND (substr(CAST(created AS BLOB),1,64) < ?4 OR ?4 IS NULL)" \
-    " ORDER BY created DESC, id DESC LIMIT ?5"
-#define NL_OLDEST_SQL \
-    "SELECT substr(CAST(created AS BLOB),1,64) FROM _logs ORDER BY created ASC LIMIT 1"
-#define NL_SETTINGS_SQL \
-    "SELECT substr(CAST(value AS BLOB),1," NL_STR(NL_MAX_SETTINGS) \
-    "), length(CAST(value AS BLOB)) FROM _params WHERE key='settings'"
-
-/* Positive once the deadline has passed; SQLite calls it every 1000 VM steps. */
-static int nl_expired(void *arg) {
-    const time_t *deadline = arg;
-    return time(NULL) >= *deadline;
-}
-
-/* A JSON string holding `s` byte for byte, except that a byte sequence that is not valid UTF-8
- * becomes U+FFFD — what a lossy decode of the same bytes produced when the gateway read them
- * itself. */
-static void nl_json_bytes(const unsigned char *s, size_t n) {
-    const unsigned char *end = s + n;
-    putchar('"');
-    while (s < end) {
-        unsigned char c = *s;
-        if (c < 0x80) {
-            if (c == '"' || c == '\\') printf("\\%c", c);
-            else if (c == '\n') fputs("\\n", stdout);
-            else if (c == '\r') fputs("\\r", stdout);
-            else if (c == '\t') fputs("\\t", stdout);
-            else if (c < 0x20 || c == 0x7f) printf("\\u%04x", c);
-            else putchar(c);
-            s++;
-            continue;
-        }
-        size_t len = 0;
-        unsigned cp = 0, lowest = 0;
-        if (c >= 0xc2 && c <= 0xdf) { len = 2; cp = c & 0x1f; lowest = 0x80; }
-        else if (c >= 0xe0 && c <= 0xef) { len = 3; cp = c & 0x0f; lowest = 0x800; }
-        else if (c >= 0xf0 && c <= 0xf4) { len = 4; cp = c & 0x07; lowest = 0x10000; }
-        int ok = len && (size_t)(end - s) >= len;
-        for (size_t i = 1; ok && i < len; i++) {
-            if ((s[i] & 0xc0) != 0x80) ok = 0;
-            else cp = (cp << 6) | (s[i] & 0x3f);
-        }
-        if (ok && (cp < lowest || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) ok = 0;
-        if (!ok) { fputs("\\ufffd", stdout); s++; continue; }
-        for (size_t i = 0; i < len; i++) putchar(s[i]);
-        s += len;
-    }
-    putchar('"');
-}
-
-/* One blob column of the current row, as that JSON string (or null). */
-static void nl_json_column(sqlite3_stmt *stmt, int col) {
-    if (sqlite3_column_type(stmt, col) == SQLITE_NULL) { fputs("null", stdout); return; }
-    nl_json_bytes(sqlite3_column_text(stmt, col), (size_t)sqlite3_column_bytes(stmt, col));
-}
-
-/* An integer column, or JSON null when the stored value is not one. */
-static void nl_json_integer(sqlite3_stmt *stmt, int col) {
-    if (sqlite3_column_type(stmt, col) != SQLITE_INTEGER) fputs("null", stdout);
-    else printf("%lld", (long long)sqlite3_column_int64(stmt, col));
-}
-
-/* The request block: five NUL-terminated `KIND\nVALUE` entries in query order — `since` (s),
- * `until` (s), the level floor (i), the keyset cursor's `created` (s) and the row `limit` (i).
- * An empty text value binds NULL, which filters nothing; a limit of -1 is the retention probe. */
-static void nl_request(char *buf, size_t n, char **value, sqlite3_int64 *num) {
-    static const char *kinds[] = {"s", "s", "i", "s", "i"};
-    int entries = 0;
-    for (size_t off = 0; off < n;) {
-        char *entry = buf + off;
-        char *end_of_entry = memchr(entry, '\0', n - off);
-        if (!end_of_entry || entries == 5) {
-            fprintf(stderr, "malformed native-log request\n"); exit(125);
-        }
-        off += (size_t)(end_of_entry - entry) + 1;
-        char *newline = memchr(entry, '\n', (size_t)(end_of_entry - entry));
-        if (!newline) { fprintf(stderr, "malformed native-log request\n"); exit(125); }
-        *newline++ = '\0';
-        if (strcmp(entry, kinds[entries])) {
-            fprintf(stderr, "malformed native-log request\n"); exit(125);
-        }
-        if (kinds[entries][0] == 'i') {
-            char *end;
-            errno = 0;
-            long long v = strtoll(newline, &end, 10);
-            if (errno || *end || !*newline) { fprintf(stderr, "malformed native-log request\n"); exit(125); }
-            num[entries] = v;
-        }
-        value[entries] = newline;
-        entries++;
-    }
-    if (entries != 5 || num[4] < -1 || num[4] > NL_MAX_ROWS) {
-        fprintf(stderr, "malformed native-log request\n"); exit(125);
-    }
-}
-
-static void nl_bind(sqlite3_stmt *stmt, int i, char **value, sqlite3_int64 *num) {
-    int rc = (i == 2 || i == 4)
-        ? sqlite3_bind_int64(stmt, i + 1, num[i])
-        : (*value[i] ? sqlite3_bind_text(stmt, i + 1, value[i], -1, SQLITE_STATIC)
-                     : sqlite3_bind_null(stmt, i + 1));
-    if (rc != SQLITE_OK) { fprintf(stderr, "bind native-log query\n"); exit(125); }
-}
-
-/* The request arrives on stdin, so it is read before harden() rewires stdin to /dev/null. */
-static char nl_buf[NL_REQUEST_MAX];
-static size_t nl_read_request(void) {
-    size_t n = 0;
-    while (n < NL_REQUEST_MAX) {
-        ssize_t r = read(0, nl_buf + n, NL_REQUEST_MAX - n);
-        if (r < 0) { if (errno == EINTR) continue; die("read native-log request"); }
-        if (r == 0) break;
-        n += (size_t)r;
-    }
-    if (n == NL_REQUEST_MAX) { fprintf(stderr, "native-log request too large\n"); exit(125); }
-    return n;
-}
-
-static void native_log(const char *data, unsigned settings, size_t n) {
-    char path[MAX_ARG];
-    char *value[5];
-    sqlite3_int64 num[5] = {0};
-    if (settings && n) { fprintf(stderr, "malformed native-log request\n"); exit(125); }
-    if (!settings) nl_request(nl_buf, n, value, num);
-    const char *file = settings ? "data.db" : "auxiliary.db";
-    int len = snprintf(path, sizeof path, "%s/%s", data, file);
-    if (len < 0 || len >= (int)sizeof path) { fprintf(stderr, "path too long\n"); exit(125); }
-    struct stat st;
-    if (lstat(path, &st)) {
-        if (errno == ENOENT) { printf(settings ? "{\"settings\":null}\n" : "{\"rows\":[]}\n"); exit(0); }
-        fprintf(stderr, "native-log database: %s\n", strerror(errno)); exit(125);
-    }
-    /* The same checks src/native_logs.rs made before it opened the file: the worker owns
-     * pb_data, so the database may be a link to another app's or the platform's files. */
-    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
-        fprintf(stderr, "native-log database is not a single regular file\n"); exit(125);
-    }
-    sqlite3 *db = NULL;
-    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, NULL) != SQLITE_OK) {
-        fprintf(stderr, "open native-log database: %s\n", db ? sqlite3_errmsg(db) : "no memory"); exit(125);
-    }
-    /* App-controlled input: nothing may write, hostile schema content is not trusted, a row or
-     * value past NL_ROW_LIMIT is refused by SQLite, and the read is interrupted at the deadline
-     * whatever the database makes it do. */
-    sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, NULL);
-    sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, NULL);
-    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, NL_ROW_LIMIT);
-    sqlite3_busy_timeout(db, 2000);
-    sqlite3_exec(db, "PRAGMA query_only=1", NULL, NULL, NULL);
-    time_t deadline = time(NULL) + NL_DEADLINE_SECONDS;
-    sqlite3_progress_handler(db, 1000, nl_expired, &deadline);
-    int probe = settings || num[4] < 0;
-    const char *sql = settings ? NL_SETTINGS_SQL : probe ? NL_OLDEST_SQL : NL_ROWS_SQL;
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-        printf("{\"error\":%d}\n", sqlite3_extended_errcode(db));
-        exit(0);
-    }
-    if (!probe) for (int i = 0; i < 5; i++) nl_bind(stmt, i, value, num);
-    int rc = sqlite3_step(stmt);
-    if (settings) {
-        if (rc != SQLITE_ROW) {
-            printf("{\"settings\":null}\n");
-        } else {
-            fputs("{\"settings\":", stdout);
-            nl_json_column(stmt, 0);
-            printf(",\"settings_bytes\":%lld}\n", (long long)sqlite3_column_int64(stmt, 1));
-        }
-        exit(0);
-    }
-    if (probe) {
-        if (rc == SQLITE_ROW) {
-            fputs("{\"oldest\":", stdout);
-            nl_json_column(stmt, 0);
-            fputs("}\n", stdout);
-        } else if (rc == SQLITE_DONE) {
-            printf("{\"oldest\":null}\n");
-        } else {
-            printf("{\"error\":%d}\n", sqlite3_extended_errcode(db));
-        }
-        exit(0);
-    }
-    fputs("{\"rows\":[", stdout);
-    int rows = 0;
-    while (rc == SQLITE_ROW) {
-        if (rows++) fputc(',', stdout);
-        fputc('[', stdout);
-        nl_json_column(stmt, 0);
-        fputc(',', stdout);
-        nl_json_integer(stmt, 1);
-        fputc(',', stdout);
-        nl_json_column(stmt, 2);
-        fputc(',', stdout);
-        nl_json_integer(stmt, 3);
-        fputc(',', stdout);
-        nl_json_column(stmt, 4);
-        fputc(',', stdout);
-        nl_json_integer(stmt, 5);
-        fputc(',', stdout);
-        nl_json_column(stmt, 6);
-        fputc(']', stdout);
-        rc = sqlite3_step(stmt);
-    }
-    if (rc == SQLITE_DONE) fputs("]}\n", stdout);
-    else printf("],\"error\":%d}\n", sqlite3_extended_errcode(db));
-    exit(0);
-}
-
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--abi")) {
         int abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
@@ -696,26 +456,29 @@ int main(int argc, char **argv) {
         die("exec PocketBase");
     }
     if (argc == 6 && !strcmp(argv[1], "native-log")) {
-        /* D82: argv = native-log BINARY DATA_DIR (rows|settings) LANDLOCK. BINARY is unused but
-         * kept so every mode takes the same "gateway names" arguments in the same order. */
-        char *data = argv[3];
-        if (strcmp(argv[4], "rows") && strcmp(argv[4], "settings")) {
-            fprintf(stderr, "invalid native-log mode\n"); return 125;
-        }
+        /* D82: argv = native-log GATEWAY DATA_DIR LANDLOCK QUERY (a short JSON
+         * text, bound values only). Runs `GATEWAY native-log-read DATA_DIR QUERY`
+         * as the app: it reads the log database in the app's own pb_data, so the -wal/-shm files
+         * its open creates are the app's. Same identity check and hardening as the worker; no
+         * TCP at all, no other app's files, no platform data. */
+        char *gateway = argv[2], *data = argv[3];
         for (int i = 2; i <= 3; i++) if (!absolute(argv[i])) { fprintf(stderr, "paths must be absolute\n"); return 125; }
-        int landlock = landlock_arg(argv[5]);
+        if (strlen(argv[5]) >= MAX_ARG) { fprintf(stderr, "query too long\n"); return 125; }
+        int landlock = landlock_arg(argv[4]);
         if (landlock) require_landlock();
-        size_t n = nl_read_request();
-        /* pb_data is the worker's working directory and its identity must be its own. */
         harden(data, data, 0, 0);
         if (landlock) {
             int fd = landlock_begin(0);
-            rule(fd, data, FS_RW); /* SQLite creates -wal/-shm here, as the app */
-            rule(fd, "/dev/null", WRITE);
+            rule(fd, gateway, EXEC | READ);
+            rule(fd, "/usr/lib", EXEC | READ | READDIR); /* the dynamic loader and libc */
+            optional_rule(fd, "/etc/ld.so.cache");
+            rule(fd, data, FS_RW);                       /* SQLite creates -wal/-shm here, as the app */
+            rule(fd, "/dev/null", READ | WRITE);
             landlock_enforce(fd);
         }
-        native_log(data, !strcmp(argv[4], "settings"), n);
-        return 0;
+        filter(0);
+        execl(gateway, gateway, "native-log-read", data, argv[5], (char *)NULL);
+        die("exec native-log-read");
     }
     if (argc == 8 && !strcmp(argv[1], "provision")) {
         char *binary = argv[2], *data = argv[3], *tmp = argv[4], *hooks = argv[5], *migs = argv[6];
@@ -751,6 +514,6 @@ int main(int argc, char **argv) {
         dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
         return 125;
     }
-    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log BINARY DATA (rows|settings) LANDLOCK\n");
+    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log GATEWAY DATA LANDLOCK QUERY\n");
     return 125;
 }

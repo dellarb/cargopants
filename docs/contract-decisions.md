@@ -3340,27 +3340,34 @@ step already goes through, instead of opening the database in the gateway's proc
   process. Verified with the new e2e test run against the old code: reading the log of a
   dormant app left `data.db-shm`/`data.db-wal` owned by uid 10001 (the gateway) in the
   app's `pb_data`.
-- **The launcher mode.** `launcher native-log BINARY DATA_DIR (rows|settings) LANDLOCK`
-  verifies the app identity with the same `verify_identity()` every mode uses, runs the
-  same hardening (`no_new_privs`, 2 GiB file cap, 512 fds, private session and working
-  directory) and refuses anything else with exit 125. It applies the same Landlock policy
-  as `serve` when the gateway's mode uses it (`pb_data` read/write, so SQLite may create
-  the side files as the app) and needs no capabilities. The statement text there is fixed
-  and identical to the one the gateway used to run; the file checks are the same (regular
-  entry, `nlink == 1`, `NOFOLLOW`); the connection is read-only, `query_only`,
-  `DEFENSIVE`, with `trusted_schema` off, a 16 MiB value limit and the same 5 s
-  interrupt. Only bound *values* travel on stdin (`KIND\nVALUE\0` entries), so an
-  app-controlled value still cannot become SQL, and the raw rows come back as JSON.
-- **Unchanged bounds, decoding and output.** Raw field bounds (32 KiB message, 64 KiB
-  `data`, 64-byte `id`/`created`), lossy decoding, redaction, the 8 KiB text cut, the
-  1 MiB page cap and the four-read concurrency cap all stay in the gateway. Invalid
-  UTF-8 in the raw read becomes U+FFFD, which is what the lossy decode produced before.
+- **The child.** The gateway runs `launcher native-log GATEWAY DATA_DIR LANDLOCK` as the
+  app's uid/gid (the same pre-exec switch as every worker start); the launcher verifies the
+  identity with `verify_identity()`, applies the worker's hardening (`no_new_privs`, file
+  and fd limits, private session and working directory) and, when the gateway's mode uses
+  it, the Landlock policy — here only `pb_data` read/write (SQLite creates the side files
+  as the app), the gateway binary and the loader's libraries — plus the provisioning
+  seccomp filter, so there is no TCP, no other app's files and no platform data. It then
+  execs the gateway's own `native-log-read PB_DATA`, which refuses (exit 125) unless it is
+  an app identity with `no_new_privs` set, so it cannot be started usefully any other way
+  or escalate. No capabilities are needed or kept.
+- **One short-lived read, nothing kept.** The child reads the page and the retention
+  metadata in one run with the unchanged Rust reader (regular-file/`nlink == 1`/`NOFOLLOW`
+  checks, read-only, `query_only`, `DEFENSIVE`, `trusted_schema` off, 16 MiB value limit,
+  5 s interrupt) and prints one bounded JSON answer; the query arrives on stdin as JSON of
+  the existing `Query`, bound as values, so nothing app-controlled can become SQL. The
+  gateway redacts, cuts and shapes the answer and discards it: no worker wake, cache,
+  extra database or polling.
+- **Unchanged bounds and output.** Raw field bounds (32 KiB message, 64 KiB `data`,
+  64-byte `id`/`created`), redaction, the 8 KiB text cut, the 1 MiB page cap, the
+  four-read concurrency cap and a 10 s kill deadline. The child stops adding rows at 4 MiB
+  of answer (the page then ends with a cursor); the gateway reads at most 16 MiB. Invalid
+  UTF-8 becomes U+FFFD, as before.
 - **Failure.** An app without an identity yet (only before its first start assigns one)
   answers `503 app_unavailable`; a launcher refusal is the same. A missing database is
   still an empty page; a hostile, locked or slow one is still `503`.
-- **Retention note.** `retention.oldest` comes from the same launcher read;
-  `retention.max_days` is read the same way from `data.db` and is still `null` when
-  PocketBase's settings cannot be read, so the contract is unchanged.
+- **Retention note.** `retention.oldest` and `retention.max_days` come from the same
+  child run; `max_days` is still `null` when PocketBase's settings cannot be read, so the
+  contract is unchanged.
 
 ### D83 — Backup policy belongs to the host (amends D59 and D80)
 

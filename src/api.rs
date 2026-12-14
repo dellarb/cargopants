@@ -1581,15 +1581,22 @@ async fn pocketbase_logs(
     // read while the app was dormant left them gateway-owned and the app's next write failed
     // with SQLITE_CANTOPEN. Running the query as the app makes every file that open creates
     // the app's own, exactly as the worker's own opens do.
-    let reader =
-        crate::native_logs::Reader::new(app.uid, &dir, p.paths.clone(), p.isolation.landlock)
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "app_unavailable",
-                    "the app has no isolation identity yet; retry after the next gateway restart",
-                )
-            })?;
+    let gateway =
+        std::env::current_exe().map_err(|e| ApiError::internal("native log reader", e))?;
+    let reader = crate::native_logs::Reader::new(
+        app.uid,
+        &dir,
+        &p.paths.launcher,
+        &gateway,
+        p.isolation.landlock,
+    )
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_unavailable",
+            "the app has no isolation identity yet; retry after the next gateway restart",
+        )
+    })?;
     let page = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         crate::native_logs::query(&reader, &query, &secrets)

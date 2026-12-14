@@ -3,7 +3,7 @@
 //! probes the management listener for the production Compose healthcheck.
 
 use anyhow::{Context, Result};
-use platform_gateway::{config::Config, naming, server, startup};
+use platform_gateway::{config::Config, naming, native_logs, server, startup};
 use std::sync::Arc;
 use tokio::{net::TcpListener, sync::watch};
 
@@ -42,6 +42,8 @@ fn main() -> Result<()> {
                 }
             }
         }
+        // D82: the child of a PocketBase log read. Only the launcher starts it, as an app identity.
+        Some("native-log-read") => std::process::exit(native_logs::child_main(&args[1..])),
         Some(other) => anyhow::bail!(
             "unknown argument {other:?}; run without arguments to serve, or `gateway healthcheck` to probe"
         ),
