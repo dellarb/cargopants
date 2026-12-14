@@ -3,7 +3,11 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D76)
+## V1 candidate (decisions D1–D77)
+
+- Keys can be disabled and re-enabled (D77): the keys table has an **Enabled** checkbox
+  (on by default) and `PATCH /api/v1/keys/{id}` takes `enabled`. A disabled key answers
+  `401 key_disabled` and its sessions end; the Docker-supplied host key is always enabled.
 
 - A signed-in host can always open an app's native admin (D76): **Open PocketBase Admin**
   is offered for every app whatever `PLATFORM_ADMIN_UI` says, by minting a one-time code

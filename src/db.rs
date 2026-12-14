@@ -234,6 +234,10 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX admin_grants_session ON admin_grants(session_id);
     CREATE INDEX admin_grants_app ON admin_grants(app_id);
     ",
+    // 14: D77 a key can be switched off and on again without revoking it.
+    "
+    ALTER TABLE keys ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1));
+    ",
 ];
 
 /// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
@@ -404,6 +408,8 @@ pub struct KeyRow {
     pub revoked_at: Option<String>,
     pub last_used_at: Option<String>,
     pub app_permissions: u8,
+    /// D77: a disabled key keeps its row, scope and token but cannot authenticate.
+    pub enabled: bool,
 }
 
 /// D60: one app's entry in a multi-app key's explicit scope list. `permissions` holds the
@@ -443,6 +449,7 @@ pub enum KeyError {
     Invalid,
     Revoked,
     Expired,
+    Disabled,
 }
 
 impl KeyRow {
@@ -455,11 +462,14 @@ impl KeyRow {
         {
             return Err(KeyError::Expired);
         }
+        if !self.enabled {
+            return Err(KeyError::Disabled);
+        }
         Ok(())
     }
 }
 
-const KEY_COLS: &str = "id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions";
+const KEY_COLS: &str = "id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions,enabled";
 
 fn key_row(r: &rusqlite::Row) -> rusqlite::Result<KeyRow> {
     Ok(KeyRow {
@@ -473,6 +483,7 @@ fn key_row(r: &rusqlite::Row) -> rusqlite::Result<KeyRow> {
         revoked_at: r.get(7)?,
         last_used_at: r.get(8)?,
         app_permissions: r.get(9)?,
+        enabled: r.get(10)?,
     })
 }
 
@@ -561,6 +572,7 @@ pub fn apply_management_key(
             });
         }
         if other.revoked_at.is_none()
+            && other.enabled
             && other.expires_at.is_none()
             && other.scope_type == "host"
             && other.name == MANAGEMENT_KEY_NAME
@@ -568,7 +580,7 @@ pub fn apply_management_key(
             return Ok(ManagementKeyOutcome::Unchanged { id: other.id });
         }
         tx.execute(
-            "UPDATE keys SET revoked_at=NULL, expires_at=NULL, scope_type='host', app_id=NULL, name=?2 WHERE id=?1",
+            "UPDATE keys SET revoked_at=NULL, enabled=1, expires_at=NULL, scope_type='host', app_id=NULL, name=?2 WHERE id=?1",
             params![other.id, MANAGEMENT_KEY_NAME],
         )?;
         let id = other.id;
@@ -581,7 +593,7 @@ pub fn apply_management_key(
                 // A different configured value replaces this row's only credential. Sessions
                 // minted from the previous value do not survive the change (D10).
                 tx.execute(
-                    "UPDATE keys SET token_hash=?2, revoked_at=NULL, expires_at=NULL, scope_type='host', app_id=NULL, name=?3 WHERE id=?1",
+                    "UPDATE keys SET token_hash=?2, revoked_at=NULL, enabled=1, expires_at=NULL, scope_type='host', app_id=NULL, name=?3 WHERE id=?1",
                     params![id, token_hash, MANAGEMENT_KEY_NAME],
                 )?;
                 tx.execute("DELETE FROM sessions WHERE key_id=?1", [&id])?;
@@ -863,7 +875,7 @@ pub fn delete_session(c: &Connection, id: &str) -> rusqlite::Result<()> {
 
 /// SQL: the issuing session is live (not expired, not idle) and its key still active.
 const GRANT_SESSION_LIVE: &str = "s.expires_at > ?1 AND s.last_seen_at > ?2 \
-    AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?1)";
+    AND k.revoked_at IS NULL AND k.enabled = 1 AND (k.expires_at IS NULL OR k.expires_at > ?1)";
 
 fn idle_cutoff() -> String {
     fmt(now() - Duration::seconds(crate::sessions::IDLE_TIMEOUT_SECONDS))
@@ -1065,10 +1077,11 @@ pub fn update_key_scope(
     // live non-expiring host key is the same lockout, so the same count applies, inside
     // this transaction. Only an edit that leaves the key a non-expiring host key keeps
     // satisfying the rule, so a permitted edit is never blocked by it.
-    let keeps_rule = key.scope_type == "host" && key.expires_at.is_none();
-    if current.scope_type == "host" && current.expires_at.is_none() && !keeps_rule {
+    let keeps_rule = key.scope_type == "host" && key.expires_at.is_none() && key.enabled;
+    if current.scope_type == "host" && current.expires_at.is_none() && current.enabled && !keeps_rule
+    {
         let live: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND expires_at IS NULL",
+            "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND enabled=1 AND expires_at IS NULL",
             [],
             |r| r.get(0),
         )?;
@@ -1077,16 +1090,21 @@ pub fn update_key_scope(
         }
     }
     tx.execute(
-        "UPDATE keys SET name = ?2, expires_at = ?3, scope_type = ?4, app_id = ?5, app_permissions = ?6 WHERE id = ?1",
+        "UPDATE keys SET name = ?2, expires_at = ?3, scope_type = ?4, app_id = ?5, app_permissions = ?6, enabled = ?7 WHERE id = ?1",
         params![
             current.id,
             key.name,
             key.expires_at,
             key.scope_type,
             key.app_id,
-            key.app_permissions
+            key.app_permissions,
+            key.enabled
         ],
     )?;
+    if current.enabled && !key.enabled {
+        // D10/D77: a session dies with the key being usable.
+        tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&current.id])?;
+    }
     tx.execute(
         "DELETE FROM key_app_scopes WHERE key_id = ?1",
         [&current.id],
@@ -1182,7 +1200,7 @@ fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Res
     }
     if key.scope_type == "host" && key.expires_at.is_none() {
         let live: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND expires_at IS NULL",
+            "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND enabled=1 AND expires_at IS NULL",
             [],
             |r| r.get(0),
         )?;
@@ -2943,6 +2961,7 @@ mod tests {
                 revoked_at: None,
                 last_used_at: None,
                 app_permissions: 0,
+                enabled: true,
             },
         )
         .unwrap();
@@ -3104,6 +3123,7 @@ mod tests {
             revoked_at: None,
             last_used_at: None,
             app_permissions: 0,
+            enabled: true,
         }
     }
 
@@ -3977,6 +3997,7 @@ mod tests {
             revoked_at: None,
             last_used_at: None,
             app_permissions: 0,
+            enabled: true,
         };
         insert_key(&mut c, &key).unwrap();
         let patch = [VarChange {

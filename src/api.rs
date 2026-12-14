@@ -752,6 +752,7 @@ pub(crate) fn key_error(error: db::KeyError) -> ApiError {
         db::KeyError::Invalid => ("invalid_key", "the key is not valid"),
         db::KeyError::Revoked => ("key_revoked", "the key has been revoked"),
         db::KeyError::Expired => ("key_expired", "the key has expired"),
+        db::KeyError::Disabled => ("key_disabled", "the key is disabled"),
     };
     ApiError::unauthorized(code, message)
 }
@@ -1628,7 +1629,7 @@ fn key_json(
     json!({
         "id": k.id, "name": k.name, "scope": scope, "created_at": k.created_at,
         "expires_at": k.expires_at, "revoked_at": k.revoked_at, "last_used_at": k.last_used_at,
-        "supplied": supplied,
+        "supplied": supplied, "enabled": k.enabled,
     })
 }
 
@@ -1932,6 +1933,7 @@ async fn create_key(
         revoked_at: None,
         last_used_at: None,
         app_permissions: 0,
+        enabled: true,
     };
     let (app_scopes, management) = apply_parsed_scope(&mut row, parsed);
     row.id = keys::new_key_id();
@@ -2169,6 +2171,8 @@ struct KeyUpdateReq {
     #[serde(default, deserialize_with = "double_option")]
     expires_at: Option<Option<String>>,
     scope: Option<KeyScopeReq>,
+    /// D77: switch the key off or on without revoking it.
+    enabled: Option<bool>,
 }
 
 /// Distinguishes `"expires_at": null` (`Some(None)`: clear it) from the key being absent
@@ -2217,9 +2221,12 @@ async fn update_key(
         validate::key_name(name)
             .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
     }
-    if req.name.is_none() && req.expires_at.is_none() && req.scope.is_none() {
+    if req.name.is_none() && req.expires_at.is_none()
+        && req.scope.is_none()
+        && req.enabled.is_none()
+    {
         return Err(ApiError::validation(
-            "send name, expires_at or scope to change; an empty body changes nothing",
+            "send name, expires_at, scope or enabled to change; an empty body changes nothing",
         ));
     }
     let parsed = match req.scope {
@@ -2234,6 +2241,9 @@ async fn update_key(
     }
     if let Some(expires_at) = req.expires_at {
         row.expires_at = parse_expiry(expires_at)?;
+    }
+    if let Some(enabled) = req.enabled {
+        row.enabled = enabled;
     }
     let (scopes, management) = match parsed {
         Some(parsed) => apply_parsed_scope(&mut row, parsed),

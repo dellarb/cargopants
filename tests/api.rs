@@ -1117,6 +1117,67 @@ async fn key_lifecycle_and_lockout_rule() {
     assert_eq!(n, 1);
 }
 
+/// D77: a key can be switched off and on again; a disabled key is refused, keeps its
+/// token, and the last enabled non-expiring host key cannot be disabled.
+#[tokio::test]
+async fn a_key_can_be_disabled_and_enabled_again() {
+    let h = Harness::new().await;
+    let (_, made) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "agent", "scope": {"type": "host"}}),
+        )
+        .await;
+    let id = made["id"].as_str().unwrap().to_string();
+    let tok = made["token"].as_str().unwrap().to_string();
+    assert_eq!(made["enabled"], true, "new keys start enabled: {made}");
+    let path = format!("/api/v1/keys/{id}");
+
+    let (s, b) = h
+        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": false}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["enabled"], false);
+    let (s, b) = h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_disabled"));
+    // It stays in the ordinary list, not among the dead rows.
+    let (_, b) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    let row = b["keys"].as_array().unwrap().iter().find(|k| k["id"] == id).unwrap();
+    assert_eq!((row["enabled"].clone(), row["revoked_at"].clone()), (json!(false), json!(null)));
+
+    // Switching it on restores the same token.
+    let (s, b) = h
+        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": true}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await.0, StatusCode::OK);
+
+    // The lockout rule counts enabled keys: with the agent key disabled, the bootstrap
+    // key is the only usable host key and cannot be disabled; with both on, it can.
+    let (s, _) = h
+        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": false}))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, b) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
+    let boot = b["keys"].as_array().unwrap().iter().find(|k| k["id"] != id).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{boot}"),
+            BOOTSTRAP,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "last_host_key"), "{b}");
+}
+
 /// D63: a revoked or expired row can be deleted outright, a live one cannot, and the
 /// supplied key (D45) is refused on this path too.
 #[tokio::test]
@@ -3083,6 +3144,20 @@ async fn the_configured_management_key_is_marked_supplied_and_cannot_be_revoked(
         &format!("/api/v1/keys/{management}?purge=true"),
         Some(CONFIGURED),
         None,
+    )
+    .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"), "{b}");
+    // D77: it cannot be disabled either.
+    let (s, _, b) = raw(
+        &router,
+        "PATCH",
+        MGMT,
+        &format!("/api/v1/keys/{management}"),
+        Some(CONFIGURED),
+        Some((
+            "application/json",
+            json!({"enabled": false}).to_string().into_bytes(),
+        )),
     )
     .await;
     assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "supplied_key"), "{b}");

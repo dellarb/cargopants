@@ -735,7 +735,7 @@
         ],
         "operationId": "updateKey",
         "summary": "Change a live key's name, expiry and scope in place (D67). The token never changes.",
-        "description": "Edit a key's settings without issuing a new credential: a client that already holds\nthe token keeps working and sees the new scope on its next request. `scope`, when\nsent, is the key's **whole** new scope, never a merge: `apps` omitted means an empty\nset, and `app_management` omitted means no duties. The same validation as creation\napplies (an `apps` scope needs at least one app unless it may create apps; the cap\ncounts every app the key reaches, and naming more apps than the cap is `422`).\n\n`name` is validated like a create; `expires_at` must be in the future and at most ten\nyears out, or `null` to clear it. An absent field is left unchanged, so an empty body\nis `422`. A scope may freely move between `host`, `app` and `apps`, but an edit cannot\ndo what revocation refuses: demoting or expiring the last live non-expiring host key\nis `409 last_host_key` (D3, D67), so editing cannot lock the host out. Refused: the\nconfigured management key (`409 supplied_key`, D45), and a revoked or\nexpired row (`409 key_not_revoked`), because giving a dead credential a scope would\ncreate access nobody asked for. Creating an app is not part of an edit: the dashboard\ncreates the app first, then adds it to the set in the same save.\n",
+        "description": "Edit a key's settings without issuing a new credential: a client that already holds\nthe token keeps working and sees the new scope on its next request. `scope`, when\nsent, is the key's **whole** new scope, never a merge: `apps` omitted means an empty\nset, and `app_management` omitted means no duties. The same validation as creation\napplies (an `apps` scope needs at least one app unless it may create apps; the cap\ncounts every app the key reaches, and naming more apps than the cap is `422`).\n\n`name` is validated like a create; `expires_at` must be in the future and at most ten\nyears out, or `null` to clear it. An absent field is left unchanged, so an empty body\nis `422`. A scope may freely move between `host`, `app` and `apps`, but an edit cannot\ndo what revocation refuses: demoting or expiring the last live non-expiring host key\nis `409 last_host_key` (D3, D67), so editing cannot lock the host out. `enabled: false`\nswitches the key off without revoking it (D77): it answers `401 key_disabled` and its\nsessions end until `enabled: true` restores it; disabling the last enabled non-expiring\nhost key is `409 last_host_key`. Refused: the\nconfigured management key (`409 supplied_key`, D45), and a revoked or\nexpired row (`409 key_not_revoked`), because giving a dead credential a scope would\ncreate access nobody asked for. Creating an app is not part of an edit: the dashboard\ncreates the app first, then adds it to the set in the same save.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -4095,7 +4095,7 @@
         }
       },
       "Unauthorized": {
-        "description": "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `session_expired`.",
+        "description": "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `key_disabled` (D77), `session_expired`.",
         "content": {
           "application/json": {
             "schema": {
@@ -5422,6 +5422,7 @@
           "created_at",
           "expires_at",
           "revoked_at",
+          "enabled",
           "supplied"
         ],
         "properties": {
@@ -5460,6 +5461,11 @@
             ],
             "format": "date-time"
           },
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "D77. False while the key is switched off; it then answers `401 key_disabled`. The supplied key is always true."
+          },
           "supplied": {
             "type": "boolean",
             "description": "True for the one row the configured management key owns (D45): its token comes\nfrom the operator environment, so it cannot be revoked through the API\n(`409 supplied_key`) and the next start re-applies it.\n"
@@ -5486,6 +5492,10 @@
           },
           "scope": {
             "$ref": "#/components/schemas/KeyScope"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "D77. False switches the key off, true switches it on; absent leaves it. Not allowed for the supplied key (`409 supplied_key`)."
           }
         }
       },

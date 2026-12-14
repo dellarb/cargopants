@@ -3266,6 +3266,7 @@
       el("th", null, "Apps"),
       el("th", { title: "Whether the key may create apps, and how many it may hold" }, "Create apps"),
       el("th", { title: "Whether the key may delete the apps in its set" }, "Delete apps"),
+      el("th", { title: "A disabled key is refused until it is switched on again; nothing else about it changes" }, "Enabled"),
       el("th", null, "Created"),
       el("th", null, "Expires"),
       el("th", null, "Last used"),
@@ -3296,6 +3297,33 @@
         appsCell.appendChild(titled(badge("1 app", "info"), "app: " + (scope.app || "?")));
         createCell.appendChild(el("span", { class: "muted" }, "no"));
         deleteCell.appendChild(el("span", { class: "muted" }, "no"));
+      }
+      // D77: on by default; the environment-supplied key cannot be switched off.
+      var enabledCell = el("td", { class: "key-flag" });
+      if (!stubs) {
+        var toggle = el("input", { type: "checkbox", class: "key-enabled" });
+        toggle.checked = key.enabled !== false;
+        toggle.setAttribute("aria-label", "Enabled: " + key.name);
+        if (key.supplied) {
+          toggle.disabled = true;
+          toggle.title = "Supplied by the environment: always enabled.";
+        } else if (!canRotate) {
+          toggle.disabled = true;
+          toggle.title = "Only a host key can change this.";
+        } else {
+          toggle.addEventListener("change", async function () {
+            var want = toggle.checked;
+            toggle.disabled = true;
+            try {
+              await transport.request("/api/v1/keys/" + encodeURIComponent(key.id), { method: "PATCH", body: { enabled: want } });
+              toast("success", want ? "Key enabled." : "Key disabled.");
+            } catch (err) {
+              toast("error", (err && err.message) || "Could not change the key.");
+            }
+            renderKeys();
+          });
+        }
+        enabledCell.appendChild(toggle);
       }
       // The action buttons sit in a flex row so they keep a gap; a bare td ignores gap.
       var actionBox = el("div", { class: "key-actions" });
@@ -3392,6 +3420,7 @@
           appsCell,
           createCell,
           deleteCell,
+          enabledCell,
           titled(el("td", { class: "small key-date" }, api.formatDate(key.created_at)), api.formatDateTime(key.created_at)),
           el("td", { class: "small" }, key.expires_at ? api.formatDateTime(key.expires_at) : "never"),
           lastUsedCell,

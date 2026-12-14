@@ -3173,3 +3173,26 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
 - **Amendments.** D19/I1: an app hostname still proxies every path to PocketBase except this
   one redemption path inside `/_`. D29/I13: the allow-list is no longer the only way past the
   gate; a host grant is the second.
+
+### D77 — A key can be switched off and on without revoking it
+
+- **Problem.** The only way to stop a key working was revocation (D3/D4), which is
+  permanent: the row becomes an audit stub and the holder needs a new token. There was no
+  way to pause a key, for example while investigating a suspected leak.
+- **Decision.** Every key row carries `enabled` (default `true`, so every existing and
+  new key starts on). `PATCH /api/v1/keys/{key_id}` accepts `{"enabled": true|false}`
+  alone or with the other D67 fields. A disabled key keeps its id, token, scope and
+  expiry and is listed in the ordinary keys table, but every request with it is
+  `401 key_disabled` (checked after revocation and expiry, so those codes win). Switching
+  it on again restores it exactly as it was.
+- **Sessions.** Disabling deletes the key's dashboard sessions (D10), and a session whose
+  key is disabled is not live; enabling does not bring a session back, the holder signs in
+  again. Native-admin grants (D76) end with their session.
+- **Refusals.** The configured management key (D45) is always enabled: `PATCH` on it is
+  `409 supplied_key`, as for every edit, and each start re-applies it as enabled. A
+  disable that would leave no enabled, non-revoked, non-expiring host key is
+  `409 last_host_key`; the D3 lockout count now means enabled keys. A revoked or expired
+  row is `409 key_not_revoked`. The dashboard shows the toggle as a checkbox in the keys
+  table, disabled for the supplied key.
+- **No notification.** Disabling is reversible and creates no audit stub, so it emits no
+  `key_revoked` event.

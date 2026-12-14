@@ -456,7 +456,10 @@ paths:
         years out, or `null` to clear it. An absent field is left unchanged, so an empty body
         is `422`. A scope may freely move between `host`, `app` and `apps`, but an edit cannot
         do what revocation refuses: demoting or expiring the last live non-expiring host key
-        is `409 last_host_key` (D3, D67), so editing cannot lock the host out. Refused: the
+        is `409 last_host_key` (D3, D67), so editing cannot lock the host out. `enabled: false`
+        switches the key off without revoking it (D77): it answers `401 key_disabled` and its
+        sessions end until `enabled: true` restores it; disabling the last enabled non-expiring
+        host key is `409 last_host_key`. Refused: the
         configured management key (`409 supplied_key`, D45), and a revoked or
         expired row (`409 key_not_revoked`), because giving a dead credential a scope would
         create access nobody asked for. Creating an app is not part of an edit: the dashboard
@@ -2172,7 +2175,7 @@ components:
       description: Malformed request (`bad_request`, `bad_host`, `unsupported_media_type`, `payload_too_large`, `release_notes_invalid`).
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unauthorized:
-      description: "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `session_expired`."
+      description: "`unauthorized`, `invalid_key`, `key_expired`, `key_revoked`, `key_disabled` (D77), `session_expired`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Forbidden:
       description: "`forbidden_scope`, `reserved_variable`, `csrf_failed`."
@@ -2726,7 +2729,7 @@ components:
           description: Future, ≤ 10 years, or null for never (D4).
     Key:
       type: object
-      required: [id, name, scope, created_at, expires_at, revoked_at, supplied]
+      required: [id, name, scope, created_at, expires_at, revoked_at, enabled, supplied]
       properties:
         id: {type: string, pattern: "^k_[a-z0-9]{16}$"}
         name: {type: string}
@@ -2735,6 +2738,10 @@ components:
         expires_at: {type: [string, "null"], format: date-time}
         revoked_at: {type: [string, "null"], format: date-time}
         last_used_at: {type: [string, "null"], format: date-time}
+        enabled:
+          type: boolean
+          default: true
+          description: D77. False while the key is switched off; it then answers `401 key_disabled`. The supplied key is always true.
         supplied:
           type: boolean
           description: |
@@ -2754,6 +2761,9 @@ components:
           format: date-time
           description: Future and ≤ 10 years, or null for never. Absent leaves the current expiry.
         scope: {$ref: "#/components/schemas/KeyScope"}
+        enabled:
+          type: boolean
+          description: D77. False switches the key off, true switches it on; absent leaves it. Not allowed for the supplied key (`409 supplied_key`).
     KeyCreated:
       allOf:
         - {$ref: "#/components/schemas/Key"}

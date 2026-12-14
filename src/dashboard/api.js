@@ -172,6 +172,7 @@
     invalid_key: true,
     key_expired: true,
     key_revoked: true,
+    key_disabled: true,
     session_expired: true,
   };
 

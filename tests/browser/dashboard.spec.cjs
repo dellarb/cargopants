@@ -819,6 +819,22 @@ async function main() {
     // Revoke it from the list. D63: the revoked row leaves the working table and
     // appears in the collapsed stub panel at the bottom of the page.
     const row = page.locator("tr", { hasText: "browser agent" });
+    // D77: the Enabled checkbox is on by default; switching it off and on again keeps the row.
+    const enabledBox = row.getByRole("checkbox", { name: /^Enabled/ });
+    assert.equal(await enabledBox.isChecked(), true, "keys start enabled");
+    await enabledBox.uncheck();
+    await page.locator("tr", { hasText: "browser agent" }).getByRole("checkbox", { name: /^Enabled/ }).waitFor();
+    assert.equal(await row.getByRole("checkbox", { name: /^Enabled/ }).isChecked(), false, "the key is now disabled");
+    await row.getByRole("checkbox", { name: /^Enabled/ }).check();
+    await page.waitForFunction(() => {
+      const r = [...document.querySelectorAll("tr")].find((t) => t.textContent.includes("browser agent"));
+      const box = r && r.querySelector("input.key-enabled");
+      return box && box.checked && !box.disabled;
+    });
+    const supplied = page.locator("tr", { hasText: "Docker supplied" }).locator("input.key-enabled");
+    if (await supplied.count()) {
+      assert.equal(await supplied.isDisabled(), true, "the supplied key cannot be switched off");
+    }
     await row.getByRole("button", { name: "Revoke" }).click();
     await page.locator(".modal .button.danger").click();
     const stubPanel = page.locator("details#revoked-keys");
