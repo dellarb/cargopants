@@ -119,7 +119,7 @@ async fn mint(h: &Harness, s: &Session, app: &str) -> String {
 }
 
 fn blocked(r: &(StatusCode, HeaderMap, Value)) -> bool {
-    (r.0, code_of(&r.2)) == (StatusCode::FORBIDDEN, "admin_ui_blocked")
+    (r.0, code_of(&r.2)) == (StatusCode::FORBIDDEN, "forbidden")
 }
 
 /// Past the gate: an undeployed app answers its own state.

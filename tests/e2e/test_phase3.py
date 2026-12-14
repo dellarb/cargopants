@@ -97,7 +97,7 @@ class DashboardPolicy(unittest.TestCase):
                     ("POST", "/api/sql"), ("POST", "/api/collections/meta/dry-run-view")
                 ]:
                     s, _, b = gw.host(host, method, path)
-                    self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
+                    self.assertEqual((s, code(b)), (403, "forbidden"), path)
                 self.assertIsNone(worker_pid(port), "blocked requests never wake the app")
                 # Ordinary app authentication and data keep working through the same proxy.
                 token = member_token(gw, host)
@@ -150,10 +150,10 @@ class DashboardPolicy(unittest.TestCase):
                     self.assertEqual(s, want, headers)
                 # The same requests with the same token: the superuser API follows the policy too.
                 s, _, b = gw.host(host, path="/api/settings", headers={"Authorization": su})
-                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                self.assertEqual((s, code(b)), (403, "forbidden"))
                 s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
                                   headers={"Authorization": su})
-                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                self.assertEqual((s, code(b)), (403, "forbidden"))
                 s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
                                   headers={"Authorization": su, "X-Forwarded-For": "203.0.113.9"})
                 self.assertEqual((s, b[0]["status"]), (200, 200))
@@ -162,10 +162,10 @@ class DashboardPolicy(unittest.TestCase):
                 set_ok(gw, "notes", PLATFORM_ADMIN_UI="off")
                 for path in ("/_/", "/api/settings", "/api/collections"):
                     s, _, b = gw.host(host, path=path, headers={"Authorization": su, "X-Forwarded-For": "203.0.113.9"})
-                    self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), path)
+                    self.assertEqual((s, code(b)), (403, "forbidden"), path)
                 s, _, b = gw.host(host, "POST", "/api/batch", body=batch,
                                   headers={"Authorization": su})
-                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                self.assertEqual((s, code(b)), (403, "forbidden"))
                 # Ordinary members can still submit PocketBase's multipart batch format.
                 boundary = "phase3-batch"
                 multipart = (f'--{boundary}\r\nContent-Disposition: form-data; name="@jsonPayload"\r\n'
@@ -197,7 +197,7 @@ class DashboardPolicy(unittest.TestCase):
                 gw.extra_env = {}
                 gw.start()
                 s, _, b = gw.host(host, path="/_/", headers={"X-Forwarded-For": "203.0.113.9"})
-                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"), "spoofed header ignored")
+                self.assertEqual((s, code(b)), (403, "forbidden"), "spoofed header ignored")
                 set_ok(gw, "notes", PLATFORM_ADMIN_UI="127.0.0.0/8")
                 self.assertEqual(gw.host(host, path="/_/")[0], 200, "the direct peer is what an allow-list sees")
                 self.assertEqual(gw.host(host, path="/_/", headers={"X-Forwarded-For": "8.8.8.8"})[0], 200)
@@ -218,7 +218,7 @@ class DashboardPolicy(unittest.TestCase):
                 self.assertEqual(s, 201, body)
                 session = {"Cookie": hd["set-cookie"].split(";")[0], csrf_header: body["csrf_token"]}
                 # Policy off (default): a stranger is blocked and no worker is woken.
-                self.assertEqual(code(gw.host(host, path="/_/")[2]), "admin_ui_blocked")
+                self.assertEqual(code(gw.host(host, path="/_/")[2]), "forbidden")
                 self.assertIsNone(worker_pid(gw.app_port("notes")))
                 # A bearer host key cannot mint: a grant needs a dashboard session.
                 s, _, b = gw.api("POST", "/api/v1/apps/notes/admin-access", {})
@@ -249,16 +249,16 @@ class DashboardPolicy(unittest.TestCase):
                 self.assertEqual(s, 200, auth)
                 self.assertEqual(gw.host(host, path="/api/settings",
                                          headers={**jar, "Authorization": auth["token"]})[0], 200)
-                self.assertEqual(code(gw.host(host, path="/_/")[2]), "admin_ui_blocked", "a fresh browser")
-                self.assertEqual(code(gw.host(host, path=path)[2]), "admin_ui_blocked", "the code is single use")
-                self.assertEqual(code(gw.host(other_host, path="/_/", headers=jar)[2]), "admin_ui_blocked",
+                self.assertEqual(code(gw.host(host, path="/_/")[2]), "forbidden", "a fresh browser")
+                self.assertEqual(code(gw.host(host, path=path)[2]), "forbidden", "the code is single use")
+                self.assertEqual(code(gw.host(other_host, path="/_/", headers=jar)[2]), "forbidden",
                                  "one app only")
                 # The app never sees the grant cookie (an echo of what PocketBase received is not
                 # available, so the platform unit tests carry the exact header rewrite).
                 # Signing out ends the grant at once.
                 s, _, _ = gw.api("DELETE", "/api/v1/sessions/current", key=None, headers=session)
                 self.assertEqual(s, 204)
-                self.assertEqual(code(gw.host(host, path="/_/", headers=jar)[2]), "admin_ui_blocked")
+                self.assertEqual(code(gw.host(host, path="/_/", headers=jar)[2]), "forbidden")
             finally:
                 gw.stop()
 

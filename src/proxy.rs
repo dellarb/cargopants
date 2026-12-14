@@ -259,11 +259,7 @@ pub async fn proxy(
     }
     let gate = admin_gate(&p, &route, peer, &req);
     if admin_blocked(&p, &route, gate).await {
-        return err(
-            StatusCode::FORBIDDEN,
-            "admin_ui_blocked",
-            "the native dashboard and superuser API are not available for this app from this address",
-        );
+        return err(StatusCode::FORBIDDEN, "forbidden", "forbidden");
     }
     // State-dependent answers (docs/state-machine.md). None of these wakes a worker.
     match route.lifecycle.as_str() {

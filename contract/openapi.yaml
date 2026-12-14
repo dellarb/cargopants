@@ -27,7 +27,7 @@ info:
 
     **App hostnames (not management API).** `/_/` and PocketBase's
     superuser routes and native batches with superuser or unclassifiable credentials
-    answer `403 admin_ui_blocked` unless the app's
+    answer `403 forbidden` unless the app's
     `PLATFORM_ADMIN_UI` policy allows the client address (D29, I13).
     Anonymous and ordinary native batches remain subject to PocketBase's
     own settings and collection rules. A start

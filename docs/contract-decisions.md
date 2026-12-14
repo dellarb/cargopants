@@ -801,7 +801,7 @@ routing) depends on it.
 
 ### D29 — Native dashboard policy: `PLATFORM_ADMIN_UI` (I13)
 
-_Amended by D76: a live host grant (a signed-in host's dashboard session) also passes the gate; the policy itself is unchanged._
+_Amended by D76: a live host grant (a signed-in host's dashboard session) also passes the gate; the policy itself is unchanged. Amended by D78: a blocked request's answer is the generic `403 forbidden`, not a code that names the policy._
 
 - Values: `off` (default and the value when unset), `on`, or a comma-separated
   list of up to 32 IPs/CIDRs (`203.0.113.7`, `198.51.100.0/24`, `2001:db8::/32`).
@@ -813,7 +813,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
   authentication.
 - The policy is evaluated on **app hostnames only**, after host routing and
   before any worker wake, for every method. A blocked request answers
-  `403 admin_ui_blocked` and never reaches PocketBase or wakes it. The
+  `403 forbidden` and never reaches PocketBase or wakes it. The
   management host never serves app paths and never applies this policy.
 - **Route surface** of the pinned PocketBase 0.43.1, verified by probing the
   unmodified binary (every listed path answered 401/403 unauthenticated; the
@@ -3143,7 +3143,7 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and the grant cookie. Anything
   else (another method, a malformed, spent, expired or wrong-app code, a dead session) is not
   answered specially: the request continues through the ordinary policy, so a stranger gets
-  the same `403 admin_ui_blocked` as for any other `/_/` path and learns nothing.
+  the same `403 forbidden` as for any other `/_/` path and learns nothing.
 - **Grant cookie.** `ADMIN_GRANT_COOKIE_*` (`docs/naming.md`): `HttpOnly`, no `Domain` (one
   hostname), `Path=/`, `Secure` and the `__Host-` prefix exactly when the session cookie has
   them, **`SameSite=Lax`** (not `Strict`: the exchange is a top-level navigation that starts
@@ -3196,3 +3196,20 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
   table, disabled for the supplied key.
 - **No notification.** Disabling is reversible and creates no audit stub, so it emits no
   `key_revoked` event.
+
+### D78 — A blocked native-admin request answers a generic `403 forbidden` (amends D29, D76)
+
+- **Problem.** The gate of D29 answered a `403` with a policy-specific code. That code and its message
+  named the admin policy, so any caller learned that an admin surface exists on the app and
+  is switched off for them. D76 promised that a stranger "learns nothing", which the distinct
+  code contradicted.
+- **Choice.** Every request the gate blocks answers `403` with body
+  `{"error":{"code":"forbidden","message":"forbidden"}}`. The gate's decision is unchanged:
+  same paths, same methods, same `PLATFORM_ADMIN_UI` evaluation, same host grant (D76), same
+  point before any wake. Only the answer changes.
+- **Not changed.** Status `403` stays. `forbidden_scope` (management routes) is a different
+  code and stays. Host routing answers are unchanged, so a caller can still tell an unknown
+  app (`404 unknown_host`) from a known one; this decision removes only the policy-specific
+  answer.
+- **Clients.** Anything that matched on the retired policy-specific code must match on `403` alone. The
+  dashboard does not read this code.

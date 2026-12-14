@@ -499,7 +499,7 @@ operation on the same app is running: wait and re-read state.
   restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through
   their public hostnames like any internet site.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
-  hostname (`403 admin_ui_blocked`). The host key can set
+  hostname (`403 forbidden`). The host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
   client that can reach the hostname can reach the admin interface, and
   PocketBase enforces its own superuser authentication. A host signed in to the

@@ -3,7 +3,10 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D77)
+## V1 candidate (decisions D1–D78)
+
+- A request the native-admin gate blocks now gets the generic `403 forbidden` (D78) instead
+  of a code that named the admin policy. The status and the gate's behaviour are unchanged.
 
 - Keys can be disabled and re-enabled (D77): the keys table has an **Enabled** checkbox
   (on by default) and `PATCH /api/v1/keys/{id}` takes `enabled`. A disabled key answers
@@ -14,7 +17,7 @@ product name is a working title (see `docs/naming.md`).
   (`POST /api/v1/apps/{id}/admin-access`, dashboard session only) that sets a short
   host-only grant cookie on that app's hostname. The grant lasts 30 minutes, ends with the
   issuing session, opens only the gate in front of PocketBase's own sign-in, and changes no
-  policy. Everyone else still gets `403 admin_ui_blocked`.
+  policy. Everyone else still gets `403 forbidden`.
 
 - The scoped app-key wizard's step 2 is one grid with no prose beneath it: an app is in
   the key's set exactly when at least one of its five switches is ticked (the separate

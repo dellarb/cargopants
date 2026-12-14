@@ -238,10 +238,10 @@ class StockCompat(unittest.TestCase):
         self.assertIn(self.spec["job"], [j["id"] for j in jobs["jobs"]], jobs)
         self.assertEqual(http(stock_port, "GET", "/_/", f"127.0.0.1:{stock_port}", raw=True)[0], 200)
         s, _, b = http(gw.port, "GET", "/_/", APP_HOST)
-        self.assertEqual((s, b["error"]["code"]), (403, "admin_ui_blocked"), b)
+        self.assertEqual((s, b["error"]["code"]), (403, "forbidden"), b)
         s, _, b = http(gw.port, "POST", "/api/collections/_superusers/auth-with-password", APP_HOST,
                        {"identity": "admin@example.test", "password": "x"})
-        self.assertEqual((s, b["error"]["code"]), (403, "admin_ui_blocked"), b)
+        self.assertEqual((s, b["error"]["code"]), (403, "forbidden"), b)
 
         # Restart: stock PocketBase process, the app (explicit restart) and the whole gateway.
         self.stop_stock(stock)

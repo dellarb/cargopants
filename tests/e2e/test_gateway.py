@@ -185,7 +185,7 @@ routerAdd("GET", "/api/check", e => {
                 # blocked by default (D29) and works once the host enables it for the app.
                 s, _, b = gw.host(host_of(0), "POST", "/api/collections/_superusers/auth-with-password",
                                   body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
-                self.assertEqual((s, code(b)), (403, "admin_ui_blocked"))
+                self.assertEqual((s, code(b)), (403, "forbidden"))
                 s, _, b = gw.api("PATCH", "/api/v1/apps/app-0/variables", {"variables": {"PLATFORM_ADMIN_UI": {"value": "on"}}})
                 self.assertEqual(s, 200, b)
                 s, _, b = gw.host(host_of(0), "POST", "/api/collections/_superusers/auth-with-password",

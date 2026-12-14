@@ -287,7 +287,7 @@ def main():
         assert s == 403, (s, b)
         s, _, b = tls(tls_port, "POST", "/api/batch", HOST, ca=ca, sni=HOST, token=su, body=batch)
         results["superuser_batch_blocked"] = s
-        assert s == 403 and b["error"]["code"] == "admin_ui_blocked", (s, b)
+        assert s == 403 and b["error"]["code"] == "forbidden", (s, b)
         s, _, b = tls(tls_port, "POST", "/api/batch", HOST, ca=ca, sni=HOST, body=batch)
         results["ordinary_batch_allowed"] = s
         assert s == 200 and b[0]["body"]["title"] == "batch over real TLS", (s, b)

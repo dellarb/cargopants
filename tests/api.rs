@@ -1137,7 +1137,13 @@ async fn a_key_can_be_disabled_and_enabled_again() {
     let path = format!("/api/v1/keys/{id}");
 
     let (s, b) = h
-        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": false}))
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &path,
+            BOOTSTRAP,
+            json!({"enabled": false}),
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["enabled"], false);
@@ -1145,24 +1151,52 @@ async fn a_key_can_be_disabled_and_enabled_again() {
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_disabled"));
     // It stays in the ordinary list, not among the dead rows.
     let (_, b) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
-    let row = b["keys"].as_array().unwrap().iter().find(|k| k["id"] == id).unwrap();
-    assert_eq!((row["enabled"].clone(), row["revoked_at"].clone()), (json!(false), json!(null)));
+    let row = b["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == id)
+        .unwrap();
+    assert_eq!(
+        (row["enabled"].clone(), row["revoked_at"].clone()),
+        (json!(false), json!(null))
+    );
 
     // Switching it on restores the same token.
     let (s, b) = h
-        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": true}))
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &path,
+            BOOTSTRAP,
+            json!({"enabled": true}),
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
-    assert_eq!(h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await.0, StatusCode::OK);
+    assert_eq!(
+        h.get("/api/v1/apps", "/api/v1/apps", Some(&tok)).await.0,
+        StatusCode::OK
+    );
 
     // The lockout rule counts enabled keys: with the agent key disabled, the bootstrap
     // key is the only usable host key and cannot be disabled; with both on, it can.
     let (s, _) = h
-        .send("PATCH", "/api/v1/keys/{key_id}", &path, BOOTSTRAP, json!({"enabled": false}))
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &path,
+            BOOTSTRAP,
+            json!({"enabled": false}),
+        )
         .await;
     assert_eq!(s, StatusCode::OK);
     let (_, b) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
-    let boot = b["keys"].as_array().unwrap().iter().find(|k| k["id"] != id).unwrap()["id"]
+    let boot = b["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] != id)
+        .unwrap()["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1175,7 +1209,11 @@ async fn a_key_can_be_disabled_and_enabled_again() {
             json!({"enabled": false}),
         )
         .await;
-    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "last_host_key"), "{b}");
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "last_host_key"),
+        "{b}"
+    );
 }
 
 /// D63: a revoked or expired row can be deleted outright, a live one cannot, and the

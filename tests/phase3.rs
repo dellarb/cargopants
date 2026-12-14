@@ -157,7 +157,7 @@ async fn dashboard_is_off_by_default_and_ordinary_routes_are_untouched() {
             from_peer(&h.shared, Some("203.0.113.5"), "notes.apps.test", path, &[]).await;
         assert_eq!(
             (s, code(&b)),
-            (StatusCode::FORBIDDEN, "admin_ui_blocked"),
+            (StatusCode::FORBIDDEN, "forbidden"),
             "{path}"
         );
         // A blocked request never gets as far as the app's state (or a wake).
@@ -219,7 +219,7 @@ async fn dashboard_on_off_and_allow_list_use_the_direct_peer() {
         &[],
     )
     .await;
-    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden"));
 
     setting(
         &h,
@@ -287,7 +287,7 @@ async fn spoofed_forwarding_headers_are_never_trusted_without_a_trusted_proxy() 
         &spoof,
     )
     .await;
-    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden"));
     // X-Forwarded-Host does not turn an app host into the management host.
     let (s, _, b) = from_peer(
         &h.shared,
@@ -419,7 +419,7 @@ async fn standard_https_proxy_traffic_needs_no_settings() {
     );
     assert!(hd.get("location").is_none());
     let (s, hd, b) = from_peer(&h.shared, peer, "notes.apps.test", "/_/", &proxy_headers).await;
-    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "admin_ui_blocked"));
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden"));
     assert!(hd.get("location").is_none());
     // The proxy's own address is what an IP rule would see without a trusted proxy (D28).
     setting(&h, "notes", "PLATFORM_ADMIN_UI", "172.18.0.0/16").await;

@@ -66,7 +66,7 @@ version. The platform never upgrades a release or its data on its own.
 
 On app hostnames, the dashboard policy checks `/_/`, the superuser routes
 and batches carrying superuser or unclassifiable credentials. A denied
-request receives `403 admin_ui_blocked` before any state-dependent answer
+request receives `403 forbidden` before any state-dependent answer
 and before any wake (D29).
 
 ## Capacity and eviction (D30)
