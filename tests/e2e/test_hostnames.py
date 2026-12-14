@@ -186,7 +186,7 @@ class Hostnames(unittest.TestCase):
         # would have done before the custom name exists anywhere.
         caddyfile = self.root / "Caddyfile"
         caddyfile.write_text(
-            "{\n\thttp_port %d\n}\n\n" % http_port
+            "{\n\thttp_port %d\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n\n" % http_port
             + "".join("https://%s:%d {\n\ttls internal\n\treverse_proxy 127.0.0.1:%d\n}\n\n" % (h, port, gw.port)
                       for h in (HOST, CUSTOM)))
         log = open(self.root / "caddy.log", "wb")
@@ -256,6 +256,31 @@ class Hostnames(unittest.TestCase):
             self.assertEqual(s, 200, (sni, b))
         s, auth2 = tls_get(CUSTOM, "POST", AUTH, CREDENTIALS)
         self.assertEqual(s, 200, auth2)
+        # 3. The edge requirement of docs/reverse-proxy.md: a request whose target names another
+        # host than the TLS server name, and CONNECT, are refused by the proxy (stock Caddy would
+        # otherwise route an absolute-form target by its authority and the gateway would never see
+        # the absolute form), while a matching authority is just an ordinary request.
+        def tls_raw(sni, request):
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            sock = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15), server_hostname=sni)
+            sock.sendall(request.encode())
+            data = b""
+            try:
+                while chunk := sock.recv(65536):
+                    data += chunk
+            except OSError:
+                pass
+            sock.close()
+            return data.decode(errors="replace")
+        for request in (f"GET https://{CUSTOM}:{port}/api/v1/info HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n",
+                        f"GET /api/v1/info HTTP/1.1\r\nHost: {CUSTOM}\r\nConnection: close\r\n\r\n",
+                        f"CONNECT example.com:443 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"):
+            reply = tls_raw(HOST, request)
+            self.assertTrue(reply.startswith(("HTTP/1.1 400", "HTTP/1.1 421")) or reply == "", reply[:120])
+        reply = tls_raw(HOST, f"GET https://{HOST}:{port}/api/health HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")
+        self.assertTrue(reply.startswith("HTTP/1.1 200"), reply[:120])
 
 
 if __name__ == "__main__":

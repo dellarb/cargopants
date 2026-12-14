@@ -402,7 +402,12 @@ If your published loopback port is not `8080`, use
 `127.0.0.1:${PLATFORM_HTTP_PORT}` in the proxy target instead. See
 [reverse-proxy.md](reverse-proxy.md) for wildcard DNS/TLS notes and the
 shared-Docker-network variant for a containerised proxy such as Nginx
-Proxy Manager (untested there). Do not expose the plain-HTTP listener
+Proxy Manager (untested there). **The edge must also refuse requests whose
+target authority differs from the TLS server name, and `CONNECT`** (for Caddy:
+`servers { strict_sni_host on }`): the gateway cannot see those forms once a
+stock proxy has rewritten them, so run the check in
+[reverse-proxy.md](reverse-proxy.md#the-edge-must-refuse-absolute-form-requests-and-connect)
+after every proxy change. Do not expose the plain-HTTP listener
 to other machines directly.
 
 **Trusted proxies are optional and off by default.** Leave
@@ -464,7 +469,9 @@ inspected limits rather than assuming an override landed.
 - **Two log sources.** The dashboard's Logs tab shows the platform log
   (worker output and lifecycle entries, bounded by the host settings) and, on
   its second sub-tab, PocketBase's own log read from the app's
-  `pb_data/auxiliary.db` (`_logs`). The second is host-only and read-only:
+  `pb_data/auxiliary.db` (`_logs`). The second is host-only, read-only and bounded in size, time and
+  concurrency; it redacts only the app's current secret values (see D74 for what
+  that cannot catch, such as a secret rotated since the line was written):
   PocketBase owns that table and prunes it with its own `logs.maxDays` (5 days
   by default in the bundled version), so its bound is not the platform's and
   clearing the platform log does not clear it. Those bytes live in `pb_data`

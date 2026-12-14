@@ -873,9 +873,10 @@ pub fn delete_session(c: &Connection, id: &str) -> rusqlite::Result<()> {
 
 // ---------------------------------------------------------------- admin grants (D76)
 
-/// SQL: the issuing session is live (not expired, not idle) and its key still active.
+/// SQL: the issuing session is live (not expired, not idle) and its key still active and
+/// still a host key (a key demoted after minting or redeeming no longer backs a grant).
 const GRANT_SESSION_LIVE: &str = "s.expires_at > ?1 AND s.last_seen_at > ?2 \
-    AND k.revoked_at IS NULL AND k.enabled = 1 AND (k.expires_at IS NULL OR k.expires_at > ?1)";
+    AND k.scope_type = 'host' AND k.revoked_at IS NULL AND k.enabled = 1 AND (k.expires_at IS NULL OR k.expires_at > ?1)";
 
 fn idle_cutoff() -> String {
     fmt(now() - Duration::seconds(crate::sessions::IDLE_TIMEOUT_SECONDS))
@@ -1078,7 +1079,10 @@ pub fn update_key_scope(
     // this transaction. Only an edit that leaves the key a non-expiring host key keeps
     // satisfying the rule, so a permitted edit is never blocked by it.
     let keeps_rule = key.scope_type == "host" && key.expires_at.is_none() && key.enabled;
-    if current.scope_type == "host" && current.expires_at.is_none() && current.enabled && !keeps_rule
+    if current.scope_type == "host"
+        && current.expires_at.is_none()
+        && current.enabled
+        && !keeps_rule
     {
         let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM keys WHERE scope_type='host' AND revoked_at IS NULL AND enabled=1 AND expires_at IS NULL",

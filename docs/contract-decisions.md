@@ -3089,10 +3089,44 @@ operator and to an agent.
   `pb_data` and count as PocketBase's data (D32 `storage_bytes.data`), not as
   `storage_bytes.logs`; nothing here changes retention, storage accounting or
   the free-space floor, and no platform log entry is written for a read.
-- **Failure.** A locked or unreadable database gives `503 app_unavailable`
+- **Failure.** A locked, unreadable, corrupt or too slow database gives `503 app_unavailable`
   (narrow with `since`/`until`); a missing `auxiliary.db` or `_logs` table (an app
-  that never started) is an empty page, not an error; the query is bounded at
-  5 s like D23.
+  that never started) is an empty page, not an error.
+- **The file is untrusted input** (amended after the pre-release security review). The
+  worker owns `pb_data`, so everything read from it is bounded or refused before it is
+  parsed:
+  - *Paths.* `pb_data`, `auxiliary.db` and `data.db` must be real entries: a symlink,
+    a non-regular file or a hard-linked database (`nlink > 1`) is refused (`503`), as is
+    a symlinked `-wal`/`-shm` side file, and SQLite is opened with `NOFOLLOW`. This
+    keeps a worker from pointing the gateway's read at another app's database or at
+    `platform.db`. A directory swapped between the check and the open is a residual race
+    (the same one every pb_data walk has; D49), which `NOFOLLOW` closes for the database
+    file itself.
+  - *Hostile content.* The connection is `query_only`, `DEFENSIVE`, with
+    `trusted_schema` off; a row or value over 16 MiB is refused by SQLite (the page
+    fails closed, narrow the window). A `_logs` that is not an ordinary table (a view)
+    is treated as no log.
+  - *Bounded reads.* Each text field is read as a bounded raw prefix plus its byte
+    length before decoding: `message` at most 32 KiB raw (shown cut at 8 KiB), `data`
+    is parsed only when at most 64 KiB (otherwise `{"omitted": "..."}`), `id`/`created`
+    at most 64 bytes. Invalid UTF-8 is replaced, malformed or non-object JSON becomes
+    `{}`/`{"value": ...}`, an unparsable or non-ASCII `created` reports the epoch and a
+    non-integer `level` reports `null`.
+  - *Bounded response.* A page stops growing at about 1 MiB of rendered message and
+    data (at least one row is always returned) and returns a cursor for the rest.
+  - *Bounded work.* At most 4 reads run at once across all apps (`503` beyond that, no
+    queue), and a query is interrupted after 5 s (retention hints 1 s each).
+- **Redaction limits.** Redaction is applied on read to **every string value and every
+  object key** of `data` and to `message`, by case-insensitive whole-value matching of
+  the app's *current* secret values plus installer/key tokens. It cannot redact:
+  a secret that was rotated, changed or deleted after the line was written (the log
+  holds the old value, and the platform keeps no history of secret values and does not
+  store any); a secret the app transformed before logging (hashed, base64, URL- or
+  JSON-escaped beyond what decoding the stored JSON undoes, split or truncated, partly
+  quoted); a numeric or boolean JSON value that happens to equal a secret; and two
+  keys that collide after redaction keep only the first. A message cut by the raw
+  bound loses its tail before matching, so no secret fragment is shown at the cut.
+  Treat the endpoint as host-only for that reason; do not log secrets in a release.
 
 ### D75 — The managed identity's email names the platform
 
@@ -3152,7 +3186,10 @@ signed in on the host's behalf (D72 is unchanged) and the managed identity is ne
   only its hash is stored.
 - **Lifetime.** 30 minutes from redemption, never past the issuing session's absolute
   expiry, and only while that session is neither expired nor idle (D10: 30 minutes without a
-  dashboard request) and its key is still live. Sign-out, key revocation or expiry, and
+  dashboard request) and its key is still live **and still a host key**: redemption and
+  every later validation re-check the key's current scope, so a key edited down from host
+  scope (D67) after minting or redeeming stops backing its code and its grant cookie at
+  once. Sign-out, key revocation, expiry, disabling (D77), rotation (D65) and
   deleting the app end every grant it issued at once. A grant on an idle session therefore
   lapses even if the admin tab is busy: the host keeps the dashboard open or reopens the
   admin from it.

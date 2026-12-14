@@ -17,9 +17,13 @@
 //! error details, and its `message` may echo a value the app logged.
 
 use crate::logs::{Level, micros_to_rfc3339};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 
 /// One entry's message and each rendered field value are cut here (`… [truncated]`), matching
 /// the platform log's line cap. A `data` payload is small in practice, but nothing stops a
@@ -29,6 +33,45 @@ pub const MAX_TEXT: usize = 8 * 1024;
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2_000);
 /// A page can never return more rows than this, whatever `limit` asks for.
 pub const MAX_LIMIT: usize = 1000;
+/// The database is app-controlled (the worker owns `pb_data`), so every read is bounded before
+/// anything is parsed: `message` is read at most this many raw bytes, `data` is only parsed when
+/// it is at most `MAX_DATA` bytes, and a page stops growing past `MAX_RESPONSE` rendered bytes
+/// (the rest is one cursor away). A single row over `MAX_ROW` fails the page closed.
+const RAW_MESSAGE: usize = 4 * MAX_TEXT;
+pub const MAX_DATA: usize = 64 * 1024;
+pub const MAX_RESPONSE: usize = 1024 * 1024;
+const MAX_ROW: i32 = 16 * 1024 * 1024;
+/// Cut-off for key/value fields read only for their shape (`id`, `created`).
+const RAW_KEY: usize = 64;
+/// `logs.maxDays` is read from PocketBase's settings JSON, itself app-controlled.
+const MAX_SETTINGS: usize = 256 * 1024;
+/// A query is interrupted after this long, whatever the database makes it do.
+const DEADLINE: Duration = Duration::from_secs(5);
+const META_DEADLINE: Duration = Duration::from_secs(1);
+/// At most this many native-log reads run at once, across all apps.
+const MAX_CONCURRENT: usize = 4;
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// One of the `MAX_CONCURRENT` read slots; released on drop, including when the request that
+/// asked for it is gone and the blocking read finishes alone.
+pub struct Slot(());
+
+impl Slot {
+    pub fn try_acquire() -> Option<Slot> {
+        if ACTIVE.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT {
+            ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Slot(()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// One row of `_logs`, already rendered for the API.
 pub struct Entry {
@@ -48,7 +91,7 @@ pub fn query(
     q: &Query,
     secrets: &[String],
 ) -> Result<(Vec<Entry>, Option<String>), QueryError> {
-    query_at(&pb_data.join("auxiliary.db"), q, secrets)
+    query_at(pb_data, q, secrets)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,55 +143,164 @@ fn level_floor(level: Level) -> i64 {
     }
 }
 
-fn cut(text: &str) -> String {
+const TRUNCATED: &str = " … [truncated]";
+
+/// `force` marks text that was already cut before it got here (a bounded raw read).
+fn cut(text: &str, force: bool) -> String {
     if text.len() <= MAX_TEXT {
-        return text.to_string();
+        return if force {
+            format!("{text}{TRUNCATED}")
+        } else {
+            text.to_string()
+        };
     }
     let mut end = MAX_TEXT;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{} … [truncated]", &text[..end])
+    format!("{}{TRUNCATED}", &text[..end])
 }
 
-/// Redact the app's secret values and cut every string in a value, in place.
+fn clean_str(s: &str, secrets: &[String]) -> String {
+    cut(&crate::lifecycle::redact_secrets(s, secrets), false)
+}
+
+/// Redact the app's secret values and cut every string in a value, in place. Object keys are
+/// text the app chose, so they go through the same redaction as values.
 fn clean(value: &mut Value, secrets: &[String]) {
     match value {
-        Value::String(s) => {
-            *s = cut(&crate::lifecycle::redact_secrets(s, secrets));
-        }
+        Value::String(s) => *s = clean_str(s, secrets),
         Value::Array(items) => items.iter_mut().for_each(|v| clean(v, secrets)),
-        Value::Object(map) => map.values_mut().for_each(|v| clean(v, secrets)),
+        Value::Object(map) => {
+            for (k, mut v) in std::mem::take(map) {
+                clean(&mut v, secrets);
+                map.entry(clean_str(&k, secrets)).or_insert(v);
+            }
+        }
         _ => {}
     }
 }
 
+/// A bounded raw read of a message. A cut raw read drops a tail as long as the longest secret
+/// (or an installer/key token) before redacting, so a secret straddling the cut never shows as
+/// a fragment.
+fn render_message(mut raw: Vec<u8>, total: i64, secrets: &[String]) -> String {
+    let cut_raw = i64::try_from(raw.len()).is_ok_and(|n| n < total);
+    if cut_raw {
+        let guard = secrets
+            .iter()
+            .map(String::len)
+            .max()
+            .unwrap_or(0)
+            .clamp(256, RAW_MESSAGE / 2);
+        raw.truncate(raw.len().saturating_sub(guard));
+    }
+    let text = String::from_utf8_lossy(&raw);
+    cut(&crate::lifecycle::redact_secrets(&text, secrets), cut_raw)
+}
+
+fn lossy(raw: Option<Vec<u8>>) -> String {
+    raw.map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
+}
+
+/// The `data` payload as an object: oversized, malformed or non-object content never fails the
+/// page.
+fn render_data(raw: Option<Vec<u8>>, total: i64, secrets: &[String]) -> Value {
+    let Some(raw) = raw else { return json!({}) };
+    if i64::try_from(MAX_DATA).is_ok_and(|m| total > m) {
+        return json!({ "omitted": format!("data field of {total} bytes is larger than {MAX_DATA}") });
+    }
+    let mut data = serde_json::from_slice::<Value>(&raw).unwrap_or_else(|_| json!({}));
+    if !data.is_object() {
+        data = json!({ "value": data });
+    }
+    clean(&mut data, secrets);
+    data
+}
+
+/// Opens one of the app's SQLite files read-only and treats its contents as hostile. The
+/// worker owns `pb_data`, so a path component may be swapped for a symlink or hard link
+/// aimed at another app's or the platform's files: the directory and the file (and its WAL
+/// side files) must be real, unlinked-elsewhere regular entries, and SQLite is told not to
+/// follow a link either. `Ok(None)` is a file that does not exist yet.
+fn open_ro(
+    pb_data: &Path,
+    name: &str,
+    deadline: Duration,
+) -> Result<Option<Connection>, QueryError> {
+    use rusqlite::{config::DbConfig, limits::Limit};
+    use std::os::unix::fs::MetadataExt;
+    let kind = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(QueryError::Bad),
+    };
+    match kind(pb_data)? {
+        Some(m) if m.file_type().is_dir() => {}
+        None => return Ok(None),
+        Some(_) => return Err(QueryError::Bad),
+    }
+    let path = pb_data.join(name);
+    match kind(&path)? {
+        Some(m) if m.file_type().is_file() && m.nlink() == 1 => {}
+        None => return Ok(None),
+        Some(_) => return Err(QueryError::Bad),
+    }
+    for side in ["-wal", "-shm"] {
+        let side = pb_data.join(format!("{name}{side}"));
+        if kind(&side)?.is_some_and(|m| !m.file_type().is_file()) {
+            return Err(QueryError::Bad);
+        }
+    }
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| QueryError::Busy)?;
+    let _ = conn.busy_timeout(BUSY_TIMEOUT.min(deadline));
+    // Hostile schema content (views, triggers, unsafe functions) is not trusted, and a row or
+    // value past `MAX_ROW` is refused by SQLite itself.
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_ROW);
+    let _ = conn.pragma_update(None, "query_only", true);
+    let until = Instant::now() + deadline;
+    conn.progress_handler(1000, Some(move || Instant::now() >= until));
+    Ok(Some(conn))
+}
+
 fn query_at(
-    path: &Path,
+    pb_data: &Path,
     q: &Query,
     secrets: &[String],
 ) -> Result<(Vec<Entry>, Option<String>), QueryError> {
-    if !path.is_file() {
+    let Some(conn) = open_ro(pb_data, "auxiliary.db", DEADLINE)? else {
         return Ok((Vec::new(), None));
-    }
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| QueryError::Busy)?;
-    let _ = conn.busy_timeout(BUSY_TIMEOUT);
-    let has_table: bool = conn
+    };
+    // An unreadable file (not a database, corrupt, locked) is an error, not an empty log.
+    let has_table = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_logs'",
             [],
-            |_| Ok(true),
+            |_| Ok(()),
         )
-        .unwrap_or(false);
-    if !has_table {
+        .optional()
+        .map_err(|_| QueryError::Busy)?;
+    if has_table.is_none() {
         return Ok((Vec::new(), None));
     }
     let limit = q.limit.clamp(1, MAX_LIMIT);
-    let mut sql = String::from("SELECT id, level, message, data, created FROM _logs WHERE 1=1");
+    // Every text field is read as a bounded raw prefix plus its byte length, before anything is
+    // decoded or parsed.
+    let mut sql = format!(
+        "SELECT substr(CAST(id AS BLOB),1,{RAW_KEY}), level, \
+         substr(CAST(message AS BLOB),1,{RAW_MESSAGE}), length(CAST(message AS BLOB)), \
+         substr(CAST(data AS BLOB),1,{MAX_DATA}), length(CAST(data AS BLOB)), \
+         substr(CAST(created AS BLOB),1,{RAW_KEY}) FROM _logs WHERE 1=1"
+    );
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     if let Some(since) = &q.since {
         sql.push_str(" AND created >= ?");
@@ -178,29 +330,44 @@ fn query_at(
         .query(rusqlite::params_from_iter(args))
         .map_err(|_| QueryError::Busy)?;
     let mut entries = Vec::new();
+    let (mut size, mut more) = (0usize, false);
     while let Some(row) = rows.next().map_err(|_| QueryError::Busy)? {
-        let id: String = row.get(0).map_err(|_| QueryError::Bad)?;
-        let level: i64 = row.get(1).map_err(|_| QueryError::Bad)?;
-        let message: String = row.get(2).map_err(|_| QueryError::Bad)?;
-        let data: String = row.get(3).map_err(|_| QueryError::Bad)?;
-        let created: String = row.get(4).map_err(|_| QueryError::Bad)?;
         if entries.len() == limit {
             break;
         }
-        let mut data = serde_json::from_str::<Value>(&data).unwrap_or_else(|_| json!({}));
-        if !data.is_object() {
-            data = json!({ "value": data });
+        let bad = |_| QueryError::Bad;
+        let id = lossy(row.get(0).map_err(bad)?);
+        let level = match row.get_ref(1).map_err(bad)? {
+            rusqlite::types::ValueRef::Integer(n) => level_of(n),
+            _ => None,
+        };
+        let message = render_message(
+            row.get::<_, Option<Vec<u8>>>(2)
+                .map_err(bad)?
+                .unwrap_or_default(),
+            row.get::<_, Option<i64>>(3).map_err(bad)?.unwrap_or(0),
+            secrets,
+        );
+        let data = render_data(
+            row.get(4).map_err(bad)?,
+            row.get::<_, Option<i64>>(5).map_err(bad)?.unwrap_or(0),
+            secrets,
+        );
+        let created = lossy(row.get(6).map_err(bad)?);
+        size += message.len() + data.to_string().len();
+        if !entries.is_empty() && size > MAX_RESPONSE {
+            more = true;
+            break;
         }
-        clean(&mut data, secrets);
         entries.push(Entry {
             time: micros_to_rfc3339(pocketbase_micros(&created)),
-            level: level_of(level),
-            message: cut(&crate::lifecycle::redact_secrets(&message, secrets)),
+            level,
+            message,
             data,
             cursor: encode_cursor(&created, &id),
         });
     }
-    let next = (entries.len() == limit).then(|| entries.last().map(|e| e.cursor.clone()));
+    let next = (more || entries.len() == limit).then(|| entries.last().map(|e| e.cursor.clone()));
     Ok((entries, next.flatten()))
 }
 
@@ -212,7 +379,7 @@ fn pocketbase_micros(created: &str) -> u64 {
     let stored = || -> Option<i64> {
         let b = created.as_bytes();
         // YYYY-MM-DD HH:MM:SS.sssZ
-        if b.len() != 24 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' {
+        if !created.is_ascii() || b.len() != 24 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' {
             return None;
         }
         if b[13] != b':' || b[16] != b':' || b[19] != b'.' || b[23] != b'Z' {
@@ -263,40 +430,44 @@ pub fn decode_cursor(cursor: &str) -> Option<(String, String)> {
     ))
 }
 
-/// `logs.maxDays` from the app's PocketBase settings, for the UI's retention note. Missing or
-/// unreadable settings mean PocketBase's own default, so the note never claims more than known.
+/// `logs.maxDays` from the app's PocketBase settings, for the UI's retention note. Missing,
+/// oversized or unreadable settings mean PocketBase's own default, so the note never claims
+/// more than known.
 pub fn max_days(pb_data: &Path) -> Option<i64> {
-    let conn = Connection::open_with_flags(
-        pb_data.join("data.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(500));
-    let raw: String = conn
-        .query_row("SELECT value FROM _params WHERE key='settings'", [], |r| {
-            r.get(0)
-        })
+    let conn = open_ro(pb_data, "data.db", META_DEADLINE).ok()??;
+    let (raw, total): (Vec<u8>, i64) = conn
+        .query_row(
+            &format!(
+                "SELECT substr(CAST(value AS BLOB),1,{MAX_SETTINGS}), length(CAST(value AS BLOB)) \
+                 FROM _params WHERE key='settings'"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .ok()?;
-    let settings: Value = serde_json::from_str(&raw).ok()?;
+    if usize::try_from(total).ok()? > MAX_SETTINGS {
+        return None;
+    }
+    let settings: Value = serde_json::from_slice(&raw).ok()?;
     settings["logs"]["maxDays"].as_i64()
 }
 
 /// The oldest row still retained (RFC 3339), so the UI can say how far back PocketBase keeps.
 pub fn oldest_at(pb_data: &Path) -> Option<String> {
-    let conn = Connection::open_with_flags(
-        pb_data.join("auxiliary.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(500));
-    let created: String = conn
+    let conn = open_ro(pb_data, "auxiliary.db", META_DEADLINE).ok()??;
+    let created: Vec<u8> = conn
         .query_row(
-            "SELECT created FROM _logs ORDER BY created ASC LIMIT 1",
+            &format!(
+                "SELECT substr(CAST(created AS BLOB),1,{RAW_KEY}) FROM _logs \
+                 ORDER BY created ASC LIMIT 1"
+            ),
             [],
             |r| r.get(0),
         )
         .ok()?;
-    Some(micros_to_rfc3339(pocketbase_micros(&created)))
+    Some(micros_to_rfc3339(pocketbase_micros(
+        &String::from_utf8_lossy(&created),
+    )))
 }
 
 #[cfg(test)]
@@ -533,5 +704,190 @@ mod tests {
         )
         .unwrap();
         assert_eq!(page[0].data["value"], "just a string");
+    }
+
+    fn all(d: &Path, secrets: &[String]) -> (Vec<Entry>, Option<String>) {
+        query(
+            d,
+            &Query {
+                limit: 1000,
+                ..Default::default()
+            },
+            secrets,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn object_keys_are_redacted_too() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        put(
+            &c,
+            "a",
+            0,
+            "x",
+            "{\"hunter2-secret-value\":{\"nested-hunter2-secret-value\":1},\"ok\":\"v\"}",
+            "2026-12-13 19:00:01.000Z",
+        );
+        drop(c);
+        let (page, _) = all(d.path(), &["hunter2-secret-value".to_string()]);
+        let text = page[0].data.to_string();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(page[0].data["[secret]"].is_object());
+        assert_eq!(page[0].data["ok"], "v");
+    }
+
+    #[test]
+    fn oversized_fields_are_bounded_before_parsing() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        let secret = "s3cr3t-value-0123456789";
+        // A secret straddling the raw read boundary must not show as a fragment.
+        let at = RAW_MESSAGE - 10;
+        let msg = format!("{}{secret}{}", "a".repeat(at), "b".repeat(RAW_MESSAGE));
+        put(&c, "a", 0, &msg, "{}", "2026-12-13 19:00:01.000Z");
+        let big = format!("{{\"k\":\"{}\"}}", "x".repeat(MAX_DATA));
+        put(&c, "b", 0, "m", &big, "2026-12-13 19:00:02.000Z");
+        // Deeply nested JSON is refused by the parser, not recursed into.
+        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        put(&c, "c", 0, "m", &deep, "2026-12-13 19:00:03.000Z");
+        drop(c);
+        let (page, _) = all(d.path(), &[secret.to_string()]);
+        assert_eq!(page[0].data, json!({}));
+        assert!(page[1].data["omitted"].is_string(), "{}", page[1].data);
+        assert!(page[2].message.ends_with("… [truncated]"));
+        assert!(!page[2].message.contains("s3cr3t"), "fragment leaked");
+        assert!(page[2].message.len() < MAX_TEXT + 40);
+    }
+
+    #[test]
+    fn a_page_stops_at_the_aggregate_size_and_the_cursor_continues() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        for i in 0..200 {
+            let data = format!("{{\"k\":\"{}\"}}", "x".repeat(MAX_TEXT - 100));
+            put(
+                &c,
+                &format!("r{i:03}"),
+                0,
+                &"m".repeat(MAX_TEXT - 100),
+                &data,
+                &format!("2026-12-13 19:{:02}:{:02}.000Z", i / 60, i % 60),
+            );
+        }
+        drop(c);
+        let mut q = Query {
+            limit: 1000,
+            ..Default::default()
+        };
+        let (page, next) = query(d.path(), &q, &[]).unwrap();
+        assert!(page.len() < 200 && !page.is_empty(), "{}", page.len());
+        let bytes: usize = page
+            .iter()
+            .map(|e| e.message.len() + e.data.to_string().len())
+            .sum();
+        assert!(bytes <= MAX_RESPONSE + 2 * MAX_TEXT);
+        let mut seen = page.len();
+        let mut cursor = next;
+        while let Some(cur) = cursor {
+            q.before = decode_cursor(&cur);
+            let (page, next) = query(d.path(), &q, &[]).unwrap();
+            seen += page.len();
+            cursor = next;
+        }
+        assert_eq!(seen, 200, "every row exactly once across pages");
+    }
+
+    #[test]
+    fn malformed_timestamps_levels_and_values_never_fail_the_page() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        // Multi-byte text at the fixed length of a timestamp used to split a char boundary.
+        put(&c, "a", 0, "m", "{}", "2026-12-13 19:00:0é.00Z\u{e9}");
+        put(&c, "b", 0, "m", "{}", "garbage");
+        put(&c, "c", 0, "m", "{}", "2026-13-45 99:99:99.000Z");
+        c.execute(
+            "INSERT INTO _logs (id, level, message, data, created) VALUES ('d', 'loud', x'ff00fe', x'00ff', '2026-12-13 19:00:09.000Z')",
+            [],
+        )
+        .unwrap();
+        drop(c);
+        let (page, _) = all(d.path(), &[]);
+        assert_eq!(page.len(), 4);
+        let bad = page.iter().find(|e| e.level.is_none()).unwrap();
+        assert_eq!(bad.data, json!({}));
+        assert!(page.iter().filter(|e| e.time.starts_with("1970")).count() >= 3);
+    }
+
+    #[test]
+    fn a_symlinked_or_hard_linked_database_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let c = db(other.path());
+        put(&c, "a", 0, "other app", "{}", "2026-12-13 19:00:01.000Z");
+        drop(c);
+        let link = d.path().join("auxiliary.db");
+        std::os::unix::fs::symlink(other.path().join("auxiliary.db"), &link).unwrap();
+        let q = Query {
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(query(d.path(), &q, &[]).err(), Some(QueryError::Bad));
+        assert!(oldest_at(d.path()).is_none());
+        std::fs::remove_file(&link).unwrap();
+        std::fs::hard_link(other.path().join("auxiliary.db"), &link).unwrap();
+        assert_eq!(query(d.path(), &q, &[]).err(), Some(QueryError::Bad));
+        // A symlinked pb_data directory itself.
+        let parent = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), parent.path().join("pb_data")).unwrap();
+        assert_eq!(
+            query(&parent.path().join("pb_data"), &q, &[]).err(),
+            Some(QueryError::Bad)
+        );
+    }
+
+    #[test]
+    fn a_hostile_database_is_not_trusted() {
+        let d = tempfile::tempdir().unwrap();
+        // Not a database at all.
+        std::fs::write(d.path().join("auxiliary.db"), vec![0xAB; 4096]).unwrap();
+        let q = Query {
+            limit: 10,
+            ..Default::default()
+        };
+        assert!(query(d.path(), &q, &[]).is_err());
+        // `_logs` as an endless view: the deadline interrupts it.
+        std::fs::remove_file(d.path().join("auxiliary.db")).unwrap();
+        let c = Connection::open(d.path().join("auxiliary.db")).unwrap();
+        c.execute_batch(
+            "CREATE VIEW `_logs` AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) \
+             SELECT 'i' AS id, 0 AS level, 'm' AS message, '{}' AS data, 'z' AS created FROM n;",
+        )
+        .unwrap();
+        drop(c);
+        // A view is not a table: treated as no native log.
+        assert_eq!(query(d.path(), &q, &[]).unwrap().0.len(), 0);
+        // Whatever the database makes SQLite do is interrupted at the deadline.
+        let conn = open_ro(d.path(), "auxiliary.db", Duration::from_millis(100))
+            .unwrap()
+            .unwrap();
+        let t = Instant::now();
+        assert!(
+            conn.query_row("SELECT count(*) FROM _logs", [], |r| r.get::<_, i64>(0))
+                .is_err()
+        );
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn concurrent_reads_are_capped() {
+        let held: Vec<Slot> = (0..MAX_CONCURRENT)
+            .filter_map(|_| Slot::try_acquire())
+            .collect();
+        let full = Slot::try_acquire().is_none();
+        drop(held);
+        assert!(full);
+        assert!(Slot::try_acquire().is_some());
     }
 }

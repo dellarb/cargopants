@@ -1419,6 +1419,14 @@ async fn pocketbase_logs(
             ),
         },
     };
+    // D74: bounded concurrency; a read past the cap is refused, not queued.
+    let slot = crate::native_logs::Slot::try_acquire().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "app_unavailable",
+            "too many PocketBase log reads are running; retry shortly",
+        )
+    })?;
     // D31/D74: the same decrypted secret values the worker was started with are redacted out of
     // everything PocketBase stored, so a value a release logged is not served here.
     let (_, secrets) = p
@@ -1428,6 +1436,7 @@ async fn pocketbase_logs(
     let dir = p.app_dir(&id).join("pb_data");
     let meta_dir = dir.clone();
     let (page, meta) = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let page = crate::native_logs::query(&dir, &query, &secrets);
         let meta = (
             crate::native_logs::max_days(&meta_dir),
@@ -1439,14 +1448,13 @@ async fn pocketbase_logs(
     .map_err(|e| ApiError::internal("native log task", e))?;
     let (entries, next) = match page {
         Ok(page) => page,
-        Err(crate::native_logs::QueryError::Busy) => {
+        Err(_) => {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "app_unavailable",
-                "PocketBase's log database is busy; retry, or narrow the query with since/until",
+                "PocketBase's log database is busy, unreadable or too slow; retry, or narrow the query with since/until",
             ));
         }
-        Err(e) => return Err(ApiError::internal("native log query", e)),
     };
     let entries: Vec<serde_json::Value> = entries
         .into_iter()
@@ -2221,7 +2229,8 @@ async fn update_key(
         validate::key_name(name)
             .map_err(|m| ApiError::validation(m).details(json!({"field": "name"})))?;
     }
-    if req.name.is_none() && req.expires_at.is_none()
+    if req.name.is_none()
+        && req.expires_at.is_none()
         && req.scope.is_none()
         && req.enabled.is_none()
     {

@@ -56,6 +56,10 @@ struct Session {
 }
 
 async fn login(h: &Harness) -> Session {
+    login_with(h, BOOTSTRAP).await
+}
+
+async fn login_with(h: &Harness, key: &str) -> Session {
     let mut b = Request::builder()
         .method("POST")
         .uri("/api/v1/sessions")
@@ -65,10 +69,7 @@ async fn login(h: &Harness) -> Session {
     let resp = h
         .shared
         .clone()
-        .oneshot(
-            b.body(Body::from(json!({"key": BOOTSTRAP}).to_string()))
-                .unwrap(),
-        )
+        .oneshot(b.body(Body::from(json!({"key": key}).to_string())).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
@@ -436,4 +437,121 @@ async fn an_allowed_address_is_unaffected_and_the_grant_cookie_is_not_needed() {
         .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert!(open(&admin_get(&h, APP_HOST, "/_/", None).await));
+}
+
+/// A second, removable host key with its own dashboard session (the supplied key cannot be
+/// edited, and the last host key cannot be demoted).
+async fn second_host(h: &Harness) -> (String, String, Session) {
+    let (st, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "second host", "scope": {"type": "host"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let (id, token) = (
+        b["id"].as_str().unwrap().to_string(),
+        b["token"].as_str().unwrap().to_string(),
+    );
+    let s = login_with(h, &token).await;
+    (id, token, s)
+}
+
+async fn patch_key(h: &Harness, id: &str, body: Value) -> StatusCode {
+    h.send(
+        "PATCH",
+        "/api/v1/keys/{key_id}",
+        &format!("/api/v1/keys/{id}"),
+        BOOTSTRAP,
+        body,
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn a_key_demoted_from_host_scope_loses_its_grants() {
+    let demote = json!({"scope": {"type": "app", "app": "other"}});
+    // Demoted after minting: the unredeemed code is dead.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let code = mint(&h, &s, "notes").await;
+    assert_eq!(patch_key(&h, &id, demote.clone()).await, StatusCode::OK);
+    assert!(redeem(&h, APP_HOST, &code).await.is_none());
+    // Demoted after redeeming: the live grant cookie stops opening the admin at once.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let cookie = redeem(&h, APP_HOST, &mint(&h, &s, "notes").await)
+        .await
+        .unwrap();
+    assert!(open(&admin_get(&h, APP_HOST, "/_/", Some(&cookie)).await));
+    assert_eq!(patch_key(&h, &id, demote).await, StatusCode::OK);
+    assert!(blocked(
+        &admin_get(&h, APP_HOST, "/_/", Some(&cookie)).await
+    ));
+    // Restoring host scope does not resurrect a grant for a key that was demoted... but a
+    // host key that stays host keeps its grant across an unrelated edit.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let cookie = redeem(&h, APP_HOST, &mint(&h, &s, "notes").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        patch_key(&h, &id, json!({"name": "renamed"})).await,
+        StatusCode::OK
+    );
+    assert!(open(&admin_get(&h, APP_HOST, "/_/", Some(&cookie)).await));
+}
+
+#[tokio::test]
+async fn rotation_disable_and_expiry_of_the_issuing_key_end_its_grants() {
+    // Rotation replaces the credential and ends its sessions, so its grants.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let cookie = redeem(&h, APP_HOST, &mint(&h, &s, "notes").await)
+        .await
+        .unwrap();
+    let unused = mint(&h, &s, "notes").await;
+    let (st, _) = h
+        .send(
+            "POST",
+            "/api/v1/keys/{key_id}/rotate",
+            &format!("/api/v1/keys/{id}/rotate"),
+            BOOTSTRAP,
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(blocked(
+        &admin_get(&h, APP_HOST, "/_/", Some(&cookie)).await
+    ));
+    assert!(redeem(&h, APP_HOST, &unused).await.is_none());
+    // Disabling (D77) does the same.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let cookie = redeem(&h, APP_HOST, &mint(&h, &s, "notes").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        patch_key(&h, &id, json!({"enabled": false})).await,
+        StatusCode::OK
+    );
+    assert!(blocked(
+        &admin_get(&h, APP_HOST, "/_/", Some(&cookie)).await
+    ));
+    // An unredeemed code does not outlive its key's expiry either.
+    let (h, _) = setup().await;
+    let (id, _, s) = second_host(&h).await;
+    let code = mint(&h, &s, "notes").await;
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE keys SET expires_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap()
+    });
+    assert!(redeem(&h, APP_HOST, &code).await.is_none());
 }

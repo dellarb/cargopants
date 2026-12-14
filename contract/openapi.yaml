@@ -1237,9 +1237,14 @@ paths:
         crashed app's retained log is readable. `DELETE /logs` does not touch it
         and there is no clear operation here. Host scope only: the payload
         carries request metadata (URLs, remote IPs, user agents) and error
-        details. `message` and every string in `data` are redacted of the app's
-        secret values and cut at 8 KiB. These bytes count as PocketBase data,
-        not as the platform's `storage_bytes.logs`.
+        details. `message`, every string in `data` and every key of `data` are
+        redacted of the app's *current* secret values and cut at 8 KiB (a secret
+        since rotated or deleted, or one the app transformed before logging, is
+        not matched; see D74). The file is untrusted: a page is bounded in rows,
+        in total size (a short page carries `next_cursor`), in time (5 s) and in
+        concurrent reads (4), and a symlinked, hard-linked, corrupt or too slow
+        database answers `503 app_unavailable`. These bytes count as PocketBase
+        data, not as the platform's `storage_bytes.logs`.
       x-status: implemented
       x-phase: 3
       x-scopes: [host]
