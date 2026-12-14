@@ -3265,7 +3265,7 @@
       el("th", null, "ID"),
       el("th", null, "Apps"),
       el("th", { title: "Whether the key may create apps, and how many it may hold" }, "Create apps"),
-      el("th", { title: "Whether the key may delete the apps in its set" }, "Delete apps"),
+      el("th", { title: "Whether the key may delete the apps in its set" }, "Delete Own Apps"),
       el("th", { title: "A disabled key is refused until it is switched on again; nothing else about it changes" }, "Enabled"),
       el("th", null, "Created"),
       el("th", null, "Expires"),
