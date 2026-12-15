@@ -3505,3 +3505,20 @@ curated catalogue and each app is pinned to one exact version of it.
   expanded (`db::check_key_app_permission`). A key downgraded after the request was accepted
   gets `403 forbidden_scope`; a key that lost the app's scope or was revoked keeps its existing
   answers. No API or permission-model change.
+
+### D86 — `App.staged_releases` counts staged releases; re-activating a former release is Rollback (amends D85)
+
+- **Count.** `App` gains required `staged_releases`: the number of the app's release rows that
+  were never activated (`activated_at IS NULL`, the D85 definition of `staged`). An active
+  release always carries `activated_at`, so no exclusion is needed. Computed at read time by
+  one grouped count in the apps list and single-app reads; zero when nothing is staged. No
+  migration and no permission change (same routes, same `x-app-permission-also` reads).
+- **Purpose.** The dashboard's Apps page shows a Releases column flagging any app with a
+  staged release awaiting promotion, linking to its Releases tab. Display only.
+- **Rollback label.** An inactive release that has been active before is offered in the
+  dashboard as **Rollback** (danger styling), where a staged release stays **Promote** (D85).
+  It is the same `PUT /active` with the same pre-activation deploy backup, health check and
+  code recovery; only the label and warnings differ. The confirmation warns in red that a
+  rollback does not undo data migrations and may fail against data the newer release changed,
+  and points at restoring a deploy backup (D83) to undo a deploy including its data. The
+  API gains no rollback operation.

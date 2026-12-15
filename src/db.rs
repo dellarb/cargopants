@@ -2582,6 +2582,18 @@ pub fn all_release_versions(c: &Connection) -> rusqlite::Result<Vec<(String, Str
         .collect()
 }
 
+/// Staged (never-activated, D85) release count per app, for `App.staged_releases` (D86).
+/// An active release always carries `activated_at`, so the count needs no exclusion.
+pub fn staged_release_counts(
+    c: &Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
+    let mut stmt = c.prepare(
+        "SELECT app_id, COUNT(*) FROM releases WHERE activated_at IS NULL GROUP BY app_id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
 // ---------------------------------------------------------------- local backups (D59, D83)
 
 pub const MAX_BACKUP_KEEP: u32 = 100;

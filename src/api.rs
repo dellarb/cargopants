@@ -2584,9 +2584,15 @@ async fn list_apps(
     State(p): State<Arc<Platform>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, ApiError> {
-    let (rows, mut settings) =
-        p.db.run(|c| Ok::<_, rusqlite::Error>((db::list_apps(c)?, db::all_platform_settings(c)?)))
-            .await?;
+    let (rows, mut settings, staged) =
+        p.db.run(|c| {
+            Ok::<_, rusqlite::Error>((
+                db::list_apps(c)?,
+                db::all_platform_settings(c)?,
+                db::staged_release_counts(c)?,
+            ))
+        })
+        .await?;
     let apps: Vec<Value> = rows
         .iter()
         .filter(|r| match &caller {
@@ -2596,7 +2602,10 @@ async fn list_apps(
             Caller::Apps { scopes, .. } => scopes.iter().any(|s| s.app == r.id),
             _ => true,
         })
-        .map(|r| p.app_json(r, settings.remove(&r.id).as_ref()))
+        .map(|r| {
+            let n = staged.get(&r.id).copied().unwrap_or(0);
+            p.app_json(r, settings.remove(&r.id).as_ref(), n)
+        })
         .collect();
     Ok(ok(json!({"apps": apps})))
 }

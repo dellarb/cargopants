@@ -570,9 +570,16 @@ body:has(.backups-page) .topbar-inner { max-width: 120rem; }
 .app-host { white-space: normal; overflow-wrap: anywhere; }
 .app-status-detail:not(:empty) { margin-top: 0.2rem; }
 .app-list td .mono { overflow-wrap: anywhere; }
-.app-list .app-number, .app-list thead th:nth-child(n+5) {
+.app-list .app-number, .app-list thead th:nth-child(n+6) {
   text-align: right;
   white-space: nowrap;
+}
+/* D86: staged-release flag on the Apps page (a link styled as a warn badge). */
+.releases-pending { text-decoration: none; }
+.releases-pending svg {
+  width: 1rem; height: 1rem; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
 }
 .app-actions {
   display: flex;

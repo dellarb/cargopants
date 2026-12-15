@@ -573,7 +573,12 @@ impl Platform {
         })
     }
 
-    pub fn app_json(&self, row: &db::AppRow, settings: Option<&HashMap<String, String>>) -> Value {
+    pub fn app_json(
+        &self,
+        row: &db::AppRow,
+        settings: Option<&HashMap<String, String>>,
+        staged_releases: i64,
+    ) -> Value {
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
             .unwrap_or_else(|| "on-demand".into());
@@ -591,6 +596,8 @@ impl Platform {
             "created_at": row.created_at,
             "pocketbase": row.pocketbase,
             "state": self.state_json(row, &mode),
+            // D86: staged (never-activated) releases awaiting promotion.
+            "staged_releases": staged_releases,
             "resources": self.resources_json(row, allowance),
         })
     }
@@ -598,15 +605,20 @@ impl Platform {
     /// App JSON from the DB, or `None` if the app does not exist.
     pub async fn load_app_json(&self, id: &str) -> Result<Option<Value>, ApiError> {
         let id = id.to_string();
-        let (row, mut all) = self
+        let (row, mut all, staged) = self
             .db
             .run(move |c| {
-                Ok::<_, rusqlite::Error>((db::get_app(c, &id)?, db::all_platform_settings(c)?))
+                Ok::<_, rusqlite::Error>((
+                    db::get_app(c, &id)?,
+                    db::all_platform_settings(c)?,
+                    db::staged_release_counts(c)?,
+                ))
             })
             .await?;
         Ok(row.map(|r| {
             let s = all.remove(&r.id);
-            self.app_json(&r, s.as_ref())
+            let n = staged.get(&r.id).copied().unwrap_or(0);
+            self.app_json(&r, s.as_ref(), n)
         }))
     }
 }

@@ -401,12 +401,12 @@ async function main() {
     await assertNoPersistentCredentials();
   });
 
-  const releaseZip = storedZip([
+  const makeReleaseZip = (version) => storedZip([
     {
       name: "manifest.json",
       data: Buffer.from(
         JSON.stringify({
-          version: "1.0.0",
+          version,
           pocketbase: info.pocketbase_version,
           required_variables: ["DASH_GREETING"],
           name: "Browser fixture",
@@ -424,6 +424,16 @@ async function main() {
     },
     { name: "pb_public/index.html", data: Buffer.from("<!doctype html><title>fixture</title>hello\n", "utf8") },
   ]);
+  const releaseZip = makeReleaseZip("1.0.0");
+
+  async function uploadReleaseViaUi(buffer) {
+    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.getByRole("button", { name: "Upload release" }).click();
+    const uploadDialog = page.getByRole("dialog");
+    await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
+    await uploadDialog.getByRole("button", { name: "Upload release ZIP" }).click();
+    await uploadDialog.waitFor({ state: "detached" });
+  }
 
   await step("upload a release ZIP through the UI", async () => {
     await page.locator('.tabs a[href*="tab=releases"]').click();
@@ -456,6 +466,49 @@ async function main() {
     await page.locator(".modal .button.primary").click();
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
     await page.screenshot({ path: path.join(evidenceDir, "app-detail.png") });
+  });
+
+  await step("promote a second release; the prior release offers Rollback with a red warning (D86)", async () => {
+    await uploadReleaseViaUi(makeReleaseZip("1.1.0"));
+    await page.getByText("v1.1.0", { exact: true }).waitFor();
+    await page.getByRole("row").filter({ hasText: "v1.1.0" }).getByRole("button", { name: "Promote" }).click();
+    await page.locator(".modal").waitFor();
+    await page.locator(".modal .button.primary").click();
+    await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
+    // v1.0.0 served before: Rollback, danger-styled, warning that migrations are not undone.
+    const priorRow = page.getByRole("row").filter({ hasText: "v1.0.0" });
+    const rollbackBtn = priorRow.getByRole("button", { name: "Rollback" });
+    await rollbackBtn.waitFor();
+    assert.match(await rollbackBtn.getAttribute("class"), /danger/);
+    assert.equal(await priorRow.getByRole("button", { name: "Activate" }).count(), 0);
+    await rollbackBtn.click();
+    const modal = page.locator(".modal");
+    await modal.waitFor();
+    const text = await modal.innerText();
+    assert.match(text, /Rollback does not undo data migrations and may fail/);
+    assert.match(text, /restore a deploy backup instead/);
+    const confirm = modal.getByRole("button", { name: "Roll back" });
+    assert.match(await confirm.getAttribute("class"), /danger/);
+    await page.waitForTimeout(400); // let the modal backdrop transition finish
+    await page.screenshot({ path: path.join(evidenceDir, "rollback-warning.png") });
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await modal.waitFor({ state: "detached" });
+  });
+
+  await step("a third upload stays staged and the Apps page flags it (D86)", async () => {
+    await uploadReleaseViaUi(makeReleaseZip("1.2.0"));
+    await page.getByText("v1.2.0", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.getByRole("columnheader", { name: "Releases" }).waitFor();
+    const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
+    const cell = row.locator('[data-label="Releases"]');
+    const flag = cell.getByRole("link", { name: /1 staged release pending for notes/ });
+    await flag.waitFor();
+    assert.match(await cell.innerText(), /1 staged/);
+    await page.screenshot({ path: path.join(evidenceDir, "apps-staged-flag.png") });
+    await flag.click();
+    await page.getByText("v1.2.0", { exact: true }).waitFor();
+    await page.getByRole("row").filter({ hasText: "v1.2.0" }).getByRole("button", { name: "Promote" }).waitFor();
   });
 
   await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {
@@ -1093,8 +1146,18 @@ async function main() {
     const downloadPromise = page.waitForEvent("download");
     await row.getByRole("button", { name: "Download" }).click();
     await downloadPromise;
+    // Delete the manual row, then the deploy backup promoting v1.1.0 left
+    // behind (D86 step), waiting for each specific row to detach: a bare row
+    // count races the async reload that follows each delete.
     await row.getByRole("button", { name: "Delete…" }).click();
     await page.locator(".modal .button.danger").click();
+    await page.locator(".modal").waitFor({ state: "detached" });
+    await card.locator("tbody tr", { hasText: "Manual" }).waitFor({ state: "detached" });
+    const deployRow = card.locator("tbody tr", { hasText: "Deploy" });
+    await deployRow.getByRole("button", { name: "Delete…" }).click();
+    await page.locator(".modal .button.danger").click();
+    await page.locator(".modal").waitFor({ state: "detached" });
+    await deployRow.waitFor({ state: "detached" });
     await card.getByText("No backups yet").waitFor();
   });
 

@@ -639,7 +639,7 @@
     var liveNote = el("span", { class: "small muted", role: "status" });
     page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, importBtn, newAppBtn));
 
-    var columns = ["App", "Status", "Mode", "Release", "CPU", "Memory", "Data", "Actions"];
+    var columns = ["App", "Status", "Mode", "Release", "Releases", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
       var hint = { CPU: "Sampled worker CPU. 100% equals one logical core.", Memory: "Worker resident memory (RSS).", Data: "Last sampled size of PocketBase data." }[label];
       return el("th", { scope: "col", role: "columnheader", title: hint }, label);
@@ -820,6 +820,10 @@
     return svgIcon("M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0");
   }
 
+  function warningIcon() {
+    return svgIcon("M12 4 3.5 19.5h17L12 4Z M12 10v4.5 M12 17.2v.3");
+  }
+
   /* The row's enable/disable switch shows the action that applies now: Disable
    * for an app that is not disabled, Enable for one that is. Both come from the
    * same api.lifecycleActions() rule as the app page's buttons. */
@@ -837,6 +841,8 @@
     var status = el("span", { class: "app-status-detail" });
     var mode = el("span", null);
     var release = el("span", { class: "mono" });
+    var staged = el("span", { class: "muted" }, "—");
+    var stagedShown = -1;
     var cpu = el("span", null);
     var memory = el("span", null);
     var data = el("span", null);
@@ -859,7 +865,7 @@
     }
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
       cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
-      cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
+      cell("Releases", staged), cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
 
     function applyAdminLink() {
@@ -888,6 +894,24 @@
       updateText(status, detail);
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
+      /* D86: flag staged releases awaiting promotion; rebuild only on change,
+       * since this update runs on every 5 s poll. */
+      var stagedCount = app.staged_releases || 0;
+      if (stagedCount !== stagedShown) {
+        stagedShown = stagedCount;
+        while (staged.firstChild) staged.removeChild(staged.firstChild);
+        staged.className = stagedCount ? "" : "muted";
+        if (stagedCount) {
+          staged.appendChild(el("a", {
+            class: "badge warn releases-pending",
+            href: tabHref(id, "releases"),
+            title: "Open Releases for " + id,
+            "aria-label": stagedCount + " staged release" + (stagedCount === 1 ? "" : "s") + " pending for " + id,
+          }, warningIcon(), document.createTextNode(stagedCount + " staged")));
+        } else {
+          staged.appendChild(document.createTextNode("—"));
+        }
+      }
       updateText(cpu, res.cpu_percent == null ? "—" : res.cpu_percent.toFixed(1) + "%");
       updateText(memory, res.rss_bytes == null ? "—" : api.formatBytes(res.rss_bytes));
       var storage = app.resources && app.resources.storage_bytes;
@@ -2267,8 +2291,10 @@
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (!rel.active) {
-      var verb = rel.staged ? "Promote" : "Activate";
-      var activateBtn = el("button", { type: "button", class: "button primary small" }, verb);
+      /* D86: a release that served before is a rollback; a staged one is promoted. */
+      var rollback = !rel.staged;
+      var verb = rel.staged ? "Promote" : "Rollback";
+      var activateBtn = el("button", { type: "button", class: "button small " + (rollback ? "danger" : "primary") }, verb);
       if (rel.runnable === false) {
         activateBtn.disabled = true;
         activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
@@ -2300,13 +2326,22 @@
     return el("tr", null, versionCell, manifestCell, sizeCell, actions);
   }
 
-  /* D85: Promote is the same activation, named for a release that was never active. */
+  /* D85/D86: Promote and Rollback are the same activation, named for a release that
+   * was never active (Promote) or served before (Rollback). */
   async function activateReleaseFlow(app, version, alertSlot, reload, verb) {
     verb = verb || "Activate";
+    var rollback = verb === "Rollback";
+    var current = (app.state && app.state.active_version) || null;
+    var body = rollback
+      ? el("div", null,
+          alertBox("error", "Rollback does not undo data migrations and may fail.", "v" + version + " will start against the current data, including migrations run by newer releases. To undo a deploy including its data, restore a deploy backup instead."),
+          el("p", { class: "small" }, "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the release starts." + (current ? " If it fails to start, v" + current + " code is restarted once." : "") + " This can take up to about a minute."))
+      : "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the new release starts against the existing pb_data. If it fails to start, the previous code is restarted once — data and migrations are never rolled back. This can take up to about a minute.";
     var confirmed = await confirmDialog({
-      title: verb + " v" + version + "?",
-      body: "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the new release starts against the existing pb_data. If it fails to start, the previous code is restarted once — data and migrations are never rolled back. This can take up to about a minute.",
-      confirmLabel: verb,
+      title: rollback ? "Roll back to v" + version + "?" : verb + " v" + version + "?",
+      body: body,
+      confirmLabel: rollback ? "Roll back" : verb,
+      danger: rollback,
     });
     if (!confirmed) return;
     while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);

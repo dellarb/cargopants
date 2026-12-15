@@ -5191,9 +5191,15 @@
           "hostnames",
           "created_at",
           "pocketbase",
-          "state"
+          "state",
+          "staged_releases"
         ],
         "properties": {
+          "staged_releases": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Releases uploaded but never activated (D85 `staged`), counted at read time (D86). The dashboard flags an app with any on the Apps page."
+          },
           "id": {
             "$ref": "#/components/schemas/AppId"
           },

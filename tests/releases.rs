@@ -71,6 +71,15 @@ async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
         (Some("1.0.0"), Some(false))
     );
     assert_eq!(r["manifest"]["name"], "Notes");
+    // D86: the just-uploaded release is staged, in both the single and list reads.
+    let (s, app) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{app}");
+    assert_eq!(app["staged_releases"], 1, "{app}");
+    let (s, list) = h.get("/api/v1/apps", "/api/v1/apps", Some(BOOTSTRAP)).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["apps"][0]["staged_releases"], 1, "{list}");
     // D8: the hash is over the normalised tree, recomputable independently.
     let manifest = r#"{"version":"1.0.0","pocketbase":"0.43.1","name":"Notes"}"#;
     let mut tree: Vec<(&str, &[u8])> = files.to_vec();
@@ -142,6 +151,11 @@ async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
         .map(|r| r["version"].as_str().unwrap())
         .collect();
     assert_eq!(versions, ["2.0.0", "1.0.0"]);
+    // D86: both uploaded-and-never-activated releases count as staged.
+    let (_, app) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(app["staged_releases"], 2, "{app}");
     assert_eq!(
         entries(&h.p.app_dir("notes").join("tmp")),
         Vec::<String>::new()
