@@ -68,6 +68,8 @@ pub fn release_json(r: &db::ReleaseRow, active: bool, pinned: &str) -> Value {
         "size_bytes": r.size_bytes,
         "uploaded_at": r.uploaded_at,
         "active": active,
+        // D85: never activated; the dashboard offers Promote instead of Activate.
+        "staged": !active && r.activated_at.is_none(),
         // D58: always present; null for a release uploaded with no note.
         "release_notes": r.notes,
         "manifest": manifest,
@@ -300,28 +302,20 @@ impl Platform {
     }
 
     /// App keys are revalidated under the operation lock: a key issued for a deleted
-    /// app (whose ID was reused), a multi-app key whose scope for this app is gone, or a
-    /// key revoked meanwhile cannot drive the operation (D5, D60).
+    /// app (whose ID was reused), a multi-app key whose scope for this app is gone, a key
+    /// revoked meanwhile, or one downgraded below the Deploy this operation needs cannot
+    /// drive it (D5, D60, D85).
     async fn recheck_app_key(&self, id: &str, app_key: Option<&str>) -> Result<(), ApiError> {
         let Some(key_id) = app_key.map(str::to_string) else {
             return Ok(());
         };
         let idc = id.to_string();
-        let found = self
-            .db
+        self.db
             .run(move |c| {
-                let key = db::key_by_id(c, &key_id)?;
-                let scoped = match &key {
-                    Some(k) => db::key_app_permission(c, k, &idc)?.is_some(),
-                    None => false,
-                };
-                Ok::<_, rusqlite::Error>(key.filter(|_| scoped))
+                db::check_key_app_permission(c, &key_id, &idc, crate::keys::AppPermission::Deploy)
             })
-            .await?;
-        match found {
-            None => Err(crate::api::key_error(db::KeyError::Invalid)),
-            Some(k) => k.check_active().map_err(crate::api::key_error),
-        }
+            .await?
+            .map_err(crate::api::key_error)
     }
 
     // ------------------------------------------------------------ releases
@@ -415,6 +409,7 @@ impl Platform {
             manifest: serde_json::to_string(&manifest).expect("manifest JSON"),
             uploaded_at: db::now_string(),
             notes,
+            activated_at: None,
         };
         let (idc, created_at, key, candidate) = (
             id.to_string(),

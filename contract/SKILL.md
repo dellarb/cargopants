@@ -100,18 +100,22 @@ An app-set key issued with `scope.app_management` (D64) may also
 `POST /api/v1/apps` (`{"id": "..."}`, optionally `mode` and `pocketbase`, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
 for an app in its set; read `caller.scope.app_management` before relying on it.
-The created app is yours with Deploy only.
+The created app is yours with the Deploy bundle (Deploy and Upload Releases).
 
-An app key reports what it can do in `caller.effective_permissions` (D61): five
-booleans (`deploy`, `read_records`, `edit_records`, `manage_users`,
+An app key reports what it can do in `caller.effective_permissions` (D61): six
+booleans (`upload_releases`, `deploy`, `read_records`, `edit_records`, `manage_users`,
 `administer_app`); an app-set key gets the same per app in `caller.effective_apps`.
-`administer_app` (D69) is the full grant on that one app: it holds the other four,
+In the dashboard `read_records` and `edit_records` are named DB Read and DB Edit.
+`upload_releases` (D85) uploads release bundles and nothing else: it never runs one,
+and only `deploy` activates (promotes), replaces or deletes a release. Either of the
+two reads `GET /apps/{id}`, `/releases` and `/active`.
+`administer_app` (D69) is the full grant on that one app: it holds the other five,
 the settings and accounts routes, and the app's native superusers
 (`/pocketbase/superusers`: list, create, read, update, delete; `email` and
 write-only `password`; the managed identity is hidden). It never reaches the host,
 keys, or creating and deleting apps. Superusers you create outlive the key. A key issued without `scope.permissions` holds the **legacy
-Deploy bundle**, which is exactly `deploy: true` and the rest `false`: it can
-deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
+Deploy bundle**, which is exactly `upload_releases: true` and `deploy: true` and
+the rest `false`: it can upload, deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
 route (`403 forbidden_scope`). Read this before relying on a route; do not
 probe by trying.
 
@@ -279,7 +283,10 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   plain text and is never rendered or executed. It cannot be changed later: a
   repeat upload of the same version keeps the note stored the first time. It
   is outside the content hash, so it never causes `409 version_conflict`.
-- `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active`.
+- `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active` and
+  `staged` (D85: never activated; the dashboard offers Promote, which is this same
+  `PUT /active`, with the same backup, health check and rollback). A key with only
+  `upload_releases` can upload and list, and a staged upload never touches the running app.
   Each entry carries `release_notes` (string, or `null` for no note and for
   every release uploaded before notes existed).
   `DELETE /api/v1/apps/$APP/releases/<version>` removes an inactive one

@@ -2,6 +2,7 @@
 //! migrations (spec §1). All SQL lives here. Functions take a plain
 //! `&mut Connection` so they are testable without the async wrapper.
 
+use crate::keys::AppPermission;
 use crate::validate;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -314,12 +315,58 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE apps ADD COLUMN pocketbase TEXT NOT NULL DEFAULT '0.43.1' CHECK (length(pocketbase) BETWEEN 1 AND 32);
     ALTER TABLE app_backups ADD COLUMN pocketbase TEXT;
     ",
+    // 19: D85 Upload Releases is its own app permission (bit 64), so both permission columns
+    // widen their CHECK by rebuilding (a CHECK cannot be altered). Every key that held Deploy
+    // keeps its behaviour by also gaining Upload Releases. A release records when it was
+    // first activated (`activated_at`); existing releases count as activated, so only
+    // releases uploaded from now on can be Staged.
+    "
+    CREATE TABLE keys_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        scope_type TEXT NOT NULL CHECK (scope_type IN ('host','app','apps')),
+        app_id TEXT REFERENCES apps(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        revoked_at TEXT,
+        last_used_at TEXT,
+        app_permissions INTEGER NOT NULL DEFAULT 0 CHECK (app_permissions BETWEEN 0 AND 127),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+        CHECK ((scope_type = 'host' AND app_id IS NULL)
+            OR (scope_type = 'app' AND app_id IS NOT NULL)
+            OR (scope_type = 'apps' AND app_id IS NULL))
+    ) STRICT;
+    INSERT INTO keys_new(id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,app_permissions,enabled)
+        SELECT id,name,token_hash,scope_type,app_id,created_at,expires_at,revoked_at,last_used_at,
+               CASE WHEN app_permissions & 1 != 0 THEN app_permissions | 64 ELSE app_permissions END,enabled FROM keys;
+    DROP TABLE keys;
+    ALTER TABLE keys_new RENAME TO keys;
+    CREATE INDEX keys_app ON keys(app_id);
+    CREATE TABLE key_app_scopes_new (
+        key_id TEXT NOT NULL REFERENCES keys(id) ON DELETE CASCADE,
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        permissions INTEGER NOT NULL CHECK (permissions BETWEEN 0 AND 127),
+        PRIMARY KEY (key_id, app_id)
+    ) STRICT;
+    INSERT INTO key_app_scopes_new(key_id,app_id,permissions)
+        SELECT key_id,app_id,CASE WHEN permissions & 1 != 0 THEN permissions | 64 ELSE permissions END FROM key_app_scopes;
+    DROP TABLE key_app_scopes;
+    ALTER TABLE key_app_scopes_new RENAME TO key_app_scopes;
+    CREATE INDEX key_app_scopes_app ON key_app_scopes(app_id);
+    ALTER TABLE releases ADD COLUMN activated_at TEXT;
+    UPDATE releases SET activated_at = uploaded_at;
+    ",
 ];
 
-/// D60: the one migration that rebuilds a table. SQLite's documented rebuild procedure runs
-/// with foreign keys off, and the copy is verified with `foreign_key_check` before they come
-/// back on, so a bad copy refuses to start instead of shipping.
-const REBUILD_MIGRATION: usize = 10;
+/// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
+/// runs with foreign keys off, and the copy is verified with `foreign_key_check` before they
+/// come back on, so a bad copy refuses to start instead of shipping.
+const REBUILD_MIGRATIONS: [usize; 2] = [10, 19];
+
+fn is_rebuild(i: usize) -> bool {
+    REBUILD_MIGRATIONS.contains(&(i + 1))
+}
 
 /// D58: the optional release note, present once the release table exists. Migration 2
 /// creates the column for a fresh database and every later migration adds it when it is
@@ -349,7 +396,7 @@ pub fn migrate(c: &mut Connection) -> Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
         // D60: a table rebuild cannot run with foreign keys enforced (the DROP would cascade
         // into `sessions`). The pragma is a no-op inside a transaction, so it is set around it.
-        let rebuild = i + 1 == REBUILD_MIGRATION;
+        let rebuild = is_rebuild(i);
         if rebuild {
             c.pragma_update(None, "foreign_keys", "OFF")?;
         }
@@ -526,6 +573,8 @@ pub enum KeyError {
     Revoked,
     Expired,
     Disabled,
+    /// The key still reaches the app but no longer holds the permission the operation needs.
+    Forbidden,
 }
 
 impl KeyRow {
@@ -784,12 +833,12 @@ pub fn check_app_slot(c: &Connection, key_id: &str) -> Result<(), SlotError> {
 }
 
 /// D64: publish a newly created app to the creating key in the creation transaction: the
-/// slot is re-checked, and the grant is deploy-only (no PocketBase delegation).
+/// slot is re-checked, and the grant is the Deploy bundle (Deploy + Upload Releases; no PocketBase delegation).
 pub fn grant_created_app(tx: &Transaction, key_id: &str, app_id: &str) -> Result<(), SlotError> {
     check_app_slot(tx, key_id)?;
     tx.execute(
         "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,?3)",
-        params![key_id, app_id, 1],
+        params![key_id, app_id, crate::keys::AppPermissions::DEPLOY_BUNDLE],
     )
     .map_err(|_| SlotError::NotAllowed)?;
     Ok(())
@@ -844,6 +893,32 @@ pub fn key_app_permission(
             .optional(),
         _ => Ok(None),
     }
+}
+
+/// D85/D69: does this key, right now, hold `required` on this app, expanded the way route
+/// enforcement reads it (Administer App holds every ordinary grant) and from the addressed
+/// app's own entry only (D60)? A key with no entry for the app is `Invalid` (indistinguishable
+/// from a missing app); an entry without the permission is `Forbidden`. Active-state is checked
+/// too, so in-flight operations recheck everything in one place.
+pub fn check_key_app_permission(
+    c: &Connection,
+    key_id: &str,
+    app_id: &str,
+    required: crate::keys::AppPermission,
+) -> rusqlite::Result<Result<(), KeyError>> {
+    let Some(key) = key_by_id(c, key_id)? else {
+        return Ok(Err(KeyError::Invalid));
+    };
+    let Some(bits) = key_app_permission(c, &key, app_id)? else {
+        return Ok(Err(KeyError::Invalid));
+    };
+    if let Err(e) = key.check_active() {
+        return Ok(Err(e));
+    }
+    if crate::keys::AppPermissions::effective_bits(bits) & required as u8 == 0 {
+        return Ok(Err(KeyError::Forbidden));
+    }
+    Ok(Ok(()))
 }
 
 pub fn key_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<KeyRow>> {
@@ -2292,9 +2367,12 @@ pub struct ReleaseRow {
     pub uploaded_at: String,
     /// D58: the optional plain-text note supplied once at upload; never edited afterwards.
     pub notes: Option<String>,
+    /// D85: when the release first became active; `None` is Staged.
+    pub activated_at: Option<String>,
 }
 
-const RELEASE_COLS: &str = "version,content_hash,size_bytes,manifest,uploaded_at,notes";
+const RELEASE_COLS: &str =
+    "version,content_hash,size_bytes,manifest,uploaded_at,notes,activated_at";
 
 fn release_row(r: &rusqlite::Row) -> rusqlite::Result<ReleaseRow> {
     Ok(ReleaseRow {
@@ -2304,6 +2382,7 @@ fn release_row(r: &rusqlite::Row) -> rusqlite::Result<ReleaseRow> {
         manifest: r.get(3)?,
         uploaded_at: r.get(4)?,
         notes: r.get(5)?,
+        activated_at: r.get(6)?,
     })
 }
 
@@ -2339,7 +2418,7 @@ pub enum InsertRelease {
 }
 
 /// Check that the app is still the instance the request started with (`created_at`) and,
-/// for app keys, that the key still holds this app's scope (D60) and is active, inside the
+/// for app keys, that the key is active and still holds Upload Releases on this app (D60, D85), inside the
 /// caller's transaction.
 pub fn authorise_release_upload(
     tx: &Connection,
@@ -2347,16 +2426,10 @@ pub fn authorise_release_upload(
     created_at: &str,
     app_key_id: Option<&str>,
 ) -> rusqlite::Result<Result<AppRow, InsertRelease>> {
-    if let Some(key_id) = app_key_id {
-        let Some(key) = key_by_id(tx, key_id)? else {
-            return Ok(Err(InsertRelease::Key(KeyError::Invalid)));
-        };
-        if key_app_permission(tx, &key, app_id)?.is_none() {
-            return Ok(Err(InsertRelease::Key(KeyError::Invalid)));
-        }
-        if let Err(e) = key.check_active() {
-            return Ok(Err(InsertRelease::Key(e)));
-        }
+    if let Some(key_id) = app_key_id
+        && let Err(e) = check_key_app_permission(tx, key_id, app_id, AppPermission::UploadReleases)?
+    {
+        return Ok(Err(InsertRelease::Key(e)));
     }
     Ok(match get_app(tx, app_id)? {
         Some(a) if a.lifecycle != "deleting" && a.created_at == created_at => Ok(a),
@@ -2474,16 +2547,10 @@ pub fn delete_release(
     app_key_id: Option<&str>,
 ) -> rusqlite::Result<DeleteRelease> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(key_id) = app_key_id {
-        let Some(key) = key_by_id(&tx, key_id)? else {
-            return Ok(DeleteRelease::Key(KeyError::Invalid));
-        };
-        if key_app_permission(&tx, &key, app_id)?.is_none() {
-            return Ok(DeleteRelease::Key(KeyError::Invalid));
-        }
-        if let Err(e) = key.check_active() {
-            return Ok(DeleteRelease::Key(e));
-        }
+    if let Some(key_id) = app_key_id
+        && let Err(e) = check_key_app_permission(&tx, key_id, app_id, AppPermission::Deploy)?
+    {
+        return Ok(DeleteRelease::Key(e));
     }
     let Some(app) = get_app(&tx, app_id)?.filter(|a| a.lifecycle != "deleting") else {
         return Ok(DeleteRelease::AppNotFound);
@@ -3092,6 +3159,13 @@ pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlit
            last_activation = COALESCE(?5, last_activation), activation_intent = NULL WHERE id = ?1",
         params![app_id, lifecycle, f.active_version, f.health, f.last],
     )?;
+    // D85: a release that is active has been activated; the first time is kept.
+    if let Some(version) = f.active_version {
+        tx.execute(
+            "UPDATE releases SET activated_at = COALESCE(activated_at, ?3) WHERE app_id = ?1 AND version = ?2",
+            params![app_id, version, now_string()],
+        )?;
+    }
     if let Some(mode) = f.mode {
         upsert_var(
             &tx,
@@ -3340,7 +3414,7 @@ mod tests {
         let mut old = Connection::open_in_memory().unwrap();
         old.pragma_update(None, "foreign_keys", "ON").unwrap();
         for (i, sql) in MIGRATIONS[..17].iter().enumerate() {
-            let rebuild = i + 1 == REBUILD_MIGRATION;
+            let rebuild = is_rebuild(i);
             if rebuild {
                 old.pragma_update(None, "foreign_keys", "OFF").unwrap();
             }
@@ -3608,6 +3682,161 @@ mod tests {
     }
 
     #[test]
+    fn upload_releases_migration_keeps_every_deploy_grant_and_stages_only_new_releases() {
+        // D85: a schema-18 database. Every key or scope entry holding Deploy gains Upload
+        // Releases (64) and nothing else changes; existing releases count as activated.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..18].iter().enumerate() {
+            let rebuild = is_rebuild(i);
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            migrate_step(&mut old, i, sql).unwrap();
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+        for (n, id) in ["alpha", "bravo"].into_iter().enumerate() {
+            old.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid) VALUES(?1,?1||'.example.test',?2,'undeployed','unknown','t',?3)",
+                params![id, 20001 + n as i64, 30001 + n as i64],
+            )
+            .unwrap();
+        }
+        for (id, scope, app, bits) in [
+            ("k_host000000000000", "host", None, 0),
+            ("k_legacy0000000000", "app", Some("alpha"), 1),
+            ("k_granular00000000", "app", Some("alpha"), 32 | 1 | 2),
+            ("k_readonly00000000", "app", Some("alpha"), 32 | 2),
+            ("k_apps000000000000", "apps", None, 0),
+        ] {
+            old.execute(
+                "INSERT INTO keys(id,name,token_hash,scope_type,app_id,created_at,app_permissions) VALUES(?1,?1,?1,?2,?3,'t',?4)",
+                params![id, scope, app, bits],
+            )
+            .unwrap();
+        }
+        for (app, bits) in [("alpha", 1), ("bravo", 2 | 4)] {
+            old.execute(
+                "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES('k_apps000000000000',?1,?2)",
+                params![app, bits],
+            )
+            .unwrap();
+        }
+        old.execute(
+            "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES('alpha','1','sha256:aa',1,'{}','u1')",
+            [],
+        )
+        .unwrap();
+        migrate(&mut old).unwrap();
+        let bits = |id: &str| key_by_id(&old, id).unwrap().unwrap().app_permissions;
+        assert_eq!(bits("k_host000000000000"), 0);
+        assert_eq!(bits("k_legacy0000000000"), 1 | 64);
+        assert_eq!(bits("k_granular00000000"), 32 | 1 | 2 | 64);
+        assert_eq!(
+            bits("k_readonly00000000"),
+            32 | 2,
+            "a key without Deploy gains nothing"
+        );
+        let scopes = key_app_scopes(&old, "k_apps000000000000").unwrap();
+        assert_eq!(
+            scopes
+                .iter()
+                .map(|s| (s.app.as_str(), s.permissions))
+                .collect::<Vec<_>>(),
+            vec![("alpha", 1 | 64), ("bravo", 2 | 4)]
+        );
+        // The widened CHECKs accept the new bit and still refuse a bit that does not exist.
+        old.execute(
+            "UPDATE keys SET app_permissions = 127 WHERE id='k_legacy0000000000'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            old.execute(
+                "UPDATE keys SET app_permissions = 128 WHERE id='k_legacy0000000000'",
+                []
+            )
+            .is_err()
+        );
+        assert!(
+            old.execute("UPDATE key_app_scopes SET permissions = 128", [])
+                .is_err()
+        );
+        // An existing release is activated; a new upload is Staged until it first becomes active.
+        assert_eq!(
+            get_release(&old, "alpha", "1")
+                .unwrap()
+                .unwrap()
+                .activated_at
+                .as_deref(),
+            Some("u1")
+        );
+        let tx = old.transaction().unwrap();
+        insert_release_row(
+            &tx,
+            "alpha",
+            &ReleaseRow {
+                version: "2".into(),
+                content_hash: "sha256:bb".into(),
+                size_bytes: 1,
+                manifest: "{}".into(),
+                uploaded_at: "u2".into(),
+                notes: None,
+                activated_at: None,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            get_release(&old, "alpha", "2")
+                .unwrap()
+                .unwrap()
+                .activated_at,
+            None
+        );
+        let finish = |old: &mut Connection, version: &str| {
+            finish_operation(
+                old,
+                "alpha",
+                &Finish {
+                    active_version: Some(version),
+                    health: None,
+                    last: None,
+                    mode: None,
+                },
+            )
+            .unwrap();
+        };
+        finish(&mut old, "1");
+        assert_eq!(
+            get_release(&old, "alpha", "2")
+                .unwrap()
+                .unwrap()
+                .activated_at,
+            None,
+            "a revert to 1 stamps only 1"
+        );
+        finish(&mut old, "2");
+        let first = get_release(&old, "alpha", "2")
+            .unwrap()
+            .unwrap()
+            .activated_at;
+        assert!(first.is_some());
+        finish(&mut old, "1");
+        finish(&mut old, "2");
+        assert_eq!(
+            get_release(&old, "alpha", "2")
+                .unwrap()
+                .unwrap()
+                .activated_at,
+            first,
+            "the first activation is kept"
+        );
+    }
+
+    #[test]
     fn app_management_upgrade_is_lossless_and_the_slot_follows_the_stored_row() {
         // A schema-10 database with a pre-D64 app-set key upgrades to 11 with that key
         // untouched and holding neither duty.
@@ -3649,9 +3878,13 @@ mod tests {
             key_app_management(&c, "k_old0000000000000").unwrap(),
             KeyAppManagement::default()
         );
+        // D85: the migrated Deploy grant also holds Upload Releases (64).
         assert_eq!(
             key_app_scopes(&c, "k_old0000000000000").unwrap(),
-            vec![grant("alpha")]
+            vec![KeyAppScope {
+                app: "alpha".into(),
+                permissions: 1 | 64
+            }]
         );
         assert_eq!(
             check_app_slot(&c, "k_old0000000000000"),
@@ -3765,9 +3998,10 @@ mod tests {
         }
         migrate(&mut old).unwrap();
         let bits = |id: &str| key_by_id(&old, id).unwrap().unwrap().app_permissions;
-        assert_eq!(bits("k_single00000000a"), 32 | 1 | 8);
+        // D85: every Deploy grant gains Upload Releases (64); no other grant does.
+        assert_eq!(bits("k_single00000000a"), 32 | 1 | 8 | 64);
         assert_eq!(bits("k_single00000000b"), 32 | 2 | 4);
-        assert_eq!(bits("k_legacy00000000c"), 1);
+        assert_eq!(bits("k_legacy00000000c"), 1 | 64);
         let scoped = |app: &str| -> u8 {
             old.query_row(
                 "SELECT permissions FROM key_app_scopes WHERE key_id='k_apps000000000dd' AND app_id=?1",
@@ -3824,8 +4058,15 @@ mod tests {
         let legacy = key_by_id(&old, "k_legacy0000000000").unwrap().unwrap();
         assert_eq!(legacy.scope_type, "app");
         assert_eq!(legacy.app_id.as_deref(), Some("alpha"));
-        assert_eq!(legacy.app_permissions, 1);
-        assert_eq!(key_app_permission(&old, &legacy, "alpha").unwrap(), Some(1));
+        assert_eq!(
+            legacy.app_permissions,
+            1 | 64,
+            "D85: a legacy Deploy key gains Upload"
+        );
+        assert_eq!(
+            key_app_permission(&old, &legacy, "alpha").unwrap(),
+            Some(1 | 64)
+        );
         assert_eq!(key_app_permission(&old, &legacy, "bravo").unwrap(), None);
 
         // The explicit set: per-app bits, no union, ordered by app ID, listed per app.

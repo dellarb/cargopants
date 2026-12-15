@@ -87,6 +87,8 @@ mod tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AppPermission {
+    /// D85: upload immutable release bundles; never runs them.
+    UploadReleases = 64,
     Deploy = 1,
     ReadRecords = 2,
     EditRecords = 4,
@@ -97,6 +99,7 @@ pub enum AppPermission {
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppPermissions {
+    upload_releases: bool,
     deploy: bool,
     read_records: bool,
     edit_records: bool,
@@ -108,8 +111,13 @@ impl AppPermissions {
     // An explicit empty object must survive storage as a granular key.
     pub const GRANULAR: u8 = 1 << 5;
 
+    /// D85: what a key issued without an explicit permission set holds, and what a created
+    /// app grants its creating key: the Deploy bundle, which now includes Upload Releases.
+    pub const DEPLOY_BUNDLE: u8 = AppPermission::Deploy as u8 | AppPermission::UploadReleases as u8;
+
     pub fn bits(self) -> u8 {
-        u8::from(self.deploy)
+        u8::from(self.upload_releases) << 6
+            | u8::from(self.deploy)
             | u8::from(self.read_records) << 1
             | u8::from(self.edit_records) << 2
             | u8::from(self.manage_users) << 3
@@ -120,7 +128,8 @@ impl AppPermissions {
     /// the app, so enforcement and discovery both read this expansion; the stored bits stay
     /// exactly what the issuer chose, and the other four switches never imply Administer.
     pub fn effective_bits(bits: u8) -> u8 {
-        const ALL: u8 = AppPermission::Deploy as u8
+        const ALL: u8 = AppPermission::UploadReleases as u8
+            | AppPermission::Deploy as u8
             | AppPermission::ReadRecords as u8
             | AppPermission::EditRecords as u8
             | AppPermission::ManageUsers as u8
@@ -135,6 +144,7 @@ impl AppPermissions {
     pub fn from_bits(bits: u8) -> Self {
         use AppPermission::*;
         Self {
+            upload_releases: bits & UploadReleases as u8 != 0,
             deploy: bits & Deploy as u8 != 0,
             read_records: bits & ReadRecords as u8 != 0,
             edit_records: bits & EditRecords as u8 != 0,

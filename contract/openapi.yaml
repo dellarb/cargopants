@@ -608,6 +608,7 @@ paths:
       x-phase: 1
       x-scopes: [host, app]
       x-app-permission: deploy
+      x-app-permission-also: upload_releases
       responses:
         "200":
           description: App.
@@ -935,6 +936,7 @@ paths:
       x-phase: 2
       x-scopes: [host, app]
       x-app-permission: deploy
+      x-app-permission-also: upload_releases
       responses:
         "200":
           description: Releases, newest upload first.
@@ -948,6 +950,7 @@ paths:
                     type: array
                     items: {$ref: "#/components/schemas/Release"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
     post:
       tags: [releases]
@@ -981,7 +984,7 @@ paths:
       x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
-      x-app-permission: deploy
+      x-app-permission: upload_releases
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
         - $ref: "#/components/parameters/ReleaseNotes"
@@ -1003,6 +1006,7 @@ paths:
               schema: {$ref: "#/components/schemas/ReleaseUploaded"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
@@ -1033,6 +1037,7 @@ paths:
       responses:
         "204": {description: Deleted.}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
   /api/v1/apps/{id}/active:
@@ -1046,6 +1051,7 @@ paths:
       x-phase: 2
       x-scopes: [host, app]
       x-app-permission: deploy
+      x-app-permission-also: upload_releases
       responses:
         "200":
           description: Activation view. Poll after a timed-out or lost PUT response.
@@ -1053,6 +1059,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/ActiveView"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
     put:
       tags: [releases]
@@ -1105,6 +1112,7 @@ paths:
               schema: {$ref: "#/components/schemas/ActivationResult"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
@@ -2874,9 +2882,10 @@ components:
     Release:
       type: object
       additionalProperties: false
-      required: [version, content_hash, size_bytes, uploaded_at, active, release_notes, manifest, runnable]
+      required: [version, content_hash, size_bytes, uploaded_at, active, staged, release_notes, manifest, runnable]
       properties:
         version: {$ref: "#/components/schemas/Version"}
+        staged: {type: boolean, description: "D85: never activated and not active now. The dashboard offers Promote for it; activation is the same `PUT /active`. A release that existed before D85 counts as activated."}
         runnable: {type: boolean, description: "D84: the manifest's `pocketbase` equals the app's pinned runtime, so the release can be activated. False for a release staged for a runtime upgrade."}
         content_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$", description: D8.}
         size_bytes: {type: integer, description: Uncompressed bytes on disk.}
@@ -3061,10 +3070,11 @@ components:
         app: {$ref: "#/components/schemas/AppId"}
         permissions: {$ref: "#/components/schemas/AppKeyPermissions"}
     AppKeyPermissions:
-      description: "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `deploy` on and the other four switches off (D61). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it."
+      description: "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `upload_releases` and `deploy` on and the other four switches off (D61, D85). `upload_releases` uploads immutable release bundles without running them; only `deploy` activates, replaces or deletes a release, and either switch reads the release views (D85). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it."
       type: object
       additionalProperties: false
       properties:
+        upload_releases: {type: boolean, default: false}
         deploy: {type: boolean, default: false}
         read_records: {type: boolean, default: false}
         edit_records: {type: boolean, default: false}

@@ -3,7 +3,16 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D84)
+## V1 candidate (decisions D1–D85)
+
+- Manual release promotion (D85). **Upload Releases** is a new, independent app permission:
+  it uploads an immutable release bundle and never runs it, so a CI key can stage a build
+  without being able to deploy it. **Deploy** alone promotes (activates) a staged release,
+  with the same backup, health check and rollback as before. A release that was never
+  active shows as **Staged** with a **Promote** button. Either permission reads the app
+  detail, release list and active version. Existing keys that held Deploy gain Upload
+  Releases, Administer App includes it, and a created app grants its creator both. The
+  dashboard now says DB Read, DB Edit and Administer App; the API names are unchanged.
 
 - Per-app PocketBase runtimes (D84). The image bundles a checksum-verified catalogue
   (0.42.3 and 0.43.1) and every app is pinned to one exact version: chosen at creation (API

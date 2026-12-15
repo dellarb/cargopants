@@ -2245,8 +2245,9 @@
   function buildReleaseRow(app, rel, alertSlot, reload) {
     var versionCell = el("td", { class: "hash-cell" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
-    if (rel.active) versionCell.appendChild(document.createTextNode(" "));
+    if (rel.active || rel.staged) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
+    if (rel.staged) versionCell.appendChild(badge("Staged", "info"));
     if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
     versionCell.appendChild(el("div", { class: "mono small muted" }, rel.content_hash));
     var manifest = rel.manifest || {};
@@ -2266,13 +2267,14 @@
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (!rel.active) {
-      var activateBtn = el("button", { type: "button", class: "button primary small" }, "Activate");
+      var verb = rel.staged ? "Promote" : "Activate";
+      var activateBtn = el("button", { type: "button", class: "button primary small" }, verb);
       if (rel.runnable === false) {
         activateBtn.disabled = true;
         activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
       }
       activateBtn.addEventListener("click", function () {
-        activateReleaseFlow(app, rel.version, alertSlot, reload);
+        activateReleaseFlow(app, rel.version, alertSlot, reload, verb);
       });
       actionRow.appendChild(activateBtn);
       var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");
@@ -2298,11 +2300,13 @@
     return el("tr", null, versionCell, manifestCell, sizeCell, actions);
   }
 
-  async function activateReleaseFlow(app, version, alertSlot, reload) {
+  /* D85: Promote is the same activation, named for a release that was never active. */
+  async function activateReleaseFlow(app, version, alertSlot, reload, verb) {
+    verb = verb || "Activate";
     var confirmed = await confirmDialog({
-      title: "Activate v" + version + "?",
+      title: verb + " v" + version + "?",
       body: "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the new release starts against the existing pb_data. If it fails to start, the previous code is restarted once — data and migrations are never rolled back. This can take up to about a minute.",
-      confirmLabel: "Activate",
+      confirmLabel: verb,
     });
     if (!confirmed) return;
     while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
@@ -3734,28 +3738,31 @@
 
   /* D60: one app's permission bits as a short, readable list. */
   var KEY_PERMISSION_LABELS = [
+    ["upload_releases", "upload"],
     ["deploy", "deploy"],
-    ["read_records", "read"],
-    ["edit_records", "edit"],
+    ["read_records", "db read"],
+    ["edit_records", "db edit"],
     ["manage_users", "users"],
-    ["administer_app", "admin"],
+    ["administer_app", "administer"],
   ];
 
-  /* D69: the wizard's columns, one per switch. Full Admin is the full grant for one app
+  /* D69: the wizard's columns, one per switch. Administer App is the full grant for one app
      and its label says so, including the native superuser accounts. Each column carries
      `help`: the heading's tooltip and the checkbox's accessible description, so the wizard
      needs no paragraph of explanation beneath the grid. */
   var KEY_PERMISSION_COLUMNS = [
+    { key: "upload_releases", name: "Upload Releases", head: "Upload Releases",
+      help: "Upload release bundles without running them; a release goes live only when someone with Deploy promotes it" },
     { key: "deploy", name: "Deploy", head: "Deploy",
-      help: "Releases, start/stop/restart, variables and logs" },
-    { key: "read_records", name: "Read", head: "Read",
+      help: "Promote and activate releases, start/stop/restart, variables and logs" },
+    { key: "read_records", name: "DB Read", head: "DB Read",
       help: "Read the app's PocketBase records" },
-    { key: "edit_records", name: "Edit", head: "Edit",
-      help: "Create, change and delete the app's PocketBase records (includes Read)" },
+    { key: "edit_records", name: "DB Edit", head: "DB Edit",
+      help: "Create, change and delete the app's PocketBase records (includes DB Read)" },
     { key: "manage_users", name: "Users", head: "Users",
       help: "Create, change and delete the app's PocketBase user records" },
-    { key: "administer_app", name: "Full Admin", head: "Full Admin",
-      help: "Everything here: the other four, app settings, custom accounts and native PocketBase superusers" },
+    { key: "administer_app", name: "Administer App", head: "Administer App",
+      help: "Everything here: the other five, app settings, custom accounts and native PocketBase superusers" },
   ];
 
   function permissionSummary(permissions) {
@@ -4145,33 +4152,33 @@
         permissions[col.key] = box;
         return el("label", { class: "perm-cell" }, box, el("span", { class: "perm-text" }, col.name));
       });
-      // Interface-only linking: Full Admin selects the four ordinary grants, clearing any
-      // ordinary grant clears Full Admin, Edit needs Read and clearing Read clears Edit.
-      // Selecting all four by hand never selects Full Admin; the API stores exactly what
-      // is sent.
+      // Interface-only linking: Administer App selects the five ordinary grants, clearing any
+      // ordinary grant clears Administer App, DB Edit needs DB Read and clearing DB Read
+      // clears DB Edit. Selecting all five by hand never selects Administer App; the API
+      // stores exactly what is sent.
       function link(changed) {
         var p = permissions;
         if (changed === "administer_app") {
           if (p.administer_app.checked) {
-            ["deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { p[k].checked = true; });
+            ["upload_releases", "deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { p[k].checked = true; });
           }
           return;
         }
         if (changed === "edit_records" && p.edit_records.checked) p.read_records.checked = true;
         if (changed === "read_records" && !p.read_records.checked) p.edit_records.checked = false;
-        // Clearing any ordinary grant means the row is no longer full Full Admin.
+        // Clearing any ordinary grant means the row is no longer Administer App.
         if (!p[changed].checked) p.administer_app.checked = false;
       }
       Object.keys(permissions).forEach(function (key) {
         permissions[key].addEventListener("change", function () { link(key); });
       });
-      // Load a stored grant set. Full Admin holds every ordinary grant, so it shows them
+      // Load a stored grant set. Administer App holds every ordinary grant, so it shows them
       // checked; saving then states the same effective grants.
       function setPermissions(perms) {
         perms = perms || {};
         Object.keys(permissions).forEach(function (key) { permissions[key].checked = !!perms[key]; });
         if (perms.administer_app) {
-          ["deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { permissions[k].checked = true; });
+          ["upload_releases", "deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { permissions[k].checked = true; });
         }
       }
       // Every app gets the full grant when an operator creates it from this wizard, so the

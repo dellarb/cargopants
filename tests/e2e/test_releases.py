@@ -148,9 +148,15 @@ class ReleaseFlows(unittest.TestCase):
             s, _, b = gw.set_vars("notes", {"NOTES_GREETING": {"value": "hello"}, "NOTES_SECRET": {"value": SECRET, "secret": True},
                                             "NOTES_PROBE": {"value": json.dumps([env_name("BOOTSTRAP_KEY"), env_name("ENCRYPTION_KEY"), "OTHER_APP_VAR"])}}, key)
             self.assertEqual((s, b["restart"]["outcome"]), (200, "dormant"), b)
+            # D85: a release that was uploaded and never activated is Staged (the failed
+            # attempt above did not change that), and promoting it is the same activation.
+            s, _, listed = gw.api("GET", "/api/v1/apps/notes/releases", key=key)
+            self.assertEqual([(r["version"], r["staged"]) for r in listed["releases"]], [("1.0.0", True)], listed)
             # Activate v1: validated, then stopped (on-demand, was dormant); first request wakes it.
             s, _, b = gw.activate("notes", "1.0.0", key)
             self.assertEqual((s, b["outcome"], b["active_version"], b["record"]["recovery"]), (200, "activated", "1.0.0", "not_needed"), b)
+            s, _, listed = gw.api("GET", "/api/v1/apps/notes/releases", key=key)
+            self.assertEqual([(r["version"], r["active"], r["staged"]) for r in listed["releases"]], [("1.0.0", True, False)], listed)
             self.assertEqual((b["state"]["lifecycle"], b["state"]["health"], b["state"]["runtime"]), ("deployed", "ok", "stopped"))
             self.assertEqual(gw.activate("notes", "1.0.0", key)[2]["outcome"], "unchanged")
             s, _, page = gw.host(HOST)

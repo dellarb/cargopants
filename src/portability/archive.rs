@@ -735,6 +735,7 @@ pub(crate) fn release_row(
         // Re-validated with the same rule as an upload; an archive cannot import a note the
         // API would have refused.
         notes: release::clean_notes(opened.metadata.release_notes.as_deref()).map_err(invalid)?,
+        activated_at: None,
     })
 }
 

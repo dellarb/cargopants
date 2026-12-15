@@ -449,8 +449,9 @@ async function main() {
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   });
 
-  await step("activate the release through the UI", async () => {
-    await page.getByRole("button", { name: "Activate" }).first().click();
+  await step("promote the staged release through the UI (D85)", async () => {
+    await page.getByText("Staged", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Promote" }).first().click();
     await page.locator(".modal").waitFor();
     await page.locator(".modal .button.primary").click();
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
@@ -768,7 +769,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Create app", exact: true }).click();
     // Back on the grid, the new app is listed with the full grant already ticked.
     await dialog.locator("strong", { hasText: "Step 2 of 2" }).waitFor({ state: "visible" });
-    for (const label of ["Deploy", "Read", "Edit", "Users", "Full Admin"]) {
+    for (const label of ["Upload Releases", "Deploy", "DB Read", "DB Edit", "Users", "Administer App"]) {
       assert.equal(await dialog.getByLabel(label + " on popupnotes").isChecked(), true,
         "a new app arrives with the full grant: " + label);
     }
@@ -782,7 +783,7 @@ async function main() {
     } finally {
       allowHttpErrors = false;
     }
-    assert.equal(await dialog.getByLabel("Full Admin on popupnotes").isChecked(), true, "the created app keeps its grants for the retry");
+    assert.equal(await dialog.getByLabel("Administer App on popupnotes").isChecked(), true, "the created app keeps its grants for the retry");
     await dialog.getByRole("button", { name: "Finish and create key" }).click();
     await dialog.getByLabel(/New key token/).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
@@ -1198,7 +1199,7 @@ async function main() {
     await dialog.getByLabel("New app ID").fill("wizardapp");
     await dialog.getByRole("button", { name: "Create app", exact: true }).click();
     await dialog.locator("strong", { hasText: "Step 2 of 2" }).waitFor({ state: "visible" });
-    assert.equal(await dialog.getByLabel("Full Admin on wizardapp").isChecked(), true,
+    assert.equal(await dialog.getByLabel("Administer App on wizardapp").isChecked(), true,
       "the app created here comes back with the full grant");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await page.goto(baseUrl + "/#/apps");
@@ -1316,7 +1317,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Next" }).click();
     // Step 2: take one app out of the set (no switch of its own is on) and narrow the other.
     await dialog.getByLabel("Deploy on notes").uncheck();
-    await dialog.getByLabel("Read on wizardapp").check();
+    await dialog.getByLabel("DB Read on wizardapp").check();
     await page.screenshot({ path: path.join(evidenceDir, "key-edit-wizard.png") });
     await dialog.getByRole("button", { name: "Finish and save" }).click();
     // An edit never shows a token; it saves and returns to the list.
@@ -1336,7 +1337,7 @@ async function main() {
     }
   });
 
-  await step("the key wizard's Full Admin column links grants, tooltips the headings and names superuser access (D69)", async () => {
+  await step("the key wizard's Administer App column links grants, tooltips the headings and names superuser access (D69)", async () => {
     await page.goto(baseUrl + "/#/keys");
     await page.getByRole("heading", { name: "API keys" }).waitFor();
     await page.locator(".card", { hasText: "App keys" }).getByRole("button", { name: "+ New key" }).click();
@@ -1344,52 +1345,52 @@ async function main() {
     await dialog.getByLabel("Key name", { exact: true }).fill("full admin key");
     await dialog.getByRole("button", { name: "Next" }).click();
     // Every heading explains itself on hover; there is no paragraph of prose beneath the grid.
-    await dialog.getByLabel(/^Full Admin on wizardapp/).waitFor();
+    await dialog.getByLabel(/^Administer App on wizardapp/).waitFor();
     const heads = dialog.locator(".perm-head .perm-col");
-    assert.deepEqual(await heads.allInnerTexts(), ["Deploy", "Read", "Edit", "Users", "Full Admin"],
-      "the fifth column is renamed Full Admin here");
+    assert.deepEqual(await heads.allInnerTexts(), ["Upload Releases", "Deploy", "DB Read", "DB Edit", "Users", "Administer App"],
+      "the sixth column is renamed Administer App here");
     const tips = await heads.evaluateAll(nodes => nodes.map(n => n.getAttribute("title")));
     for (const tip of tips) assert.ok(tip && tip.length > 10, "every heading carries a tooltip: " + tips.join(" | "));
-    assert.match(tips[4], /native PocketBase superusers/);
+    assert.match(tips[5], /native PocketBase superusers/);
     assert.equal(await dialog.getByText(/Only these apps are reachable/).count(), 0, "the prose block is gone");
     assert.equal(await dialog.getByText(/It never includes host access, keys/).count(), 0, "the prose block is gone");
     const box = (name) => dialog.getByLabel(name + " on wizardapp");
     // Inclusion is a tick, so the first tick is what puts the app in the set.
     await box("Deploy").check();
     const state = async () => ({
-      deploy: await box("Deploy").isChecked(), read: await box("Read").isChecked(),
-      edit: await box("Edit").isChecked(), users: await box("Users").isChecked(),
-      admin: await box("Full Admin").isChecked(),
+      deploy: await box("Deploy").isChecked(), read: await box("DB Read").isChecked(),
+      edit: await box("DB Edit").isChecked(), users: await box("Users").isChecked(),
+      admin: await box("Administer App").isChecked(),
     });
-    // The aria name of Full Admin says what it includes.
-    assert.match(await dialog.locator('input[aria-label^="Full Admin on wizardapp"]').getAttribute("aria-label"), /superuser/);
-    // Selecting every ordinary grant by hand never selects Full Admin.
-    for (const name of ["Read", "Edit", "Users"]) await box(name).check();
+    // The aria name of Administer App says what it includes.
+    assert.match(await dialog.locator('input[aria-label^="Administer App on wizardapp"]').getAttribute("aria-label"), /superuser/);
+    // Selecting every ordinary grant by hand never selects Administer App.
+    for (const name of ["DB Read", "DB Edit", "Users"]) await box(name).check();
     assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: true, admin: false });
-    // Full Admin selects all ordinary grants; clearing one clears Full Admin and nothing else.
+    // Administer App selects all ordinary grants; clearing one clears Administer App and nothing else.
     await box("Users").uncheck();
-    await box("Full Admin").check();
+    await box("Administer App").check();
     assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: true, admin: true });
     await box("Users").uncheck();
     assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: false, admin: false });
     // Edit needs Read; clearing Read clears Edit.
-    await box("Read").uncheck();
+    await box("DB Read").uncheck();
     assert.deepEqual(await state(), { deploy: true, read: false, edit: false, users: false, admin: false });
-    await box("Edit").check();
+    await box("DB Edit").check();
     assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: false, admin: false });
-    await box("Read").uncheck();
-    assert.equal(await box("Edit").isChecked(), false);
+    await box("DB Read").uncheck();
+    assert.equal(await box("DB Edit").isChecked(), false);
     // One compact row per app on desktop: the app and all five boxes share a line.
-    await dialog.getByLabel("Read on notes").check();
+    await dialog.getByLabel("DB Read on notes").check();
     const ys = [];
-    for (const label of ["Deploy on wizardapp", "Read on wizardapp", "Edit on wizardapp", "Users on wizardapp", "Full Admin on wizardapp"]) {
+    for (const label of ["Deploy on wizardapp", "DB Read on wizardapp", "DB Edit on wizardapp", "Users on wizardapp", "Administer App on wizardapp"]) {
       ys.push(Math.round((await dialog.getByLabel(label).boundingBox()).y));
     }
     assert.ok(Math.max(...ys) - Math.min(...ys) <= 3, "one line per app: " + ys.join(","));
-    const notesY = (await dialog.getByLabel("Read on notes").boundingBox()).y;
+    const notesY = (await dialog.getByLabel("DB Read on notes").boundingBox()).y;
     assert.ok(Math.abs(notesY - ys[0]) > 10, "the other app is on its own row");
-    await dialog.getByLabel("Read on notes").uncheck();
-    await box("Full Admin").check();
+    await dialog.getByLabel("DB Read on notes").uncheck();
+    await box("Administer App").check();
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(evidenceDir, "key-wizard-admin-desktop.png") });
     const wide = page.viewportSize();
@@ -1412,7 +1413,7 @@ async function main() {
     const edit = page.locator("dialog");
     await edit.getByLabel("Key name", { exact: true }).fill("full admin key 2");
     await edit.getByRole("button", { name: "Next" }).click();
-    assert.equal(await edit.getByLabel(/^Full Admin on wizardapp/).isChecked(), true);
+    assert.equal(await edit.getByLabel(/^Administer App on wizardapp/).isChecked(), true);
     await edit.getByRole("button", { name: "Finish and save" }).click();
     await page.getByText(/Key settings saved\./).first().waitFor();
     assert.deepEqual(await grants(), full);

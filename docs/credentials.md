@@ -101,10 +101,10 @@ replaced later without recreating the key (D65, below). There are three
 scopes:
 
 - `{"type":"host"}` — everything. Keep the number of these small.
-- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle (`deploy` on, the other four switches off, D61)
+- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle (`upload_releases` and `deploy` on, the other four switches off, D61, D85)
   unless `permissions` is given.
 - `{"type":"apps","apps":[...]}` — one explicit set of app IDs, each with its
-  own permissions object from the same five app permissions:
+  own permissions object from the same six app permissions (Upload Releases, Deploy, DB Read, DB Edit, Manage Users, Administer App):
 
 ```json
 {"name":"release bot",
@@ -178,10 +178,11 @@ Step 1 sets Create apps (with a maximum or Unlimited) and Delete apps — both o
 by default — plus the key's name and expiry; step 2 picks existing apps with
 their per-app permissions. With Create apps and Delete apps off you must choose
 at least one app; with Create apps on you may finish with none. No app is
-preselected: a row is in the key's set exactly when at least one of its five
+preselected: a row is in the key's set exactly when at least one of its six
 switches is ticked, and the heading of each switch explains what it reaches on
-hover. The fifth switch, **Full Admin**, is the whole app including its native
-PocketBase superusers; ticking it ticks the other four. Back keeps every choice
+hover. **Upload Releases** uploads release bundles without running them; **Deploy**
+promotes and activates them (D85). The last switch, **Administer App**, is the whole
+app including its native PocketBase superusers; ticking it ticks the other five. Back keeps every choice
 already made, and the key is issued only when you press Finish.
 **New app** replaces the wizard window with a one-field pane (the dialog scrolls;
 the grid needs the room) and returns with the app in the list. An app created there

@@ -976,6 +976,7 @@
           "app"
         ],
         "x-app-permission": "deploy",
+        "x-app-permission-also": "upload_releases",
         "responses": {
           "200": {
             "description": "App.",
@@ -1523,6 +1524,7 @@
           "app"
         ],
         "x-app-permission": "deploy",
+        "x-app-permission-also": "upload_releases",
         "responses": {
           "200": {
             "description": "Releases, newest upload first.",
@@ -1548,6 +1550,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -1566,7 +1571,7 @@
           "host",
           "app"
         ],
-        "x-app-permission": "deploy",
+        "x-app-permission": "upload_releases",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1612,6 +1617,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -1675,6 +1683,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -1703,6 +1714,7 @@
           "app"
         ],
         "x-app-permission": "deploy",
+        "x-app-permission-also": "upload_releases",
         "responses": {
           "200": {
             "description": "Activation view. Poll after a timed-out or lost PUT response.",
@@ -1716,6 +1728,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -1776,6 +1791,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -5479,6 +5497,7 @@
           "size_bytes",
           "uploaded_at",
           "active",
+          "staged",
           "release_notes",
           "manifest",
           "runnable"
@@ -5486,6 +5505,10 @@
         "properties": {
           "version": {
             "$ref": "#/components/schemas/Version"
+          },
+          "staged": {
+            "type": "boolean",
+            "description": "D85: never activated and not active now. The dashboard offers Promote for it; activation is the same `PUT /active`. A release that existed before D85 counts as activated."
           },
           "runnable": {
             "type": "boolean",
@@ -5912,10 +5935,14 @@
         }
       },
       "AppKeyPermissions": {
-        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `deploy` on and the other four switches off (D61). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it.",
+        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `upload_releases` and `deploy` on and the other four switches off (D61, D85). `upload_releases` uploads immutable release bundles without running them; only `deploy` activates, replaces or deletes a release, and either switch reads the release views (D85). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "upload_releases": {
+            "type": "boolean",
+            "default": false
+          },
           "deploy": {
             "type": "boolean",
             "default": false

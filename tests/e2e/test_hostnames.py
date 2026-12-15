@@ -153,6 +153,7 @@ class Hostnames(unittest.TestCase):
             # setting row, no routing table, no later release column. Everything else is untouched.
             c.execute("UPDATE apps SET hostname = ? WHERE id = 'notes'", (CUSTOM,))
             c.execute("DROP TABLE app_hostnames")
+            c.execute("ALTER TABLE releases DROP COLUMN activated_at")  # D85, migration 19
             c.execute("ALTER TABLE releases DROP COLUMN notes")
             c.execute("ALTER TABLE apps DROP COLUMN pocketbase")  # D84, migration 18
             # Later migrations' tables must not survive the rewind either: a real version 7

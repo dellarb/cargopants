@@ -93,9 +93,13 @@ def check_operations(spec):
             if capability not in ("create_apps", "delete_apps") or "app" not in scopes or permission is not None:
                 problems.append(f"{where}: invalid app capability")
         elif "app" in scopes and path != "/api/v1/info":
-            allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy", "administer_app"} if op.get("x-phase") == 11 else {"deploy"}
+            allowed = {"read_records", "edit_records", "manage_users", "administer_app"} if op.get("x-phase") == 10 else {"deploy", "administer_app"} if op.get("x-phase") == 11 else {"deploy", "upload_releases"}
             if permission not in allowed:
                 problems.append(f"{where}: missing or invalid app permission")
+            # D85: Upload Releases also opens the release read views, never more than one extra.
+            also = op.get("x-app-permission-also")
+            if also is not None and (also != "upload_releases" or permission != "deploy" or op.get("method") == "post"):
+                problems.append(f"{where}: invalid also-permission")
         elif permission is not None:
             problems.append(f"{where}: app permission requires app scope")
         anon = "anonymous" in scopes
@@ -157,7 +161,10 @@ def check_permission_matrix(spec, matrix_text):
             problems.append(f"permission matrix duplicates {key[0]} {key[1]}")
         else:
             scopes, phase, permission = row
-            if permission != op.get("x-app-permission"):
+            expected = op.get("x-app-permission")
+            if expected and op.get("x-app-permission-also"):
+                expected += " or " + op["x-app-permission-also"]
+            if permission != expected:
                 problems.append(f"{key[0]} {key[1]}: matrix app permission differs from contract")
             if scopes != set(op.get("x-scopes", [])):
                 problems.append(f"{key[0]} {key[1]}: matrix {sorted(scopes)} != contract {sorted(op['x-scopes'])}")

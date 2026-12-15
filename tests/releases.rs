@@ -1374,3 +1374,458 @@ async fn release_notes_are_not_part_of_the_content_identity() {
     );
     assert_eq!(notes_of(&second["release"]), Some("first note"));
 }
+
+// ---------------------------------------------------------------- D85: Upload Releases
+
+async fn issue_key(h: &Harness, scope: Value) -> String {
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "k", "scope": scope, "expires_at": null}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["token"].as_str().unwrap().to_string()
+}
+
+fn single(app: &str, permissions: Value) -> Value {
+    json!({"type": "app", "app": app, "permissions": permissions})
+}
+
+fn app_state(h: &Harness, app: &str) -> (String, Option<String>, String) {
+    let a = app.to_string();
+    h.p.db.with(move |c| {
+        let r = db::get_app(c, &a).unwrap().unwrap();
+        (r.lifecycle, r.active_version, r.health)
+    })
+}
+
+/// An Upload Releases key stores a release and reads the release views; it cannot promote,
+/// delete, run or reach anything else, only for the app it names, and a staged upload leaves
+/// the running app exactly as it was.
+#[tokio::test]
+async fn upload_only_key_stages_a_release_and_cannot_promote_or_reach_anything_else() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    h.create_app("bravo").await;
+    h.create_app("charlie").await;
+    assert_eq!(
+        h.upload("alpha", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    seed_active(&h, "alpha", "1", "ok");
+    // Upload on alpha only; Deploy only on bravo (no cross-app union); charlie is outside.
+    let up = issue_key(
+        &h,
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": {"upload_releases": true}},
+            {"app": "bravo", "permissions": {"deploy": true}}]}),
+    )
+    .await;
+    let before = app_state(&h, "alpha");
+
+    let (s, b) = h
+        .upload(
+            "alpha",
+            &up,
+            release_zip("2", r#","description":"next""#, &[]),
+        )
+        .await;
+    assert_eq!(
+        (s, &b["release"]["staged"]),
+        (StatusCode::CREATED, &json!(true)),
+        "{b}"
+    );
+    // The same version again is the idempotent answer, not a rewrite.
+    assert_eq!(
+        h.upload(
+            "alpha",
+            &up,
+            release_zip("2", r#","description":"next""#, &[])
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (s, b) = h
+        .upload(
+            "alpha",
+            &up,
+            release_zip("2", r#","description":"other""#, &[]),
+        )
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "version_conflict"));
+    // The running app is untouched: same release, same state, no operation recorded.
+    assert_eq!(app_state(&h, "alpha"), before);
+
+    // The release views are readable; the active one is not staged, the upload is.
+    let (s, b) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/alpha/releases",
+            Some(&up),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let staged: Vec<(&str, bool, bool)> = b["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["version"].as_str().unwrap(),
+                r["active"].as_bool().unwrap(),
+                r["staged"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(staged, vec![("2", false, true), ("1", true, false)]);
+    for (template, path) in [
+        ("/api/v1/apps/{id}", "/api/v1/apps/alpha"),
+        ("/api/v1/apps/{id}/active", "/api/v1/apps/alpha/active"),
+    ] {
+        assert_eq!(
+            h.get(template, path, Some(&up)).await.0,
+            StatusCode::OK,
+            "{path}"
+        );
+    }
+
+    // Nothing else opens: no promotion, deletion, lifecycle, variables, logs or backups.
+    let denied = |s: StatusCode, b: &Value| {
+        (s, code(b).to_string()) == (StatusCode::FORBIDDEN, "forbidden_scope".into())
+    };
+    let (s, b) = h.activate("alpha", &up, "2").await;
+    assert!(denied(s, &b), "activate: {s} {b}");
+    // Raw requests: the denial is the generic scope refusal, not an operation-specific answer.
+    for (method, path) in [
+        ("DELETE", "/api/v1/apps/alpha/releases/2"),
+        ("POST", "/api/v1/apps/alpha/restart"),
+        ("POST", "/api/v1/apps/alpha/stop"),
+        ("PATCH", "/api/v1/apps/alpha/variables"),
+        ("GET", "/api/v1/apps/alpha/variables"),
+        ("GET", "/api/v1/apps/alpha/logs"),
+        ("POST", "/api/v1/apps/alpha/backups"),
+    ] {
+        let (s, _, b) = raw(
+            &h.shared,
+            method,
+            MGMT,
+            path,
+            Some(&up),
+            Some(("application/json", b"{}".to_vec())),
+        )
+        .await;
+        assert!(denied(s, &b), "{method} {path}: {s} {b}");
+    }
+    // Multi-app isolation: Deploy on bravo does not let it upload there, and upload on alpha
+    // opens nothing on bravo or charlie.
+    let (s, b) = h.upload("bravo", &up, release_zip("1", "", &[])).await;
+    assert!(denied(s, &b), "bravo upload: {s} {b}");
+    let (s, b) = h.upload("charlie", &up, release_zip("1", "", &[])).await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    assert_eq!(
+        h.get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/bravo/releases",
+            Some(&up)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app_state(&h, "alpha"),
+        before,
+        "refused calls changed nothing"
+    );
+}
+
+/// Deploy alone promotes a staged release but cannot upload; both together, and Administer,
+/// do both. A promotion that fails still leaves the release staged.
+#[tokio::test]
+async fn deploy_promotes_what_upload_staged_and_combined_and_admin_keys_do_both() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    let up = issue_key(&h, single("alpha", json!({"upload_releases": true}))).await;
+    let deploy = issue_key(&h, single("alpha", json!({"deploy": true}))).await;
+    let both = issue_key(
+        &h,
+        single("alpha", json!({"upload_releases": true, "deploy": true})),
+    )
+    .await;
+    let admin = issue_key(&h, single("alpha", json!({"administer_app": true}))).await;
+    let legacy = h.app_key("alpha").await;
+
+    assert_eq!(
+        h.upload("alpha", &up, release_zip("1", "", &[])).await.0,
+        StatusCode::CREATED
+    );
+    // Deploy-only cannot upload, whether the version exists or not.
+    for v in ["1", "2"] {
+        let (s, b) = h.upload("alpha", &deploy, release_zip(v, "", &[])).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "deploy upload v{v}"
+        );
+    }
+    // It reads the release it did not upload, and promotes it through the one endpoint: the
+    // start has no launcher here, so it fails and the release is still never-activated.
+    let (s, b) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/alpha/releases",
+            Some(&deploy),
+        )
+        .await;
+    assert_eq!(
+        (s, &b["releases"][0]["staged"]),
+        (StatusCode::OK, &json!(true)),
+        "{b}"
+    );
+    let (s, b) = h.activate("alpha", &deploy, "1").await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "Deploy reaches activation: {b}");
+    let (_, b) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            "/api/v1/apps/alpha/releases",
+            Some(&deploy),
+        )
+        .await;
+    assert_eq!(
+        b["releases"][0]["staged"],
+        json!(true),
+        "a failed promotion stamps nothing"
+    );
+
+    for (name, key, version) in [
+        ("both", &both, "2"),
+        ("admin", &admin, "3"),
+        ("default", &legacy, "4"),
+    ] {
+        let (s, b) = h.upload("alpha", key, release_zip(version, "", &[])).await;
+        assert_eq!(s, StatusCode::CREATED, "{name} uploads: {b}");
+        let (s, b) = h.activate("alpha", key, version).await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "{name} promotes: {b}");
+    }
+    // Discovery states exactly what each key holds.
+    let perms = |key: String| {
+        let h = &h;
+        async move {
+            let (_, b) = h.get("/api/v1/info", "/api/v1/info", Some(&key)).await;
+            b["caller"]["effective_permissions"].clone()
+        }
+    };
+    let all = |upload, deploy, admin_on| json!({"upload_releases": upload, "deploy": deploy, "read_records": admin_on, "edit_records": admin_on, "manage_users": admin_on, "administer_app": admin_on});
+    assert_eq!(perms(up).await, all(true, false, false));
+    assert_eq!(perms(deploy).await, all(false, true, false));
+    assert_eq!(perms(both).await, all(true, true, false));
+    assert_eq!(perms(admin).await, all(true, true, true));
+    assert_eq!(
+        perms(legacy).await,
+        all(true, true, false),
+        "a key issued without permissions keeps the Deploy bundle"
+    );
+}
+
+/// A key that creates an app (D64) can upload to it and promote there.
+#[tokio::test]
+async fn a_created_app_grants_its_creating_key_upload_and_deploy() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    let key = issue_key(
+        &h,
+        json!({"type": "apps", "apps": [{"app": "alpha", "permissions": {"deploy": true}}],
+               "app_management": {"create_apps": true, "max_apps": 2}}),
+    )
+    .await;
+    let (s, b) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            &key,
+            json!({"id": "fresh"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(
+        h.upload("fresh", &key, release_zip("1", "", &[])).await.0,
+        StatusCode::CREATED
+    );
+    let (s, b) = h.activate("fresh", &key, "1").await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "{b}");
+    // The Deploy-only entry the issuer chose for alpha stays Deploy-only.
+    let (s, b) = h.upload("alpha", &key, release_zip("1", "", &[])).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+}
+
+// ------------------------------------------- D85: in-flight permission downgrade rechecks
+
+/// Id of the key most recently issued (the id is not part of the issue response's token).
+fn last_key_id(h: &Harness) -> String {
+    h.p.db.with(|c| {
+        c.query_row("SELECT id FROM keys ORDER BY rowid DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    })
+}
+
+/// Rewrite a key's stored grant for one app, as if it were downgraded after the HTTP
+/// middleware had already accepted the request.
+fn set_grant(h: &Harness, key_id: &str, app: &str, bits: u8) {
+    let (k, a) = (key_id.to_string(), app.to_string());
+    h.p.db.with(move |c| {
+        c.execute(
+            "UPDATE keys SET app_permissions = ?2 WHERE id = ?1",
+            rusqlite::params![k, bits],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE key_app_scopes SET permissions = ?3 WHERE key_id = ?1 AND app_id = ?2",
+            rusqlite::params![k, a, bits],
+        )
+        .unwrap();
+    });
+}
+
+const GRANULAR: u8 = 1 << 5;
+const UPLOAD: u8 = 64;
+const DEPLOY: u8 = 1;
+const ADMIN: u8 = 16;
+
+#[tokio::test]
+async fn upload_rechecks_upload_releases_at_publication() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    h.create_app("bravo").await;
+    assert_eq!(
+        h.upload("alpha", BOOTSTRAP, release_zip("1", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let app = h.p.db.with(|c| db::get_app(c, "alpha").unwrap().unwrap());
+    // Single-app and multi-app keys; the multi-app one also holds Upload on another app, which
+    // must not count for alpha (D60).
+    issue_key(&h, single("alpha", json!({"upload_releases": true}))).await;
+    let single_id = last_key_id(&h);
+    issue_key(
+        &h,
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": {"upload_releases": true}},
+            {"app": "bravo", "permissions": {"upload_releases": true}}]}),
+    )
+    .await;
+    let multi_id = last_key_id(&h);
+
+    for (id, others) in [(&single_id, false), (&multi_id, true)] {
+        // Downgraded to Deploy only (and to nothing): an identical upload, a new one and a
+        // conflicting one are all refused at publication, and nothing is stored.
+        for bits in [GRANULAR | DEPLOY, GRANULAR] {
+            set_grant(&h, id, "alpha", bits);
+            for zip in [
+                release_zip("1", "", &[]),
+                release_zip("1", r#", "name":"Changed""#, &[]),
+                release_zip("2", "", &[]),
+            ] {
+                let e =
+                    h.p.upload_release(app.clone(), Some(id.clone()), zip.into(), None)
+                        .await
+                        .unwrap_err();
+                assert_eq!(e.code, "forbidden_scope", "bits {bits} others {others}");
+            }
+        }
+        // Administer App expands to Upload Releases without storing it.
+        set_grant(&h, id, "alpha", GRANULAR | ADMIN);
+        let (created, _) =
+            h.p.upload_release(
+                app.clone(),
+                Some(id.clone()),
+                release_zip("2", "", &[]).into(),
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("admin expansion uploads: {}", e.code));
+        assert!(created);
+        h.p.db.with(|c| {
+            c.execute("DELETE FROM releases WHERE version = '2'", [])
+                .unwrap()
+        });
+    }
+    let n: i64 = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM releases WHERE app_id = 'alpha'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(n, 1, "only the bootstrap upload is stored");
+}
+
+#[tokio::test]
+async fn activation_and_release_deletion_recheck_deploy_in_flight() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    h.create_app("bravo").await;
+    for v in ["1", "2"] {
+        assert_eq!(
+            h.upload("alpha", BOOTSTRAP, release_zip(v, "", &[]))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+    }
+    seed_active(&h, "alpha", "1", "ok");
+    issue_key(
+        &h,
+        json!({"type": "apps", "apps": [
+            {"app": "alpha", "permissions": {"deploy": true}},
+            {"app": "bravo", "permissions": {"deploy": true}}]}),
+    )
+    .await;
+    let id = last_key_id(&h);
+    let before = app_state(&h, "alpha");
+
+    // Downgraded to Upload Releases only (or nothing) after the request was accepted. Deploy
+    // on bravo does not carry over to alpha.
+    for bits in [GRANULAR | UPLOAD, GRANULAR] {
+        set_grant(&h, &id, "alpha", bits);
+        let e =
+            h.p.activate("alpha".into(), "2".into(), Some(id.clone()))
+                .await
+                .unwrap_err();
+        assert_eq!(e.code, "forbidden_scope", "activate, bits {bits}");
+        let e = h.p.delete_release("alpha", "2", Some(id.clone())).await;
+        assert_eq!(
+            e.unwrap_err().code,
+            "forbidden_scope",
+            "delete, bits {bits}"
+        );
+    }
+    // Nothing moved: the same active release, state and both rows.
+    assert_eq!(app_state(&h, "alpha"), before);
+    assert!(
+        h.p.db
+            .with(|c| db::get_release(c, "alpha", "2").unwrap().is_some())
+    );
+    assert!(releases_dir(&h, "alpha").join("2").exists());
+
+    // Administer App expands to Deploy: the recheck passes and the deletion goes through.
+    set_grant(&h, &id, "alpha", GRANULAR | ADMIN);
+    h.p.delete_release("alpha", "2", Some(id.clone()))
+        .await
+        .expect("administer holds deploy");
+    assert!(
+        h.p.db
+            .with(|c| db::get_release(c, "alpha", "2").unwrap().is_none())
+    );
+}

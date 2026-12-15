@@ -3475,3 +3475,33 @@ curated catalogue and each app is pinned to one exact version of it.
   migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
   backup, restore and import, and the sandbox and outbound broker (D35, D49). The e2e
   `runtimes` group runs the security regressions against every catalogue version.
+
+### D85 — Upload Releases is its own app permission (amends D60, D61, D64, D69)
+
+- **Separation.** `upload_releases` (bit 64) uploads an immutable release bundle and nothing
+  else. `deploy` alone activates (promotes), replaces or deletes a release and keeps its
+  lifecycle, variable and log duties. Upload inspects and extracts an archive; nothing in it
+  runs until a Deploy holder activates it, so an Upload-only key cannot execute code, hooks or
+  migrations, and a staged upload leaves the running app untouched. Re-uploading an existing
+  version stays idempotent (D20); it never rewrites a release.
+- **Reads.** `GET /apps/{id}`, `/releases` and `/active` open to either `deploy` or
+  `upload_releases` (`x-app-permission-also`); no other route does. Variables, logs, backups
+  and records need their own switches.
+- **Administer** (D69) expands to all six. **Delegated creation** (D64) and a key issued with
+  no `permissions` hold the Deploy bundle: `deploy` and `upload_releases`.
+- **Staged.** `releases.activated_at` records the first successful activation (written with
+  the activation outcome, so a failed attempt that reverted does not stamp it). `Release.staged`
+  is `!active && activated_at IS NULL`. Promote is the same `PUT /active` as Activate, with the
+  same pre-activation backup, health check and rollback; the label differs only in the
+  dashboard.
+- **Migration 19.** Both permission columns are rebuilt to allow bit 64 and every key or scope
+  entry that held `deploy` gains `upload_releases`, so no existing key changes behaviour. Every
+  existing release counts as activated.
+- **Names.** The dashboard and human-readable docs say DB Read, DB Edit and Administer App;
+  the API identifiers `read_records`, `edit_records` and `administer_app` are unchanged.
+- **In-flight rechecks.** The route check is not the last word: the publication transaction of
+  an upload rechecks the key holds Upload Releases, and activation and release deletion recheck
+  Deploy under the operation lock, each from the addressed app's own entry with Administer
+  expanded (`db::check_key_app_permission`). A key downgraded after the request was accepted
+  gets `403 forbidden_scope`; a key that lost the app's scope or was revoked keeps its existing
+  answers. No API or permission-model change.

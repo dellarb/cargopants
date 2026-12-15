@@ -31,18 +31,20 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
             api::AppCapability::CreateApps => "create_apps",
             api::AppCapability::DeleteApps => "delete_apps",
         });
-        let permission = r.app_permission.map(|permission| match permission {
+        let name = |permission: AppPermission| match permission {
+            AppPermission::UploadReleases => "upload_releases",
             AppPermission::Deploy => "deploy",
             AppPermission::ReadRecords => "read_records",
             AppPermission::EditRecords => "edit_records",
             AppPermission::ManageUsers => "manage_users",
             AppPermission::AdministerApp => "administer_app",
-        });
+        };
         served.insert((
             r.method.to_string(),
             r.path.to_string(),
             scopes,
-            permission,
+            r.app_permission.map(name),
+            r.also_permission.map(name),
             capability,
         ));
     }
@@ -61,6 +63,7 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
                     path.clone(),
                     scopes,
                     op["x-app-permission"].as_str(),
+                    op["x-app-permission-also"].as_str(),
                     op["x-app-capability"].as_str(),
                 ));
             }
@@ -130,7 +133,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     // D61: a legacy key stores no `scope.permissions`, but discovery still says what it can do.
     assert_eq!(
         b["caller"]["effective_permissions"],
-        json!({"deploy": true, "read_records": false, "edit_records": false, "manage_users": false, "administer_app": false})
+        json!({"upload_releases": true, "deploy": true, "read_records": false, "edit_records": false, "manage_users": false, "administer_app": false})
     );
     // A bad credential on a route that accepts anonymous callers is still rejected.
     let (s, b) = h.get("/api/v1/info", "/api/v1/info", Some("invalid")).await;
@@ -411,7 +414,10 @@ async fn scopes_are_enforced_centrally_for_every_route() {
         // D64: create/delete need an app-set key's management duty; a single-app key never has it.
         let legacy_app_ok = app_ok
             && r.capability.is_none()
-            && matches!(r.app_permission, None | Some(AppPermission::Deploy));
+            && matches!(
+                r.app_permission,
+                None | Some(AppPermission::Deploy | AppPermission::UploadReleases)
+            );
         let path = r
             .path
             .replace("{id}", "alpha")
@@ -543,8 +549,8 @@ async fn app_set_keys_keep_each_app_duty_separate() {
     assert_eq!(s, StatusCode::CREATED, "{created}");
     let token = created["token"].as_str().unwrap().to_string();
     let perms = |deploy, read, edit, users, admin| {
-        json!({"deploy": deploy, "read_records": read, "edit_records": edit,
-               "manage_users": users, "administer_app": admin})
+        json!({"upload_releases": false, "deploy": deploy, "read_records": read,
+               "edit_records": edit, "manage_users": users, "administer_app": admin})
     };
     // The scope comes back as the explicit set, sorted by app ID, with every bit stated.
     assert_eq!(
@@ -3483,6 +3489,7 @@ async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
         h.create_app(id).await;
     }
     let names = [
+        (AppPermission::UploadReleases, "upload_releases"),
         (AppPermission::Deploy, "deploy"),
         (AppPermission::ReadRecords, "read_records"),
         (AppPermission::EditRecords, "edit_records"),
@@ -3544,10 +3551,17 @@ async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
             // `want_open` per app: alpha holds only `needed`, bravo everything but it, charlie
             // nothing. A route with no per-app duty (host-only, or a management duty this key
             // was not given) is shut to all three.
+            // D85: a read route opens for its permission or its `also` permission.
+            let duties = |p: AppPermission| [Some(p), r.also_permission];
             let want_open = |app: &str| match (app, route_duty) {
                 (_, None) => false,
-                ("alpha", Some(p)) => p == needed || needed == AppPermission::AdministerApp,
-                ("bravo", Some(p)) => p != needed && p != AppPermission::AdministerApp,
+                ("alpha", Some(p)) => {
+                    needed == AppPermission::AdministerApp || duties(p).contains(&Some(needed))
+                }
+                ("bravo", Some(p)) => duties(p)
+                    .iter()
+                    .flatten()
+                    .any(|d| *d != needed && *d != AppPermission::AdministerApp),
                 _ => false,
             };
             for app in ["alpha", "bravo", "charlie"] {
@@ -3789,8 +3803,8 @@ async fn app_operator_keys_create_atomically_within_one_cap_and_free_slots_on_de
         .expect("the created app is in the key's set");
     assert_eq!(
         entry["permissions"],
-        json!({"deploy": true, "read_records": false, "edit_records": false,
-               "manage_users": false, "administer_app": false})
+        json!({"upload_releases": true, "deploy": true, "read_records": false,
+               "edit_records": false, "manage_users": false, "administer_app": false})
     );
     // No PocketBase delegation came with it.
     let (s, _, b) = h
@@ -4497,8 +4511,8 @@ async fn administer_app_is_the_full_grant_for_its_own_app_only() {
         h.create_app(id).await;
     }
     let all = |on: bool| {
-        json!({"deploy": on, "read_records": on, "edit_records": on, "manage_users": on,
-               "administer_app": false})
+        json!({"upload_releases": on, "deploy": on, "read_records": on, "edit_records": on,
+               "manage_users": on, "administer_app": false})
     };
     let (full, created) = issue_ok(
         &h,
@@ -4511,15 +4525,15 @@ async fn administer_app_is_the_full_grant_for_its_own_app_only() {
     // The issuance echo is the stored switches, never the expansion.
     assert_eq!(
         created["scope"]["apps"][0]["permissions"],
-        json!({"deploy": false, "read_records": false, "edit_records": false,
-               "manage_users": false, "administer_app": true})
+        json!({"upload_releases": false, "deploy": false, "read_records": false,
+               "edit_records": false, "manage_users": false, "administer_app": true})
     );
     let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&full)).await;
     assert_eq!(
         info["caller"]["effective_apps"],
         json!([
-            {"app": "alpha", "permissions": {"deploy": true, "read_records": true,
-                "edit_records": true, "manage_users": true, "administer_app": true}},
+            {"app": "alpha", "permissions": {"upload_releases": true, "deploy": true,
+                "read_records": true, "edit_records": true, "manage_users": true, "administer_app": true}},
             {"app": "bravo", "permissions": all(true)},
         ])
     );
@@ -4613,8 +4627,8 @@ async fn administer_app_is_the_full_grant_for_its_own_app_only() {
     let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(&single)).await;
     assert_eq!(
         info["caller"]["effective_permissions"],
-        json!({"deploy": true, "read_records": true, "edit_records": true,
-               "manage_users": true, "administer_app": true})
+        json!({"upload_releases": true, "deploy": true, "read_records": true,
+               "edit_records": true, "manage_users": true, "administer_app": true})
     );
     let (s, b) = h
         .get(

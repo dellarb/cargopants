@@ -137,7 +137,7 @@ Known gaps:
     can never change platform-admin settings, hostnames, backup policy or
     PocketBase delegation; import needs the create duty, and an app's own
     backups need Administer on it (D83). An app-set key issued with the optional
-    app-management duties may create apps (capped, Deploy-only grant) or
+    app-management duties may create apps (capped, Deploy-bundle grant) or
     delete apps already in its set (D64); a single-app key never can.
   - Only host keys issue and revoke keys (D4).
   - Lockout rule and bootstrap details: D3.

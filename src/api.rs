@@ -102,6 +102,9 @@ pub struct RouteInfo {
     pub path: &'static str,
     pub scopes: Vec<Scope>,
     pub app_permission: Option<AppPermission>,
+    /// D85: a second permission that also opens a read route (Upload Releases reads what
+    /// Deploy reads on the release views); never required in addition.
+    pub also_permission: Option<AppPermission>,
     /// D64: a route an app-set key reaches through an app-management duty instead of a
     /// per-app permission.
     pub capability: Option<AppCapability>,
@@ -119,6 +122,7 @@ struct AuthState {
     p: Arc<Platform>,
     scopes: &'static [Scope],
     app_permission: Option<AppPermission>,
+    also_permission: Option<AppPermission>,
     capability: Option<AppCapability>,
 }
 
@@ -137,7 +141,26 @@ impl Routes {
     ) {
         let permission =
             (scopes.contains(&App) && path != INFO_PATH).then_some(AppPermission::Deploy);
-        self.add_permission(method, path, scopes, permission, None, handler);
+        self.add_permission(method, path, scopes, (permission, None), None, handler);
+    }
+
+    /// D85: a release route with its own permission (`also` opens it too, for read views).
+    fn add_release(
+        &mut self,
+        method: &'static str,
+        path: &'static str,
+        permission: AppPermission,
+        also: Option<AppPermission>,
+        handler: MethodRouter,
+    ) {
+        self.add_permission(
+            method,
+            path,
+            &[Host, App],
+            (Some(permission), also),
+            None,
+            handler,
+        );
     }
 
     /// D64: a route open to app-set keys through an app-management duty (checked by the
@@ -149,7 +172,14 @@ impl Routes {
         capability: AppCapability,
         handler: MethodRouter,
     ) {
-        self.add_permission(method, path, &[Host, App], None, Some(capability), handler);
+        self.add_permission(
+            method,
+            path,
+            &[Host, App],
+            (None, None),
+            Some(capability),
+            handler,
+        );
     }
 
     fn add_permission(
@@ -157,7 +187,8 @@ impl Routes {
         method: &'static str,
         path: &'static str,
         scopes: &'static [Scope],
-        app_permission: Option<AppPermission>,
+        // D85: the route's permission and the one other permission that also opens it.
+        (app_permission, also_permission): (Option<AppPermission>, Option<AppPermission>),
         capability: Option<AppCapability>,
         handler: MethodRouter,
     ) {
@@ -165,6 +196,7 @@ impl Routes {
             p: self.p.clone(),
             scopes,
             app_permission,
+            also_permission,
             capability,
         };
         let guarded = handler.layer(middleware::from_fn_with_state(st, auth));
@@ -174,6 +206,7 @@ impl Routes {
             path,
             scopes: scopes.to_vec(),
             app_permission,
+            also_permission,
             capability,
         });
     }
@@ -296,10 +329,11 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         AppCapability::CreateApps,
         post(create_app).with_state(p.clone()),
     );
-    r.add(
+    r.add_release(
         "GET",
         "/api/v1/apps/{id}",
-        &[Host, App],
+        AppPermission::Deploy,
+        Some(AppPermission::UploadReleases),
         get(get_app).with_state(p.clone()),
     );
     r.add_capability(
@@ -387,16 +421,19 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         patch(patch_variables).with_state(p.clone()),
     );
-    r.add(
+    r.add_release(
         "GET",
         "/api/v1/apps/{id}/releases",
-        &[Host, App],
+        AppPermission::Deploy,
+        Some(AppPermission::UploadReleases),
         get(list_releases).with_state(p.clone()),
     );
-    r.add(
+    // D85: upload needs Upload Releases alone; Deploy no longer implies it on a new key.
+    r.add_release(
         "POST",
         "/api/v1/apps/{id}/releases",
-        &[Host, App],
+        AppPermission::UploadReleases,
+        None,
         post(upload_release).with_state(p.clone()),
     );
     r.add(
@@ -405,10 +442,11 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         delete(delete_release).with_state(p.clone()),
     );
-    r.add(
+    r.add_release(
         "GET",
         "/api/v1/apps/{id}/active",
-        &[Host, App],
+        AppPermission::Deploy,
+        Some(AppPermission::UploadReleases),
         get(get_active).with_state(p.clone()),
     );
     r.add(
@@ -508,7 +546,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             method,
             path,
             &[Host, App],
-            Some(AppPermission::AdministerApp),
+            (Some(AppPermission::AdministerApp), None),
             None,
             handler,
         );
@@ -704,7 +742,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             method,
             path,
             &[Host, App],
-            Some(permission),
+            (Some(permission), None),
             None,
             axum::routing::on(filter, delegated::handle)
                 .layer(Extension(target))
@@ -811,10 +849,10 @@ async fn authorize(
                 let Some(permissions) = caller.permission_for(id) else {
                     return Err(ApiError::app_not_found());
                 };
-                if st
-                    .app_permission
-                    .is_some_and(|permission| permissions & permission as u8 == 0)
-                {
+                if st.app_permission.is_some_and(|permission| {
+                    permissions & (permission as u8 | st.also_permission.map_or(0, |a| a as u8))
+                        == 0
+                }) {
                     return Err(ApiError::forbidden_scope());
                 }
             }
@@ -844,6 +882,7 @@ pub(crate) fn key_error(error: db::KeyError) -> ApiError {
         db::KeyError::Revoked => ("key_revoked", "the key has been revoked"),
         db::KeyError::Expired => ("key_expired", "the key has expired"),
         db::KeyError::Disabled => ("key_disabled", "the key is disabled"),
+        db::KeyError::Forbidden => return ApiError::forbidden_scope(),
     };
     ApiError::unauthorized(code, message)
 }
@@ -1984,7 +2023,7 @@ fn parse_key_scope(scope: KeyScopeReq) -> Result<ParsedScope, ApiError> {
             // legacy deploy bundle, and an explicit empty set is a deliberate no-duty entry.
             let permissions = entry
                 .permissions
-                .map_or(AppPermission::Deploy as u8, |p| p.bits());
+                .map_or(AppPermissions::DEPLOY_BUNDLE, |p| p.bits());
             app_scopes.push(db::KeyAppScope {
                 app: entry.app.clone(),
                 permissions,
@@ -2032,7 +2071,7 @@ fn parse_key_scope(scope: KeyScopeReq) -> Result<ParsedScope, ApiError> {
     };
     let app_permissions = match (app_id.is_some(), scope.permissions) {
         (true, Some(permissions)) => permissions.bits() | AppPermissions::GRANULAR,
-        (true, None) => AppPermission::Deploy as u8,
+        (true, None) => AppPermissions::DEPLOY_BUNDLE,
         (false, None) => 0,
         (false, Some(_)) => return Err(ApiError::validation("permissions require an app key")),
     };

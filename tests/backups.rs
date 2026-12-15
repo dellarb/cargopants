@@ -2125,8 +2125,13 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
     let mut c = rusqlite::Connection::open_in_memory().unwrap();
     // The schema as the previous version left it: per-app settings, history without notes.
     c.execute_batch(
-        "CREATE TABLE releases (app_id TEXT, version TEXT, notes TEXT);
+        "CREATE TABLE releases (app_id TEXT, version TEXT, notes TEXT, uploaded_at TEXT);
          CREATE TABLE apps (id TEXT PRIMARY KEY);
+         CREATE TABLE keys (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT UNIQUE, scope_type TEXT,
+            app_id TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT, last_used_at TEXT,
+            app_permissions INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1);
+         CREATE TABLE key_app_scopes (key_id TEXT, app_id TEXT, permissions INTEGER NOT NULL,
+            PRIMARY KEY (key_id, app_id));
          CREATE TABLE app_backup_settings (app_id TEXT PRIMARY KEY, scheduled INTEGER);
          CREATE TABLE app_backups (
             app_id TEXT NOT NULL, snapshot TEXT NOT NULL, trigger TEXT NOT NULL,

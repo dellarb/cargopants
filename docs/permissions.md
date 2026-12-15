@@ -15,17 +15,23 @@ Callers:
   session is host scope; cookie-authenticated writes also need the CSRF
   token (D10).
 - **app**: an app key. It is scoped either to **one app** or to an **explicit
-  set of apps**, each app with its own subset of the five app permissions
-  (D60). On a route with an app ID, only the addressed app's own entry counts:
+  set of apps**, each app with its own subset of the six app permissions
+  (D60, D85). On a route with an app ID, only the addressed app's own entry counts:
   an app outside the key's scope gets `404 app_not_found` (indistinguishable
   from a missing app), and an app in scope without the route's permission gets
   `403 forbidden_scope`. Duties never add up across apps. Any `host`-only route
   gets `403 forbidden_scope` (D5).
 
-**Administer this app** (`administer_app`, D69) is the full grant for the one app it
-names: Deploy, Read, Edit and Users, the app settings and custom accounts (D42, D46)
+**Upload Releases** (`upload_releases`, D85) uploads immutable release bundles and never
+runs them. Only **Deploy** activates (promotes), replaces or deletes a release, and either
+one reads the release views (`GET /apps/{id}`, `/releases`, `/active`, written
+`deploy or upload_releases` below). The dashboard calls `read_records` and `edit_records` **DB
+Read** and **DB Edit**; the API names are unchanged.
+
+**Administer this app** (`administer_app`, D69, dashboard: Administer App) is the full grant for the one app it
+names: Upload Releases, Deploy, DB Read, DB Edit and Users, the app settings and custom accounts (D42, D46)
 and the app's native PocketBase superusers. It never reaches host access, key
-management, app creation or deletion, or another app. The four ordinary switches never
+management, app creation or deletion, or another app. The five ordinary switches never
 imply it, and a key's stored switches stay as issued: the server expands Administer
 when it decides, and `GET /api/v1/info` reports the expansion.
 
@@ -51,11 +57,11 @@ required key switch. App-key discovery is independent of switches.
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
-| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-only grant, capped by `max_apps` (D64) | |
+| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76) | |
-| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy |
+| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | – | 11 | add a custom hostname (D51) | |
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | – | 11 | not the primary or generated name (D51) | |
@@ -65,11 +71,11 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/stop | – | ✓ | ✓ | 3 | transient stop including always-on, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/enable | – | ✓ | ✓ | 3 | sets the mode to on-demand (D79); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/disable | – | ✓ | ✓ | 3 | sets the mode to disabled, no access at all (D79); an app key with Deploy on this app only (D64) | deploy |
-| GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy |
-| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | app keys are revalidated before either existing-version or create responses | deploy |
-| DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only | deploy |
-| GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy |
-| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |
+| GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy or upload_releases |
+| POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | stores a release without running it (D85); app keys are revalidated before either existing-version or create responses | upload_releases |
+| DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only; Deploy, not Upload Releases (D85) | deploy |
+| GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy or upload_releases |
+| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | Promote and Activate (D85); implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone | deploy |
 | PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) | deploy |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
