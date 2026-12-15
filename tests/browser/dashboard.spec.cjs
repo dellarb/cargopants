@@ -1115,9 +1115,9 @@ async function main() {
 
   let exportedPath;
   await step("create a backup, download it, and see it in the table", async () => {
-    await page.goto(baseUrl + "/#/apps/notes");
+    await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("heading", { name: "notes" }).waitFor();
-    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
+    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
     await card.getByRole("button", { name: "Create backup" }).click();
     const dialog = page.getByRole("dialog");
     assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");
@@ -1141,7 +1141,7 @@ async function main() {
   });
 
   await step("a backup row downloads again and deletes after a confirmation", async () => {
-    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups" }) });
+    const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
     const row = card.locator("tbody tr").first();
     const downloadPromise = page.waitForEvent("download");
     await row.getByRole("button", { name: "Download" }).click();
@@ -1186,7 +1186,7 @@ async function main() {
     await page.getByText("No backups match.").waitFor();
     await page.getByLabel("Filter by type").selectOption("");
     const deploy = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Deploy backups" }) });
-    assert.equal(await deploy.getByLabel("Auto Backup On Deploy").isChecked(), true, "deploy backups default on");
+    assert.equal(await deploy.getByLabel("Auto backup on deploy").isChecked(), true, "deploy backups default on");
     await deploy.getByRole("button", { name: "Save deploy policy" }).click();
     await page.locator(".toast.success").filter({ hasText: "Deploy policy saved" }).waitFor();
     await page.screenshot({ path: path.join(evidenceDir, "backups-page.png"), fullPage: true });
@@ -1235,6 +1235,12 @@ async function main() {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 1, "horizontal overflow " + overflow + "px at 390px");
     await page.screenshot({ path: path.join(evidenceDir, "apps-mobile.png") });
+    // The compressed host Backups page keeps the same no-overflow rule.
+    await page.goto(baseUrl + "/#/backups");
+    await page.getByRole("heading", { name: "Deploy backups" }).waitFor();
+    const backupsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(backupsOverflow <= 1, "horizontal overflow " + backupsOverflow + "px on the Backups page at 390px");
+    await page.screenshot({ path: path.join(evidenceDir, "backups-page-mobile.png"), fullPage: true });
     await page.setViewportSize({ width: 1280, height: 800 });
   });
 

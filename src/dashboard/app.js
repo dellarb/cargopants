@@ -1220,6 +1220,7 @@
     { id: "overview", label: "Overview" },
     { id: "releases", label: "Releases" },
     { id: "variables", label: "Variables & settings" },
+    { id: "backups", label: "Backups" },
     { id: "logs", label: "Logs" },
   ];
 
@@ -1349,8 +1350,15 @@
     var tab = APP_TABS.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
     if (tab === "releases") renderReleasesTab(app, tabSlot, alertSlot);
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
+    else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
     else renderOverviewTab(app, activeView, tabSlot, alertSlot);
+  }
+
+  /* The app's Backups tab: the same card the overview used to carry, now its own
+   * section so the overview stays about runtime state. */
+  function renderBackupsTab(app, slot) {
+    slot.appendChild(buildBackupsCard(app));
   }
 
   function renderOverviewTab(app, activeView, slot, alertSlot) {
@@ -1459,7 +1467,6 @@
     }
     wrap.appendChild(actCard);
 
-    wrap.appendChild(buildBackupsCard(app));
     wrap.appendChild(buildDangerZone(app));
     slot.appendChild(wrap);
   }
@@ -1535,8 +1542,7 @@
       var tr = el("tr", null);
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
       tr.appendChild(el("td", null, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
-      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type]),
-        row.pocketbase ? el("div", { class: "small muted" }, "PocketBase " + row.pocketbase) : null));
+      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type])));
       tr.appendChild(backupContents(row.variables, row.data));
       tr.appendChild(el("td", null, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
@@ -1608,7 +1614,7 @@
         el("p", null, "Restores release v" + row.release + " (" + (BACKUP_TYPE_LABELS[row.type] || row.type).toLowerCase() + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, configuration, data, identity and variables are put back."),
         row.pocketbase ? el("p", { class: "small muted" }, "Restoring the data also returns the app to PocketBase " + row.pocketbase + ", the version it was captured with.") : null,
         el("div", { class: "stack" }, boxes.variables.label, boxes.data.label),
-        el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. App settings, including network access, always return to that moment. Host keys, routes and backup policy stay unchanged."),
+        el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. Host keys, routes and backup policy stay unchanged."),
         el("p", { class: "mono small" }, "backup " + row.id)
       ),
       confirmLabel: "Restore this backup",
@@ -1652,8 +1658,9 @@
           tableSlot.appendChild(
             backupTable(data.backups || [], {
               showApp: false,
+              compact: true,
               reload: load,
-              restored: function () { renderApp(app.id, "overview"); },
+              restored: function () { renderApp(app.id, "backups"); },
               empty: "No backups yet. Create one, or add a schedule on the Backups page.",
             })
           );
@@ -1857,6 +1864,9 @@
     return cell;
   }
 
+  /* An empty deploy policy form is a single line, and the history gets its own row with
+   * the filters it already had: the page compresses without losing a control. */
+
   /* The host's Backups page (D83): schedules, the deploy policy and every backup. */
   async function renderBackups() {
     markNav("backups");
@@ -2018,8 +2028,8 @@
     /* ----- Deploy backups ----- */
     var deployCard = el("div", { class: "card" });
     deployCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Deploy backups")));
-    deployCard.appendChild(el("p", { class: "muted small" }, "Before an app's new release is activated, its current release, variables and data are backed up. A first deployment is skipped, and a failed backup blocks the activation."));
-    var autoBox = checkbox("Auto Backup On Deploy", deploy.enabled);
+    deployCard.appendChild(el("p", { class: "muted small" }, "Backs up an app's current release, variables and data before a new one is activated. A first deployment is skipped, and a failed backup blocks the activation."));
+    var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
     var deployPicker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
     var deployKeep = textInput({ type: "number", value: String(deploy.keep) });
     deployKeep.min = "1";
@@ -2040,12 +2050,11 @@
       }
       setBusy(deploySave, false);
     });
-    deployCard.appendChild(el("div", { class: "stack deploy-form" }, autoBox.label, field("Apps", deployPicker.node), field("Backups retained per app", deployKeep), el("div", null, deploySave)));
+    deployCard.appendChild(el("div", { class: "deploy-form" }, autoBox.label, deployPicker.node, el("div", { class: "deploy-keep" }, el("span", { class: "deploy-label" }, "Backups retained per app"), deployKeep), el("div", { class: "deploy-save" }, deploySave)));
     wrap.appendChild(deployCard);
 
     /* ----- History ----- */
-    var histCard = el("div", { class: "card" });
-    histCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backup history")));
+    var histCard = el("div", { class: "card backup-history-card" });
     var appFilter = selectInput([{ value: "", label: "All apps" }].concat(appIds.map(function (id) { return { value: id, label: id }; })), "");
     appFilter.setAttribute("aria-label", "Filter by app");
     var typeFilter = selectInput(
@@ -2054,7 +2063,8 @@
     );
     typeFilter.setAttribute("aria-label", "Filter by type");
     var total = el("span", { class: "count muted small" });
-    histCard.appendChild(el("div", { class: "toolbar" }, appFilter, typeFilter, total));
+    histCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backup history"), el("div", { class: "card-head-actions" }, total)));
+    histCard.appendChild(el("div", { class: "toolbar" }, appFilter, typeFilter));
     var histSlot = el("div", null);
     histCard.appendChild(histSlot);
     wrap.appendChild(histCard);

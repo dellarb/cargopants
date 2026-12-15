@@ -470,6 +470,8 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 /* The actions of a backup or schedule row stay on one line beside each other. */
 .backup-actions { white-space: nowrap; }
 .backup-actions .button + .button { margin-left: 0.35rem; }
+.backup-table td, .backup-table th { padding-block: 0.35rem; }
+.backup-table td:nth-child(2), .backup-table td:nth-child(4), .backup-table td:nth-child(5) { white-space: nowrap; }
 
 /* D83: the host Backups page takes the full width its tables need. */
 .page:has(.backups-page) { max-width: 120rem; }
@@ -483,7 +485,14 @@ body:has(.backups-page) .topbar-inner { max-width: 120rem; }
 .backup-notes { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schedule-apps { min-width: 7rem; max-width: 16rem; overflow-wrap: anywhere; }
 .schedule-table td:nth-child(7), .schedule-table td:nth-child(8) { white-space: nowrap; }
-.deploy-form { max-width: 28rem; }
+.deploy-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin: 0.25rem 0 0; }
+.deploy-form .checkbox-line, .deploy-keep { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0; }
+.deploy-form .checkbox-line input { margin: 0; }
+.deploy-form .deploy-label { color: var(--ink-2); font-size: 0.875rem; }
+.deploy-form .deploy-keep input { width: 5rem; }
+.deploy-form .app-picker { flex-basis: 100%; }
+.deploy-form .deploy-save { margin-left: auto; }
+.backup-history-card .toolbar { margin: 0 0 0.5rem; }
 /* Four schedule actions are wider than a laptop's last column: they wrap in pairs. */
 .schedule-table td.schedule-actions { white-space: normal; min-width: 11.5rem; }
 .schedule-actions .button { margin: 0 0.35rem 0.35rem 0; }
