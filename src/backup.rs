@@ -1599,9 +1599,10 @@ impl Platform {
                 }
             }
         }
+        // D91: any skipped app makes the run `skipped`, so a partly missed run never reads `ok`.
         let result = if failed > 0 {
             "failed"
-        } else if done == 0 && skipped > 0 {
+        } else if skipped > 0 {
             "skipped"
         } else {
             "ok"
@@ -1770,11 +1771,12 @@ impl Platform {
                 } else {
                     Level::Error
                 };
-                self.logs.lifecycle(
+                self.log_event(
                     id,
+                    crate::events::Event::BackupFailed,
                     level,
                     format!("{} backup failed: {}", trigger.as_str(), f.reason),
-                    json!({"operation": "backup", "trigger": trigger.as_str(), "release": version}),
+                    json!({"operation": "backup", "trigger": trigger.as_str(), "outcome": "failed", "release": version}),
                 );
                 Err(Refusal::Failed(f))
             }
@@ -1791,8 +1793,10 @@ impl Platform {
             }
             skips.insert(id.to_string(), Instant::now());
         }
-        self.logs.lifecycle(
+        // D91: a skipped backup is a missing backup; it reaches notifications too.
+        self.log_event(
             id,
+            crate::events::Event::BackupFailed,
             Level::Warn,
             format!("scheduled backup skipped: {reason}"),
             json!({"operation": "backup", "trigger": "scheduled", "outcome": "skipped"}),
@@ -2043,7 +2047,7 @@ impl Platform {
         let idc = id.to_string();
         let previous = self.db.run(move |c| db::capture_app_state(c, &idc)).await?;
         let staged = self
-            .stage_restore(&app_dir, id, &archive_path, &row, &stored, want_data)
+            .stage_restore(&app_dir, id, &archive_path, &row, &stored, want_data, uid)
             .await;
         let staged = match staged {
             Ok(v) => v,
@@ -2406,6 +2410,7 @@ impl Platform {
     /// content hash. D81: when that stored copy is missing or damaged, the archive's release
     /// tree is extracted and verified instead of refusing the restore. Nothing is started and
     /// nothing live is touched.
+    #[allow(clippy::too_many_arguments)]
     async fn stage_restore(
         self: &Arc<Self>,
         app_dir: &Path,
@@ -2414,6 +2419,7 @@ impl Platform {
         row: &db::BackupRow,
         stored: &Stored,
         want_data: bool,
+        owner: Option<u32>,
     ) -> Result<Staged, ApiError> {
         // The extracted copy needs the same headroom as the live data, above the floor.
         let size = fs::metadata(archive_path)
@@ -2502,7 +2508,7 @@ impl Platform {
                             "the archive's pb_data is missing or not a directory",
                         ));
                     }
-                    archive::check_data_db(&staged_data)?;
+                    archive::check_data_db(&p, &staged_data, owner)?;
                 }
                 let lines: std::collections::BTreeMap<&str, String> = digests
                     .iter()
@@ -2864,12 +2870,19 @@ impl Platform {
             }
         }
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            // D91: one unreadable or stray entry is logged and skipped; it must not stop
+            // the gateway (and so every app) from starting.
+            let drop_path = |path: &Path| {
+                if let Err(e) = release::remove_tree(path) {
+                    eprintln!("backup sweep: {} stays: {e}", path.display());
+                }
+            };
             for entry in fs::read_dir(&root)? {
-                let entry = entry?;
+                let Ok(entry) = entry else { continue };
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.starts_with(INCOMING_PREFIX) {
-                    release::remove_tree(&entry.path())?;
+                    drop_path(&entry.path());
                     continue;
                 }
                 if !entry.path().is_dir() {
@@ -2877,21 +2890,26 @@ impl Platform {
                 }
                 let app = name.into_owned();
                 if !known.iter().any(|(k, _, _)| *k == app) {
-                    release::remove_tree(&entry.path())?;
+                    drop_path(&entry.path());
                     continue;
                 }
-                for trigger in fs::read_dir(entry.path())? {
-                    let trigger = trigger?;
+                let Ok(triggers) = fs::read_dir(entry.path()) else {
+                    continue;
+                };
+                for trigger in triggers.flatten() {
                     let t = trigger.file_name().to_string_lossy().into_owned();
-                    for file in fs::read_dir(trigger.path())? {
-                        let file = file?;
+                    let Ok(files) = fs::read_dir(trigger.path()) else {
+                        // A stray file where a trigger directory belongs.
+                        continue;
+                    };
+                    for file in files.flatten() {
                         let fname = file.file_name().to_string_lossy().into_owned();
                         let Some(id) = fname.strip_suffix(&format!(".{ARCHIVE_EXT}")) else {
-                            release::remove_tree(&file.path())?;
+                            drop_path(&file.path());
                             continue;
                         };
                         if !known.contains(&(app.clone(), t.clone(), id.to_string())) {
-                            release::remove_tree(&file.path())?;
+                            drop_path(&file.path());
                         }
                     }
                 }

@@ -1095,7 +1095,7 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 (D36; timed wakes and, with scheduled sleep off, kept-awake starts),
 `app.egress_blocked` (D35, at most one entry a minute with a count) and `app.egress_broker_failed` (D39, once per broker exit, with a
 non-secret `reason`), plus from the D40 wake monitor `app.cron_wake_late`
-and `app.cron_wake_missed` (at most one each per due minute). Emitting
+and `app.cron_wake_missed` (at most one each per due minute), and `app.backup_failed` (D91: a backup that failed or, when scheduled, was skipped). Emitting
 writes the lifecycle entry only;
 Delivery (D41) attaches to the same call and must never block it (I16).
 
@@ -1448,7 +1448,7 @@ and the D49 Compose capabilities.
   `fields.outcome == "revert_failed"` → `recovery_failed`;
   `app.crashed` and `app.start_failed` → `crash`;
   `host.storage_floor_crossed` → `low_storage` (host event: no app, the
-  per-app toggle does not apply). Every other D34 event was logged only
+  per-app toggle does not apply); `app.backup_failed` → `backup_failed` (D91). Every other D34 event was logged only
   under D41; D56 subscribes several of them granularly. Delivery attaches at `Platform::log_event` (the one
   call all lifecycle events pass through) plus the host-floor edge in
   `check_host_floor`; events synthesised inside the log writer or the
@@ -3618,3 +3618,40 @@ curated catalogue and each app is pinned to one exact version of it.
 - **GET and HEAD.** Their bodies are held in memory, and up to 128 requests can be in flight,
   so they keep a fixed 8 MiB bound whatever the setting says. Real GET requests have no body.
 
+
+### D91 — Production-readiness audit fixes (amends D30, D31, D59, D89)
+
+Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
+
+- **Open-file limit and realtime streams (amends D89).** The gateway raises its soft
+  `RLIMIT_NOFILE` to the hard limit at startup (a container inherits the daemon's soft limit,
+  often 1024). A response that turns out to be a stream gives back its request slots (D89) but
+  now takes one of the app's 128 and one of the gateway's stream slots instead
+  (`min(512, (nofile - 256) / 2)`, at least 16); with none free the stream is refused
+  `503 capacity`. Before, nothing bounded streams, and about 500 anonymous
+  `GET /api/realtime` connections could exhaust the gateway's descriptors and stop every app
+  and the management API.
+- **Streamed bodies (amends D89).** Besides the 30 s idle bound, a streamed request body is due
+  by 120 s plus its size at 32 KiB/s; past that it is cut off with `408 request_timeout`. A
+  trickle of one byte every 29 s no longer holds request slots for ever.
+- **Eviction (amends D30).** A worker whose only in-flight requests are realtime streams counts as
+  idle for eviction 60 s after its last ordinary request (an ordinary request in flight still
+  protects it). Evicting ends its streams; clients reconnect. Before, one stream per app pinned
+  the whole `max_active_workers` cap. Idle shutdown is unchanged: an app with an open stream
+  never idle-stops.
+- **Trees deeper than `PATH_MAX`.** Storage measurement and tree removal walk by directory
+  descriptor, one open at a time (`src/fdtree.rs`), so a tree app code nested past `PATH_MAX`
+  is still counted and still removed. A storage measurement that fails is logged, not silent.
+- **Startup sweeps.** A leftover that cannot be removed (`.deleted-*`, staging, release debris,
+  backup strays) is logged and skipped instead of aborting startup for every app.
+- **Backups (amends D59).** `app.backup_failed` (kind `backup_failed`, default off) reports a
+  backup that failed and a scheduled backup that was skipped; fields are `trigger`, `outcome`
+  (`failed` or `skipped`) and `release`. A schedule run that skipped any app records `skipped`,
+  not `ok`.
+- **Archive database check.** `PRAGMA integrity_check` of a restored or imported `data.db` runs
+  in a child as an app identity (the app's own for a restore; the reserved last identity,
+  `SCRATCH_ID` 59999, never given to an app, for an import) through the launcher's `native-log`
+  mode, not in the gateway. Without per-app identities the gateway checks it itself.
+- **Cookies (amends D29).** App responses lose the `Domain` attribute of every `Set-Cookie`:
+  all app hostnames share one base domain, so a `Domain` cookie would reach sibling apps. Apps
+  that need a cookie shared across hostnames must not rely on it.

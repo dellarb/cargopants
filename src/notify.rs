@@ -85,10 +85,11 @@ pub enum Category {
     AppDeleted,
     KeyCreated,
     KeyRevoked,
+    BackupFailed,
 }
 
 impl Category {
-    pub const ALL: [Category; 18] = [
+    pub const ALL: [Category; 19] = [
         Category::ResourceBreach,
         Category::ActivationFailed,
         Category::Crash,
@@ -107,6 +108,7 @@ impl Category {
         Category::AppDeleted,
         Category::KeyCreated,
         Category::KeyRevoked,
+        Category::BackupFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -129,6 +131,7 @@ impl Category {
             Category::AppDeleted => "app_deleted",
             Category::KeyCreated => "key_created",
             Category::KeyRevoked => "key_revoked",
+            Category::BackupFailed => "backup_failed",
         }
     }
 
@@ -157,6 +160,7 @@ impl Category {
             Category::AppDeleted => "App deleted",
             Category::KeyCreated => "Key created",
             Category::KeyRevoked => "Key revoked",
+            Category::BackupFailed => "Backup failed",
         }
     }
 
@@ -166,7 +170,8 @@ impl Category {
             Category::ResourceBreach
             | Category::ActivationFailed
             | Category::Crash
-            | Category::LowStorage => "🔴",
+            | Category::LowStorage
+            | Category::BackupFailed => "🔴",
             Category::RecoveryFailed => "🟣",
             Category::WorkerStarted | Category::AppDeployed => "🟢",
             Category::WorkerStopped => "⚪",
@@ -223,6 +228,7 @@ pub fn category_of(event: Event, fields: &Value) -> Option<Category> {
         Event::CronWakeLate => Some(Category::ScheduledWakeLate),
         Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
         Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
+        Event::BackupFailed => Some(Category::BackupFailed),
         _ => None,
     }
 }
@@ -249,6 +255,7 @@ fn allowlisted_fields(category: Category, event_type: &str, fields: &Value) -> V
         Category::AppCreated => &["mode", "imported"],
         Category::AppUpdated => &["change", "variables", "hostname"],
         Category::AppDeleted => &["mode", "keys_removed", "worker_stopped"],
+        Category::BackupFailed => &["trigger", "outcome", "release"],
         Category::KeyCreated => &[
             "key_id",
             "key_name",
@@ -2565,6 +2572,7 @@ mod tests {
                 Event::CronWakeLate => Some(Category::ScheduledWakeLate),
                 Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
                 Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
+                Event::BackupFailed => Some(Category::BackupFailed),
                 _ => None,
             };
             assert_eq!(plain, want, "{e:?}");

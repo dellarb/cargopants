@@ -1580,7 +1580,7 @@ async fn connector_selections_are_independent_and_empty_means_nothing() {
     let (s, _) = patch_notif(&h, json!({"telegram": {"events": "crash"}})).await;
     assert_eq!(s, axum::http::StatusCode::BAD_REQUEST);
     // A list longer than the kind set is rejected rather than silently cut.
-    let too_many: Vec<&str> = (0..19).map(|_| "crash").collect();
+    let too_many: Vec<&str> = (0..20).map(|_| "crash").collect();
     let (s, b) = patch_notif(&h, json!({"webhook": {"events": too_many}})).await;
     assert_eq!(s, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{b}");
 }

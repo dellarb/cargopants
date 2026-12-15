@@ -1963,7 +1963,7 @@ const NEXT_UID: &str = "next_app_uid";
 /// app), collision-checked against every row, and bounded by the identity range. Call in a
 /// write transaction or under the gateway database mutex.
 pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
-    use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
+    use crate::isolation::{APP_ID_MIN, SCRATCH_ID};
     let next = match meta_get(c, NEXT_UID)? {
         None => APP_ID_MIN,
         Some(bytes) => std::str::from_utf8(&bytes)
@@ -1980,7 +1980,7 @@ pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
     };
     let used: Option<u32> = c.query_row("SELECT MAX(uid) FROM apps", [], |r| r.get(0))?;
     let uid = next.max(used.map_or(APP_ID_MIN, |u| u + 1)).max(APP_ID_MIN);
-    if uid > APP_ID_MAX {
+    if uid >= SCRATCH_ID {
         return Ok(None);
     }
     meta_set(c, NEXT_UID, (uid + 1).to_string().as_bytes())?;

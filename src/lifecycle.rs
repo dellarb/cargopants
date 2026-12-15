@@ -140,10 +140,23 @@ pub struct Lease {
     /// starts: a long-lived realtime connection must not starve ordinary requests.
     app_request: Option<OwnedSemaphorePermit>,
     global_request: Option<OwnedSemaphorePermit>,
+    /// D91: a stream holds one of the app's and one of the gateway's stream slots instead.
+    stream_slots: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
 }
 impl Lease {
-    pub fn mark_streaming(&mut self) {
+    /// D91: turn this request into a stream. Streams are bounded (each costs the gateway two
+    /// descriptors): `false` means no stream slot is free and the caller must refuse the
+    /// response; the lease then ends as an ordinary request.
+    #[must_use]
+    pub fn mark_streaming(&mut self, global: &Arc<tokio::sync::Semaphore>) -> bool {
         if !self.streaming {
+            let (Ok(app), Ok(host)) = (
+                self.route.runtime.streams.clone().try_acquire_owned(),
+                global.clone().try_acquire_owned(),
+            ) else {
+                return false;
+            };
+            self.stream_slots = Some((app, host));
             self.streaming = true;
             self.app_request.take();
             self.global_request.take();
@@ -152,6 +165,7 @@ impl Lease {
                 .ordinary_inflight
                 .fetch_sub(1, Ordering::AcqRel);
         }
+        true
     }
 }
 impl Drop for Lease {
@@ -712,6 +726,24 @@ impl Platform {
         }
     }
 
+    /// D30/D91: a worker with no ordinary request in flight and none for `MIN_EVICT_IDLE` is
+    /// idle. One that holds only realtime streams counts as idle after `STREAM_EVICT_IDLE`
+    /// instead, so a client opening a stream per app cannot pin the whole worker cap.
+    /// Evicting it ends its streams; their clients reconnect.
+    fn evictable_idle(rt: &AppRuntime, since_last: Duration) -> bool {
+        let ordinary = rt.ordinary_inflight.load(Ordering::Acquire);
+        let all = rt.inflight.load(Ordering::Acquire);
+        if ordinary != 0 {
+            return false;
+        }
+        since_last
+            >= if all == 0 {
+                MIN_EVICT_IDLE
+            } else {
+                STREAM_EVICT_IDLE
+            }
+    }
+
     /// D30: the least recently used worker that is genuinely idle gives up its slot.
     /// Candidates are only ever `try_lock`ed (no lock-order wait) and re-checked under
     /// their slot lock, which requests take before counting themselves in flight.
@@ -729,13 +761,12 @@ impl Platform {
                 || r.mode != Mode::OnDemand
                 || r.lifecycle != "deployed"
                 || rt.state.load(Ordering::Acquire) != RT_RUNNING
-                || rt.inflight.load(Ordering::Acquire) != 0
                 || self.cron_protected(r, now)
             {
                 continue;
             }
             let last = *rt.last.lock().expect("last activity");
-            if last.elapsed() >= MIN_EVICT_IDLE {
+            if Self::evictable_idle(rt, last.elapsed()) {
                 candidates.push((last, r.clone()));
             }
         }
@@ -748,9 +779,8 @@ impl Platform {
             let Ok(mut slot) = rt.worker.try_lock() else {
                 continue;
             };
-            let idle = rt.inflight.load(Ordering::Acquire) == 0
-                && !self.cron_protected(&r, time::OffsetDateTime::now_utc())
-                && rt.last.lock().expect("last activity").elapsed() >= MIN_EVICT_IDLE
+            let idle = !self.cron_protected(&r, time::OffsetDateTime::now_utc())
+                && Self::evictable_idle(rt, rt.last.lock().expect("last activity").elapsed())
                 && rt.state.load(Ordering::Acquire) == RT_RUNNING;
             if !idle {
                 continue;
@@ -1433,6 +1463,7 @@ impl Platform {
             streaming: false,
             app_request: Some(local),
             global_request: Some(global),
+            stream_slots: None,
         })
     }
 
@@ -2242,7 +2273,13 @@ impl Platform {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(".deleted-") {
                 eprintln!("removing leftover {}", entry.file_name().to_string_lossy());
-                crate::release::remove_tree(&entry.path())?;
+                // D91: a leftover that cannot go must not keep every other app down.
+                if let Err(e) = crate::release::remove_tree(&entry.path()) {
+                    eprintln!(
+                        "leftover {} stays: {e}",
+                        entry.file_name().to_string_lossy()
+                    );
+                }
             }
         }
         // D59: roll an interrupted restore back to its previous data before the generic
@@ -3000,5 +3037,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_worker_holding_only_streams_is_evictable_after_a_grace_period() {
+        // D91: one anonymous stream per app must not pin the whole worker cap.
+        let rt = AppRuntime::new("a1", 20001);
+        assert!(!Platform::evictable_idle(&rt, Duration::ZERO));
+        assert!(Platform::evictable_idle(&rt, MIN_EVICT_IDLE));
+        // A stream: in flight, but not an ordinary request.
+        rt.inflight.store(1, Ordering::Release);
+        assert!(!Platform::evictable_idle(&rt, MIN_EVICT_IDLE));
+        assert!(Platform::evictable_idle(&rt, STREAM_EVICT_IDLE));
+        // An ordinary request in flight always protects the worker.
+        rt.ordinary_inflight.store(1, Ordering::Release);
+        assert!(!Platform::evictable_idle(&rt, STREAM_EVICT_IDLE * 10));
     }
 }

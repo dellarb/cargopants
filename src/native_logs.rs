@@ -59,6 +59,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const META_DEADLINE: Duration = Duration::from_secs(1);
 /// The child's whole run, and the most output of it the gateway will read.
 const RUN_DEADLINE: Duration = Duration::from_secs(10);
+/// D91: a whole-database integrity check may read a large file.
+const CHECK_DEADLINE: Duration = Duration::from_secs(120);
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 /// The child stops adding rows once its serialized answer passes this; the page then ends with a
 /// cursor, like any other page (rendered text is at most a quarter of the raw read).
@@ -138,6 +140,9 @@ pub struct Query {
     pub limit: usize,
     /// `(created, id)` from an earlier page's `next_cursor`.
     pub before: Option<(String, String)>,
+    /// D91: not a log page: check that `data.db` of this directory is a consistent database.
+    #[serde(default)]
+    pub check: bool,
 }
 
 /// PocketBase records the slog level as an integer (`slog.Level*`); a hand-written row may hold
@@ -486,6 +491,28 @@ impl Reader {
     /// process), which execs `gateway native-log-read <pb_data> <query>`. One JSON answer comes
     /// back on stdout.
     fn run(&self, q: &Query) -> Result<Raw, QueryError> {
+        let stdout = self.exec(q)?;
+        serde_json::from_slice::<Result<Raw, QueryError>>(&stdout).map_err(|_| QueryError::Bad)?
+    }
+
+    /// D91: whether `data.db` in this directory passes `PRAGMA integrity_check`, decided by the
+    /// child as the app's identity, so a hostile database is parsed by an unprivileged process
+    /// with the worker's hardening and not by the gateway (which holds `DAC_OVERRIDE`).
+    pub fn integrity(&self) -> Result<(), String> {
+        let q = Query {
+            check: true,
+            ..Query::default()
+        };
+        let stdout = self
+            .exec(&q)
+            .map_err(|_| "the database could not be checked".to_string())?;
+        match serde_json::from_slice::<Result<(), String>>(&stdout) {
+            Ok(verdict) => verdict,
+            Err(_) => Err("the database could not be checked".to_string()),
+        }
+    }
+
+    fn exec(&self, q: &Query) -> Result<Vec<u8>, QueryError> {
         // The query is a short JSON text of bound values (the launcher caps it at 4 KiB).
         let body = serde_json::to_string(q).map_err(|_| QueryError::Bad)?;
         if body.len() >= 4096 {
@@ -508,10 +535,17 @@ impl Reader {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let child = command.spawn().map_err(|_| QueryError::Busy)?;
-        let (status, stdout, stderr) = wait_bounded(child).ok_or(QueryError::Busy)?;
+        let (status, stdout, stderr) = wait_bounded(
+            child,
+            if q.check {
+                CHECK_DEADLINE
+            } else {
+                RUN_DEADLINE
+            },
+        )
+        .ok_or(QueryError::Busy)?;
         match status.code() {
-            Some(0) => serde_json::from_slice::<Result<Raw, QueryError>>(&stdout)
-                .map_err(|_| QueryError::Bad)?,
+            Some(0) => Ok(stdout),
             // The launcher's or the child's own refusal (identity, a refused path): never
             // retried and never widened. Its one-line reason goes to stderr, not the API.
             Some(125) => {
@@ -535,6 +569,7 @@ impl Reader {
 /// or floods its output.
 fn wait_bounded(
     mut child: std::process::Child,
+    deadline: Duration,
 ) -> Option<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     use std::io::Read;
     let (mut out, err) = (child.stdout.take()?, child.stderr.take()?);
@@ -546,7 +581,7 @@ fn wait_bounded(
         let _ = tx.send((o, e));
     });
     let read = rx
-        .recv_timeout(RUN_DEADLINE)
+        .recv_timeout(deadline)
         .ok()
         .filter(|(o, _)| (o.len() as u64) < MAX_OUTPUT);
     let Some((o, e)) = read else {
@@ -585,11 +620,40 @@ pub fn child_main(args: &[String]) -> i32 {
     let Ok(q) = serde_json::from_str::<Query>(query) else {
         return refuse("malformed query");
     };
+    if q.check {
+        let verdict = data_db_verdict(Path::new(dir));
+        println!("{}", serde_json::to_string(&verdict).unwrap_or_default());
+        return 0;
+    }
     println!(
         "{}",
         serde_json::to_string(&read(Path::new(dir), &q)).unwrap_or_default()
     );
     0
+}
+
+/// D91: `PRAGMA integrity_check` of `<dir>/data.db`, opened read-only and immutable (no side
+/// files). The text of a refusal is bounded and carries no path.
+pub fn data_db_verdict(dir: &Path) -> Result<(), String> {
+    let short = |e: &dyn std::fmt::Display| {
+        format!("the archive's PocketBase data has no usable data.db: {e}")
+    };
+    let uri = format!("file:{}?immutable=1", dir.join("data.db").display());
+    let conn = Connection::open_with_flags(
+        &uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| short(&e))?;
+    let verdict: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| short(&e))?;
+    if verdict != "ok" {
+        return Err(format!(
+            "the archive's PocketBase data is not consistent: {}",
+            verdict.chars().take(200).collect::<String>()
+        ));
+    }
+    Ok(())
 }
 
 /// `2026-12-13 19:01:52.131Z` (PocketBase's `created`) to microseconds since the epoch. The

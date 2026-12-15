@@ -724,7 +724,8 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   reported instead of `worker_started` for that transition, and never
   proof a PocketBase job ran), `scheduled_wake_late`/`_missed`/`_failed`,
   `app_created`/`app_updated`/`app_deployed`/`app_deleted`, and
-  `key_created`/`key_revoked`. Only successful mutations and actual
+  `key_created`/`key_revoked`, and `backup_failed` (a backup that failed or a scheduled
+  one that was skipped, D91). Only successful mutations and actual
   transitions notify; payloads are allowlisted per kind (changed names,
   never values; key label/scope/id metadata, never key material). There
   is no `key_rotated` kind: no first-class platform-key rotation exists.

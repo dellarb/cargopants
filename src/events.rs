@@ -24,10 +24,11 @@ pub enum Event {
     CronWakeMissed,
     EgressBlocked,
     EgressBrokerFailed,
+    BackupFailed,
 }
 
 impl Event {
-    pub const ALL: [Event; 20] = [
+    pub const ALL: [Event; 21] = [
         Event::WorkerStarted,
         Event::WorkerStopped,
         Event::StartFailed,
@@ -48,6 +49,7 @@ impl Event {
         Event::CronWakeMissed,
         Event::EgressBlocked,
         Event::EgressBrokerFailed,
+        Event::BackupFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +74,7 @@ impl Event {
             Event::CronWakeMissed => "app.cron_wake_missed",
             Event::EgressBlocked => "app.egress_blocked",
             Event::EgressBrokerFailed => "app.egress_broker_failed",
+            Event::BackupFailed => "app.backup_failed",
         }
     }
 }

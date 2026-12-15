@@ -358,6 +358,36 @@ class GatewayCapacityAndEviction(unittest.TestCase):
             finally:
                 gw.stop()
 
+    def test_open_realtime_streams_are_bounded_per_app(self):
+        """D91: an app holds at most 128 open realtime streams; the next is `503 capacity`
+        and the rest of the host keeps answering."""
+        with Workdir() as root:
+            gw = Gateway(root / "data")
+            gw.start()
+            try:
+                gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                gw.create_app("app-0")
+                gw.stop()
+                seed_release(root / "data", "app-0", "1")
+                gw.start()
+                streams = []
+                try:
+                    for _ in range(128):
+                        streams.append(open_stream(gw, host_of(0)))
+                    c = httpc.HTTPConnection("127.0.0.1", gw.port, timeout=15)
+                    c.request("GET", "/api/realtime",
+                              headers={"Host": host_of(0), "Accept": "text/event-stream"})
+                    r = c.getresponse()
+                    self.assertEqual(r.status, 503, r.read())
+                    c.close()
+                    self.assertEqual(gw.api("GET", "/api/v1/info")[0], 200)
+                    self.assertEqual(gw.host(host_of(0), path="/api/health")[0], 200)
+                finally:
+                    for conn, _ in streams:
+                        conn.close()
+            finally:
+                gw.stop()
+
     def test_start_and_stop_are_transient_and_leave_the_mode_alone(self):
         """D53: the start/stop buttons act on the running worker only.
 

@@ -989,7 +989,7 @@ async fn a_busy_or_failing_app_is_recorded_and_the_rest_still_run() {
     let guard = route.runtime.op_lock.clone().try_lock_owned().unwrap();
     let r = run_schedule(&h, id).await;
     drop(guard);
-    assert_eq!(r["last_result"], "ok");
+    assert_eq!(r["last_result"], "skipped");
     assert_eq!(r["last_detail"], "1 backed up, 0 failed, 1 skipped");
     assert!(archives(&h, "alpha", "scheduled").is_empty());
     assert_eq!(archives(&h, "beta", "scheduled").len(), 1);

@@ -31,6 +31,42 @@ pub const DEFAULT_IDLE_SECONDS: u64 = 300;
 pub const DEFAULT_EXEC_SECONDS: u64 = 30;
 pub const MAX_EXEC_SECONDS: u64 = 600;
 /// D30: a worker that stays up this long is considered healthy and clears the cooldown.
+/// D91: open realtime streams one app may hold.
+pub const APP_STREAMS: usize = 128;
+/// D91: eviction treats a worker that holds only streams as idle once its last request
+/// ended this long ago.
+pub const STREAM_EVICT_IDLE: Duration = Duration::from_secs(60);
+/// D91: raise the soft open-file limit to the hard one (a container inherits the daemon's
+/// soft limit, often 1024) and return what the gateway ends up with.
+pub fn raise_nofile() -> u64 {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain getrlimit/setrlimit on a local struct.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
+            return 1024;
+        }
+        if lim.rlim_cur < lim.rlim_max {
+            let wanted = libc::rlimit {
+                rlim_cur: lim.rlim_max.min(1 << 20),
+                rlim_max: lim.rlim_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &wanted) == 0 {
+                lim = wanted;
+            }
+        }
+    }
+    lim.rlim_cur
+}
+
+/// D91: how many realtime streams the gateway holds at once. Each costs two descriptors
+/// (client and worker side); a quarter of the limit is kept for everything else.
+pub fn stream_budget(nofile: u64) -> usize {
+    ((nofile.saturating_sub(256)) / 2).clamp(16, 512) as usize
+}
+
 pub const STABLE_UPTIME: Duration = Duration::from_secs(60);
 /// D30: an idle worker must have been quiet this long to be evicted.
 pub const MIN_EVICT_IDLE: Duration = Duration::from_secs(1);
@@ -224,6 +260,8 @@ pub struct AppRuntime {
     pub generation: AtomicUsize,
     pub last: StdMutex<Instant>,
     pub requests: Arc<Semaphore>,
+    /// D91: open realtime streams of this app.
+    pub streams: Arc<Semaphore>,
     pub state: AtomicU8,
     pub cooldown: StdMutex<Cooldown>,
     pub sample: StdMutex<ResourceSample>,
@@ -262,6 +300,7 @@ impl AppRuntime {
             generation: AtomicUsize::new(0),
             last: StdMutex::new(Instant::now()),
             requests: Arc::new(Semaphore::new(16)),
+            streams: Arc::new(Semaphore::new(APP_STREAMS)),
             state: AtomicU8::new(RT_STOPPED),
             cooldown: StdMutex::new(Cooldown::default()),
             sample: StdMutex::new(ResourceSample::default()),
@@ -421,6 +460,8 @@ pub struct Platform {
     pub bootstrapped: bool,
     pub capacity: Arc<Capacity>,
     pub requests: Arc<Semaphore>,
+    /// D91: open realtime streams across the gateway.
+    pub streams: Arc<Semaphore>,
     /// Free bytes that uploads and activations must leave on the data filesystem.
     pub upload_slots: Arc<Semaphore>,
     pub(crate) reserved_space: std::sync::Mutex<u64>,
@@ -743,5 +784,14 @@ mod tests {
         assert_eq!(cooldown_delay(2), Duration::from_secs(10));
         assert_eq!(cooldown_delay(7), Duration::from_secs(300));
         assert_eq!(cooldown_delay(99), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn the_stream_budget_keeps_descriptors_for_everything_else() {
+        // D91: two descriptors per stream, a reserve for the rest, never absurd either way.
+        assert_eq!(stream_budget(1024), 384);
+        assert_eq!(stream_budget(65536), 512);
+        assert_eq!(stream_budget(100), 16);
+        assert!(raise_nofile() >= 256);
     }
 }

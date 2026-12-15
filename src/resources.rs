@@ -6,7 +6,6 @@ use crate::{events::Event, logs::Level, platform::*};
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -30,23 +29,7 @@ pub fn read_proc(pid: u32) -> Option<(u64, u64)> {
     Some((pages * page, utime + stime))
 }
 
-/// Sum of regular-file sizes below `dir`; symlinks are never followed.
-pub fn walk_bytes(dir: &Path) -> std::io::Result<u64> {
-    let mut total = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d)? {
-            let e = e?;
-            let m = fs::symlink_metadata(e.path())?;
-            if m.is_dir() {
-                stack.push(e.path());
-            } else if m.is_file() {
-                total = total.saturating_add(m.size());
-            }
-        }
-    }
-    Ok(total)
-}
+pub use crate::fdtree::walk_bytes;
 
 pub fn app_storage(app_dir: &Path) -> std::io::Result<Storage> {
     Ok(Storage {
@@ -76,10 +59,15 @@ impl Platform {
     async fn sample_storage(&self, id: &str, enforcement: bool) -> Option<Storage> {
         let rt = self.existing_runtime(id)?;
         let dir = self.app_dir(id);
-        let s = tokio::task::spawn_blocking(move || app_storage(&dir))
-            .await
-            .ok()?
-            .ok()?;
+        let s = match tokio::task::spawn_blocking(move || app_storage(&dir)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                // D91: never silent. The allowance cannot be judged this round.
+                eprintln!("app {id}: storage could not be measured: {e}");
+                return None;
+            }
+            Err(_) => return None,
+        };
         let at = Instant::now();
         {
             let mut sample = rt.sample.lock().expect("sample");

@@ -25,6 +25,11 @@ pub const BUFFERED_MAX: usize = 8 * 1024 * 1024;
 /// long between chunks.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// D91: a streamed body must keep up this rate (bytes per second) on top of a fixed
+/// allowance, so a trickle of one byte per idle period cannot hold request slots for ever.
+const BODY_MIN_RATE: u64 = 32 * 1024;
+const BODY_GRACE: Duration = Duration::from_secs(120);
+
 const BODY_TOO_LARGE: u8 = 1;
 const BODY_IDLE: u8 = 2;
 
@@ -41,8 +46,12 @@ fn bounded_body(
         let _sent = sent;
         let mut source = body.into_data_stream();
         let mut seen = 0usize;
+        let started = tokio::time::Instant::now();
         loop {
-            match timeout(REQUEST_TIMEOUT, source.next()).await {
+            // D91: the whole body is due by `BODY_GRACE` plus `seen` at `BODY_MIN_RATE`.
+            let due = started + BODY_GRACE + Duration::from_secs(seen as u64 / BODY_MIN_RATE);
+            let wait = REQUEST_TIMEOUT.min(due.saturating_duration_since(tokio::time::Instant::now()));
+            match timeout(wait, source.next()).await {
                 Err(_) => {
                     failure.store(BODY_IDLE, Ordering::Release);
                     yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request body idle"));
@@ -154,6 +163,41 @@ pub fn clean_headers(headers: &HeaderMap, request: bool) -> HeaderMap {
         }
     }
     output
+}
+
+/// D91: every app hostname sits under one base domain, so a `Domain=` attribute would let one
+/// app plant or read cookies for its siblings. The attribute is dropped from what an app sets,
+/// which leaves a host-only cookie for the hostname that answered.
+pub fn host_only_cookies(headers: &mut HeaderMap) {
+    let cookies: Vec<HeaderValue> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .cloned()
+        .collect();
+    if cookies.is_empty() {
+        return;
+    }
+    headers.remove(header::SET_COOKIE);
+    for value in cookies {
+        let kept = match value.to_str() {
+            Ok(text) if text.split(';').skip(1).any(is_domain_attribute) => {
+                let mut parts = text.split(';');
+                let mut out = parts.next().unwrap_or_default().to_string();
+                for attr in parts.filter(|a| !is_domain_attribute(a)) {
+                    out.push(';');
+                    out.push_str(attr);
+                }
+                HeaderValue::from_str(&out).unwrap_or(value)
+            }
+            _ => value,
+        };
+        headers.append(header::SET_COOKIE, kept);
+    }
+}
+
+fn is_domain_attribute(attr: &str) -> bool {
+    let name = attr.split('=').next().unwrap_or_default().trim();
+    name.eq_ignore_ascii_case("domain")
 }
 
 /// D43: the client address of one app request, as the gateway resolves it (the policy
@@ -599,14 +643,19 @@ pub async fn proxy(
     };
     drop(upstream);
     let status = response.status();
-    let headers = clean_headers(response.headers(), false);
+    let mut headers = clean_headers(response.headers(), false);
+    host_only_cookies(&mut headers);
     let sse = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"));
-    if sse {
-        lease.mark_streaming();
+    if sse && !lease.mark_streaming(&p.streams) {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "too many open realtime streams",
+        );
     }
     let mut source = response.bytes_stream();
     let stream = async_stream::stream! {
@@ -705,6 +754,49 @@ mod tests {
         let (bytes, error, failure, ended) = drain(stalled, LIMIT).await;
         assert_eq!((bytes, failure, ended), (0, BODY_IDLE, true));
         assert_eq!(error.unwrap().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn an_app_cannot_set_a_cookie_for_its_siblings() {
+        let mut m = h(&[
+            (
+                "set-cookie",
+                "a=1; Domain=apps.example.test; Path=/; Secure",
+            ),
+            (
+                "set-cookie",
+                "b=2; path=/; DOMAIN = .example.test; HttpOnly",
+            ),
+            ("set-cookie", "c=3; Path=/; SameSite=Lax"),
+            ("set-cookie", "domain=keep; Path=/"),
+        ]);
+        host_only_cookies(&mut m);
+        let got: Vec<_> = m
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "a=1; Path=/; Secure",
+                "b=2; path=/; HttpOnly",
+                "c=3; Path=/; SameSite=Lax",
+                "domain=keep; Path=/"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trickled_body_cannot_hold_its_slot_forever() {
+        // One byte every 29 s never trips the 30 s idle timer, yet must still end.
+        let trickle = Body::from_stream(futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_secs(29)).await;
+            Some((Ok::<_, std::io::Error>(vec![b'x']), ()))
+        }));
+        let ended = tokio::time::timeout(Duration::from_secs(3600), drain(trickle, LIMIT)).await;
+        let (bytes, error, failure, _) = ended.expect("a trickled body ends within an hour");
+        assert!(bytes < 16 && error.is_some() && failure == BODY_IDLE);
     }
 
     #[test]

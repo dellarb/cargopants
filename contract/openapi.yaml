@@ -3505,7 +3505,7 @@ components:
         enabled: {type: boolean}
         next_run_at: {type: [string, "null"], format: date-time, description: Null while disabled.}
         last_run_at: {type: [string, "null"], format: date-time}
-        last_result: {type: [string, "null"], enum: [ok, failed, skipped, null], description: "`failed` when any app failed, `skipped` when every app was busy."}
+        last_result: {type: [string, "null"], enum: [ok, failed, skipped, null], description: "`failed` when any app failed, `skipped` when any app was skipped as busy and none failed (D91)."}
         last_detail: {type: [string, "null"], description: A safe summary such as `2 backed up, 1 failed, 0 skipped` and the first failure's reason.}
     BackupSchedules:
       type: object
@@ -3768,8 +3768,8 @@ components:
           description: "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
     NotificationEventKind:
       type: string
-      description: One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.
-      enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage, worker_started, worker_stopped, worker_restarted, scheduled_wake, scheduled_wake_late, scheduled_wake_missed, scheduled_wake_failed, app_created, app_updated, app_deployed, app_deleted, key_created, key_revoked]
+      description: One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `backup_failed` reports a scheduled or manual backup that failed or was skipped (D91). `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.
+      enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage, worker_started, worker_stopped, worker_restarted, scheduled_wake, scheduled_wake_late, scheduled_wake_missed, scheduled_wake_failed, app_created, app_updated, app_deployed, app_deleted, key_created, key_revoked, backup_failed]
     NotificationDelivery:
       type: object
       additionalProperties: false

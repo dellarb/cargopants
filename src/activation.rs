@@ -1263,7 +1263,10 @@ impl Platform {
                 for e in entries.flatten() {
                     if e.file_name().to_string_lossy().starts_with("staging-") {
                         eprintln!("app {}: removing staging leftover", app.id);
-                        release::remove_tree(&e.path())?;
+                        // D91: debris that cannot go must not keep the host down.
+                        if let Err(err) = release::remove_tree(&e.path()) {
+                            eprintln!("app {}: staging leftover stays: {err}", app.id);
+                        }
                     }
                 }
             }
@@ -1275,7 +1278,9 @@ impl Platform {
                             "app {}: removing release directory {name:?} without a row",
                             app.id
                         );
-                        release::remove_tree(&e.path())?;
+                        if let Err(err) = release::remove_tree(&e.path()) {
+                            eprintln!("app {}: release debris {name:?} stays: {err}", app.id);
+                        }
                     }
                 }
             }

@@ -289,6 +289,9 @@ pub async fn build(
             max: AtomicUsize::new(crate::platform::capacity_limit(host.max_active_workers)),
         }),
         requests: Arc::new(Semaphore::new(128)),
+        streams: Arc::new(Semaphore::new(crate::platform::stream_budget(
+            crate::platform::raise_nofile(),
+        ))),
         upload_slots: Arc::new(Semaphore::new(4)),
         reserved_space: Default::default(),
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),

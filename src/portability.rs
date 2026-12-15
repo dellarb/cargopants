@@ -159,7 +159,10 @@ pub(crate) fn sweep(p: &Platform, ids: &HashSet<&str>) -> io::Result<()> {
                 && !ids.contains(name)
                 && entry.file_type()?.is_dir())
         {
-            release::remove_tree(&entry.path())?;
+            // D91: leftovers that cannot go must not keep the host down.
+            if let Err(e) = release::remove_tree(&entry.path()) {
+                eprintln!("startup sweep: {name} stays: {e}");
+            }
         }
     }
     Ok(())
@@ -428,7 +431,11 @@ async fn import_app(
                 deadline,
             )?;
             if unpacked.metadata.data {
-                archive::check_data_db(&app.path().join(archive::NATIVE_DATA))?;
+                archive::check_data_db(
+                    &p,
+                    &app.path().join(archive::NATIVE_DATA),
+                    Some(crate::isolation::SCRATCH_ID),
+                )?;
             }
             let imported = import_settings(&p, &options, unpacked)?;
             drop(permit);

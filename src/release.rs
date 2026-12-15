@@ -1200,27 +1200,7 @@ pub fn content_hash(files: &[(&str, &[u8])]) -> String {
 /// identity (D49: its `pb_data` and `tmp/worker`) are removed through the gateway's
 /// `DAC_OVERRIDE` instead; changing their mode would need `FOWNER`, which it does not keep.
 pub fn remove_tree(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if !meta.is_dir() {
-        return fs::remove_file(path);
-    }
-    if meta.uid() == unsafe { libc::geteuid() } {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            remove_tree(&entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    fs::remove_dir(path)
+    crate::fdtree::remove_tree(path)
 }
 
 #[cfg(test)]

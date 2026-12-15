@@ -42,6 +42,9 @@ use std::{
 /// gateway's [`crate::naming::CONTAINER_UID`]. The launcher holds the same numbers.
 pub const APP_ID_MIN: u32 = 30000;
 pub const APP_ID_MAX: u32 = 59999;
+/// D91: the last identity is never given to an app. It runs the integrity check of an
+/// imported archive's database, which has no app (and so no identity) yet.
+pub const SCRATCH_ID: u32 = APP_ID_MAX;
 
 /// The capabilities the gateway keeps after the bootstrap drop, by number and name. All are
 /// in Docker's default capability set; none is `SYS_ADMIN`, `SYS_PTRACE` or `NET_ADMIN`.

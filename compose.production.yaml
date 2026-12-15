@@ -72,6 +72,12 @@ services:
     memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
     cpus: ${PLATFORM_CPUS:-2}
     pids_limit: ${PLATFORM_PIDS_LIMIT:-512}
+    # Every open realtime stream costs the gateway two descriptors (D91). The gateway raises
+    # its soft limit to this itself; the daemon default hard limit may be much lower.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     # The gateway's signal handler stops workers before exiting; give it
     # room instead of the 10s Docker default.
     stop_grace_period: 30s

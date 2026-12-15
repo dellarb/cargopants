@@ -3461,6 +3461,7 @@
     { value: "scheduled_wake_late", label: "Scheduled worker ready late", group: "problems" },
     { value: "scheduled_wake_missed", label: "Scheduled worker missed its due minute", group: "problems" },
     { value: "scheduled_wake_failed", label: "Scheduled wake failed to start", group: "problems" },
+    { value: "backup_failed", label: "Backup failed or skipped", group: "problems" },
     { value: "low_storage", label: "Low disk space on the host (host-wide)", group: "capacity" },
     { value: "resource_breach", label: "App resource or storage limit breach", group: "capacity" },
     { value: "worker_started", label: "Worker started", group: "worker" },

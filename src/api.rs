@@ -1630,6 +1630,7 @@ async fn pocketbase_logs(
                     .ok_or_else(|| bad("cursor is not a cursor this API issued"))?,
             ),
         },
+        check: false,
     };
     // D74: bounded concurrency; a read past the cap is refused, not queued.
     let slot = crate::native_logs::Slot::try_acquire().ok_or_else(|| {

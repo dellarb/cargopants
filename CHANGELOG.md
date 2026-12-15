@@ -3,7 +3,15 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D90)
+## V1 candidate (decisions D1–D91)
+
+- Production-readiness audit fixes (D91). The gateway raises its open-file limit and bounds
+  open realtime streams (`503 capacity` past the bound); a worker holding only streams can be
+  evicted; a trickled upload times out (`408`); storage measurement and deletion cope with
+  directory trees nested past `PATH_MAX`; one stuck leftover no longer stops startup; failed
+  or skipped backups send the new `backup_failed` notification kind (a partly skipped schedule
+  run records `skipped`); a restored or imported database is checked in an unprivileged child;
+  and app `Set-Cookie` headers lose their `Domain` attribute. No migration.
 
 - The largest app request body is a host setting (D90), `request_body_max_bytes`, default
   128 MiB (range 1 MiB to 1 GiB), live on the API and the dashboard Host page. It replaces the

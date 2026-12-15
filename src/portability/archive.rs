@@ -742,26 +742,33 @@ pub(crate) fn release_row(
 /// A staged PocketBase database must be a consistent SQLite file. The check opens it
 /// read-only and immutable: it can neither replay a WAL nor write a journal, so the staged
 /// bytes stay exactly the captured ones.
-pub(crate) fn check_data_db(staged_data: &Path) -> Result<(), ApiError> {
-    let bad = |e: &dyn std::fmt::Display| {
-        invalid(format!(
-            "the archive's PocketBase data has no usable data.db: {e}"
-        ))
+pub(crate) fn check_data_db(
+    p: &Platform,
+    staged_data: &Path,
+    owner: Option<u32>,
+) -> Result<(), ApiError> {
+    // D91: with per-app identities the check runs in a child as `owner` (the app's own
+    // identity, or the reserved scratch identity of an import that has none yet), so a hostile
+    // database is parsed without the gateway's capabilities. Without identities there is no
+    // unprivileged identity to use and the gateway checks it itself.
+    let verdict = match owner.filter(|_| p.isolation.identities) {
+        Some(id) => {
+            crate::isolation::gate_path(&p.paths.apps, staged_data, id)
+                .and_then(|()| crate::isolation::own_tree(staged_data, id))
+                .map_err(|e| ApiError::internal("data check staging", e))?;
+            let gateway =
+                std::env::current_exe().map_err(|e| ApiError::internal("data check", e))?;
+            crate::native_logs::Reader::new(
+                Some(id),
+                staged_data,
+                &p.paths.launcher,
+                &gateway,
+                p.isolation.landlock,
+            )
+            .ok_or_else(|| ApiError::internal("data check", "no identity"))?
+            .integrity()
+        }
+        None => crate::native_logs::data_db_verdict(staged_data),
     };
-    let uri = format!("file:{}?immutable=1", staged_data.join("data.db").display());
-    let conn = rusqlite::Connection::open_with_flags(
-        &uri,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| bad(&e))?;
-    let verdict: String = conn
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .map_err(|e| bad(&e))?;
-    if verdict != "ok" {
-        return Err(invalid(format!(
-            "the archive's PocketBase data is not consistent: {}",
-            verdict.chars().take(200).collect::<String>()
-        )));
-    }
-    Ok(())
+    verdict.map_err(invalid)
 }
