@@ -951,8 +951,14 @@
     return svgIcon("M14 4h6v6M20 4L11 13M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5");
   }
 
-  function powerIcon() {
-    return svgIcon("M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0");
+  /* Enable/disable is a visibility switch, not a power switch: the eye pair
+   * keeps it distinct from the play/stop Start/Stop toggle beside it. */
+  function eyeIcon() {
+    return svgIcon("M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z");
+  }
+
+  function eyeOffIcon() {
+    return svgIcon("M1 1l22 22 M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24");
   }
 
   function warningIcon() {
@@ -992,7 +998,7 @@
     var manage = el("a", {
       class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
     }, gearIcon());
-    var switchBtn = el("button", { class: "button small app-switch", type: "button" }, powerIcon());
+    var switchBtn = el("button", { class: "button small app-switch", type: "button" }, eyeOffIcon());
     var appCell = el("th", { scope: "row", role: "rowheader", class: "app-name" },
       el("a", { href: href }, id), host);
     function cell(label, value, className) {
@@ -1065,6 +1071,11 @@
       toggle.disabled = info.disabled;
       toggle.title = info.disabled ? info.reason : info.label + " " + id;
       var sw = switchEntry(st);
+      if (switchBtn.dataset.action !== sw.action) {
+        switchBtn.dataset.action = sw.action;
+        while (switchBtn.firstChild) switchBtn.removeChild(switchBtn.firstChild);
+        switchBtn.appendChild(sw.action === "enable" ? eyeIcon() : eyeOffIcon());
+      }
       switchBtn.setAttribute("aria-label", sw.label + " " + id);
       switchBtn.disabled = sw.disabled;
       switchBtn.title = sw.disabled ? sw.reason : sw.label + " " + id;
