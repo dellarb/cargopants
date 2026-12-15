@@ -424,6 +424,8 @@ pub struct Platform {
     /// D36/D21: the host setting `scheduled_jobs_may_sleep`, mirrored live
     /// by `reload_routes` (initialised from the stored settings at startup).
     pub scheduled_sleep: AtomicBool,
+    /// D88: what an unrouted host gets; mirrored live by `reload_routes`.
+    pub unknown_hosts: RwLock<Arc<UnknownHosts>>,
     /// D31: retained logs; one writer thread.
     pub logs: Arc<crate::logs::LogStore>,
     /// Edge detector for the host free-space floor event.
@@ -440,6 +442,39 @@ pub struct Platform {
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
+}
+
+/// D88: the host settings that decide the answer for a host no app routes.
+#[derive(Debug, Default, Clone)]
+pub struct UnknownHosts {
+    /// The effective app base: the configured base domain, else the management hostname.
+    pub app_base: String,
+    pub app_url: Option<String>,
+    pub host_url: Option<String>,
+}
+
+impl UnknownHosts {
+    pub fn new(host: &db::HostSettings, management_host: &str) -> Self {
+        UnknownHosts {
+            app_base: db::effective_base(host.base_domain.as_deref(), management_host).to_string(),
+            app_url: host.unknown_app_redirect_url.clone(),
+            host_url: host.unknown_host_redirect_url.clone(),
+        }
+    }
+
+    /// The redirect target for an unrouted `host`, if one is configured: the app URL for a
+    /// name under the app base, the host URL for anything else.
+    pub fn redirect_for(&self, host: &str) -> Option<&str> {
+        let under_base = host
+            .strip_suffix(self.app_base.as_str())
+            .is_some_and(|p| p.ends_with('.'));
+        if under_base {
+            &self.app_url
+        } else {
+            &self.host_url
+        }
+        .as_deref()
+    }
 }
 
 impl Platform {
@@ -530,6 +565,8 @@ impl Platform {
             .store(host.storage_floor_bytes, Ordering::Release);
         self.scheduled_sleep
             .store(host.scheduled_jobs_may_sleep, Ordering::Release);
+        *self.unknown_hosts.write().expect("unknown hosts") =
+            Arc::new(UnknownHosts::new(&host, &self.cfg.management_host));
         let limits = &self.logs.limits;
         if limits.max_bytes.load(Ordering::Acquire) != host.log_max_bytes
             || limits.max_age_days.load(Ordering::Acquire) != host.log_max_age_days

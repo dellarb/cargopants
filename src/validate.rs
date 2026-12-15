@@ -70,6 +70,23 @@ pub fn base_domain(input: &str) -> Result<String, String> {
     Ok(d)
 }
 
+/// D88: a fixed redirect target for unrouted hosts: an absolute `http(s)` URL of
+/// printable ASCII, no credentials, at most 2048 bytes. Returned unchanged.
+pub fn redirect_url(input: &str) -> Result<String, String> {
+    if input.len() > 2048 || !input.bytes().all(|c| (0x21..=0x7e).contains(&c)) {
+        return Err("must be at most 2048 printable ASCII characters without whitespace".into());
+    }
+    let rest = input
+        .strip_prefix("https://")
+        .or_else(|| input.strip_prefix("http://"))
+        .ok_or("must be an absolute http:// or https:// URL")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err("must name a host and carry no credentials".into());
+    }
+    Ok(input.to_string())
+}
+
 /// D51: the generated hostname of an app, `<app-id>.<effective-app-base>`, normalised.
 pub fn generated_hostname(app_id: &str, base: &str) -> Result<String, String> {
     normalise_fqdn(&format!("{app_id}.{base}"))

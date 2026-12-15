@@ -62,7 +62,8 @@ an atomic swap avoids a half-moved host.
   exception, D76, is the gateway's own redemption path `/_/grant/<code>` inside the
   already reserved `/_`).
 - Unknown hosts get `404 unknown_host` with no app inventory hints and never
-  wake anything. Missing/duplicate/malformed `Host` → `400`.
+  wake anything, unless a host setting names a fixed redirect URL for that kind of
+  host (D88). Missing/duplicate/malformed `Host` → `400`.
 - Both listeners reject absolute-form targets, CONNECT and protocol upgrades
   before the `Host` header is read or any host dispatch (`400 bad_request`),
   whatever the header says or omits (D68).
@@ -3564,3 +3565,23 @@ curated catalogue and each app is pinned to one exact version of it.
   drained to its end so truncation and CRC errors are `422 archive_invalid`;
   concatenated gzip members are one ordinary gunzip stream. Extraction re-walks the
   stream and matches every file against the inspected plan.
+
+### D88 — Unknown hosts can redirect to a fixed URL (amends D19, D21)
+
+- **Two host settings** (D21, stored in `host_settings`, live, never reach workers):
+  `unknown_app_redirect_url` for a host under the effective app base (D51: the
+  configured `base_domain`, else the management hostname) that no app serves, and
+  `unknown_host_redirect_url` for any other unserved host. "Under" means a proper
+  subdomain: the base itself and lookalike suffixes (`evilapps.test`) are the other kind.
+- **Value.** Null (the default) keeps the generic `404 unknown_host`. Otherwise a fixed
+  absolute `http://` or `https://` URL of printable ASCII, at most 2048 bytes, with a
+  host and no credentials; anything else is `422 validation_failed`, a non-string
+  `400`. Nothing is derived from the request: no path, query or host is appended, so the
+  setting cannot be turned into an open redirect.
+- **Answer.** `302` with `Location` and `Cache-Control: no-store` (not cacheable, so
+  a mistake or later change is not pinned in browsers). No body, no app inventory
+  hint, and nothing is woken, exactly as for the 404.
+- **Scope.** The management hostname is never unknown. An app in `deleting` is answered
+  as unserved by the same rules, so deletion does not reveal that the name existed.
+  Redirects that point back at an unserved host under this gateway loop; the operator
+  owns the target.

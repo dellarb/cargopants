@@ -1197,6 +1197,8 @@ fn settings_json(s: &db::HostSettings) -> Value {
         "log_max_bytes": s.log_max_bytes,
         "log_max_age_days": s.log_max_age_days,
         "scheduled_jobs_may_sleep": s.scheduled_jobs_may_sleep,
+        "unknown_app_redirect_url": s.unknown_app_redirect_url,
+        "unknown_host_redirect_url": s.unknown_host_redirect_url,
     })
 }
 
@@ -1220,6 +1222,8 @@ async fn patch_host_settings(
         log_max_bytes: None,
         log_max_age_days: None,
         scheduled_jobs_may_sleep: None,
+        unknown_app_redirect_url: None,
+        unknown_host_redirect_url: None,
     };
     let bounded = |k: &str, v: &Value, lo: u64, hi: u64| -> Result<u64, ApiError> {
         let n = v
@@ -1283,6 +1287,25 @@ async fn patch_host_settings(
                 patch.scheduled_jobs_may_sleep = Some(v.as_bool().ok_or_else(|| {
                     ApiError::bad_request("scheduled_jobs_may_sleep must be a boolean")
                 })?);
+            }
+            "unknown_app_redirect_url" | "unknown_host_redirect_url" => {
+                // D88: null unsets (404); otherwise a fixed absolute http(s) URL.
+                let url = match v {
+                    Value::Null => None,
+                    Value::String(s) => Some(validate::redirect_url(s).map_err(|m| {
+                        ApiError::validation(format!("{k} {m}")).details(json!({"field": k}))
+                    })?),
+                    _ => {
+                        return Err(ApiError::bad_request(format!(
+                            "{k} must be a string or null"
+                        )));
+                    }
+                };
+                if k == "unknown_app_redirect_url" {
+                    patch.unknown_app_redirect_url = Some(url);
+                } else {
+                    patch.unknown_host_redirect_url = Some(url);
+                }
             }
             other => return Err(ApiError::bad_request(format!("unknown setting {other:?}"))),
         }

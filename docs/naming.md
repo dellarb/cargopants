@@ -73,6 +73,6 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 | `<ENV>_COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
 
 Host-level settings that may change at runtime (base domain, worker cap,
-storage floor, log retention, and `scheduled_jobs_may_sleep`, D36) live in
+storage floor, log retention, `scheduled_jobs_may_sleep` D36, and the unknown-host redirect URLs D88) live in
 the platform DB, not env vars; the reserved prefix (`<ENV>_`) applies only to
 startup-only operator variables.

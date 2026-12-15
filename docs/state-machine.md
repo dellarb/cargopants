@@ -42,7 +42,7 @@ What a request to the app's hostname gets:
 | --- | --- | --- |
 | `undeployed` | any | `503 app_undeployed` |
 | `maintenance` | any | `503` + `Retry-After: 5` |
-| `deleting` | any | `404 unknown_host` |
+| `deleting` | any | `404 unknown_host` (or the D88 redirect when configured) |
 | `deployed` | `disabled` | `503 app_disabled` |
 | `deployed` | `on-demand` | proxied; wakes a worker if none (cap permitting, else `503 capacity`) |
 | `deployed` | `always-on` | proxied, automatic recovery unless manually stopped (D53) |

@@ -1401,6 +1401,10 @@ pub struct HostSettings {
     /// jobs to sleep between runs and wake shortly before a due minute.
     /// Default false (kept awake); only the stored literal `true` enables it.
     pub scheduled_jobs_may_sleep: bool,
+    /// D88: where an unrouted host under the app base redirects (`None`: 404).
+    pub unknown_app_redirect_url: Option<String>,
+    /// D88: where any other unrouted host redirects (`None`: 404).
+    pub unknown_host_redirect_url: Option<String>,
 }
 
 pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
@@ -1425,6 +1429,8 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::logs::DEFAULT_MAX_AGE_DAYS),
         scheduled_jobs_may_sleep: get("scheduled_jobs_may_sleep")?.is_some_and(|v| v == "true"),
+        unknown_app_redirect_url: get("unknown_app_redirect_url")?,
+        unknown_host_redirect_url: get("unknown_host_redirect_url")?,
     })
 }
 
@@ -1449,6 +1455,9 @@ pub struct SettingsPatch {
     pub log_max_bytes: Option<u64>,
     pub log_max_age_days: Option<u64>,
     pub scheduled_jobs_may_sleep: Option<bool>,
+    /// D88: `Some(None)` unsets (404), `Some(Some(url))` sets (already validated).
+    pub unknown_app_redirect_url: Option<Option<String>>,
+    pub unknown_host_redirect_url: Option<Option<String>>,
 }
 
 pub enum SettingsError {
@@ -1500,6 +1509,17 @@ pub fn update_host_settings(
             "scheduled_jobs_may_sleep",
             Some(if may_sleep { "true" } else { "false" }),
         )?;
+    }
+    for (name, v) in [
+        ("unknown_app_redirect_url", &patch.unknown_app_redirect_url),
+        (
+            "unknown_host_redirect_url",
+            &patch.unknown_host_redirect_url,
+        ),
+    ] {
+        if let Some(url) = v {
+            put_setting(&tx, name, url.as_deref())?;
+        }
     }
     let out = host_settings(&tx)?;
     tx.commit()?;
@@ -3297,6 +3317,8 @@ mod tests {
             log_max_bytes: None,
             log_max_age_days: None,
             scheduled_jobs_may_sleep: None,
+            unknown_app_redirect_url: None,
+            unknown_host_redirect_url: None,
         }
     }
 

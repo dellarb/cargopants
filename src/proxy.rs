@@ -261,6 +261,27 @@ async fn redeem_grant(p: &Platform, route: &AppRoute, code: Option<String>) -> O
     Some(r)
 }
 
+/// D88: the answer for a host no app serves: a fixed `302` when the host setting for its
+/// kind (under the app base, or anything else) names a URL, otherwise the generic 404.
+fn unknown_host(p: &Platform, host: &str) -> Response {
+    let policy = p.unknown_hosts.read().expect("unknown hosts").clone();
+    if let Some(url) = policy.redirect_for(host)
+        && let Ok(location) = HeaderValue::from_str(url)
+    {
+        let mut r = Response::new(Body::empty());
+        *r.status_mut() = StatusCode::FOUND;
+        r.headers_mut().insert(header::LOCATION, location);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    }
+    err(
+        StatusCode::NOT_FOUND,
+        "unknown_host",
+        "no application is served on this host",
+    )
+}
+
 pub async fn proxy(
     p: Arc<Platform>,
     host: String,
@@ -275,11 +296,7 @@ pub async fn proxy(
         );
     }
     let Some(route) = p.route_snapshot().get(&host).cloned() else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "unknown_host",
-            "no application is served on this host",
-        );
+        return unknown_host(&p, &host);
     };
     let code = (req.method() == Method::GET)
         .then(|| {
@@ -307,13 +324,7 @@ pub async fn proxy(
             );
         }
         "maintenance" => return maintenance(),
-        "deleting" => {
-            return err(
-                StatusCode::NOT_FOUND,
-                "unknown_host",
-                "no application is served on this host",
-            );
-        }
+        "deleting" => return unknown_host(&p, &host),
         _ => {}
     }
     if route.mode == Mode::Disabled {

@@ -267,6 +267,7 @@ pub async fn build(
         .build()?;
     let notify_transport: Arc<dyn crate::notify::Transport> =
         Arc::new(crate::notify::RealTransport::new()?);
+    let unknown_hosts = crate::platform::UnknownHosts::new(&host, &cfg.management_host);
     let p = Arc::new(Platform {
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
@@ -292,6 +293,7 @@ pub async fn build(
         reserved_space: Default::default(),
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
         scheduled_sleep: AtomicBool::new(host.scheduled_jobs_may_sleep),
+        unknown_hosts: RwLock::new(Arc::new(unknown_hosts)),
         logs: Arc::new(crate::logs::LogStore::new(
             apps_root,
             host.log_max_bytes,

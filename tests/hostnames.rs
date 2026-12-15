@@ -5,7 +5,7 @@
 
 mod common;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use common::*;
 use serde_json::{Value, json};
 
@@ -696,4 +696,139 @@ async fn the_published_public_url_follows_the_primary_and_cannot_be_set_by_an_ap
         h.p.public_url("scouts").await.unwrap(),
         "https://scouts.manage.example.test"
     );
+}
+
+/// D88: an unrouted host answers 404 by default; two host settings turn it into a fixed 302,
+/// one for names under the app base and one for any other host. Live, no path, no query.
+#[tokio::test]
+async fn unrouted_hosts_can_redirect_to_a_fixed_url() {
+    let h = Harness::new().await;
+    let (s, b) = h.base(json!("apps.test")).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["unknown_app_redirect_url"], Value::Null);
+    assert_eq!(b["unknown_host_redirect_url"], Value::Null);
+    let (s, _) = h.create(json!({"id": "scouts"})).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let location = |hh: HeaderMap| hh.get("location").map(|v| v.to_str().unwrap().to_string());
+
+    // Default: both kinds are the generic 404.
+    assert_unknown(&h, "ghost.apps.test").await;
+    assert_unknown(&h, "other.example.org").await;
+
+    let (s, b) = h
+        .send(
+            "PATCH",
+            SETTINGS,
+            SETTINGS,
+            BOOTSTRAP,
+            json!({"unknown_app_redirect_url": "https://welcome.example.org/hello?x=1"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        b["unknown_app_redirect_url"],
+        "https://welcome.example.org/hello?x=1"
+    );
+    // Only the app-base kind redirects; the other still 404s; the path and query are not carried.
+    let (s, hh, _) = raw(&h.shared, "GET", "ghost.apps.test", "/a/b?c=d", None, None).await;
+    assert_eq!(s, StatusCode::FOUND);
+    assert_eq!(
+        location(hh.clone()).as_deref(),
+        Some("https://welcome.example.org/hello?x=1")
+    );
+    assert_eq!(hh.get("cache-control").unwrap(), "no-store");
+    assert_unknown(&h, "other.example.org").await;
+    // The base domain itself and a lookalike suffix are not "under" the base.
+    assert_unknown(&h, "apps.test").await;
+    assert_unknown(&h, "evilapps.test").await;
+    // A configured app still routes.
+    assert_routes(&h, "scouts.apps.test").await;
+
+    let (s, _) = h
+        .send(
+            "PATCH",
+            SETTINGS,
+            SETTINGS,
+            BOOTSTRAP,
+            json!({"unknown_host_redirect_url": "http://elsewhere.example.org"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, hh, _) = raw(&h.shared, "GET", "other.example.org", "/", None, None).await;
+    assert_eq!(
+        (s, location(hh).as_deref()),
+        (StatusCode::FOUND, Some("http://elsewhere.example.org"))
+    );
+    let (s, hh, _) = raw(&h.shared, "GET", "ghost.apps.test", "/", None, None).await;
+    assert_eq!(
+        (s, location(hh).as_deref()),
+        (
+            StatusCode::FOUND,
+            Some("https://welcome.example.org/hello?x=1")
+        )
+    );
+
+    // A base move re-aims the classification live.
+    let (s, _) = h.base(json!("moved.test")).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, hh, _) = raw(&h.shared, "GET", "ghost.apps.test", "/", None, None).await;
+    assert_eq!(
+        location(hh).as_deref(),
+        Some("http://elsewhere.example.org")
+    );
+    let (_, hh, _) = raw(&h.shared, "GET", "ghost.moved.test", "/", None, None).await;
+    assert_eq!(
+        location(hh).as_deref(),
+        Some("https://welcome.example.org/hello?x=1")
+    );
+
+    // Validation: a fixed absolute http(s) URL or null.
+    for bad in [
+        json!("ftp://x.test"),
+        json!("//x.test"),
+        json!("https://"),
+        json!("https://u:p@x.test"),
+        json!("https://x.test/a b"),
+        json!("javascript:alert(1)"),
+        json!(format!("https://x.test/{}", "a".repeat(2100))),
+    ] {
+        let (s, b) = h
+            .send(
+                "PATCH",
+                SETTINGS,
+                SETTINGS,
+                BOOTSTRAP,
+                json!({"unknown_host_redirect_url": bad}),
+            )
+            .await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+            "{bad}: {b}"
+        );
+    }
+    let (s, _) = h
+        .send(
+            "PATCH",
+            SETTINGS,
+            SETTINGS,
+            BOOTSTRAP,
+            json!({"unknown_host_redirect_url": 5}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Null restores the 404.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            SETTINGS,
+            SETTINGS,
+            BOOTSTRAP,
+            json!({"unknown_app_redirect_url": null, "unknown_host_redirect_url": null}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_unknown(&h, "ghost.moved.test").await;
+    assert_unknown(&h, "other.example.org").await;
 }

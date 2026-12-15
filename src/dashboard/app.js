@@ -3926,6 +3926,8 @@
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
     var sleepInput = el("input", { type: "checkbox" });
     sleepInput.checked = !!settings.scheduled_jobs_may_sleep;
+    var unknownAppInput = textInput({ value: settings.unknown_app_redirect_url || "", placeholder: "(show 404)" });
+    var unknownHostInput = textInput({ value: settings.unknown_host_redirect_url || "", placeholder: "(show 404)" });
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
     var initial = {
       base_domain: settings.base_domain,
@@ -3934,6 +3936,8 @@
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
+      unknown_app_redirect_url: settings.unknown_app_redirect_url,
+      unknown_host_redirect_url: settings.unknown_host_redirect_url,
     };
     var hostRow = settingRow;
     // Column widths are a CSS rule on .host-settings-table, not an inline
@@ -3954,6 +3958,10 @@
       "Log data older than this is pruned."));
     settingsTable.appendChild(hostRow("Sleep apps with scheduled jobs", sleepInput, null,
       "Off keeps a scheduled app awake; on lets it sleep between runs (best effort)."));
+    settingsTable.appendChild(hostRow("Unknown app redirect", unknownAppInput, null,
+      "Where a name under the base domain with no app goes; blank shows a 404."));
+    settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,
+      "Where any other host with no app goes; blank shows a 404."));
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
@@ -3965,6 +3973,8 @@
         log_max_bytes: logBytesInput.value.trim(),
         log_max_age_days: logAgeInput.value.trim(),
         scheduled_jobs_may_sleep: sleepInput.checked,
+        unknown_app_redirect_url: unknownAppInput.value.trim() === "" ? null : unknownAppInput.value.trim(),
+        unknown_host_redirect_url: unknownHostInput.value.trim() === "" ? null : unknownHostInput.value.trim(),
       };
       if (formState.base_domain !== initial.base_domain) patch.base_domain = formState.base_domain;
       ["max_active_workers", "storage_floor_bytes", "log_max_bytes", "log_max_age_days"].forEach(function (key) {
@@ -3982,6 +3992,9 @@
         }
       });
       if (formState.scheduled_jobs_may_sleep !== initial.scheduled_jobs_may_sleep) patch.scheduled_jobs_may_sleep = formState.scheduled_jobs_may_sleep;
+      ["unknown_app_redirect_url", "unknown_host_redirect_url"].forEach(function (key) {
+        if (formState[key] !== initial[key]) patch[key] = formState[key];
+      });
       if (Object.keys(patch).length === 0) {
         toast("error", "No host settings changed.");
         return;

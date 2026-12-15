@@ -271,12 +271,12 @@ async function main() {
     // a one-sentence detail beside its name.
     await page.getByRole("columnheader", { name: "Variable" }).waitFor();
     await page.getByRole("columnheader", { name: "Details" }).waitFor();
-    for (const name of ["Base domain", "Max apps running", "Min host storage free", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs"]) {
+    for (const name of ["Base domain", "Max apps running", "Min host storage free", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs", "Unknown app redirect", "Unknown host redirect"]) {
       await page.locator(".host-settings-table").getByText(name, { exact: true }).waitFor();
     }
     // Each detail is one sentence, not a paragraph of caveats.
     const details = await page.locator(".host-settings-table .host-details").allInnerTexts();
-    assert.equal(details.length, 6, "one detail line per host setting");
+    assert.equal(details.length, 8, "one detail line per host setting");
     for (const d of details) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }

@@ -3,7 +3,15 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D87)
+## V1 candidate (decisions D1–D88)
+
+- Unknown hosts can redirect (D88). Two host settings, `unknown_app_redirect_url`
+  (a name under the app base that no app serves, e.g. an unconfigured
+  `app1.<base>`) and `unknown_host_redirect_url` (any other unserved host), each
+  take a fixed absolute http(s) URL. Set, the gateway answers `302` with
+  `no-store` and nothing from the request appended; null (the default) keeps
+  `404 unknown_host`. Live, on `GET/PATCH /api/v1/host/settings` and the
+  dashboard Host page; no migration.
 
 - Release upload also accepts tar.gz and plain tar (D87). `POST /apps/{id}/releases`
   takes the same release tree as a ZIP, a gzipped tar or a tar, with identical layout,
