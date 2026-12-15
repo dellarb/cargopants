@@ -136,13 +136,17 @@ pub struct Lease {
     pub route: Arc<AppRoute>,
     pub generation: usize,
     streaming: bool,
-    pub _app_request: OwnedSemaphorePermit,
-    pub _global_request: OwnedSemaphorePermit,
+    /// The app's and the gateway's request slots. A stream (SSE) gives both back when it
+    /// starts: a long-lived realtime connection must not starve ordinary requests.
+    app_request: Option<OwnedSemaphorePermit>,
+    global_request: Option<OwnedSemaphorePermit>,
 }
 impl Lease {
     pub fn mark_streaming(&mut self) {
         if !self.streaming {
             self.streaming = true;
+            self.app_request.take();
+            self.global_request.take();
             self.route
                 .runtime
                 .ordinary_inflight
@@ -1427,8 +1431,8 @@ impl Platform {
             route,
             generation,
             streaming: false,
-            _app_request: local,
-            _global_request: global,
+            app_request: Some(local),
+            global_request: Some(global),
         })
     }
 

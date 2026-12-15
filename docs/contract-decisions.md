@@ -709,6 +709,7 @@ Error bodies never contain secret values, key material or passwords.
 | Import upload | 600 s; staging validation 300 s |
 | Deletion | 30 s, then `deletion_incomplete` |
 | Logs query | 5 s |
+| App request body (proxy, D89) | ≤ 8 MiB; GET/HEAD read in 30 s, other methods streamed with ≤ 30 s between chunks |
 
 Proxies in front of the management host need a ≥ 65 s timeout for
 activation, and longer for import/export of large apps.
@@ -916,7 +917,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
 
 - Modes and timeouts are `PLATFORM_*` settings in the platform DB and are
   durable by construction; `PLATFORM_EXEC_TIMEOUT` (whole seconds, 1–600,
-  default 30) is the gateway's deadline for an ordinary response. SSE streams are exempt. A timeout does not stop app code (known).
+  default 30) is the gateway's deadline for an ordinary response, counted from the moment the request body has been sent (D89). SSE streams are exempt. A timeout does not stop app code (known).
 - **Mode change to `disabled`** on an app with a running worker uses the
   operation lock, then persists the setting, enters `maintenance` (intent
   `kind: "mode"`), drains ordinary requests for ≤ 5 s (D13), stops the
@@ -3585,3 +3586,21 @@ curated catalogue and each app is pinned to one exact version of it.
   as unserved by the same rules, so deletion does not reveal that the name existed.
   Redirects that point back at an unserved host under this gateway loop; the operator
   owns the target.
+
+### D89 — App traffic: realtime streams free their request slots; request bodies stream (amends D23, D30)
+
+- **Request slots.** An app request holds one of the app's 16 and one of the gateway's 128
+  request slots while it waits for its response. A response that turns out to be a stream
+  (`text/event-stream`, PocketBase realtime) gives both back as soon as its headers arrive;
+  it still counts as in flight for idle shutdown and eviction (D30). Before, every open
+  realtime tab held its slots for its whole life, so 16 open tabs answered every other
+  request to the app with `503 capacity`, and 128 did so for the whole host.
+- **Request bodies.** The 8 MiB bound stays. A declared `Content-Length` above it is
+  `413 payload_too_large` before a worker is woken. GET and HEAD bodies are still read
+  first, within 30 s, because only a bodyless GET/HEAD is ever retried. Every other body is
+  forwarded as it arrives instead of being held in gateway memory: past 8 MiB of actual
+  bytes the forward is aborted and answered `413 payload_too_large`, and 30 s without any
+  body data answers `408 request_timeout`. A slow upload is therefore no longer limited to
+  30 s in total.
+- **Response deadline.** `PLATFORM_EXEC_TIMEOUT` starts once the body has been sent, so a
+  long upload does not eat into the app's time to answer.

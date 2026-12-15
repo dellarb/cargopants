@@ -3,7 +3,14 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D88)
+## V1 candidate (decisions D1–D89)
+
+- App traffic holds up under realtime and uploads (D89). An open realtime (SSE) connection
+  no longer keeps one of the app's 16 request slots, so open browser tabs can no longer make
+  an app answer `503 capacity`. Request bodies other than GET/HEAD are streamed to the app
+  instead of being held in memory: the 8 MiB bound stays, a slow upload may take as long as
+  it keeps sending (at most 30 s between chunks), and the app's response deadline starts
+  once the body is sent. No migration, no setting.
 
 - Unknown hosts can redirect (D88). Two host settings, `unknown_app_redirect_url`
   (a name under the app base that no app serves, e.g. an unconfigured

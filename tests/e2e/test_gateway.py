@@ -334,6 +334,30 @@ class GatewayCapacityAndEviction(unittest.TestCase):
             finally:
                 gw.stop()
 
+    def test_open_realtime_streams_do_not_use_up_request_slots(self):
+        """D89: an app has 16 request slots; open SSE streams give theirs back."""
+        with Workdir() as root:
+            gw = Gateway(root / "data")
+            gw.start()
+            try:
+                gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                gw.create_app("app-0")
+                gw.stop()
+                seed_release(root / "data", "app-0", "1")
+                gw.start()
+                streams = []
+                try:
+                    for _ in range(20):
+                        streams.append(open_stream(gw, host_of(0)))
+                        self.assertEqual(sse_event(streams[-1][1])[0], "PB_CONNECT")
+                    s, _, b = gw.host(host_of(0), path="/api/health")
+                    self.assertEqual(s, 200, b)
+                finally:
+                    for conn, _ in streams:
+                        conn.close()
+            finally:
+                gw.stop()
+
     def test_start_and_stop_are_transient_and_leave_the_mode_alone(self):
         """D53: the start/stop buttons act on the running worker only.
 

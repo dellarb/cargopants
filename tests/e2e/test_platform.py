@@ -401,6 +401,16 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual((s, b["bytes"]), (200, 1024 * 1024))
             s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (9 * 1024 * 1024))
             self.assertEqual((s, code(b)), (413, "payload_too_large"))
+            # D89: a chunked body (no Content-Length) streams through to the app.
+            import http.client as httpc
+            c = httpc.HTTPConnection("127.0.0.1", gw.port, timeout=60)
+            try:
+                c.request("POST", "/api/test/size", body=(b"x" * (1024 * 1024) for _ in range(3)),
+                          headers={"Host": host}, encode_chunked=True)
+                r = c.getresponse()
+                self.assertEqual((r.status, json.loads(r.read())["bytes"]), (200, 3 * 1024 * 1024))
+            finally:
+                c.close()
             # No upgrades, no CONNECT or absolute-form requests.
             s, _, b = gw.host(host, path="/api/health", headers={"Upgrade": "websocket", "Connection": "Upgrade"})
             self.assertEqual((s, code(b)), (400, "bad_request"))

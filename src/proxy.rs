@@ -8,12 +8,75 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::StreamExt;
-use std::{sync::Arc, time::Duration};
-use tokio::time::timeout;
+use futures_util::{Stream, StreamExt};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{sync::oneshot, time::timeout};
 
+/// D89: the largest app request body.
 pub const MAX_REQUEST: usize = 8 * 1024 * 1024;
+/// D89: a buffered (GET/HEAD) body must arrive within this; a streamed body may pause this
+/// long between chunks.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+const BODY_TOO_LARGE: u8 = 1;
+const BODY_IDLE: u8 = 2;
+
+/// D89: forward a request body as it arrives instead of holding it in memory. Past
+/// `MAX_REQUEST` bytes, or after `REQUEST_TIMEOUT` without data, the stream fails and records
+/// why in `failure`. `sent` is dropped when the stream ends, which starts the response deadline.
+fn bounded_body(
+    body: Body,
+    failure: Arc<AtomicU8>,
+    sent: oneshot::Sender<()>,
+) -> impl Stream<Item = Result<axum::body::Bytes, std::io::Error>> {
+    async_stream::stream! {
+        let _sent = sent;
+        let mut source = body.into_data_stream();
+        let mut seen = 0usize;
+        loop {
+            match timeout(REQUEST_TIMEOUT, source.next()).await {
+                Err(_) => {
+                    failure.store(BODY_IDLE, Ordering::Release);
+                    yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request body idle"));
+                    break;
+                }
+                Ok(None) => break,
+                Ok(Some(Err(e))) => { yield Err(std::io::Error::other(e)); break; }
+                Ok(Some(Ok(chunk))) => {
+                    seen += chunk.len();
+                    if seen > MAX_REQUEST {
+                        failure.store(BODY_TOO_LARGE, Ordering::Release);
+                        yield Err(std::io::Error::other("request body too large"));
+                        break;
+                    }
+                    yield Ok(chunk);
+                }
+            }
+        }
+    }
+}
+
+fn too_large() -> Response {
+    err(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "payload_too_large",
+        "request body rejected",
+    )
+}
+
+fn body_timeout() -> Response {
+    err(
+        StatusCode::REQUEST_TIMEOUT,
+        "request_timeout",
+        "request body timeout",
+    )
+}
 
 pub fn err(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
     ApiError::new(status, code, msg).into_response()
@@ -349,22 +412,25 @@ pub async fn proxy(
     // worker on this request only. Nothing else ever sets the header.
     let worker_address =
         crate::access::worker_address_value(resolved_client(&p, peer, &parts.headers));
-    let body = match timeout(REQUEST_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
-        Ok(Ok(b)) => b,
-        Ok(Err(_)) => {
-            return err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                "request body rejected",
-            );
+    // D89: a declared oversize body is refused before a worker is woken. GET and HEAD bodies
+    // are read first (only they may be retried); every other body streams to the worker.
+    if parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|n| n > MAX_REQUEST as u64)
+    {
+        return too_large();
+    }
+    let (buffered, streamed) = if matches!(parts.method, Method::GET | Method::HEAD) {
+        match timeout(REQUEST_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
+            Ok(Ok(b)) => (b, None),
+            Ok(Err(_)) => return too_large(),
+            Err(_) => return body_timeout(),
         }
-        Err(_) => {
-            return err(
-                StatusCode::REQUEST_TIMEOUT,
-                "request_timeout",
-                "request body timeout",
-            );
-        }
+    } else {
+        (axum::body::Bytes::new(), Some(body))
     };
     let upstream = route.runtime.upstream.read().await;
     // Detached startup survives client cancellation; the per-app lock deduplicates starts.
@@ -439,17 +505,33 @@ pub async fn proxy(
         );
     }
     let method = parts.method;
-    let retryable = (method == Method::GET || method == Method::HEAD) && body.is_empty();
+    let retryable = streamed.is_none() && buffered.is_empty();
     let exec = route.exec_timeout;
-    let first = timeout(
-        exec,
-        p.client
+    let failure = Arc::new(AtomicU8::new(0));
+    // D30/D89: the response deadline starts once the whole body has been sent.
+    let (first_body, sent) = match streamed {
+        Some(b) => {
+            let (tx, rx) = oneshot::channel();
+            (
+                reqwest::Body::wrap_stream(bounded_body(b, failure.clone(), tx)),
+                Some(rx),
+            )
+        }
+        None => (reqwest::Body::from(buffered.clone()), None),
+    };
+    let first = tokio::select! {
+        r = p.client
             .request(method.clone(), &url)
             .headers(headers.clone())
-            .body(body.clone())
-            .send(),
-    )
-    .await;
+            .body(first_body)
+            .send() => Ok(r),
+        () = async {
+            if let Some(rx) = sent {
+                let _ = rx.await;
+            }
+            tokio::time::sleep(exec).await;
+        } => Err(()),
+    };
     let response = match first {
         Ok(Ok(r)) => r,
         Ok(Err(e)) if retryable && e.is_connect() => {
@@ -467,7 +549,7 @@ pub async fn proxy(
                 p.client
                     .request(method, &url)
                     .headers(headers)
-                    .body(body)
+                    .body(buffered)
                     .send(),
             )
             .await
@@ -489,6 +571,8 @@ pub async fn proxy(
                 }
             }
         }
+        Ok(Err(_)) if failure.load(Ordering::Acquire) == BODY_TOO_LARGE => return too_large(),
+        Ok(Err(_)) if failure.load(Ordering::Acquire) == BODY_IDLE => return body_timeout(),
         Ok(Err(e)) => {
             eprintln!(
                 "app {}: upstream disconnected: connect={} timeout={}",
@@ -560,6 +644,59 @@ mod tests {
             );
         }
         m
+    }
+
+    async fn drain(body: Body) -> (usize, Option<std::io::Error>, u8, bool) {
+        let failure = Arc::new(AtomicU8::new(0));
+        let (tx, rx) = oneshot::channel();
+        let mut s = std::pin::pin!(bounded_body(body, failure.clone(), tx));
+        let (mut bytes, mut error) = (0, None);
+        while let Some(item) = s.next().await {
+            match item {
+                Ok(b) => bytes += b.len(),
+                Err(e) => error = Some(e),
+            }
+        }
+        (
+            bytes,
+            error,
+            failure.load(Ordering::Acquire),
+            rx.await.is_err(),
+        )
+    }
+
+    fn chunks(n: usize, size: usize) -> Body {
+        Body::from_stream(futures_util::stream::iter(
+            (0..n).map(move |_| Ok::<_, std::io::Error>(vec![b'x'; size])),
+        ))
+    }
+
+    #[tokio::test]
+    async fn streamed_bodies_pass_through_and_stop_past_the_bound() {
+        // D89: within the bound every byte passes and the end releases the response deadline.
+        let (bytes, error, failure, ended) = drain(chunks(8, 1024 * 1024)).await;
+        assert_eq!(
+            (bytes, error.is_none(), failure, ended),
+            (MAX_REQUEST, true, 0, true)
+        );
+        // One byte over: the stream fails and says why.
+        let over = Body::from_stream(futures_util::stream::iter([
+            Ok::<_, std::io::Error>(vec![b'x'; MAX_REQUEST]),
+            Ok(vec![b'x']),
+        ]));
+        let (bytes, error, failure, _) = drain(over).await;
+        assert_eq!((bytes, failure), (MAX_REQUEST, BODY_TOO_LARGE));
+        assert!(error.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_body_times_out() {
+        let stalled = Body::from_stream(futures_util::stream::pending::<
+            Result<Vec<u8>, std::io::Error>,
+        >());
+        let (bytes, error, failure, ended) = drain(stalled).await;
+        assert_eq!((bytes, failure, ended), (0, BODY_IDLE, true));
+        assert_eq!(error.unwrap().kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
