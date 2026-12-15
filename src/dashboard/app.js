@@ -146,8 +146,32 @@
   }
 
   function detailsPre(value) {
-    var pre = el("pre", null, JSON.stringify(value, null, 2));
-    return el("div", { class: "details-box" }, pre);
+    var text = JSON.stringify(value, null, 2);
+    var pre = el("pre", null, text);
+    var copyBtn = el("button", { type: "button", class: "button small" }, "Copy");
+    copyBtn.setAttribute("aria-label", "Copy JSON");
+    copyBtn.addEventListener("click", async function () {
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("clipboard unavailable");
+        await navigator.clipboard.writeText(text);
+      } catch (err) {
+        /* No Clipboard API (e.g. an insecure origin): select the JSON and copy
+           the selection, leaving it selected if even that fails. */
+        var range = document.createRange();
+        range.selectNodeContents(pre);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        var copied = false;
+        try { copied = document.execCommand("copy"); } catch (ignored) { copied = false; }
+        if (!copied) {
+          toast("error", "Copy failed — the JSON is selected; copy it manually.");
+          return;
+        }
+      }
+      toast("success", "Copied.");
+    });
+    return el("div", { class: "details-box" }, pre, el("div", { class: "details-copy" }, copyBtn));
   }
 
   function errorAlert(err) {

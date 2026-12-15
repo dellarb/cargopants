@@ -173,7 +173,7 @@ async function main() {
     executablePath,
     args: ["--no-sandbox", "--host-resolver-rules=MAP manage.example.test 127.0.0.1, MAP *.example.test 127.0.0.1"],
   });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, ignoreHTTPSErrors: true, permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
 
@@ -690,6 +690,20 @@ async function main() {
       assert.equal(await table.locator("tbody tr.logs-row").count(), rows, "expanding fields adds no rows");
       assert.match(await fields.locator("xpath=ancestor::tr").innerText(), /app\.worker_started/,
         "expanded fields show the event JSON in their own row");
+      // The JSON is copyable in one click, not only by dragging across the block.
+      // The Clipboard API needs a secure context, so on the plain-HTTP lane the
+      // button falls back to copying the selection it leaves behind; either the
+      // clipboard or that selection must carry the JSON afterwards.
+      await fields.locator("xpath=ancestor::tr").getByRole("button", { name: "Copy JSON" }).click();
+      await page.waitForTimeout(200);
+      const carried = await page.evaluate(async () => {
+        let clip = "";
+        try { clip = await navigator.clipboard.readText(); } catch (err) { clip = ""; }
+        const sel = window.getSelection();
+        return clip + "\n" + (sel ? sel.toString() : "");
+      });
+      assert.match(carried, /app\.worker_started/, "Copy carries the expanded JSON (clipboard or selection)");
+      assert.equal(await table.locator("tbody tr.logs-row").count(), rows, "copying the JSON adds no rows");
     }
     await page.screenshot({ path: path.join(evidenceDir, "logs-table.png"), fullPage: false });
   });
