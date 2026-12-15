@@ -225,6 +225,31 @@ test("a rejected session clears credentials and notifies the shell after local e
   assert.equal(transport.isAuthenticated(), false);
 });
 
+test("a session 401 sends the shell to login even when no CSRF token is held", async () => {
+  // A page whose CSRF token was lost but whose cookie still rides along: isAuthenticated()
+  // is false, yet the API answers and the session can time out. The shell must still be told.
+  let hits = 0;
+  const fetchImpl = stubFetch(async (path) => {
+    if (path === "/api/v1/keys") return errorResponse(401, "session_expired", "the dashboard session has ended; sign in again");
+    return errorResponse(401, "session_expired", "the dashboard session has ended; sign in again");
+  });
+  const transport = new api.SessionTransport(fetchImpl);
+  transport.onUnauthorized = () => {
+    hits++;
+  };
+  assert.equal(transport.isAuthenticated(), false);
+  assert.equal(api.hasIdentity(transport), false);
+  await assert.rejects(transport.request("/api/v1/keys"), (err) => err.code === "session_expired");
+  assert.equal(hits, 1);
+  // The bearer transport, with no key held, still reports nothing.
+  const bearer = new api.BearerTransport(fetchImpl);
+  bearer.onUnauthorized = () => {
+    hits++;
+  };
+  await assert.rejects(bearer.request("/api/v1/keys"), (err) => err.code === "session_expired");
+  assert.equal(hits, 1);
+});
+
 test("error bodies keep the stable code, details and state", async () => {
   const fetchImpl = stubFetch(async (path) => {
     if (path === "/api/v1/info") return jsonResponse(200, hostInfo());

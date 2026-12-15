@@ -30,6 +30,13 @@
   var SESSION_CURRENT_PATH = "/api/v1/sessions/current";
   var MASK = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
+  /* Auth-state changes the shell shows as "signed out". The session transports also
+   * report a cookie-only identity (the page lost its CSRF token), where
+   * isAuthenticated() is false yet a live cookie still makes every request. */
+  function hasIdentity(transport) {
+    return Boolean(transport && (transport.isAuthenticated() || transport.caller));
+  }
+
   /* One error shape everywhere: the API's {error:{code,message,details,state}}
    * plus a locally normalised network error. Branch on `code`, never message. */
   function ApiError(status, code, message, details, state) {
@@ -231,7 +238,9 @@
           err instanceof ApiError &&
           err.status === 401 &&
           UNAUTHORIZED_CODES[err.code] &&
-          (transport.caller || transport.isAuthenticated())
+          (transport.caller ||
+            transport.isAuthenticated() ||
+            (transport.mode === "session" && transport.credentials === "same-origin"))
         ) {
           onAuthLost(err);
         }
@@ -782,6 +791,7 @@
     appSetDuties: appSetDuties,
     appSetScope: appSetScope,
     ApiError: ApiError,
+    hasIdentity: hasIdentity,
     BearerTransport: BearerTransport,
     SessionTransport: SessionTransport,
     createTransport: createTransport,

@@ -576,6 +576,12 @@
     );
   };
 
+  /* A failed request that ended the session has already sent the page back to login.
+   * The view that caught the error must not paint it over the login page. */
+  function isSignedOut() {
+    return !state.authenticated && !api.hasIdentity(transport);
+  }
+
   function updateShell() {
     topbarEl.hidden = !state.authenticated;
     if (state.productName) {
@@ -920,13 +926,18 @@
         alertSlot.replaceChildren();
         updateText(liveNote, rows.size ? "Live usage" : "");
       } catch (err) {
-        if (controller !== request || !canRefresh()) return;
+        if (controller !== request || isSignedOut()) return;
+        if (request.signal.aborted) {
+          if (!canRefresh()) return;
+          rows.forEach(function (row) { row.update(row.app, false); });
+          if (!passive) alertSlot.appendChild(alertBox("error", null, "The apps list took too long to load. Try Refresh."));
+          return;
+        }
+        if (!canRefresh()) return;
         rows.forEach(function (row) { row.update(row.app, false); });
         updateText(liveNote, "Live usage unavailable");
         if (!loaded) updateText(empty, "Could not load apps.");
-        if (!passive) alertSlot.appendChild(request.signal.aborted
-          ? alertBox("error", null, "The apps list took too long to load. Try Refresh.")
-          : errorAlert(err));
+        if (!passive) alertSlot.appendChild(errorAlert(err));
       } finally {
         clearTimeout(deadline);
         if (controller === request) {
@@ -4361,12 +4372,13 @@
     try {
       keysBody = await transport.request("/api/v1/keys");
     } catch (err) {
-      wrap.replaceChildren(errorAlert(err));
+      if (!isSignedOut()) wrap.replaceChildren(errorAlert(err));
       return;
     }
     try {
       appsBody = await transport.request("/api/v1/apps");
     } catch (err) {
+      if (isSignedOut()) return;
       appsBody = null;
     }
     wrap.replaceChildren(alertSlot);
