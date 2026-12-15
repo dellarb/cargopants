@@ -6,6 +6,91 @@ The proxy must forward the original `Host` header; that is the only
 requirement. No cookie, proxy-trust or forwarding setting is needed for the API,
 the dashboard or app traffic.
 
+## Optional separate management listener
+
+The default is shared-listener mode: both hosted apps and the management
+hostname are routed on the normal listener. For a public app host with
+private administrative access, enable the existing dedicated management
+listener in the container's env file:
+
+```dotenv
+ESKY_MANAGEMENT_HOST=manage.example.com
+ESKY_LISTEN=0.0.0.0:8080
+ESKY_MANAGEMENT_LISTEN=0.0.0.0:8081
+```
+
+Omit `ESKY_MANAGEMENT_LISTEN` (or leave it empty) for shared mode. The
+addresses must not overlap. Both listeners use plain HTTP; use HTTPS at
+the reverse proxy, including for private management traffic. Changing the
+listener configuration requires recreating the container.
+
+| Listener | Shared mode (default) | Dedicated management mode |
+| --- | --- | --- |
+| Main (8080) | Apps and management hostname | Apps only; no management API or dashboard |
+| Management (8081) | Not started | Management hostname only; other hostnames receive 421 |
+
+The management hostname remains required, and the same authentication,
+authorization and browser-session rules apply. The production healthcheck
+automatically probes the management listener with the correct Host header.
+
+### Docker and private HTTPS proxy
+
+For a proxy on the Docker host, keep both upstream ports on loopback.
+Uncomment the optional management mapping in either supplied Compose file,
+or use these mappings in your own Compose configuration:
+
+```yaml
+services:
+  platform:
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+```
+
+Then configure your network as follows:
+
+- Public app proxy: app hostnames only, upstream `127.0.0.1:8080`.
+- Private management proxy: management hostname only, upstream
+  `127.0.0.1:8081`. Bind the HTTPS listener to a private interface or enforce
+  equivalent firewall/VPN access controls; use private or split DNS for the
+  management hostname and a certificate trusted by the management clients.
+- Preserve the original Host header on both paths. Do not configure any
+  publicly reachable proxy route (including a wildcard fallback) to the
+  management port. Continue to enforce the edge requirements below.
+
+If the private proxy is on another machine, bind the second Docker port to
+the host's private IP instead of loopback, and restrict inbound access to
+that proxy at the network/firewall layer. Do not publish the management
+port to the internet or send API keys over an unencrypted network.
+
+If using Nginx Proxy Manager or another proxy on a shared Docker network,
+published host ports are not necessary. The public proxy routes app hosts
+to `platform:8080`; the private management proxy routes only the management
+hostname to `platform:8081`. A Docker network peer may be able to reach both
+container ports directly: use trusted peers and appropriate network controls.
+Merely using a different port or a private DNS record is not access control.
+
+### Verify the separation
+
+With the example loopback mappings, run these requests on the Docker host:
+
+```sh
+# Private management listener: the public API discovery document responds.
+curl -i -H 'Host: manage.example.com' http://127.0.0.1:8081/openapi.json
+
+# Application listener: must not return the management discovery document.
+curl -i -H 'Host: manage.example.com' http://127.0.0.1:8080/openapi.json
+
+# Dedicated management listener: an app hostname must receive 421.
+curl -i -H 'Host: notes.apps.example.com' http://127.0.0.1:8081/
+```
+
+Also verify that a real app remains reachable via the public HTTPS proxy,
+that management works over the private HTTPS path, and that management is
+unreachable from an external network even if the caller knows the hostname
+and sends a custom Host header. This example is deployment guidance; verify
+the actual edge and network rules in your own environment.
+
 ## What each app sees as its client (D43)
 
 You do not configure this per app. On every app request the gateway resolves

@@ -64,6 +64,26 @@ conservative memory/CPU/PID limits and architecture and data-directory
 checks in a quickstart script. See [`docs/production.md`](docs/production.md)
 (`compose.production.yaml`, `scripts/quickstart-production.sh`).
 
+## Optional private management listener
+
+By default, hosted apps and the management API/dashboard share port 8080,
+with routing by hostname. For public-facing deployments, you can separate
+management traffic at the listener level. Add to the container's env file:
+
+```dotenv
+ESKY_MANAGEMENT_LISTEN=0.0.0.0:8081
+```
+
+Keep the existing application listener and publish the management port only
+to host loopback (uncomment the optional mapping in the Compose file).
+Route the management hostname to port 8081 through a private HTTPS reverse
+proxy accessible only over your LAN or VPN; route hosted app hostnames to
+port 8080. In this mode the application listener never serves the management
+API or dashboard, and the management listener refuses app hostnames.
+The production healthcheck automatically follows the management listener.
+See [separate management listener](docs/reverse-proxy.md#optional-separate-management-listener)
+for the network configuration and verification steps.
+
 ## Management dashboard
 
 Open the management URL root (`/`) in a browser — the same dedicated
