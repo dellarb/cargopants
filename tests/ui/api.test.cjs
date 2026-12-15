@@ -293,6 +293,20 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.equal(api.formatDateTime(null), "—");
 });
 
+test("log rows become one copyable line each, platform and PocketBase shapes", () => {
+  const platform = { time: "2026-12-15T21:14:56.000Z", level: "error", source: "lifecycle", message: "app.crashed", fields: { pid: 7 } };
+  assert.equal(api.logLine(platform, true),
+    '2026-12-15T21:14:56.000Z error lifecycle app.crashed {"pid":7}');
+  // PocketBase's shape has `data`, no `source`, and may have an unknown level.
+  const native = { time: "2026-12-15T21:14:56.000Z", level: null, message: "GET /api/", data: { status: 200 } };
+  assert.equal(api.logLine(native, false),
+    '2026-12-15T21:14:56.000Z - GET /api/ {"status":200}');
+  // No fields object at all: no trailing brace of nothing, no crash.
+  assert.equal(api.logLine({ time: "t", level: "info", message: "m", fields: {} }, true), "t info m");
+  assert.equal(api.logsToText([platform, native], true).split("\n").length, 2);
+  assert.equal(api.logsToText([], true), "");
+});
+
 test("formatDate is the date alone; formatAgo reads the age in two units at most", () => {
   assert.match(api.formatDate("2999-01-01T12:00:00Z"), /2999/);
   assert.doesNotMatch(api.formatDate("2999-01-01T12:00:00Z"), /:\d\d/, "no clock time in the date cell");

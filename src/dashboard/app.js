@@ -305,6 +305,30 @@
     return el("div", { class: "details-box" }, pre, el("div", { class: "details-copy" }, copyBtn));
   }
 
+  /* Copy one block of text, the Details box's way: the Clipboard API where the
+     page is a secure context, else select a hidden block and execCommand-copy it.
+     Returns true when something was copied. */
+  async function copyToClipboard(text, fallbackNode) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (err) {
+      /* fall through to the selection path */
+    }
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(fallbackNode);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return document.execCommand("copy");
+    } catch (ignored) {
+      return false;
+    }
+  }
+
   function errorAlert(err) {
     var wrap = el("div", { class: "alert error", role: "alert" });
     wrap.appendChild(
@@ -3147,7 +3171,7 @@
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
     card.appendChild(el("h2", null, "Platform logs"));
-    card.appendChild(el("p", { class: "muted small" }, "Worker output and lifecycle entries, newest first, redacted at ingest and bounded by the host retention settings. Level means “at least this severity”; entries with unknown level appear only without a level filter. PocketBase's own log is on the “PocketBase logs” tab."));
+    card.appendChild(el("p", { class: "muted small" }, "Worker output and lifecycle entries, newest first, redacted at ingest and bounded by the host retention settings. PocketBase's own log is on the “PocketBase logs” tab."));
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
     var levelSelect = selectInput([
@@ -3165,6 +3189,8 @@
     var limitInput = textInput({ type: "number", value: "200" });
     var fetchBtn = el("button", { type: "button", class: "button primary" }, "Fetch logs");
     var clearBtn = el("button", { type: "button", class: "button danger" }, "Clear logs");
+    var copyBtn = el("button", { type: "button", class: "button" }, "Copy page");
+    copyBtn.hidden = true;
     card.appendChild(
       el("div", { class: "grid two" },
         field("Since", sinceInput),
@@ -3173,7 +3199,7 @@
         field("Source", sourceSelect),
         field("Page size (1–1000)", limitInput))
     );
-    card.appendChild(el("div", { class: "form-actions" }, fetchBtn, el("span", { class: "spacer" }), clearBtn));
+    card.appendChild(el("div", { class: "form-actions" }, fetchBtn, copyBtn, el("span", { class: "spacer" }), clearBtn));
     wrap.appendChild(card);
     var results = el("div", null);
     wrap.appendChild(results);
@@ -3181,6 +3207,17 @@
 
     var nextCursor = null;
     var shownCount = 0;
+    var currentEntries = [];
+    async function copyPage() {
+      var text = api.logsToText(currentEntries, true);
+      if (!text) {
+        toast("error", "No entries to copy.");
+        return;
+      }
+      if (await copyToClipboard(text, results)) toast("success", "Copied " + currentEntries.length + " log entries.");
+      else toast("error", "Copy failed — select the log text and copy it manually.");
+    }
+    copyBtn.addEventListener("click", copyPage);
     function entryLevelKind(level) {
       if (level === "error") return "bad";
       if (level === "warn") return "warn";
@@ -3212,6 +3249,7 @@
       if (!append) {
         nextCursor = null;
         shownCount = 0;
+        currentEntries = [];
         while (results.firstChild) results.removeChild(results.firstChild);
       }
       if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
@@ -3253,8 +3291,10 @@
         }
         entries.forEach(function (entry) {
           body.appendChild(drawEntry(entry));
+          currentEntries.push(entry);
           shownCount++;
         });
+        copyBtn.hidden = currentEntries.length === 0;
         var moreSlot = results.querySelector(".logs-more");
         if (moreSlot) moreSlot.remove();
         if (nextCursor) {
@@ -3299,9 +3339,10 @@
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
     card.appendChild(el("h2", null, "PocketBase logs"));
-    var retentionNote = el("p", { class: "muted small" }, "Reading PocketBase's own log database (the app's `_logs` table): request logs, hook and cron errors, and anything the app logs through PocketBase. This is read-only — PocketBase owns the table and prunes it itself, and clearing the platform log does not clear it. Loading this page never starts the app, so a stopped or crashed app's retained log shows too.");
+    // Keep the read-only fact, which the copy no longer states. PocketBase's own
+    // retention bound replaces this sentence once a page comes back.
+    var retentionNote = el("p", { class: "muted small" }, "Read-only; PocketBase owns this log and its retention.");
     card.appendChild(retentionNote);
-    card.appendChild(el("p", { class: "muted small" }, "Level means “at least this severity”; entries with unknown level appear only without a level filter. Values are redacted of the app's secrets when read."));
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
     var levelSelect = selectInput([
@@ -3313,6 +3354,8 @@
     ], "");
     var limitInput = textInput({ type: "number", value: "200" });
     var fetchBtn = el("button", { type: "button", class: "button primary" }, "Fetch PocketBase logs");
+    var copyBtn = el("button", { type: "button", class: "button" }, "Copy page");
+    copyBtn.hidden = true;
     card.appendChild(
       el("div", { class: "grid two" },
         field("Since", sinceInput),
@@ -3320,7 +3363,7 @@
         field("Minimum level", levelSelect),
         field("Page size (1–1000)", limitInput))
     );
-    card.appendChild(el("div", { class: "form-actions" }, fetchBtn));
+    card.appendChild(el("div", { class: "form-actions" }, fetchBtn, copyBtn));
     wrap.appendChild(card);
     var results = el("div", null);
     wrap.appendChild(results);
@@ -3328,6 +3371,18 @@
 
     var nextCursor = null;
     var shownCount = 0;
+    var currentEntries = [];
+    async function copyPage() {
+      /* PocketBase rows have `data`, not `fields`, and no `source` column. */
+      var text = api.logsToText(currentEntries, false);
+      if (!text) {
+        toast("error", "No entries to copy.");
+        return;
+      }
+      if (await copyToClipboard(text, results)) toast("success", "Copied " + currentEntries.length + " log entries.");
+      else toast("error", "Copy failed — select the log text and copy it manually.");
+    }
+    copyBtn.addEventListener("click", copyPage);
     function entryLevelKind(level) {
       if (level === "error") return "bad";
       if (level === "warn") return "warn";
@@ -3366,6 +3421,7 @@
       if (!append) {
         nextCursor = null;
         shownCount = 0;
+        currentEntries = [];
         while (results.firstChild) results.removeChild(results.firstChild);
       }
       if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
@@ -3402,8 +3458,10 @@
         }
         entries.forEach(function (entry) {
           body.appendChild(drawEntry(entry));
+          currentEntries.push(entry);
           shownCount++;
         });
+        copyBtn.hidden = currentEntries.length === 0;
         var moreSlot = results.querySelector(".logs-more");
         if (moreSlot) moreSlot.remove();
         if (nextCursor) {

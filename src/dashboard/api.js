@@ -483,6 +483,23 @@
     }
   }
 
+  // Plain-text line for a log entry, for a copy-paste hand-off: the same fields the
+  // table shows, with the timestamp in ISO form so it carries its zone.
+  function logLine(entry, withSource) {
+    var parts = [entry.time || "", entry.level || "-"];
+    if (withSource && entry.source) parts.push(entry.source);
+    parts.push(entry.message || "");
+    var fields = withSource ? entry.fields : entry.data;
+    var line = parts.join(" ");
+    if (fields && Object.keys(fields).length) line += " " + JSON.stringify(fields);
+    return line;
+  }
+
+  // Everything a log page shows, one entry per line, newest first.
+  function logsToText(entries, withSource) {
+    return (entries || []).map(function (entry) { return logLine(entry, withSource); }).join("\n");
+  }
+
   // Date only, for a column where the time sits in the cell's tooltip.
   function formatDate(iso) {
     if (!iso) return "—";
@@ -803,6 +820,8 @@
     messageOf: messageOf,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,
+    logLine: logLine,
+    logsToText: logsToText,
     formatDate: formatDate,
     formatAgo: formatAgo,
     utf8ByteLength: utf8ByteLength,

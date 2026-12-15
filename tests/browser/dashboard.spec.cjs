@@ -778,6 +778,21 @@ async function main() {
       assert.match(carried, /app\.worker_started/, "Copy carries the expanded JSON (clipboard or selection)");
       assert.equal(await table.locator("tbody tr.logs-row").count(), rows, "copying the JSON adds no rows");
     }
+    // Copy page: the whole page in one paste, one entry per line.
+    const copyPageBtn = page.getByRole("button", { name: "Copy page" });
+    assert.equal(await copyPageBtn.count(), 1, "the log header carries one Copy page button");
+    await copyPageBtn.click();
+    await page.waitForTimeout(200);
+    const pageClip = await page.evaluate(async () => {
+      let clip = "";
+      try { clip = await navigator.clipboard.readText(); } catch (err) { clip = ""; }
+      const sel = window.getSelection();
+      return clip + "\n" + (sel ? sel.toString() : "");
+    });
+    if (rows > 0) assert.match(pageClip, /app\.worker_started|\\d{4}-\\d{2}-\\d{2}T/,
+      "Copy page carries the page's entries");
+    assert.equal(await table.locator("tbody tr.logs-row").count(), rows,
+      "copying the page adds no rows");
     await page.screenshot({ path: path.join(evidenceDir, "logs-table.png"), fullPage: false });
   });
 
@@ -798,6 +813,10 @@ async function main() {
     const text = await page.locator("body").innerText();
     assert.match(text, /entries shown|No PocketBase log entries/);
     assert.match(text, /read-only/i, "the sub-tab states that PocketBase's log is read-only");
+    // The long explanatory blurb is gone: only the short read-only line and the
+    // retention bound PocketBase itself reports remain above the filters.
+    assert.doesNotMatch(text, /never starts the app|unknown level appear only/i,
+      "the old explanatory copy is removed from the PocketBase sub-tab");
     // No Clear control here: the table belongs to PocketBase and is never modified.
     assert.equal(await page.getByRole("button", { name: "Clear logs" }).count(), 0,
       "the PocketBase log has no clear control");
@@ -810,6 +829,20 @@ async function main() {
       assert.match(await pb.locator("tbody tr.logs-row").first().innerText(), /\/api\//,
         "PocketBase's request log carries the request path");
     }
+    // Copy page: every row on the page, one line each, in the hand-off format.
+    const copy = page.getByRole("button", { name: "Copy page" });
+    assert.equal(await copy.count(), 1, "the PocketBase log header carries one Copy page button");
+    await copy.click();
+    await page.waitForTimeout(200);
+    const carried = await page.evaluate(async () => {
+      let clip = "";
+      try { clip = await navigator.clipboard.readText(); } catch (err) { clip = ""; }
+      const sel = window.getSelection();
+      return clip + "\n" + (sel ? sel.toString() : "");
+    });
+    if (rows > 0) assert.match(carried, /\/api\//, "Copy page carries the page's entries");
+    assert.equal(await pb.locator("tbody tr.logs-row").count(), rows,
+      "copying the page adds no rows");
     await page.screenshot({ path: path.join(evidenceDir, "pocketbase-logs.png"), fullPage: false });
     // The deep link is shareable and survives a reload.
     await page.reload();
