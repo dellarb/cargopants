@@ -124,19 +124,150 @@
    * its column heading so the label can be shown beside the value. */
   function labelTables(root) {
     root.querySelectorAll(".table-wrap table").forEach(function (table) {
-      var rows = table.querySelectorAll("tr");
-      if (!rows.length) return;
-      var heads = Array.prototype.map.call(rows[0].querySelectorAll("th"), function (th) {
+      var heads = Array.prototype.map.call(table.querySelectorAll("tr:has(th) > th"), function (th) {
         return th.textContent.trim();
       });
       if (!heads.length) return;
-      Array.prototype.forEach.call(rows, function (tr) {
+      Array.prototype.forEach.call(table.querySelectorAll("tr"), function (tr) {
         Array.prototype.forEach.call(tr.children, function (cell, i) {
           if (cell.tagName === "TD" && !cell.hasAttribute("data-label")) cell.setAttribute("data-label", heads[i] || "");
         });
       });
+      makeSortable(table);
+      if (table.keepSorted) table.keepSorted();
     });
   }
+
+  /* ---------- Sortable tables ----------
+   * Every table sorts by any of its columns when its header is clicked (and is
+   * operable from the keyboard: Enter or Space). Each column's heading is
+   * replaced by a button so the control is reachable without a mouse. Rows are
+   * reordered in place by the pure api.sortRows, so no re-render, no request and
+   * no selection changes: a sorted table keeps sorting itself as rows arrive
+   * (the Apps poll, "Load older entries"). Clicking the sorted column again turns
+   * the order around; clicking another column starts it smallest-first. */
+  function sortArrow(dir) {
+    return el("span", { class: "sort-arrow", "aria-hidden": "true" }, dir === "desc" ? "\u2193" : "\u2191");
+  }
+
+  /* The column's own rules from SORT_COLUMNS, keyed by the table's classes and the
+     heading as it was before the heading became a button (`th.dataset.label`). */
+  function columnSpec(table, th) {
+    var index = Array.prototype.indexOf.call(th.parentNode.children, th);
+    var rules = SORT_COLUMNS[table.className] || SORT_COLUMNS[""] || {};
+    var spec = Object.assign({}, rules[th.dataset.label] || {}, { index: index });
+    return spec;
+  }
+
+  /* A column whose heading is empty (the row's buttons) or whose cells are not
+     comparable (the log tables: six labelled fields in one line) offers no order. */
+  function sortableHead(th) {
+    return !th.classList.contains("sort-blank") && th.textContent.trim() !== "" && !th.closest(".logs-table");
+  }
+
+  function makeSortable(table) {
+    if (table.dataset.sortable) return;
+    var label = table.getAttribute("aria-label") || "the table";
+    var heads = Array.prototype.filter.call(table.querySelectorAll("th"), sortableHead);
+    if (heads.length < 2) return;
+    table.dataset.sortable = "1";
+    if (!table.classList.contains("table")) table.classList.add("table");
+    var state = { th: null, dir: "asc" };
+    // Read from the heading itself: the column rules are keyed by the heading text.
+    heads.forEach(function (th) {
+      th.dataset.label = th.textContent.trim();
+      if (th.getAttribute("title")) th.dataset.hint = th.getAttribute("title");
+    });
+
+    /* The current order, so new rows (a poll, "Load older entries") join a sorted
+       table in their place instead of at the end. */
+    function isOrdered() {
+      return !!(state.th && table.querySelector("tbody"));
+    }
+
+    function apply(th, dir) {
+      var tbody = table.querySelector("tbody");
+      if (!tbody) return;
+      state.th = th;
+      state.dir = dir;
+      var spec = columnSpec(table, th);
+      var rows = Array.prototype.filter.call(tbody.children, function (tr) { return tr.tagName === "TR"; });
+      /* A filler row ("No keys") is not a record: it stays below the sorted rows. */
+      var records = rows.filter(function (tr) { return !tr.classList.contains("is-filler"); });
+      var fillerRow = rows.filter(function (tr) { return tr.classList.contains("is-filler"); })[0] || null;
+      api.sortRows(records, spec, dir).forEach(function (tr) { tbody.insertBefore(tr, fillerRow); });
+      heads.forEach(function (head) {
+        var on = head === th;
+        head.setAttribute("aria-sort", on ? (dir === "asc" ? "ascending" : "descending") : "none");
+        var button = head.querySelector("button");
+        var arrow = button.querySelector(".sort-arrow");
+        if (arrow) arrow.remove();
+        if (on) button.appendChild(sortArrow(dir));
+        var hint = head.dataset.hint;
+        button.title = on
+          ? "Sorted " + (dir === "asc" ? "smallest first" : "largest first") + "; click for the other order"
+          : "Sort by " + head.dataset.label + (hint ? " · " + hint : "");
+      });
+    }
+
+    heads.forEach(function (th) {
+      var name = th.dataset.label;
+      // The heading's own tooltip (e.g. "Sampled worker CPU…") stays reachable; the
+      // accessible name says what the control does, and names its table, because
+      // several pages show tables with identically named columns.
+      var hint = th.getAttribute("title");
+      var button = el("button", { type: "button", class: "th-sort", "aria-label": "Sort by " + name + " (" + label + ")" }, name);
+      button.title = "Sort by " + name + (hint ? " · " + hint : "");
+      while (th.firstChild) th.removeChild(th.firstChild);
+      th.appendChild(button);
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        // An app row navigates on any click outside its links and buttons.
+        apply(th, state.th === th && state.dir === "asc" ? "desc" : "asc");
+      });
+    });
+    // An already-sorted column keeps its order when new rows arrive.
+    table.keepSorted = function () { if (isOrdered()) apply(state.th, state.dir); };
+  }
+
+  /* Which cells are not plain text. A heading absent from these rules sorts as
+     text, case-insensitively, with an unknown value (a dash) always last. */
+  var STATUS_ORDER = ["running", "starting", "stopping", "stopped", "disabled"];
+  var HEALTH_ORDER = ["ok", "degraded", "start_failed"];
+
+  var SORT_COLUMNS = {
+    "app-list": {
+      Status: { kind: "rank", order: STATUS_ORDER.concat(HEALTH_ORDER) },
+      Mode: { kind: "rank", order: ["always-on", "on-demand", "disabled"] },
+      Release: { kind: "version" },
+      Releases: { kind: "number" },
+      CPU: { kind: "number" },
+      Memory: { kind: "number" },
+      Data: { kind: "number" },
+    },
+    "table backup-table": { Created: { kind: "text" } },
+    "table schedule-table": {
+      "Backups retained": { kind: "number" },
+      Enabled: { kind: "rank", order: ["Enabled", "Disabled"] },
+      "Next run": { kind: "text" },
+      "Last result": { kind: "rank", order: ["OK", "Skipped", "Failed", "Not run yet"] },
+    },
+    "keys-table": {
+      Apps: { kind: "text" },
+      "Create apps": { kind: "rank", order: ["no", "unlimited"] },
+      "Delete Own Apps": { kind: "rank", order: ["no", "yes"] },
+      Enabled: { kind: "rank", order: ["yes", "no"] },
+    },
+    "": {
+      Version: { kind: "version" },
+      "Size / uploaded": { kind: "number" },
+      Kind: { kind: "rank", order: ["generated", "custom", "retained"] },
+      Secret: { kind: "rank", order: ["false", "true"] },
+    },
+    "limits-table": {
+      Kind: { kind: "rank", order: ["hard", "warn", "unsupported"] },
+    },
+  };
 
   function alertBox(kind, title, body) {
     var children = [];
@@ -642,11 +773,13 @@
     var columns = ["App", "Status", "Mode", "Release", "Releases", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
       var hint = { CPU: "Sampled worker CPU. 100% equals one logical core.", Memory: "Worker resident memory (RSS).", Data: "Last sampled size of PocketBase data." }[label];
-      return el("th", { scope: "col", role: "columnheader", title: hint }, label);
+      // The last column is buttons only: there is nothing to sort by.
+      return el("th", { scope: "col", role: "columnheader", title: hint, class: label === "Actions" ? "sort-blank" : null }, label);
     });
     var tbody = el("tbody", { role: "rowgroup" });
     var table = el("div", { class: "app-list", hidden: true }, el("table", { "aria-label": "Apps", role: "table" },
       el("thead", { role: "rowgroup" }, el("tr", { role: "row" }, heads)), tbody));
+    makeSortable(table.firstChild);
     var empty = el("p", { class: "muted app-list-empty" }, "Loading apps…");
     page.appendChild(table);
     page.appendChild(empty);
@@ -693,6 +826,8 @@
       });
       rows = next;
       loaded = true;
+      /* Rows arrive in the API's order on every poll; keep the operator's sort. */
+      if (table.firstChild.keepSorted) table.firstChild.keepSorted();
       applyFilter();
     }
 
@@ -863,9 +998,10 @@
     function cell(label, value, className) {
       return el("td", { role: "cell", "data-label": label, class: className }, value);
     }
+    var cellReleases = cell("Releases", staged);
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
       cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
-      cell("Releases", staged), cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
+      cellReleases, cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
 
     function applyAdminLink() {
@@ -901,6 +1037,8 @@
         stagedShown = stagedCount;
         while (staged.firstChild) staged.removeChild(staged.firstChild);
         staged.className = stagedCount ? "" : "muted";
+        // The cell sorts by how many are pending, never by the rendered label.
+        cellReleases.setAttribute("data-sort", String(stagedCount));
         if (stagedCount) {
           staged.appendChild(el("a", {
             class: "badge warn releases-pending",
@@ -1527,9 +1665,11 @@
   function backupTable(rows, opts) {
     var heads = (opts.showApp ? ["App"] : []).concat(["Created", "Type", "Contents", "Size", "Notes", ""]);
     var table = el("table", { class: "table backup-table" });
-    table.appendChild(el("thead", null, el("tr", null, heads.map(function (h) { return el("th", null, h); }))));
+    table.appendChild(el("thead", null, el("tr", null, heads.map(function (h) {
+      return el("th", { class: h ? null : "sort-blank" }, h);
+    }))));
     var body = el("tbody");
-    if (!rows.length) body.appendChild(el("tr", null, el("td", { colspan: String(heads.length), class: "muted" }, opts.empty || "No backups yet.")));
+    if (!rows.length) body.appendChild(fillerRow(heads.length, opts.empty || "No backups yet."));
     rows.forEach(function (row) {
       var downloadBtn = el("button", { type: "button", class: "button small" }, "Download");
       var restoreBtn = el("button", { type: "button", class: "button small" }, "Restore…");
@@ -1541,10 +1681,10 @@
       deleteBtn.addEventListener("click", function () { openBackupDelete(row, opts); });
       var tr = el("tr", null);
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
-      tr.appendChild(el("td", null, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
+      tr.appendChild(datedCell(row.created_at, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
       tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type])));
       tr.appendChild(backupContents(row.variables, row.data));
-      tr.appendChild(el("td", null, api.formatBytes(row.size_bytes)));
+      tr.appendChild(el("td", { "data-sort": String(row.size_bytes) }, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
       tr.appendChild(el("td", { class: "backup-actions" }, downloadBtn, restoreBtn, notesBtn, deleteBtn));
       body.appendChild(tr);
@@ -1852,7 +1992,9 @@
   }
 
   function lastResultCell(s, offset) {
-    var cell = el("td", null);
+    // The row sorts by when the run happened, then by outcome; "Not run yet" has no
+    // timestamp and so sorts as the smallest value.
+    var cell = el("td", { "data-sort": s.last_run_at || null });
     if (!s.last_result) {
       cell.appendChild(el("span", { class: "muted" }, "Not run yet"));
       return cell;
@@ -1917,10 +2059,10 @@
     function drawSchedules() {
       schedSlot.textContent = "";
       var table = el("table", { class: "table schedule-table" });
-      table.appendChild(el("thead", null, el("tr", null, ["Name", "Schedule", "Apps", "Contents", "Backups retained", "Enabled", "Next run", "Last result", ""].map(function (h) { return el("th", null, h); }))));
+      table.appendChild(el("thead", null, el("tr", null, ["Name", "Schedule", "Apps", "Contents", "Backups retained", "Enabled", "Next run", "Last result", ""].map(function (h) { return el("th", { class: h ? null : "sort-blank" }, h); }))));
       var body = el("tbody");
       var list = schedulesBody.schedules || [];
-      if (!list.length) body.appendChild(el("tr", null, el("td", { colspan: "9", class: "muted" }, "No scheduled backups. Add one to back apps up automatically.")));
+      if (!list.length) body.appendChild(fillerRow(9, "No scheduled backups. Add one to back apps up automatically."));
       list.forEach(function (s) {
         var runBtn = el("button", { type: "button", class: "button small" }, "Run now");
         var editBtn = el("button", { type: "button", class: "button small" }, "Edit");
@@ -1964,13 +2106,13 @@
         });
         body.appendChild(
           el("tr", null,
-            el("td", null, s.name),
+            el("td", { "data-sort": s.name }, s.name),
             el("td", null, api.describeCron(s.cron), el("div", { class: "mono small muted" }, s.cron)),
             el("td", { class: "schedule-apps" }, api.selectionSummary(s.selection, s.apps)),
             backupContents(s.variables, s.data),
-            el("td", null, s.keep + " per app"),
+            el("td", { "data-sort": String(s.keep) }, s.keep + " per app"),
             el("td", null, badge(s.enabled ? "Enabled" : "Disabled", s.enabled ? "ok" : "")),
-            el("td", null, s.next_run_at ? api.formatHostTime(s.next_run_at, schedulesBody.utc_offset_seconds) : "—"),
+            datedCell(s.next_run_at, s.next_run_at ? api.formatHostTime(s.next_run_at, schedulesBody.utc_offset_seconds) : "—", null),
             lastResultCell(s, schedulesBody.utc_offset_seconds),
             el("td", { class: "schedule-actions" }, runBtn, editBtn, toggleBtn, deleteBtn))
         );
@@ -2240,7 +2382,7 @@
         var tableWrap = el("div", { class: "table-wrap" });
         var table = el("table", null);
         table.appendChild(
-          el("tr", null, el("th", null, "Version"), el("th", null, "Manifest"), el("th", null, "Size / uploaded"), el("th", null, "Actions"))
+          el("tr", null, el("th", null, "Version"), el("th", null, "Manifest"), el("th", null, "Size / uploaded"), el("th", { class: "sort-blank" }, "Actions"))
         );
         releases.forEach(function (rel) {
           table.appendChild(buildReleaseRow(app, rel, alertSlot, loadReleases));
@@ -2297,7 +2439,8 @@
     if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
     versionCell.appendChild(el("div", { class: "mono small muted" }, rel.content_hash));
     var manifest = rel.manifest || {};
-    var manifestCell = el("td", null);
+    versionCell.setAttribute("data-sort", "v" + rel.version);
+    var manifestCell = el("td", { "data-sort": manifest.name || manifest.pocketbase || null });
     if (manifest.name) manifestCell.appendChild(el("div", null, manifest.name));
     manifestCell.appendChild(el("div", { class: "small muted" }, "PocketBase " + (manifest.pocketbase || "—")));
     if (rel.runnable === false) manifestCell.appendChild(titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated."));
@@ -2309,7 +2452,7 @@
       });
       manifestCell.appendChild(chips);
     }
-    var sizeCell = el("td", null, el("div", null, api.formatBytes(rel.size_bytes)), el("div", { class: "small muted" }, api.formatDateTime(rel.uploaded_at)));
+    var sizeCell = el("td", { "data-sort": String(rel.size_bytes) }, el("div", null, api.formatBytes(rel.size_bytes)), el("div", { class: "small muted" }, api.formatDateTime(rel.uploaded_at)));
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (!rel.active) {
@@ -2506,7 +2649,7 @@
     card.appendChild(el("p", { class: "muted small" }, "Every name below routes to this app at once. Primary is a label only: changing it redirects nothing, restarts no worker and leaves PocketBase's own URL settings alone. DNS and certificates are yours to provide."));
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", { class: "table" });
-    table.appendChild(el("thead", null, el("tr", null, el("th", null, "Hostname"), el("th", null, "Kind"), el("th", null, ""))));
+    table.appendChild(el("thead", null, el("tr", null, el("th", null, "Hostname"), el("th", null, "Kind"), el("th", { class: "sort-blank" }, ""))));
     var tbody = el("tbody", null);
     (app.hostnames || []).forEach(function (h) {
       var actions = el("div", { class: "row" });
@@ -2660,7 +2803,7 @@
     }
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", null);
-    table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "Value"), el("th", null, "Secret"), el("th", null, "Updated"), el("th", null, "")));
+    table.appendChild(el("tr", null, el("th", null, "Name"), el("th", null, "Value"), el("th", null, "Secret"), el("th", null, "Updated"), el("th", { class: "sort-blank" }, "")));
     ordinary.forEach(function (variable) {
       var rowState = {
         name: variable.name,
@@ -2677,7 +2820,7 @@
       var nameCell = el("td", null, el("span", { class: "mono" }, variable.name));
       if (variable.secret) nameCell.appendChild(document.createTextNode(" "));
       if (variable.secret) nameCell.appendChild(badge("secret · write-only", "warn"));
-      var updatedCell = el("td", { class: "small muted" }, api.formatDateTime(variable.updated_at));
+      var updatedCell = datedCell(variable.updated_at, api.formatDateTime(variable.updated_at), "small muted");
       var actionsCell = el("td", { "data-label": "" }, deleteBtn);
       tr.appendChild(nameCell);
       tr.appendChild(el("td", null, rowState.input));
@@ -2984,7 +3127,7 @@
         fieldsCell.appendChild(logDetail("fields", entry.fields, messageCell));
       }
       return el("tr", { class: "logs-row" },
-        el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
+        el("td", { class: "logs-time", "data-sort": entry.time }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
         levelCell,
         el("td", { class: "logs-source" }, el("span", { class: "mono" }, entry.source)),
         messageCell,
@@ -3130,7 +3273,7 @@
         dataCell.appendChild(logDetail("data", entry.data, messageCell));
       }
       return el("tr", { class: "logs-row pb-logs-row" },
-        el("td", { class: "logs-time" }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
+        el("td", { class: "logs-time", "data-sort": entry.time }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
         levelCell,
         dataCell,
         messageCell);
@@ -3577,7 +3720,7 @@
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
       var table = el("table", null);
-      table.appendChild(el("tr", null, el("th", null, "Connector"), el("th", null, "Destination"), el("th", null, "Events"), el("th", null, "")));
+      table.appendChild(el("tr", null, el("th", null, "Connector"), el("th", null, "Destination"), el("th", null, "Events"), el("th", { class: "sort-blank" }, "")));
       configured.forEach(function (c) {
         var testBtn = el("button", { type: "button", class: "button small" }, "Test");
         testBtn.addEventListener("click", async function () {
@@ -3766,7 +3909,7 @@
       if (status.limits && status.limits.length) {
         statusCard.appendChild(el("h3", null, "Limits — true enforcement status"));
         var tableWrap = el("div", { class: "table-wrap" });
-        var table = el("table", null);
+        var table = el("table", { class: "limits-table" });
         table.appendChild(el("tr", null, el("th", null, "Limit"), el("th", null, "Kind"), el("th", null, "Note")));
         status.limits.forEach(function (limit) {
           var kindClass = limit.kind === "hard" ? "ok" : limit.kind === "unsupported" ? "bad" : "warn";
@@ -3838,6 +3981,18 @@
     return isFinite(at) && at <= Date.now();
   }
 
+  /* A cell showing a date sorts by the timestamp behind it, not by the form it takes:
+     `—` for a missing value keeps it last whichever way the column sorts. */
+  function datedCell(iso, shown, className) {
+    return el("td", { class: className, "data-sort": iso || null }, shown);
+  }
+
+  /* A "nothing here yet" line is a table row for its colspan, not a record: it is
+     never sorted among the records the operator is ordering. */
+  function fillerRow(colspan, text) {
+    return el("tr", { class: "is-filler" }, el("td", { colspan: String(colspan), class: "muted" }, text));
+  }
+
   /* One table renderer for every list: `stubs` adds the deletion action and the
      dead-key wording, so the tables cannot drift apart.
      D63: host-scope keys and app-scope keys are the two things an operator looks
@@ -3867,7 +4022,7 @@
       el("th", null, "Created"),
       el("th", null, "Expires"),
       el("th", null, "Last used"),
-      el("th", null, "")));
+      el("th", { class: "sort-blank" }, "")));
     rows.forEach(function (key) {
       var scope = key.scope || {};
       var duties = scope.app_management || {};
@@ -4009,7 +4164,10 @@
       // Dates: Created is the day; the exact moment is the tooltip. Last used is how long ago,
       // with the exact moment as the tooltip. Expires keeps the full reading.
       var lastUsedCell = el("td", { class: "small key-date" }, api.formatAgo(key.last_used_at, Date.now()));
-      if (key.last_used_at) lastUsedCell.title = api.formatDateTime(key.last_used_at);
+      if (key.last_used_at) {
+        lastUsedCell.title = api.formatDateTime(key.last_used_at);
+        lastUsedCell.setAttribute("data-sort", key.last_used_at);
+      }
       table.appendChild(
         el("tr", null,
           el("td", null, el("strong", null, key.name)),
@@ -4018,8 +4176,8 @@
           createCell,
           deleteCell,
           enabledCell,
-          titled(el("td", { class: "small key-date" }, api.formatDate(key.created_at)), api.formatDateTime(key.created_at)),
-          el("td", { class: "small" }, key.expires_at ? api.formatDateTime(key.expires_at) : "never"),
+          datedCell(key.created_at, api.formatDate(key.created_at), "small key-date"),
+          datedCell(key.expires_at, key.expires_at ? api.formatDateTime(key.expires_at) : "never", "small"),
           lastUsedCell,
           actionCell)
       );

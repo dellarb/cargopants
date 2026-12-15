@@ -410,6 +410,19 @@ th {
   font-size: 0.75rem; font-weight: 600; color: var(--muted);
   padding-top: 0.25rem; padding-bottom: 0.5rem; white-space: nowrap;
 }
+
+/* A sortable heading is a button filling its column, so the whole heading is the
+   target (the Apps table's headings are right-aligned for their numbers). */
+.th-sort {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  margin: -0.15rem -0.25rem; padding: 0.15rem 0.25rem;
+  border: 0; border-radius: var(--radius-sm, 4px); background: none;
+  font: inherit; color: inherit; letter-spacing: inherit; cursor: pointer;
+}
+.th-sort:hover { background: var(--sunken); color: var(--ink); }
+.th-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sort-arrow { font-size: 0.7rem; line-height: 1; opacity: 0.8; }
+.app-list .th-sort { justify-content: flex-end; }
 td .button + .button, td .row { gap: 0.4rem; }
 td input[type="text"], td input[type="password"] { min-width: 12rem; }
 td.hash-cell .mono { word-break: break-all; }
@@ -894,8 +907,9 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
   .table-wrap { overflow: visible; margin: 0; padding: 0; }
   .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
   /* The header row is not always the table's first child: a keys table carries a
-     <colgroup> ahead of it. */
-  .table-wrap thead, .table-wrap tr:has(th) { display: none; }
+     <colgroup> ahead of it, and a row heading (an app's name) is a <th> inside the
+     body. */
+  .table-wrap thead, .table-wrap tbody tr:has(> th) { display: none; }
   .table-wrap tr { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
   .table-wrap tr:last-child { border-bottom: 0; }
   .table-wrap td {

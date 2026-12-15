@@ -486,3 +486,64 @@ test("D84: only newer catalogue versions are offered, and only releases built fo
   assert.deepEqual(api.releasesFor(releases, "0.43.1").map((r) => r.version), ["3", "2"]);
   assert.deepEqual(api.releasesFor(releases, "9.9.9"), []);
 });
+
+/* sortRows works on drawn rows: each cell is exposed as a DOM-ish {children} list
+ * and may carry a `data-sort` value (the raw timestamp or byte count behind the
+ * text). These fakes are the only DOM the helper touches. */
+function cell(text, dataSort) {
+  return { textContent: text, getAttribute: (name) => (name === "data-sort" ? (dataSort === undefined ? null : dataSort) : null) };
+}
+function row(text, dataSort) {
+  return { children: [cell(text, dataSort)], id: text };
+}
+const ids = (rows) => rows.map((r) => r.id);
+
+test("a sortable column orders by size, not by its rendered text", () => {
+  const rows = [row("34.6 MiB"), row("1.1 MiB"), row("988 KiB"), row("9.8 MiB")];
+  // Text order would put "34.6" first and "988" below every MiB value.
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "number" }, "asc")), ["988 KiB", "1.1 MiB", "9.8 MiB", "34.6 MiB"]);
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "number" }, "desc")), ["34.6 MiB", "9.8 MiB", "1.1 MiB", "988 KiB"]);
+});
+
+test("percentages and plain counts sort numerically", () => {
+  const rows = [row("100.0%"), row("0.0%"), row("34.5%")];
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "number" }, "asc")), ["0.0%", "34.5%", "100.0%"]);
+  const kept = [row("3 per app"), row("12 per app")];
+  assert.deepEqual(ids(api.sortRows(kept, { index: 0, kind: "number" }, "asc")), ["3 per app", "12 per app"],
+    "a trailing count still leads with its number");
+  assert.deepEqual(ids(api.sortRows([row("10"), row("2"), row("1")], { index: 0, kind: "number" }, "asc")), ["1", "2", "10"]);
+});
+
+test("version labels sort by their numbers, so 0.1.10 follows 0.1.7", () => {
+  const rows = [row("0.1.10"), row("0.1.7"), row("1.0.0"), row("0.2.0")];
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "version" }, "asc")), ["0.1.7", "0.1.10", "0.2.0", "1.0.0"]);
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "version" }, "desc")), ["1.0.0", "0.2.0", "0.1.10", "0.1.7"]);
+});
+
+test("a ranked column follows its own order, not the alphabet", () => {
+  const spec = { index: 0, kind: "rank", order: ["running", "stopped", "disabled"] };
+  const rows = [row("stopped"), row("disabled"), row("running")];
+  assert.deepEqual(ids(api.sortRows(rows, spec, "asc")), ["running", "stopped", "disabled"]);
+  assert.deepEqual(ids(api.sortRows(rows, spec, "desc")), ["disabled", "stopped", "running"]);
+});
+
+test("an unknown value stays last whichever way the column sorts", () => {
+  const rows = [row("—"), row("2.3 MiB"), row("120 KiB")];
+  const spec = { index: 0, kind: "number" };
+  assert.deepEqual(ids(api.sortRows(rows, spec, "asc")), ["120 KiB", "2.3 MiB", "—"]);
+  assert.deepEqual(ids(api.sortRows(rows, spec, "desc")), ["2.3 MiB", "120 KiB", "—"],
+    "descending does not float the dash to the top");
+});
+
+test("a cell's data-sort value is what the column sorts by", () => {
+  const rows = [row("9 Jan 2026", "2026-01-09T00:00:00Z"), row("15 Dec 2020", "2020-12-15T00:00:00Z"), row("—", "999")];
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0, kind: "text" }, "asc")), ["15 Dec 2020", "9 Jan 2026", "—"],
+    "ISO timestamps order chronologically where their display text would not");
+});
+
+test("ties and text columns keep their order and ignore case", () => {
+  const rows = [row("Banana"), row("apple"), row("Cherry")];
+  assert.deepEqual(ids(api.sortRows(rows, { index: 0 }, "asc")), ["apple", "Banana", "Cherry"]);
+  const same = [row("same"), row("same"), row("same")];
+  assert.deepEqual(api.sortRows(same, { index: 0 }, "desc"), same, "a stable decor keeps equal rows in place");
+});

@@ -673,6 +673,64 @@
     return { ok: true, scope: scope };
   }
 
+  /* The size a formatted value was made from (formatBytes: B, KiB, MiB, …), so a column
+     of sizes sorts by size rather than by the text it is shown as. */
+  var SIZE_UNITS = { B: 1, KiB: 1024, MiB: 1048576, GiB: 1073741824, TiB: 1099511627776 };
+
+  function valueOfSizeText(text) {
+    var match = /^([0-9]+(?:\.[0-9]+)?) (B|KiB|MiB|GiB|TiB)$/.exec(String(text).trim());
+    return match ? Number(match[1]) * SIZE_UNITS[match[2]] : null;
+  }
+
+  /* Every table sorts by any of its columns on a click in the header. Columns are
+     told what a cell means (`asc` = smallest/false first) so the sort follows the
+     data rather than the rendered text: sizes by byte value, percentages and counts
+     by number, version labels by numeric segment, status by lifecycle rank, and an
+     unknown value (`—`) last whichever way the column is ordered. A cell carrying
+     `data-sort` sorts by that string (a raw byte count or ISO timestamp) instead of
+     its text. `column.index` is the cell's position in its row; `column.kind` and
+     `column.order` describe the column. The input rows are not mutated: the sorted
+     rows are returned in a fresh array. */
+  function sortRows(rows, column, dir) {
+    var col = column || { kind: "text" };
+    var sign = dir === "desc" ? -1 : 1;
+    var decorated = (rows || []).map(function (row, i) {
+      var cell = row.children[column.index];
+      var raw = cell ? (cell.getAttribute("data-sort") || cell.textContent || "") : "";
+      var text = String(raw).trim();
+      var value = null;
+      if (col.kind === "number") value = valueOfSizeText(text);
+      if (value === null && col.kind === "number") {
+        /* A leading amount with a unit or count after it: 34.5%, 3 per app. */
+        var amount = /^-?[0-9]+(?:\.[0-9]+)?/.exec(text);
+        if (amount) value = Number(amount[0]);
+      }
+      if (value === null && col.kind === "version" && /^[0-9]/.test(text)) {
+        /* Numeric runs padded to a fixed width compare as numbers: 0.1.10 > 0.1.7. */
+        value = text.replace(/[0-9]+/g, function (n) { return ("000000000" + n).slice(-9); });
+      }
+      if (value === null && col.kind === "rank" && col.order) {
+        var at = col.order.indexOf(text);
+        if (at >= 0) value = at;
+      }
+      if (value === null) {
+        // No comparable value: a dash (unknown) or a formatted date with no raw value.
+        var blank = text === "" || text === "—" || text.slice(0, 1) === "—";
+        value = blank ? null : text.toLowerCase();
+      }
+      return { row: row, empty: value === null, value: value, i: i };
+    });
+    decorated.sort(function (a, b) {
+      if (a.empty !== b.empty) return a.empty ? 1 : -1;
+      if (!a.empty) {
+        var order = a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+        if (order) return order * sign;
+      }
+      return a.i - b.i;
+    });
+    return decorated.map(function (d) { return d.row; });
+  }
+
   /* D84: the catalogue versions newer than `current` (the list is oldest first); none when
    * `current` is unknown, so the dashboard never offers a guess. */
   function newerRuntimes(versions, current) {
@@ -689,6 +747,7 @@
   }
 
   return {
+    sortRows: sortRows,
     newerRuntimes: newerRuntimes,
     releasesFor: releasesFor,
     appSetDuties: appSetDuties,

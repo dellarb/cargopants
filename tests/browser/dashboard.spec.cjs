@@ -562,7 +562,26 @@ async function main() {
     assert.equal(await start.isEnabled(), true);
     assert.equal(await row.locator('[data-label="CPU"]').innerText(), "—");
     assert.equal(await row.locator('[data-label="Memory"]').innerText(), "—");
+    // Each column heading is a sort control: click one to order the table, click it
+    // again to turn the order around. An "—" (unknown) value stays last.
+    const table = page.getByRole("table", { name: "Apps" });
+    const order = () => table.locator("tbody tr.app-row").evaluateAll((trs) => trs.map((tr) => tr.querySelector("th").innerText.trim()));
+    const modeSort = page.getByRole("button", { name: "Sort by Mode (Apps)" });
+    await modeSort.click();
+    assert.equal(await table.locator("th[aria-sort=\"ascending\"]").count(), 1, "the clicked column says it orders the table");
+    const ascending = await order();
+    assert.deepEqual(ascending, ascending.slice().sort(), "a first click orders the column ascending");
+    await modeSort.click();
+    assert.equal(await table.locator("th[aria-sort=\"descending\"]").count(), 1, "a second click reverses the order");
+    assert.deepEqual(await order(), ascending.slice().reverse());
+    await page.screenshot({ path: path.join(evidenceDir, "apps-sorted-by-mode.png") });
+    // Back to the API's own order, so the steps below see the fixture as before.
+    await modeSort.click();
     assert.equal(await page.locator(".stats").count(), 0, "no summary strip on Apps home");
+    // Any column header sorts its table, and a sort survives the next poll; an
+    // "—" (unknown) value stays last whichever way the column is ordered. The
+    // fixture here has one app, so only the header control itself is visible.
+    assert.equal(await page.getByRole("button", { name: "Sort by Mode" }).count(), 1, "each column heading is a sort control");
     // Clicking anywhere on the row except its controls opens the app page.
     await row.locator('[data-label="Mode"]').click();
     await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
