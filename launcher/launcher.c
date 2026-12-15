@@ -5,7 +5,7 @@
  * unrestricted fallback.
  *
  *   launcher --abi          (prints the Landlock ABI, 0 when Landlock is unavailable)
- *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT HOOKS_DIR EGRESS MEMORY LANDLOCK
+ *   launcher serve     BINARY RELEASE_DIR DATA_DIR TMP_DIR PORT HOOKS_DIR EGRESS MEMORY LANDLOCK PUBLIC_URL
  *                      < NAME=VALUE\0...   (I8; D35-D37, D49)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR LANDLOCK  (D6: no TCP)
  *   launcher native-log GATEWAY DATA_DIR LANDLOCK QUERY   (D82: execs `GATEWAY native-log-read DATA_DIR QUERY`)

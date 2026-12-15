@@ -28,22 +28,19 @@ const ACTIVATION_RESPONSE_TIMEOUT: Duration = Duration::from_secs(58);
 /// D23: release validation and extraction.
 pub const EXTRACT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Free bytes for unprivileged writers on the filesystem holding `path`.
-pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
+/// `(free, total)` bytes of the filesystem holding `path`; free is what unprivileged writers
+/// may still use.
+pub fn fs_space(path: &Path) -> std::io::Result<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(s.f_bavail.saturating_mul(s.f_frsize))
-}
-
-pub(crate) fn random_hex() -> String {
-    crate::crypto::random::<8>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Ok((
+        s.f_bavail.saturating_mul(s.f_frsize),
+        s.f_blocks.saturating_mul(s.f_frsize),
+    ))
 }
 
 fn activation_timeout(attempt_id: &str, version: &str) -> ApiError {
@@ -237,7 +234,7 @@ impl Platform {
 
     // Inside a reserved transfer, recheck actual free space for external writers.
     pub(crate) fn check_physical_space(&self, needed: u64) -> Result<(), ApiError> {
-        let free = free_bytes(&self.paths.data).map_err(|e| ApiError::internal("statvfs", e))?;
+        let (free, _) = fs_space(&self.paths.data).map_err(|e| ApiError::internal("statvfs", e))?;
         let floor = self.storage_floor.load(Ordering::Acquire);
         if free < floor.saturating_add(needed) {
             return Err(ApiError::new(
@@ -387,7 +384,7 @@ impl Platform {
             checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;
         let tmp =
             checked_dir(&app_dir.join("tmp")).map_err(|e| ApiError::internal("app tmp", e))?;
-        let staging = tmp.join(format!("staging-{}", random_hex()));
+        let staging = tmp.join(format!("staging-{}", crate::crypto::random_hex::<8>()));
         let manifest = plan.manifest.clone();
         let st = staging.clone();
         let extracted = tokio::task::spawn_blocking(move || {
@@ -595,7 +592,7 @@ impl Platform {
         app_key: Option<String>,
     ) -> Result<Value, ApiError> {
         let deadline = TokioInstant::now() + ACTIVATION_RESPONSE_TIMEOUT;
-        let attempt_id = format!("a_{}", random_hex());
+        let attempt_id = format!("a_{}", crate::crypto::random_hex::<8>());
         let timeout = activation_timeout(&attempt_id, &version);
         let p = self.clone();
         let task = tokio::spawn(async move {
@@ -921,7 +918,7 @@ impl Platform {
         else {
             return Ok("dormant");
         };
-        let attempt_id = format!("a_{}", random_hex());
+        let attempt_id = format!("a_{}", crate::crypto::random_hex::<8>());
         let attempt = Attempt::new(
             &attempt_id,
             "restart",
@@ -1001,7 +998,7 @@ impl Platform {
             return Ok(false);
         };
         let attempt = Attempt::new(
-            &format!("a_{}", random_hex()),
+            &format!("a_{}", crate::crypto::random_hex::<8>()),
             "mode",
             &version,
             Some(&version),
@@ -1074,7 +1071,7 @@ impl Platform {
                 }
             }
         };
-        let attempt_id = format!("a_{}", random_hex());
+        let attempt_id = format!("a_{}", crate::crypto::random_hex::<8>());
         let attempt = Attempt::new(&attempt_id, "restart", &version, Some(&version), "deployed");
         self.enter_maintenance(id, &attempt, None).await?;
         rt.cooldown.lock().expect("cooldown").clear();

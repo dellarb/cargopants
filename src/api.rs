@@ -1098,11 +1098,6 @@ impl ClassifyMsg for serde_json::Error {
     }
 }
 
-fn state_for(p: &Platform, v: &Value) -> Option<Value> {
-    let _ = p;
-    v.get("state").cloned()
-}
-
 fn ok(v: Value) -> Response {
     Json(v).into_response()
 }
@@ -2885,7 +2880,7 @@ async fn create_app_inner(
             return Err(ApiError::internal("create app directories", e));
         }
     }
-    let (managed, human_email) = if let Some(su) = su {
+    let human_email = if let Some(su) = su {
         let result = p
             .provisioner
             .provision(
@@ -2915,27 +2910,21 @@ async fn create_app_inner(
                 }
             });
         }
-        // The managed identity is default state, not delegation: every app gets its own.
-        match crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, &p.app_dir(&id))
-            .await
-        {
-            Ok(sealed) => (Some(sealed), Some(su.email)),
-            Err(e) => {
-                p.discard_app_dir(&id);
-                return Err(e);
-            }
-        }
+        Some(su.email)
     } else {
+        None
+    };
+    // The managed identity is default state, not delegation: every app gets its own.
+    let managed =
         match crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, &p.app_dir(&id))
             .await
         {
-            Ok(sealed) => (Some(sealed), None),
+            Ok(sealed) => sealed,
             Err(e) => {
                 p.discard_app_dir(&id);
                 return Err(e);
             }
-        }
-    };
+        };
     let mode_for_notify = mode.clone();
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
@@ -2945,9 +2934,7 @@ async fn create_app_inner(
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let row = db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase)
                 .map_err(create_error)?;
-            if let Some(sealed) = managed {
-                crate::delegated::insert_new_identity(&tx, &idc, &sealed)?;
-            }
+            crate::delegated::insert_new_identity(&tx, &idc, &managed)?;
             // D64: the app and the creating key's grant publish together or not at all.
             if let Some(key) = &creator {
                 db::grant_created_app(&tx, key, &idc).map_err(slot_error)?;
@@ -3306,7 +3293,9 @@ async fn delete_app(
         let rt = p.runtime_for(&row.id, row.port);
         let Ok(_guard) = rt.op_lock.clone().try_lock_owned() else {
             return Err(ApiError::busy(
-                p.load_app_json(&id).await?.and_then(|v| state_for(&p, &v)),
+                p.load_app_json(&id)
+                    .await?
+                    .and_then(|v| v.get("state").cloned()),
             ));
         };
         let idc = id.clone();
@@ -3714,7 +3703,9 @@ async fn apply_app_variables(
     let rt = p.runtime_for(&app.id, app.port);
     let Ok(_guard) = rt.op_lock.clone().try_lock_owned() else {
         return Err(ApiError::busy(
-            p.load_app_json(&id).await?.and_then(|v| state_for(&p, &v)),
+            p.load_app_json(&id)
+                .await?
+                .and_then(|v| v.get("state").cloned()),
         ));
     };
     // D11: a variable the active release requires cannot be deleted (checked under the lock,
@@ -3896,7 +3887,7 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
                 .await
                 .ok()
                 .flatten()
-                .and_then(|v| state_for(p, &v)),
+                .and_then(|v| v.get("state").cloned()),
         ),
         TooLarge(n) => ApiError::validation("the app's variables would exceed 256 KiB in total")
             .details(json!({"total_bytes": n, "limit_bytes": validate::MAX_APP_VARIABLE_BYTES})),

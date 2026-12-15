@@ -38,28 +38,21 @@ struct Identity {
     settings_key: String,
 }
 
-fn random_hex<const N: usize>() -> String {
-    crypto::random::<N>()
-        .iter()
-        .map(|n| format!("{n:02x}"))
-        .collect()
-}
-
 impl Identity {
     fn new() -> Self {
-        let mut id = random_hex::<8>();
+        let mut id = crypto::random_hex::<8>();
         id.truncate(15);
         Self {
             id,
             email: format!(
                 "{}-managed-{}@{}",
                 crate::naming::BINARY_NAME,
-                random_hex::<16>(),
+                crypto::random_hex::<16>(),
                 crate::naming::MANAGED_IDENTITY_DOMAIN
             ),
-            password: random_hex::<24>(),
+            password: crypto::random_hex::<24>(),
             next: None,
-            settings_key: random_hex::<16>(),
+            settings_key: crypto::random_hex::<16>(),
         }
     }
 
@@ -495,7 +488,7 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
     };
     let rotate = rotate && !fresh;
     if rotate && current.identity.next.is_none() {
-        current.identity.next = Some(random_hex::<24>());
+        current.identity.next = Some(crypto::random_hex::<24>());
     }
     // Store both candidate credentials before modifying native data. A retry can
     // finish a rotation interrupted on either side of the native commit.

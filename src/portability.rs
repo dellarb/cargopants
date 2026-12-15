@@ -4,7 +4,6 @@
 pub(crate) mod archive;
 
 use crate::{
-    activation::random_hex,
     api::{SuperuserReq, create_error, ordinary_change, reserved_change},
     db,
     error::ApiError,
@@ -124,7 +123,7 @@ struct Stage {
 
 impl Stage {
     fn new(p: &Platform, parent: &Path, prefix: &str) -> Result<Self, ApiError> {
-        let path = parent.join(format!("{prefix}{}", random_hex()));
+        let path = parent.join(format!("{prefix}{}", crate::crypto::random_hex::<8>()));
         p.check_space(SPACE_BLOCK)?;
         fs::DirBuilder::new()
             .mode(0o700)

@@ -26,13 +26,8 @@
 //! interruption.
 
 use crate::{
-    activation::{Attempt, random_hex},
-    api::JsonBody,
-    crypto, db,
-    error::ApiError,
-    logs::Level,
-    platform::Platform,
-    release,
+    activation::Attempt, api::JsonBody, crypto, db, error::ApiError, logs::Level,
+    platform::Platform, release,
 };
 use axum::{
     Json,
@@ -559,7 +554,7 @@ pub async fn create_schedule(
     }
     let now = db::now_string();
     let mut s = db::BackupSchedule {
-        id: format!("bs_{}", &random_hex()[..16]),
+        id: format!("bs_{}", &crypto::random_hex::<8>()[..16]),
         name: String::new(),
         selector: db::Selector {
             mode: "all".into(),
@@ -1019,7 +1014,8 @@ fn build_archive(
     };
     p.check_physical_space(total.saturating_add((entries.len() as u64 + 8) * BLOCK))
         .map_err(floor)?;
-    let id = random_hex_long();
+    // 64 lowercase hex characters: the archive's immutable, unguessable identity.
+    let id = crypto::random_hex::<32>();
     let incoming = Incoming(
         p.backups
             .root
@@ -1189,14 +1185,6 @@ struct Published {
     version: String,
     dir: PathBuf,
     row_inserted: bool,
-}
-
-/// 64 lowercase hex characters: the archive's immutable, unguessable identity.
-fn random_hex_long() -> String {
-    crate::crypto::random::<32>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 // ------------------------------------------------------------------ Platform operations
@@ -1700,7 +1688,7 @@ impl Platform {
             );
         }
         let attempt = Attempt::new(
-            &format!("a_{}", random_hex()),
+            &format!("a_{}", crypto::random_hex::<8>()),
             "backup",
             &version,
             Some(&version),
@@ -1969,7 +1957,7 @@ impl Platform {
             .state(self.state_of(id).await.unwrap_or(Value::Null)));
         }
         let attempt = Attempt::new(
-            &format!("a_{}", random_hex()),
+            &format!("a_{}", crypto::random_hex::<8>()),
             if upgrade.is_some() {
                 RUNTIME_UPGRADE
             } else {
@@ -2431,7 +2419,10 @@ impl Platform {
         let size = fs::metadata(archive_path)
             .map(|m| m.len())
             .map_err(|e| restore_failed(format!("the archive cannot be read: {e}")))?;
-        let stage = app_dir.join(format!("{RESTORE_STAGE_PREFIX}{}", random_hex()));
+        let stage = app_dir.join(format!(
+            "{RESTORE_STAGE_PREFIX}{}",
+            crypto::random_hex::<8>()
+        ));
         let mut b = fs::DirBuilder::new();
         b.mode(0o700);
         if let Err(e) = b.create(&stage) {

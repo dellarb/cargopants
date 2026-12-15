@@ -81,9 +81,6 @@ mod tests {
     }
 }
 
-/// D60: the most apps one multi-app key may name. A bounded, explicit list keeps the
-/// credential reviewable and the scope response small; there is no wildcard.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AppPermission {

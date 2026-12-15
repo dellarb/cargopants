@@ -26,6 +26,11 @@ pub fn random<const N: usize>() -> [u8; N] {
     buf
 }
 
+/// `N` random bytes as lowercase hex (`2 * N` characters).
+pub fn random_hex<const N: usize>() -> String {
+    random::<N>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn parse_key(text: &str) -> Result<[u8; 32]> {
     let raw = B64
         .decode(text.trim().trim_end_matches('='))

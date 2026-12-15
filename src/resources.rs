@@ -209,8 +209,7 @@ impl Platform {
 
     /// Host free space, workers and limits (D33). No history.
     pub fn host_status_json(&self, apps: usize) -> Value {
-        let free = crate::activation::free_bytes(&self.paths.data).unwrap_or(0);
-        let total = fs_total_bytes(&self.paths.data).unwrap_or(0);
+        let (free, total) = crate::activation::fs_space(&self.paths.data).unwrap_or((0, 0));
         let floor = self.storage_floor.load(Ordering::Acquire);
         let max_workers = self.capacity.max.load(Ordering::Acquire);
         json!({
@@ -351,7 +350,7 @@ impl Platform {
 
     fn check_host_floor(&self) {
         let floor = self.storage_floor.load(Ordering::Acquire);
-        let Ok(free) = crate::activation::free_bytes(&self.paths.data) else {
+        let Ok((free, _)) = crate::activation::fs_space(&self.paths.data) else {
             return;
         };
         let below = free < floor;
@@ -371,16 +370,6 @@ impl Platform {
             }
         }
     }
-}
-
-fn fs_total_bytes(path: &Path) -> std::io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(s.f_blocks.saturating_mul(s.f_frsize))
 }
 
 /// D38: the capability matrix as served (`GET /host/status`).
