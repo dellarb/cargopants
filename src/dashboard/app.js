@@ -4517,7 +4517,7 @@
         }
       }
       // Every app gets the full grant when an operator creates it from this wizard, so the
-      // new key can drive the app it just made; the operator can untick before Finish.
+      // new key can drive the app it just made; the operator can untick before Create.
       function setAll() {
         Object.keys(permissions).forEach(function (key) { permissions[key].checked = true; });
       }
@@ -4536,7 +4536,7 @@
         return el("span", { class: "perm-col", title: col.help || "", "aria-label": col.help || null }, col.head);
       }));
     var appRowsStack = el("div", { class: "perm-grid" }, [permHead].concat(appScopeRows.map(function (r) { return r.row; })));
-    // D64 step 1: the optional duties. Both default off; the maximum box reads
+    // D64: the optional duties. Both default off; the maximum box reads
     // "Unlimited" (its grey placeholder) and caps the key only when a number is entered.
     var createAppsBox = el("input", { type: "checkbox" });
     var deleteAppsBox = el("input", { type: "checkbox" });
@@ -4545,26 +4545,24 @@
     maxInput.setAttribute("aria-label", "Maximum number of apps");
     var limitWrap = el("div", { class: "stack" },
       field("Maximum number of apps this key may reach", maxInput,
-        "Counts every app the key can reach: the ones you choose next plus any it creates. Deleting an app frees its slot."));
+        "Counts every app the key can reach: the ones you choose below plus any it creates. Deleting an app frees its slot."));
     limitWrap.hidden = true;
     var dutiesWrap = el("div", { class: "stack" },
-      el("strong", null, "Step 1 of 2 — what may this scoped app key do?"),
+      el("strong", null, "What may this scoped app key do?"),
       el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
       limitWrap,
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
-    dutiesWrap.hidden = true;
     createAppsBox.addEventListener("change", function () { limitWrap.hidden = !createAppsBox.checked; });
-    // D64 step 2: pick existing apps, or create one that replaces the wizard window (the
+    // D64: pick existing apps, or create one that replaces the wizard window (the
     // dialog scrolls, and the grid needs the room). An app made there is a real host app
     // (the same call the Apps page makes) and stays even if the wizard is cancelled.
     var newAppBtn = el("button", { type: "button", class: "button small" }, "New app");
     var inlineCreated = false;
     var savedSettings = false;
     var appsWrap = el("div", { class: "stack" },
-      el("strong", null, "Step 2 of 2 — which existing apps may this scoped app key reach?"),
+      el("strong", null, "Which existing apps may this scoped app key reach?"),
       appRowsStack,
       el("div", { class: "row" }, newAppBtn));
-    appsWrap.hidden = true;
     if (editing) {
       nameInput.value = editing.name || "";
       var mgmt = initialScope.app_management || {};
@@ -4588,10 +4586,9 @@
         row.setPermissions(entry.permissions);
       });
     }
-    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one with New app, or go back to step 1 and allow this key to create apps itself.");
+    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one with New app, or tick Create apps above to let this key create its own.");
     appsEmpty.hidden = !!appScopeRows.length;
     appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
-    var step = 1;
     // D64: New app swaps the whole dialog for a one-field pane and comes back here with the
     // app in the grid. The wizard's own state is only hidden, never rebuilt, so every choice
     // already made survives the round trip.
@@ -4618,8 +4615,8 @@
       pane.hidden = !open;
       form.hidden = open;
       title.textContent = open ? "New app" : wizardTitle();
-      // The wizard's own visibility (step 1/2 fields) is recomputed, so returning from the
-      // pane lands on the step it left and never on a half-hidden form.
+      // The wizard's own visibility fields is recomputed, so returning from the
+      // pane never leaves a half-hidden form.
       updateFields();
       dialog.scrollTop = 0;
       (open ? inlineInput : newAppBtn).focus();
@@ -4652,7 +4649,7 @@
         inlineCreated = true;
         appOptions.push({ value: app.id, label: app.id });
         // A new app arrives with the full grant, so the key can drive the app it just made;
-        // the operator can untick anything before Finish.
+        // the operator can untick anything before Create.
         var row = makeAppRow({ value: app.id, label: app.id });
         row.setAll();
         appScopeRows.push(row);
@@ -4668,15 +4665,10 @@
       }
     }
     function updateFields() {
-      if (!isAppKey) step = 1;
-      dutiesWrap.hidden = !(isAppKey && step === 1);
-      appsWrap.hidden = !(isAppKey && step === 2);
-      nameField.hidden = expiryField.hidden = step === 2;
-      expiryWrap.hidden = step === 2 || expirySelect.value !== "at";
-      backBtn.hidden = !(isAppKey && step === 2);
-      createBtn.textContent = isAppKey
-        ? (step === 1 ? "Next" : editing ? "Finish and save" : "Finish and create key")
-        : editing ? "Save changes" : "Create key";
+      dutiesWrap.hidden = !isAppKey;
+      appsWrap.hidden = !isAppKey;
+      expiryWrap.hidden = expirySelect.value !== "at";
+      createBtn.textContent = editing ? "Save changes" : "Create key";
     }
     var expirySelect = selectInput([
       { value: "never", label: "Never expires" },
@@ -4689,13 +4681,6 @@
     expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
-    var backBtn = el("button", { type: "button", class: "button" }, "Back");
-    backBtn.hidden = true;
-    backBtn.addEventListener("click", function () {
-      step = 1;
-      alertSlot.replaceChildren();
-      updateFields();
-    });
     var nameField = field("Key name", nameInput);
     var expiryField = field("Expiry", expirySelect);
     // Only a newly created host key gets the red warning: it can change every app on
@@ -4705,8 +4690,8 @@
       ? alertBox("error", "Warning", "Host Admin Keys can make major changes affecting all applications. Generate an App Key instead for agents, or for uploading and managing applications.")
       : null;
     var fields = el("div", { class: "stack" },
-      hostWarning, dutiesWrap, appsWrap, nameField, expiryField, expiryWrap);
-    var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, backBtn, createBtn));
+      hostWarning, nameField, expiryField, expiryWrap, dutiesWrap, appsWrap);
+    var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("cancel", function (event) {
@@ -4735,7 +4720,7 @@
       alertSlot.replaceChildren();
       var scope = { type: "host" };
       if (isAppKey) {
-        // D64: step 1 only validates the duties; nothing is issued until Finish.
+        // D64: one dialog; nothing is issued until Create.
         var duties = {
           createApps: createAppsBox.checked,
           max: maxInput.value,
@@ -4744,20 +4729,6 @@
         var checkedDuties = api.appSetDuties(duties);
         if (!checkedDuties.ok) {
           alertSlot.appendChild(alertBox("error", null, checkedDuties.error));
-          return;
-        }
-        if (step === 1) {
-          if (!nameInput.value.trim()) {
-            alertSlot.appendChild(alertBox("error", null, "Give the key a name."));
-            return;
-          }
-          if (expirySelect.value === "at" && !expiryInput.value) {
-            alertSlot.appendChild(alertBox("error", null, "Pick an expiry date/time, or choose “never”."));
-            return;
-          }
-          // Back preserves every choice: name, expiry and duties stay as entered.
-          step = 2;
-          updateFields();
           return;
         }
         var chosen = appScopeRows.filter(function (r) { return r.included(); }).map(function (r) {
