@@ -36,6 +36,10 @@ pub const STABLE_UPTIME: Duration = Duration::from_secs(60);
 pub const MIN_EVICT_IDLE: Duration = Duration::from_secs(1);
 /// Host free-space floor for uploads and activation (D7), a host setting.
 pub const DEFAULT_STORAGE_FLOOR_BYTES: u64 = 256 * 1024 * 1024;
+/// D90: the largest app request body, host setting `request_body_max_bytes`.
+pub const DEFAULT_REQUEST_BODY_BYTES: u64 = 128 * 1024 * 1024;
+pub const MIN_REQUEST_BODY_BYTES: u64 = 1024 * 1024;
+pub const MAX_REQUEST_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -421,6 +425,8 @@ pub struct Platform {
     pub upload_slots: Arc<Semaphore>,
     pub(crate) reserved_space: std::sync::Mutex<u64>,
     pub storage_floor: std::sync::atomic::AtomicU64,
+    /// D90: the largest app request body the proxy forwards; mirrored live by `reload_routes`.
+    pub request_body_max: std::sync::atomic::AtomicU64,
     /// D36/D21: the host setting `scheduled_jobs_may_sleep`, mirrored live
     /// by `reload_routes` (initialised from the stored settings at startup).
     pub scheduled_sleep: AtomicBool,
@@ -563,6 +569,8 @@ impl Platform {
             .store(capacity_limit(host.max_active_workers), Ordering::Release);
         self.storage_floor
             .store(host.storage_floor_bytes, Ordering::Release);
+        self.request_body_max
+            .store(host.request_body_max_bytes, Ordering::Release);
         self.scheduled_sleep
             .store(host.scheduled_jobs_may_sleep, Ordering::Release);
         *self.unknown_hosts.write().expect("unknown hosts") =

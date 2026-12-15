@@ -67,9 +67,10 @@ info:
     bootstrap variable nor the configured management key is in force, D3/D45).
     Discovery stays available in that state.
     App hostnames are not described by this contract, but their gateway-level
-    answers use the same `Error` shape: a request body over 8 MiB is `413
-    payload_too_large`, and one that stalls for 30 s is `408 request_timeout`
-    (D89).
+    answers use the same `Error` shape: a request body over the host's
+    `request_body_max_bytes` (default 128 MiB, D90) is `413 payload_too_large`,
+    and one that stalls for 30 s is `408 request_timeout` (D89). GET and HEAD
+    bodies stay limited to 8 MiB whatever the setting (D90).
     Operations are synchronous and bounded (D23); there are no operation IDs
     to poll.
   license:
@@ -215,7 +216,7 @@ paths:
       summary: Atomically update host settings (app-base moves per D51).
       description: |
         `base_domain` (the optional app base, D51), `max_active_workers`,
-        `storage_floor_bytes` (D32), the log bounds `log_max_bytes` /
+        `storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /
         `log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two
         unknown-host redirect URLs (D88) are
         implemented; they apply to every app and take effect immediately
@@ -3311,11 +3312,12 @@ components:
             session_expires_at: {type: string, format: date-time, description: "Only for `via: session`: the absolute end of the session."}
     HostSettings:
       type: object
-      required: [base_domain, max_active_workers, storage_floor_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url]
+      required: [base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url]
       properties:
         base_domain: {type: [string, "null"], description: "The optional app base (D51). When null the management hostname is the base."}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
+        request_body_max_bytes: {type: integer, minimum: 1048576, maximum: 1073741824, description: "Largest request body an app accepts, such as an upload (D90); default 128 MiB. Applies live. Requests whose declared or streamed body exceed it answer `413 payload_too_large`."}
         log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: "Per-app log age (D31); default 14."}
         scheduled_jobs_may_sleep: {type: boolean, description: "Host-wide (D36/D21). False (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them, its stored PLATFORM_MODE unchanged and next_wake_at null. True: such an app may sleep between runs and is woken 30 s before a due job (UTC) and kept up through the due minute and while a job runs. Best effort in both states: discovery is from the running worker, unknown discovery is never pinned and late-registered or unevaluable schedules keep the app awake; undetectable schedules belong in per-app always-on. Applies live, without a restart, and never reaches workers."}
@@ -3329,6 +3331,7 @@ components:
         base_domain: {type: [string, "null"]}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Null unsets the cap (D54): no platform-imposed worker limit."}
         storage_floor_bytes: {type: integer, minimum: 0}
+        request_body_max_bytes: {type: integer, minimum: 1048576, maximum: 1073741824}
         log_max_bytes: {type: integer, minimum: 1048576}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650}
         scheduled_jobs_may_sleep: {type: boolean}

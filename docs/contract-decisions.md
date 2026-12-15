@@ -709,7 +709,7 @@ Error bodies never contain secret values, key material or passwords.
 | Import upload | 600 s; staging validation 300 s |
 | Deletion | 30 s, then `deletion_incomplete` |
 | Logs query | 5 s |
-| App request body (proxy, D89) | ≤ 8 MiB; GET/HEAD read in 30 s, other methods streamed with ≤ 30 s between chunks |
+| App request body (proxy, D89, D90) | ≤ `request_body_max_bytes` (default 128 MiB) for methods other than GET/HEAD, streamed with ≤ 30 s between chunks; GET/HEAD ≤ 8 MiB, read in 30 s |
 
 Proxies in front of the management host need a ≥ 65 s timeout for
 activation, and longer for import/export of large apps.
@@ -3595,12 +3595,26 @@ curated catalogue and each app is pinned to one exact version of it.
   it still counts as in flight for idle shutdown and eviction (D30). Before, every open
   realtime tab held its slots for its whole life, so 16 open tabs answered every other
   request to the app with `503 capacity`, and 128 did so for the whole host.
-- **Request bodies.** The 8 MiB bound stays. A declared `Content-Length` above it is
+- **Request bodies.** The bound was 8 MiB here; D90 made it the host setting `request_body_max_bytes` (default 128 MiB). A declared `Content-Length` above it is
   `413 payload_too_large` before a worker is woken. GET and HEAD bodies are still read
   first, within 30 s, because only a bodyless GET/HEAD is ever retried. Every other body is
-  forwarded as it arrives instead of being held in gateway memory: past 8 MiB of actual
+  forwarded as it arrives instead of being held in gateway memory: past that bound of actual
   bytes the forward is aborted and answered `413 payload_too_large`, and 30 s without any
   body data answers `408 request_timeout`. A slow upload is therefore no longer limited to
   30 s in total.
 - **Response deadline.** `PLATFORM_EXEC_TIMEOUT` starts once the body has been sent, so a
   long upload does not eat into the app's time to answer.
+
+### D90 — The largest app request body is a host setting (amends D89, D23)
+
+- **Setting.** `request_body_max_bytes` in host settings (`GET/PATCH /api/v1/host/settings`,
+  and the dashboard Host page as MiB). Default 128 MiB (134217728 bytes); accepted range
+  1 MiB to 1 GiB, `422 validation_failed` outside it. Stored as a `host_settings` row; an
+  absent row means the default, so an existing install needs no migration. It applies live:
+  `reload_routes` mirrors it into the gateway, as with the storage floor (D32).
+- **Scope.** Every app request body except GET and HEAD. A declared `Content-Length` over the
+  limit is `413 payload_too_large` before a worker is woken; a streamed body that passes it is
+  cut off and answered `413`. A body that stalls for 30 s is `408` (D89).
+- **GET and HEAD.** Their bodies are held in memory, and up to 128 requests can be in flight,
+  so they keep a fixed 8 MiB bound whatever the setting says. Real GET requests have no body.
+

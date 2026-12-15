@@ -3,12 +3,17 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D89)
+## V1 candidate (decisions D1–D90)
+
+- The largest app request body is a host setting (D90), `request_body_max_bytes`, default
+  128 MiB (range 1 MiB to 1 GiB), live on the API and the dashboard Host page. It replaces the
+  fixed 8 MiB bound from D89 for every method except GET and HEAD, which stay at 8 MiB. Existing
+  installs get 128 MiB without a migration.
 
 - App traffic holds up under realtime and uploads (D89). An open realtime (SSE) connection
   no longer keeps one of the app's 16 request slots, so open browser tabs can no longer make
   an app answer `503 capacity`. Request bodies other than GET/HEAD are streamed to the app
-  instead of being held in memory: the 8 MiB bound stays, a slow upload may take as long as
+  instead of being held in memory: the bound is a host setting (D90), a slow upload may take as long as
   it keeps sending (at most 30 s between chunks), and the app's response deadline starts
   once the body is sent. No migration, no setting.
 

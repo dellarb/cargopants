@@ -247,7 +247,7 @@ class PlatformFlows(unittest.TestCase):
             # scheduled-sleep host setting (D36) likewise stays off.
             self.assertEqual(gw.api("GET", "/api/v1/host/settings")[2],
                              {"base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
-                              "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
+                              "request_body_max_bytes": 128 * 1024 * 1024, "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
                               "scheduled_jobs_may_sleep": False,
                               "unknown_app_redirect_url": None, "unknown_host_redirect_url": None})
             self.assertEqual(gw.api("GET", "/api/v1/apps/alpha", key=ak)[2]["hostname"], f"alpha.{BASE}")
@@ -396,7 +396,8 @@ class PlatformFlows(unittest.TestCase):
             # if the header arrived, and nothing of the gateway's management auth ran.
             s, _, b = gw.host(host, path="/api/test/echo", headers={"Authorization": "Bearer app-level-token"})
             self.assertTrue(pocketbase_rejected_auth(s, b), (s, b))
-            # Request bodies are bounded (8 MiB).
+            # Request bodies are bounded by the host setting (D90). Lower it to 8 MiB for these checks.
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"request_body_max_bytes": 8 * 1024 * 1024})[0], 200)
             s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (1024 * 1024))
             self.assertEqual((s, b["bytes"]), (200, 1024 * 1024))
             s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (9 * 1024 * 1024))
@@ -411,6 +412,12 @@ class PlatformFlows(unittest.TestCase):
                 self.assertEqual((r.status, json.loads(r.read())["bytes"]), (200, 3 * 1024 * 1024))
             finally:
                 c.close()
+            # D90: below the 1 MiB floor is refused; the default (128 MiB) admits 9 MiB again.
+            s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"request_body_max_bytes": 1024})
+            self.assertEqual((s, code(b)), (422, "validation_failed"))
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"request_body_max_bytes": 128 * 1024 * 1024})[0], 200)
+            s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (9 * 1024 * 1024))
+            self.assertEqual((s, b["bytes"]), (200, 9 * 1024 * 1024))
             # No upgrades, no CONNECT or absolute-form requests.
             s, _, b = gw.host(host, path="/api/health", headers={"Upgrade": "websocket", "Connection": "Upgrade"})
             self.assertEqual((s, code(b)), (400, "bad_request"))

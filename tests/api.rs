@@ -2526,7 +2526,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     assert_eq!(
         b,
         json!({"base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
-               "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
+               "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
     );
     assert_eq!(
@@ -2550,7 +2550,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (
             StatusCode::OK,
             json!({"base_domain": "new.test", "max_active_workers": 3, "storage_floor_bytes": 268435456u64,
-                   "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
+                   "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
         )
     );

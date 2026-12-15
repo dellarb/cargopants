@@ -3922,6 +3922,7 @@
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
+    var bodyInput = textInput({ type: "number", value: toMibString(settings.request_body_max_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
     var sleepInput = el("input", { type: "checkbox" });
@@ -3933,6 +3934,7 @@
       base_domain: settings.base_domain,
       max_active_workers: settings.max_active_workers == null ? "" : String(settings.max_active_workers),
       storage_floor_bytes: toMibString(settings.storage_floor_bytes),
+      request_body_max_bytes: toMibString(settings.request_body_max_bytes),
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
@@ -3952,6 +3954,8 @@
       "No platform limit; container and host limits still apply."));
     settingsTable.appendChild(hostRow("Min host storage free", floorInput, "MiB",
       "Uploads and activations stop below this much free space, and 0 disables it.", mibNote(settings.storage_floor_bytes)));
+    settingsTable.appendChild(hostRow("Max app request size", bodyInput, "MiB",
+      "The largest upload an app accepts in one request; default 128 MiB.", mibNote(settings.request_body_max_bytes)));
     settingsTable.appendChild(hostRow("Log max size per app", logBytesInput, "MiB",
       "Older log data is pruned past this size.", mibNote(settings.log_max_bytes)));
     settingsTable.appendChild(hostRow("Log retention", logAgeInput, "days",
@@ -3970,6 +3974,7 @@
         base_domain: baseInput.value.trim() === "" ? null : baseInput.value.trim(),
         max_active_workers: workersInput.value.trim(),
         storage_floor_bytes: floorInput.value.trim(),
+        request_body_max_bytes: bodyInput.value.trim(),
         log_max_bytes: logBytesInput.value.trim(),
         log_max_age_days: logAgeInput.value.trim(),
         scheduled_jobs_may_sleep: sleepInput.checked,
@@ -3977,7 +3982,7 @@
         unknown_host_redirect_url: unknownHostInput.value.trim() === "" ? null : unknownHostInput.value.trim(),
       };
       if (formState.base_domain !== initial.base_domain) patch.base_domain = formState.base_domain;
-      ["max_active_workers", "storage_floor_bytes", "log_max_bytes", "log_max_age_days"].forEach(function (key) {
+      ["max_active_workers", "storage_floor_bytes", "request_body_max_bytes", "log_max_bytes", "log_max_age_days"].forEach(function (key) {
         if (formState[key] !== initial[key]) {
           if (key === "max_active_workers" && formState[key] === "") {
             patch[key] = null; // D54: blank unsets the cap; the API stores no value
@@ -3987,7 +3992,7 @@
           if (!/^\d+$/.test(formState[key]) || !isFinite(n)) {
             patch[key] = formState[key]; // let the API produce the authoritative error
           } else {
-            patch[key] = key === "storage_floor_bytes" || key === "log_max_bytes" ? n * BYTES_PER_MIB : n;
+            patch[key] = key === "storage_floor_bytes" || key === "request_body_max_bytes" || key === "log_max_bytes" ? n * BYTES_PER_MIB : n;
           }
         }
       });

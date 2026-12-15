@@ -292,6 +292,7 @@ pub async fn build(
         upload_slots: Arc::new(Semaphore::new(4)),
         reserved_space: Default::default(),
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
+        request_body_max: std::sync::atomic::AtomicU64::new(host.request_body_max_bytes),
         scheduled_sleep: AtomicBool::new(host.scheduled_jobs_may_sleep),
         unknown_hosts: RwLock::new(Arc::new(unknown_hosts)),
         logs: Arc::new(crate::logs::LogStore::new(

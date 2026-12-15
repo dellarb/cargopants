@@ -1394,6 +1394,8 @@ pub struct HostSettings {
     pub max_active_workers: Option<i64>,
     /// D32: free bytes that uploads and activations must leave on the data filesystem.
     pub storage_floor_bytes: u64,
+    /// D90: the largest app request body the proxy accepts (`request_body_max_bytes`).
+    pub request_body_max_bytes: u64,
     /// D31: per-app log bounds.
     pub log_max_bytes: u64,
     pub log_max_age_days: u64,
@@ -1422,6 +1424,9 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
         storage_floor_bytes: get("storage_floor_bytes")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::platform::DEFAULT_STORAGE_FLOOR_BYTES),
+        request_body_max_bytes: get("request_body_max_bytes")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(crate::platform::DEFAULT_REQUEST_BODY_BYTES),
         log_max_bytes: get("log_max_bytes")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::logs::DEFAULT_MAX_BYTES),
@@ -1452,6 +1457,7 @@ pub struct SettingsPatch {
     /// D54: `Some(None)` unsets the cap, `Some(Some(n))` sets it, `None` leaves it.
     pub max_active_workers: Option<Option<i64>>,
     pub storage_floor_bytes: Option<u64>,
+    pub request_body_max_bytes: Option<u64>,
     pub log_max_bytes: Option<u64>,
     pub log_max_age_days: Option<u64>,
     pub scheduled_jobs_may_sleep: Option<bool>,
@@ -1496,6 +1502,7 @@ pub fn update_host_settings(
     }
     for (name, v) in [
         ("storage_floor_bytes", patch.storage_floor_bytes),
+        ("request_body_max_bytes", patch.request_body_max_bytes),
         ("log_max_bytes", patch.log_max_bytes),
         ("log_max_age_days", patch.log_max_age_days),
     ] {
@@ -3314,6 +3321,7 @@ mod tests {
             base_domain: Some(base.map(String::from)),
             max_active_workers: None,
             storage_floor_bytes: None,
+            request_body_max_bytes: None,
             log_max_bytes: None,
             log_max_age_days: None,
             scheduled_jobs_may_sleep: None,

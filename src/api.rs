@@ -1189,6 +1189,7 @@ fn settings_json(s: &db::HostSettings) -> Value {
         "base_domain": s.base_domain,
         "max_active_workers": s.max_active_workers,
         "storage_floor_bytes": s.storage_floor_bytes,
+        "request_body_max_bytes": s.request_body_max_bytes,
         "log_max_bytes": s.log_max_bytes,
         "log_max_age_days": s.log_max_age_days,
         "scheduled_jobs_may_sleep": s.scheduled_jobs_may_sleep,
@@ -1214,6 +1215,7 @@ async fn patch_host_settings(
         base_domain: None,
         max_active_workers: None,
         storage_floor_bytes: None,
+        request_body_max_bytes: None,
         log_max_bytes: None,
         log_max_age_days: None,
         scheduled_jobs_may_sleep: None,
@@ -1266,6 +1268,14 @@ async fn patch_host_settings(
             }
             "storage_floor_bytes" => {
                 patch.storage_floor_bytes = Some(bounded(k, v, 0, 1 << 50)?);
+            }
+            "request_body_max_bytes" => {
+                patch.request_body_max_bytes = Some(bounded(
+                    k,
+                    v,
+                    crate::platform::MIN_REQUEST_BODY_BYTES,
+                    crate::platform::MAX_REQUEST_BODY_BYTES,
+                )?);
             }
             "log_max_bytes" => {
                 patch.log_max_bytes = Some(bounded(

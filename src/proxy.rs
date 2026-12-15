@@ -18,8 +18,9 @@ use std::{
 };
 use tokio::{sync::oneshot, time::timeout};
 
-/// D89: the largest app request body.
-pub const MAX_REQUEST: usize = 8 * 1024 * 1024;
+/// D90: GET and HEAD bodies are held in memory, so they keep this fixed bound whatever the
+/// host setting `request_body_max_bytes` says.
+pub const BUFFERED_MAX: usize = 8 * 1024 * 1024;
 /// D89: a buffered (GET/HEAD) body must arrive within this; a streamed body may pause this
 /// long between chunks.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,11 +28,12 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TOO_LARGE: u8 = 1;
 const BODY_IDLE: u8 = 2;
 
-/// D89: forward a request body as it arrives instead of holding it in memory. Past
-/// `MAX_REQUEST` bytes, or after `REQUEST_TIMEOUT` without data, the stream fails and records
-/// why in `failure`. `sent` is dropped when the stream ends, which starts the response deadline.
+/// D89: forward a request body as it arrives instead of holding it in memory. Past `limit`
+/// bytes (D90), or after `REQUEST_TIMEOUT` without data, the stream fails and records why in
+/// `failure`. `sent` is dropped when the stream ends, which starts the response deadline.
 fn bounded_body(
     body: Body,
+    limit: usize,
     failure: Arc<AtomicU8>,
     sent: oneshot::Sender<()>,
 ) -> impl Stream<Item = Result<axum::body::Bytes, std::io::Error>> {
@@ -50,7 +52,7 @@ fn bounded_body(
                 Ok(Some(Err(e))) => { yield Err(std::io::Error::other(e)); break; }
                 Ok(Some(Ok(chunk))) => {
                     seen += chunk.len();
-                    if seen > MAX_REQUEST {
+                    if seen > limit {
                         failure.store(BODY_TOO_LARGE, Ordering::Release);
                         yield Err(std::io::Error::other("request body too large"));
                         break;
@@ -414,17 +416,18 @@ pub async fn proxy(
         crate::access::worker_address_value(resolved_client(&p, peer, &parts.headers));
     // D89: a declared oversize body is refused before a worker is woken. GET and HEAD bodies
     // are read first (only they may be retried); every other body streams to the worker.
+    let limit = usize::try_from(p.request_body_max.load(Ordering::Acquire)).unwrap_or(usize::MAX);
     if parts
         .headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_REQUEST as u64)
+        .is_some_and(|n| n > limit as u64)
     {
         return too_large();
     }
     let (buffered, streamed) = if matches!(parts.method, Method::GET | Method::HEAD) {
-        match timeout(REQUEST_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
+        match timeout(REQUEST_TIMEOUT, to_bytes(body, BUFFERED_MAX)).await {
             Ok(Ok(b)) => (b, None),
             Ok(Err(_)) => return too_large(),
             Err(_) => return body_timeout(),
@@ -513,7 +516,7 @@ pub async fn proxy(
         Some(b) => {
             let (tx, rx) = oneshot::channel();
             (
-                reqwest::Body::wrap_stream(bounded_body(b, failure.clone(), tx)),
+                reqwest::Body::wrap_stream(bounded_body(b, limit, failure.clone(), tx)),
                 Some(rx),
             )
         }
@@ -646,10 +649,12 @@ mod tests {
         m
     }
 
-    async fn drain(body: Body) -> (usize, Option<std::io::Error>, u8, bool) {
+    const LIMIT: usize = 8 * 1024 * 1024;
+
+    async fn drain(body: Body, limit: usize) -> (usize, Option<std::io::Error>, u8, bool) {
         let failure = Arc::new(AtomicU8::new(0));
         let (tx, rx) = oneshot::channel();
-        let mut s = std::pin::pin!(bounded_body(body, failure.clone(), tx));
+        let mut s = std::pin::pin!(bounded_body(body, limit, failure.clone(), tx));
         let (mut bytes, mut error) = (0, None);
         while let Some(item) = s.next().await {
             match item {
@@ -674,19 +679,22 @@ mod tests {
     #[tokio::test]
     async fn streamed_bodies_pass_through_and_stop_past_the_bound() {
         // D89: within the bound every byte passes and the end releases the response deadline.
-        let (bytes, error, failure, ended) = drain(chunks(8, 1024 * 1024)).await;
+        let (bytes, error, failure, ended) = drain(chunks(8, 1024 * 1024), LIMIT).await;
         assert_eq!(
             (bytes, error.is_none(), failure, ended),
-            (MAX_REQUEST, true, 0, true)
+            (LIMIT, true, 0, true)
         );
         // One byte over: the stream fails and says why.
         let over = Body::from_stream(futures_util::stream::iter([
-            Ok::<_, std::io::Error>(vec![b'x'; MAX_REQUEST]),
+            Ok::<_, std::io::Error>(vec![b'x'; LIMIT]),
             Ok(vec![b'x']),
         ]));
-        let (bytes, error, failure, _) = drain(over).await;
-        assert_eq!((bytes, failure), (MAX_REQUEST, BODY_TOO_LARGE));
+        let (bytes, error, failure, _) = drain(over, LIMIT).await;
+        assert_eq!((bytes, failure), (LIMIT, BODY_TOO_LARGE));
         assert!(error.is_some());
+        // D90: a lower configured limit is the one enforced.
+        let (bytes, _, failure, _) = drain(chunks(2, 1024 * 1024), 1024 * 1024).await;
+        assert_eq!((bytes, failure), (1024 * 1024, BODY_TOO_LARGE));
     }
 
     #[tokio::test(start_paused = true)]
@@ -694,7 +702,7 @@ mod tests {
         let stalled = Body::from_stream(futures_util::stream::pending::<
             Result<Vec<u8>, std::io::Error>,
         >());
-        let (bytes, error, failure, ended) = drain(stalled).await;
+        let (bytes, error, failure, ended) = drain(stalled, LIMIT).await;
         assert_eq!((bytes, failure, ended), (0, BODY_IDLE, true));
         assert_eq!(error.unwrap().kind(), std::io::ErrorKind::TimedOut);
     }
