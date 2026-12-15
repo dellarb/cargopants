@@ -71,7 +71,7 @@ with routing by hostname. For public-facing deployments, you can separate
 management traffic at the listener level. Add to the container's env file:
 
 ```dotenv
-ESKY_MANAGEMENT_LISTEN=0.0.0.0:8081
+<ENV>_MANAGEMENT_LISTEN=0.0.0.0:8081
 ```
 
 Keep the existing application listener and publish the management port only

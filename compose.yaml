@@ -14,7 +14,7 @@ services:
         required: false
     ports:
       - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
-      # Optional dedicated management listener: set ESKY_MANAGEMENT_LISTEN=0.0.0.0:8081
+      # Optional dedicated management listener: set <ENV>_MANAGEMENT_LISTEN=0.0.0.0:8081
       # in the env file and uncomment for a private HTTPS proxy on the host.
       # - "127.0.0.1:8081:8081"
     volumes:

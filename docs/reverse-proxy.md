@@ -14,12 +14,12 @@ private administrative access, enable the existing dedicated management
 listener in the container's env file:
 
 ```dotenv
-ESKY_MANAGEMENT_HOST=manage.example.com
-ESKY_LISTEN=0.0.0.0:8080
-ESKY_MANAGEMENT_LISTEN=0.0.0.0:8081
+<ENV>_MANAGEMENT_HOST=manage.example.com
+<ENV>_LISTEN=0.0.0.0:8080
+<ENV>_MANAGEMENT_LISTEN=0.0.0.0:8081
 ```
 
-Omit `ESKY_MANAGEMENT_LISTEN` (or leave it empty) for shared mode. The
+Omit `<ENV>_MANAGEMENT_LISTEN` (or leave it empty) for shared mode. The
 addresses must not overlap. Both listeners use plain HTTP; use HTTPS at
 the reverse proxy, including for private management traffic. Changing the
 listener configuration requires recreating the container.
