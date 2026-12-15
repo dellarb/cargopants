@@ -163,6 +163,121 @@ async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
 }
 
 #[tokio::test]
+async fn tar_uploads_hash_like_zips_and_the_format_must_match() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let files: &[(&str, &[u8])] = &[
+        ("pb_hooks/main.pb.js", b"// hook\n"),
+        ("pb_public/index.html", b"<h1>v1</h1>"),
+    ];
+    // tar.gz first: publishes the same sealed tree and D8 hash as the ZIP would.
+    let (s, b) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_tar("1.0.0", "", files, true),
+            "application/gzip",
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let hash = b["release"]["content_hash"].as_str().unwrap().to_string();
+    let manifest = r#"{"version":"1.0.0","pocketbase":"0.43.1"}"#;
+    let mut tree: Vec<(&str, &[u8])> = files.to_vec();
+    tree.push(("manifest.json", manifest.as_bytes()));
+    assert_eq!(hash, release::content_hash(&tree));
+    assert_eq!(
+        entries(&releases_dir(&h, "notes").join("1.0.0")),
+        ["manifest.json", "pb_hooks", "pb_migrations", "pb_public"]
+    );
+    // The same tree as ZIP and as plain tar: idempotent 200, same hash (D8
+    // is over the tree, not the wire format).
+    let (s, b) = h
+        .upload("notes", BOOTSTRAP, release_zip("1.0.0", "", files))
+        .await;
+    assert_eq!((s, &b["created"]), (StatusCode::OK, &json!(false)), "{b}");
+    let (s, b) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_tar("1.0.0", "", files, false),
+            "application/x-tar",
+        )
+        .await;
+    assert_eq!(
+        (s, b["release"]["content_hash"].as_str()),
+        (StatusCode::OK, Some(hash.as_str())),
+        "{b}"
+    );
+    // `application/x-gzip` is the same gzip family some clients send for `.tgz`.
+    let (s, _) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_tar("1.0.0", "", files, true),
+            "application/x-gzip",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // The declared format and the bytes must agree, both ways round.
+    let (s, b) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_zip("2.0.0", "", files),
+            "application/gzip",
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid"),
+        "{b}"
+    );
+    let (s, b) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_tar("2.0.0", "", files, true),
+            "application/zip",
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid"),
+        "{b}"
+    );
+    // Unsupported media is still refused before the body matters.
+    let (s, b) = h
+        .upload_typed(
+            "notes",
+            BOOTSTRAP,
+            release_tar("2.0.0", "", files, true),
+            "text/plain",
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type"),
+        "{b}"
+    );
+    // A truncated tar.gz is `archive_invalid` and publishes nothing.
+    let mut truncated = release_tar("2.0.0", "", files, true);
+    truncated.truncate(truncated.len() / 2);
+    let (s, b) = h
+        .upload_typed("notes", BOOTSTRAP, truncated, "application/gzip")
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid"),
+        "{b}"
+    );
+    assert_eq!(entries(&releases_dir(&h, "notes")), ["1.0.0"]);
+    assert_eq!(
+        entries(&h.p.app_dir("notes").join("tmp")),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
 async fn bad_uploads_leave_nothing_behind() {
     let h = Harness::new().await;
     app_with_base(&h, "notes").await;
@@ -310,9 +425,15 @@ async fn app_keys_are_scoped_and_revalidated_for_release_operations() {
         release_zip("1", r#", "name":"Changed""#, &[]),
     ] {
         let e =
-            h.p.upload_release(app.clone(), Some(id.clone()), zip.into(), None)
-                .await
-                .unwrap_err();
+            h.p.upload_release(
+                app.clone(),
+                Some(id.clone()),
+                zip.into(),
+                None,
+                release::ArchiveFormat::Zip,
+            )
+            .await
+            .unwrap_err();
         assert_eq!(e.code, "key_revoked");
     }
     assert!(entries(&h.p.app_dir("alpha").join("tmp")).is_empty());
@@ -335,9 +456,15 @@ async fn an_upload_for_a_deleted_app_cannot_use_its_replacement() {
     assert_eq!(status, StatusCode::OK);
     h.create_app("notes").await;
     let e =
-        h.p.upload_release(old, None, release_zip("1", "", &[]).into(), None)
-            .await
-            .unwrap_err();
+        h.p.upload_release(
+            old,
+            None,
+            release_zip("1", "", &[]).into(),
+            None,
+            release::ArchiveFormat::Zip,
+        )
+        .await
+        .unwrap_err();
     assert_eq!(e.code, "app_not_found");
     assert!(entries(&releases_dir(&h, "notes")).is_empty());
     assert!(entries(&h.p.app_dir("notes").join("tmp")).is_empty());
@@ -1751,9 +1878,15 @@ async fn upload_rechecks_upload_releases_at_publication() {
                 release_zip("2", "", &[]),
             ] {
                 let e =
-                    h.p.upload_release(app.clone(), Some(id.clone()), zip.into(), None)
-                        .await
-                        .unwrap_err();
+                    h.p.upload_release(
+                        app.clone(),
+                        Some(id.clone()),
+                        zip.into(),
+                        None,
+                        release::ArchiveFormat::Zip,
+                    )
+                    .await
+                    .unwrap_err();
                 assert_eq!(e.code, "forbidden_scope", "bits {bits} others {others}");
             }
         }
@@ -1765,6 +1898,7 @@ async fn upload_rechecks_upload_releases_at_publication() {
                 Some(id.clone()),
                 release_zip("2", "", &[]).into(),
                 None,
+                release::ArchiveFormat::Zip,
             )
             .await
             .unwrap_or_else(|e| panic!("admin expansion uploads: {}", e.code));

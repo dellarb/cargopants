@@ -345,6 +345,7 @@ impl Platform {
         app_key: Option<String>,
         body: axum::body::Bytes,
         notes: Option<String>,
+        format: crate::release::ArchiveFormat,
     ) -> Result<(bool, Value), ApiError> {
         let id = app.id.as_str();
         let deadline = Instant::now() + EXTRACT_TIMEOUT;
@@ -358,7 +359,7 @@ impl Platform {
             .collect();
         let plan = tokio::task::spawn_blocking(move || {
             let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
-            release::inspect(&bytes, &LIMITS, &accepted)
+            release::inspect_with(&bytes, &LIMITS, &accepted, format, Some(deadline))
         })
         .await
         .map_err(|e| ApiError::internal("archive inspection", e))?

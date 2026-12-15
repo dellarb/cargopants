@@ -3,7 +3,14 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D85)
+## V1 candidate (decisions D1–D87)
+
+- Release upload also accepts tar.gz and plain tar (D87). `POST /apps/{id}/releases`
+  takes the same release tree as a ZIP, a gzipped tar or a tar, with identical layout,
+  manifest, path-safety, duplicate and size rules and the same D8 content hash, so
+  Linux-native packaging (`tar -czf`) needs no ZIP tool. Tar entry names may carry a
+  `./` prefix; sparse entries and pax size overrides are refused. Platform-written
+  backup/import archives stay ZIP.
 
 - Manual release promotion (D85). **Upload Releases** is a new, independent app permission:
   it uploads an immutable release bundle and never runs it, so a CI key can stage a build

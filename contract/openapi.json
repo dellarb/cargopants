@@ -1563,8 +1563,8 @@
           "releases"
         ],
         "operationId": "uploadRelease",
-        "summary": "Upload an immutable release ZIP (D7, D8, D9, D20).",
-        "description": "Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read\nwithin 120 s). Four uploads can buffer and process ZIPs across the host.\nAdditional uploads get `503 capacity` before body buffering.\nIncomplete measurement of a configured allowance returns `500 internal`.\nConcurrent archive transfers reserve free space during writes (D32).\nVersion comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file, total and\ncompression-ratio limits, `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\nThe optional `X-Release-Notes` header (D58) attaches a plain-text note\nto the newly created release; it is validated (`400\nrelease_notes_invalid`) before the body is read and never rewrites the\nnote of an existing version.\n",
+        "summary": "Upload an immutable release ZIP or tar archive (D7, D8, D9, D20, D87).",
+        "description": "Body is the raw release archive: a ZIP (`Content-Type: application/zip`),\na gzipped tar (`application/gzip`, also `application/x-gzip`) or a plain tar\n(`application/x-tar`), ≤ 64 MiB on the wire, read within 120 s; the bytes\nmust parse as the declared format. Both wire formats carry the same tree\n(manifest.json at the root after any `./` names are stripped, plus the\nnative directories) and hash identically (D8).\nFour uploads can buffer and process archives across the host.\nAdditional uploads get `503 capacity` before body buffering.\nIncomplete measurement of a configured allowance returns `500 internal`.\nConcurrent archive transfers reserve free space during writes (D32).\nVersion comes from `manifest.json`. Same version + same\ncontent hash (D8) is an idempotent `200`; same version + different\ncontent is `409 version_conflict` with `details.existing_hash` and\n`details.uploaded_hash`. Upload never activates. The archive is\nchecked against D7 before anything is written (`422 archive_invalid`\nwith `details.path`, `422 manifest_invalid`, `422\nincompatible_runtime` with `details.required`/`details.available`,\n`413 payload_too_large` for the size, entry, per-file and total limits\n(and, for ZIP, the compression-ratio limit), `507 insufficient_storage` when archive +\ndeclared size would cross the host free-space floor), extracted into\na private staging directory within 30 s and published with an atomic\nrename. Existing-version responses and new publications both\nrevalidate the app instance and any app key. Startup removes\nunpublished staging and release directories after interruptions or\nstorage failures.\nThe optional `X-Release-Notes` header (D58) attaches a plain-text note\nto the newly created release; it is validated (`400\nrelease_notes_invalid`) before the body is read and never rewrites the\nnote of an existing version.\n",
         "x-status": "implemented",
         "x-phase": 2,
         "x-scopes": [
@@ -1587,6 +1587,18 @@
               "schema": {
                 "type": "string",
                 "contentMediaType": "application/zip"
+              }
+            },
+            "application/gzip": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/gzip"
+              }
+            },
+            "application/x-tar": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/x-tar"
               }
             }
           }

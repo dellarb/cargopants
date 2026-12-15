@@ -7,7 +7,7 @@ and supervises one sandboxed native PocketBase worker per active app.
 Native AMD64 is the supported target; ARM64 packaging is code-ready but
 **ARM64 support is not claimed**. Delegated PocketBase administration is
 opt-in — its permission switches default off — and provides no native
-dashboard handoff. The management API provisions apps, manages keys, app variables and host settings, accepts immutable release ZIPs,
+dashboard handoff. The management API provisions apps, manages keys, app variables and host settings, accepts immutable release ZIPs and tar archives,
 activates them with a single code-only revert on failure, serves bounded
 logs and lifecycle controls, and takes, downloads, restores and imports app archives.
 A responsive management dashboard is served on the management hostname
@@ -99,7 +99,7 @@ can still use the API directly for their app).
   logged; a page reload resumes a live session. Changes made with the
   cookie carry a CSRF token; scripts keep using bearer keys unchanged.
 - **Apps:** live status and resources; provision an empty app with its
-  initial superuser; upload release ZIPs, activate (with the 58 s timeout
+  initial superuser; upload release ZIPs or tar archives, activate (with the 58 s timeout
   polled via `GET /active`), delete inactive releases; start, stop and
   restart; and an "Open PocketBase Admin" shortcut to the app's stock
   admin when its policy allows it.

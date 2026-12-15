@@ -454,7 +454,7 @@ fits every workload:
 | CPU | `cpus` | `2` (`PLATFORM_CPUS`) | A starting throttle covering gateway plus workers; raise it on larger hosts or with higher worker caps. |
 | Processes/threads | `pids_limit` | `512` (`PLATFORM_PIDS_LIMIT`) | Each Go worker carries multiple OS threads, which count against the PID limit. Budget at least roughly `128 + 32 ×` the workers you expect (`max_active_workers` when a cap is configured); raise it on busy hosts, since with no cap configured the PID limit is one of the real bounds on worker count. |
 
-Four concurrent release uploads can hold up to 256 MiB of ZIP bodies
+Four concurrent release uploads can hold up to 256 MiB of archive bodies
 plus parsing and extraction overhead. A fifth receives HTTP 503. Include
 this traffic when sizing the gateway. Shutdown signals workers in parallel.
 

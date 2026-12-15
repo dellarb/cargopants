@@ -1,6 +1,7 @@
-//! Release archives: ZIP validation (D7), the release manifest (D9), the deterministic
-//! content hash (D8) and staged extraction. Pure apart from writing the staging tree,
-//! so the rules are unit-tested without a gateway.
+//! Release archives: ZIP and tar validation (D7, D87), the release manifest (D9), the
+//! deterministic content hash (D8) and staged extraction. Pure apart from writing the
+//! staging tree, so the rules are unit-tested without a gateway. Both wire formats
+//! yield the same normalised tree and the same D8 hash; only inspection differs.
 
 use crate::{naming::MANIFEST_FILE, validate};
 use icu_casemap::CaseMapper;
@@ -12,7 +13,7 @@ use std::{
     io::{Cursor, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
 use zip::{CompressionMethod, ZipArchive};
@@ -173,7 +174,18 @@ pub fn clean_notes(raw: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(text.to_string()))
 }
 
-/// One regular file of the normalised tree.
+/// The wire format of a release upload (D87). ZIP is the original D7 format; tar and
+/// tar.gz carry the identical tree. The format is decided by the caller from
+/// `Content-Type` and the bytes must parse as that format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    TarGzip,
+    Tar,
+}
+
+/// One regular file of the normalised tree. `index` is the entry's ordinal in its
+/// source archive: the central-directory index for ZIP, the running file count for tar.
 #[derive(Debug, Clone)]
 pub(crate) struct Entry {
     pub index: usize,
@@ -187,6 +199,7 @@ pub struct Plan {
     files: Vec<Entry>,
     pub manifest: Manifest,
     pub declared_bytes: u64,
+    format: ArchiveFormat,
 }
 
 impl Plan {
@@ -368,8 +381,24 @@ fn check_archive_end<R: Read + Seek>(
     Ok(())
 }
 
-/// D7 checks on the central directory, before anything is written.
+/// D7 checks on a ZIP, before anything is written.
 pub fn inspect(bytes: &[u8], limits: &Limits, accepted: &[&str]) -> Result<Plan, ArchiveError> {
+    inspect_with(bytes, limits, accepted, ArchiveFormat::Zip, None)
+}
+
+/// D7/D87 inspection in the declared wire format, before anything is written. The
+/// deadline bounds tar inspection (a whole decompression scan); ZIP inspection reads
+/// only the central directory, so it needs none, but callers pass the shared one.
+pub fn inspect_with(
+    bytes: &[u8],
+    limits: &Limits,
+    accepted: &[&str],
+    format: ArchiveFormat,
+    deadline: Option<Instant>,
+) -> Result<Plan, ArchiveError> {
+    if format != ArchiveFormat::Zip {
+        return inspect_tar(bytes, limits, accepted, format, deadline);
+    }
     if bytes.len() as u64 > limits.archive_bytes {
         return Err(ArchiveError::TooLarge(
             "archive exceeds the size limit".into(),
@@ -409,6 +438,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits, accepted: &[&str]) -> Result<Plan,
         files,
         manifest,
         declared_bytes: total,
+        format: ArchiveFormat::Zip,
     })
 }
 
@@ -417,6 +447,60 @@ pub(crate) struct ZipEntries {
     pub directories: Vec<String>,
     pub nodes: usize,
     pub total: u64,
+}
+
+/// The duplicate rules shared by every wire format (D7): paths equal after Unicode
+/// NFC normalisation and full case folding are ambiguous, explicit directory entries
+/// included, and implicit parents must keep one consistent spelling and kind.
+struct SeenPaths {
+    keys: HashSet<String>,
+    paths: HashMap<String, (String, bool)>,
+    max_nodes: usize,
+    fold: icu_casemap::CaseMapperBorrowed<'static>,
+}
+
+impl SeenPaths {
+    fn new(max_nodes: usize) -> SeenPaths {
+        SeenPaths {
+            keys: HashSet::new(),
+            paths: HashMap::new(),
+            max_nodes,
+            fold: CaseMapper::new(),
+        }
+    }
+
+    fn add(&mut self, path: &str, is_dir: bool) -> Result<(), ArchiveError> {
+        let shown = Some(path);
+        let fold = &self.fold;
+        let key: String = fold.fold_string(path).nfc().collect();
+        if !self.keys.insert(key) {
+            return Err(invalid("duplicate or ambiguous path", shown));
+        }
+        for (name, dir) in path
+            .match_indices('/')
+            .map(|(i, _)| (&path[..i], true))
+            .chain(std::iter::once((path, is_dir)))
+        {
+            let folded: String = fold.fold_string(name).nfc().collect();
+            let prior = self
+                .paths
+                .entry(folded)
+                .or_insert_with(|| (name.to_string(), dir));
+            if prior.0 != name || prior.1 != dir {
+                return Err(invalid("duplicate or ambiguous path", shown));
+            }
+            if self.paths.len() > self.max_nodes {
+                return Err(ArchiveError::TooLarge(
+                    "archive has too many files and directories".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn nodes(&self) -> usize {
+        self.paths.len()
+    }
 }
 
 pub(crate) fn inspect_entries<R: Read + Seek>(
@@ -435,12 +519,10 @@ pub(crate) fn inspect_entries<R: Read + Seek>(
     check_archive_end(zip, &mut headers)?;
     let mut files = Vec::new();
     let mut directories = Vec::new();
-    let mut entry_keys = HashSet::new();
-    let mut paths = HashMap::new();
+    let mut seen = SeenPaths::new(max_nodes);
     let central_start = zip.central_directory_start();
     let mut central = central_start;
     let mut spans = Vec::new();
-    let fold = CaseMapper::new();
     let mut total: u64 = 0;
     for index in 0..zip.len() {
         let f = zip
@@ -510,28 +592,7 @@ pub(crate) fn inspect_entries<R: Read + Seek>(
                 ));
             }
         }
-        let key: String = fold.fold_string(&path).nfc().collect();
-        if !entry_keys.insert(key) {
-            return Err(invalid("duplicate or ambiguous path", shown));
-        }
-        for (name, dir) in path
-            .match_indices('/')
-            .map(|(i, _)| (&path[..i], true))
-            .chain(std::iter::once((path.as_str(), is_dir)))
-        {
-            let folded: String = fold.fold_string(name).nfc().collect();
-            let prior = paths
-                .entry(folded)
-                .or_insert_with(|| (name.to_string(), dir));
-            if prior.0 != name || prior.1 != dir {
-                return Err(invalid("duplicate or ambiguous path", shown));
-            }
-            if paths.len() > max_nodes {
-                return Err(ArchiveError::TooLarge(
-                    "archive has too many files and directories".into(),
-                ));
-            }
-        }
+        seen.add(&path, is_dir)?;
         if is_dir {
             if f.size() != 0 {
                 return Err(invalid("directory entries carry no content", shown));
@@ -575,11 +636,259 @@ pub(crate) fn inspect_entries<R: Read + Seek>(
     if spans.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err(invalid("local entries overlap", None));
     }
+    let nodes = seen.nodes();
     Ok(ZipEntries {
         files,
         directories,
-        nodes: paths.len(),
+        nodes,
         total,
+    })
+}
+
+/// A reader that counts what a tar scan decompresses and refuses past the cap or the
+/// deadline, so a gzip bomb costs bounded work before anything is written (D87).
+struct BoundedReader<R: Read> {
+    inner: R,
+    seen: u64,
+    cap: u64,
+    deadline: Instant,
+}
+
+impl<R: Read> BoundedReader<R> {
+    fn new(inner: R, cap: u64, deadline: Instant) -> BoundedReader<R> {
+        BoundedReader {
+            inner,
+            seen: 0,
+            cap,
+            deadline,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() > self.deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "archive inspection deadline",
+            ));
+        }
+        // One byte past the cap is enough to refuse; never read unboundedly into buf.
+        let want = (self.cap - self.seen.min(self.cap) + 1).min(buf.len() as u64) as usize;
+        let n = self.inner.read(&mut buf[..want])?;
+        self.seen += n as u64;
+        if self.seen > self.cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "decompressed archive exceeds its bound",
+            ));
+        }
+        Ok(n)
+    }
+}
+
+enum TarSource<'a> {
+    Plain(Cursor<&'a [u8]>),
+    Gzip(Box<flate2::read::MultiGzDecoder<Cursor<&'a [u8]>>>),
+}
+
+impl Read for TarSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            TarSource::Plain(r) => r.read(buf),
+            TarSource::Gzip(r) => r.read(buf),
+        }
+    }
+}
+
+fn tar_source<'a>(bytes: &'a [u8], gzipped: bool) -> TarSource<'a> {
+    if gzipped {
+        TarSource::Gzip(Box::new(flate2::read::MultiGzDecoder::new(Cursor::new(
+            bytes,
+        ))))
+    } else {
+        TarSource::Plain(Cursor::new(bytes))
+    }
+}
+
+/// Decompressed-stream bound for a tar scan: the declared total plus generous
+/// per-entry header/block overhead and slack for the two EOF blocks and padding.
+fn tar_scan_cap(limits: &Limits) -> u64 {
+    limits
+        .total_bytes
+        .saturating_add((limits.entries as u64).saturating_mul(8192))
+        .saturating_add(1024 * 1024)
+}
+
+/// `tar -C tree .` prefixes every entry with `./`; that spelling (and a lone `.`
+/// root entry) names the same tree as the bare path, so it is normalised away.
+/// Nothing else is: absolute paths and wrapper directories keep failing `check_path`.
+fn tar_normalize(raw: &[u8]) -> &[u8] {
+    let mut p = raw;
+    while let Some(rest) = p.strip_prefix(b"./") {
+        p = rest;
+    }
+    p
+}
+
+fn shown_path(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).chars().take(200).collect()
+}
+
+/// D87 tar inspection: one bounded scan over the headers (and the manifest), applying
+/// the same path, duplicate and size rules as ZIP. There is no central directory to
+/// trust, so declared sizes come from the headers the scan actually walked, the
+/// decompressed stream is capped and timed, and after the tar EOF blocks only zero
+/// padding may remain — draining also forces the gzip CRC check. Sparse entries and
+/// pax size overrides are refused: both let a header declare one size and deliver
+/// another, which is exactly the disagreement the ZIP checks exist to exclude.
+fn inspect_tar(
+    bytes: &[u8],
+    limits: &Limits,
+    accepted: &[&str],
+    format: ArchiveFormat,
+    deadline: Option<Instant>,
+) -> Result<Plan, ArchiveError> {
+    if bytes.len() as u64 > limits.archive_bytes {
+        return Err(ArchiveError::TooLarge(
+            "archive exceeds the size limit".into(),
+        ));
+    }
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+    let bad = |_: std::io::Error| {
+        if Instant::now() > deadline {
+            ArchiveError::Timeout
+        } else {
+            invalid("not a readable tar archive", None)
+        }
+    };
+    let mut archive = tar::Archive::new(BoundedReader::new(
+        tar_source(bytes, format == ArchiveFormat::TarGzip),
+        tar_scan_cap(limits),
+        deadline,
+    ));
+    let mut files: Vec<Entry> = Vec::new();
+    let mut seen = SeenPaths::new(limits.entries.saturating_mul(MAX_DEPTH));
+    let mut total: u64 = 0;
+    let mut count: usize = 0;
+    let mut manifest_bytes: Option<Vec<u8>> = None;
+    for entry in archive.entries().map_err(bad)? {
+        let mut entry = entry.map_err(bad)?;
+        if Instant::now() > deadline {
+            return Err(ArchiveError::Timeout);
+        }
+        count += 1;
+        if count > limits.entries {
+            return Err(ArchiveError::TooLarge(format!(
+                "archive has more than {} entries",
+                limits.entries
+            )));
+        }
+        let raw = entry.path_bytes().into_owned();
+        let name = tar_normalize(&raw);
+        let ty = entry.header().entry_type();
+        if name.is_empty() || name == b"." {
+            if ty == tar::EntryType::Directory {
+                continue;
+            }
+            return Err(invalid("entry has no path", None));
+        }
+        let shown = shown_path(name);
+        if !matches!(ty, tar::EntryType::Regular | tar::EntryType::Directory) {
+            return Err(invalid(
+                "only regular files and directories are allowed (no links or special files)",
+                Some(&shown),
+            ));
+        }
+        if let Some(exts) = entry.pax_extensions().map_err(bad)? {
+            for ext in exts {
+                let ext = ext.map_err(bad)?;
+                let key = ext.key_bytes();
+                if key == b"size" || key.starts_with(b"GNU.sparse.") {
+                    return Err(invalid(
+                        "sparse files and pax size overrides are not allowed",
+                        Some(&shown),
+                    ));
+                }
+            }
+        }
+        let is_dir = ty == tar::EntryType::Directory;
+        if !is_dir && name.ends_with(b"/") {
+            return Err(invalid(
+                "regular entry type does not match its path",
+                Some(&shown),
+            ));
+        }
+        let mut checked: Vec<u8> = name.to_vec();
+        if is_dir && !checked.ends_with(b"/") {
+            checked.push(b'/');
+        }
+        let (path, is_dir) = check_path(&checked)?;
+        seen.add(&path, is_dir)?;
+        let size = entry.size();
+        if is_dir {
+            if size != 0 {
+                return Err(invalid("directory entries carry no content", Some(&path)));
+            }
+            continue;
+        }
+        if size > limits.file_bytes {
+            return Err(ArchiveError::TooLarge(format!(
+                "{path}: file exceeds the per-file limit"
+            )));
+        }
+        total = total.saturating_add(size);
+        if total > limits.total_bytes {
+            return Err(ArchiveError::TooLarge(
+                "uncompressed size exceeds the limit".into(),
+            ));
+        }
+        if path == MANIFEST_FILE {
+            if size > MAX_MANIFEST_BYTES {
+                return Err(ArchiveError::Manifest(
+                    "manifest.json exceeds 64 KiB".into(),
+                ));
+            }
+            let mut text = Vec::new();
+            entry
+                .by_ref()
+                .take(MAX_MANIFEST_BYTES + 1)
+                .read_to_end(&mut text)
+                .map_err(|_| invalid("unreadable manifest", Some(MANIFEST_FILE)))?;
+            manifest_bytes = Some(text);
+        }
+        let index = files.len();
+        files.push(Entry { index, path, size });
+    }
+    // Drain whatever the tar walk stopped short of: gzip must end cleanly (CRC,
+    // truncation, a further member) and only zero block padding may follow the
+    // tar EOF blocks.
+    let mut rest = archive.into_inner();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = rest.read(&mut buf).map_err(bad)?;
+        if n == 0 {
+            break;
+        }
+        if buf[..n].iter().any(|&b| b != 0) {
+            return Err(invalid(
+                "trailing data after the end of the tar archive",
+                None,
+            ));
+        }
+    }
+    let text = manifest_bytes.ok_or_else(|| {
+        ArchiveError::Manifest("manifest.json is missing at the archive root".into())
+    })?;
+    let manifest = parse_manifest(&text, accepted)?;
+    validate_icon(&manifest, |icon| {
+        files.iter().find(|f| f.path == icon).map(|f| f.size)
+    })?;
+    Ok(Plan {
+        files,
+        manifest,
+        declared_bytes: total,
+        format,
     })
 }
 
@@ -611,7 +920,98 @@ pub struct Extracted {
     pub size_bytes: u64,
 }
 
+/// Stream one planned file into staging: parents are created by us (archive
+/// directory entries are never trusted), the file is created new with no-follow,
+/// actual bytes are counted against the declared and allowed sizes, the binary
+/// magic check runs on the first chunk, and the hash line is recorded.
+#[allow(clippy::too_many_arguments)]
+fn write_staged(
+    reader: &mut dyn Read,
+    entry: &Entry,
+    staging: &Path,
+    builder: &fs::DirBuilder,
+    dirs: &mut Vec<PathBuf>,
+    lines: &mut BTreeMap<Vec<u8>, String>,
+    total: &mut u64,
+    buf: &mut [u8],
+    limits: &Limits,
+    deadline: Instant,
+) -> Result<(), ArchiveError> {
+    let io = |e: std::io::Error| ArchiveError::Io(e.to_string());
+    let shown = Some(entry.path.as_str());
+    let target = staging.join(&entry.path);
+    let mut parent = staging.to_path_buf();
+    let segs: Vec<&str> = entry.path.split('/').collect();
+    for s in &segs[..segs.len() - 1] {
+        parent.push(s);
+        match fs::symlink_metadata(&parent) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(invalid("path conflict while extracting", shown)),
+            Err(_) => {
+                builder.create(&parent).map_err(io)?;
+                dirs.push(parent.clone());
+            }
+        }
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&target)
+        .map_err(io)?;
+    let mut hasher = Sha256::new();
+    let mut written: u64 = 0;
+    let mut first = true;
+    loop {
+        let n = reader.read(buf).map_err(|e| {
+            if Instant::now() > deadline {
+                ArchiveError::Timeout
+            } else {
+                invalid(format!("corrupt entry: {e}"), shown)
+            }
+        })?;
+        if n == 0 {
+            break;
+        }
+        if first {
+            first = false;
+            if is_binary(&buf[..n]) {
+                return Err(invalid("native executables are not allowed", shown));
+            }
+        }
+        written += n as u64;
+        *total += n as u64;
+        if written > entry.size || written > limits.file_bytes || *total > limits.total_bytes {
+            return Err(ArchiveError::TooLarge(format!(
+                "{}: decompressed size exceeds the declared or allowed size",
+                entry.path
+            )));
+        }
+        if Instant::now() > deadline {
+            return Err(ArchiveError::Timeout);
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(io)?;
+    }
+    if written != entry.size {
+        return Err(invalid(
+            "decompressed size differs from the declared size",
+            shown,
+        ));
+    }
+    out.set_permissions(fs::Permissions::from_mode(0o444))
+        .map_err(io)?;
+    out.sync_all().map_err(io)?;
+    lines.insert(
+        entry.path.as_bytes().to_vec(),
+        format!("{:x}  {}\n", hasher.finalize(), entry.path),
+    );
+    Ok(())
+}
+
 /// Extract the planned files into a fresh `staging` directory (created here, `0700`),
+/// in whichever wire format the plan was inspected from.
 /// count the bytes actually decompressed, hash them (D8), fsync, then make the tree
 /// read-only (`0444` files, `0555` directories). Archive modes are ignored.
 pub fn extract(
@@ -622,8 +1022,6 @@ pub fn extract(
     deadline: Instant,
 ) -> Result<Extracted, ArchiveError> {
     let io = |e: std::io::Error| ArchiveError::Io(e.to_string());
-    let mut zip = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| invalid(format!("not a readable ZIP: {e}"), None))?;
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700);
     builder.create(staging).map_err(io)?;
@@ -634,79 +1032,86 @@ pub fn extract(
     let mut lines: BTreeMap<Vec<u8>, String> = BTreeMap::new();
     let mut total: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
-    for entry in &plan.files {
-        if Instant::now() > deadline {
-            return Err(ArchiveError::Timeout);
-        }
-        let shown = Some(entry.path.as_str());
-        let target = staging.join(&entry.path);
-        // Create parents ourselves; archive directory entries are never trusted.
-        let mut parent = staging.to_path_buf();
-        let segs: Vec<&str> = entry.path.split('/').collect();
-        for s in &segs[..segs.len() - 1] {
-            parent.push(s);
-            match fs::symlink_metadata(&parent) {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => return Err(invalid("path conflict while extracting", shown)),
-                Err(_) => {
-                    builder.create(&parent).map_err(io)?;
-                    dirs.push(parent.clone());
+    match plan.format {
+        ArchiveFormat::Zip => {
+            let mut zip = ZipArchive::new(Cursor::new(bytes))
+                .map_err(|e| invalid(format!("not a readable ZIP: {e}"), None))?;
+            for entry in &plan.files {
+                if Instant::now() > deadline {
+                    return Err(ArchiveError::Timeout);
                 }
+                let mut reader = zip.by_index(entry.index).map_err(|e| {
+                    invalid(format!("unreadable entry: {e}"), Some(entry.path.as_str()))
+                })?;
+                write_staged(
+                    &mut reader,
+                    entry,
+                    staging,
+                    &builder,
+                    &mut dirs,
+                    &mut lines,
+                    &mut total,
+                    &mut buf,
+                    limits,
+                    deadline,
+                )?;
             }
         }
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&target)
-            .map_err(io)?;
-        let mut reader = zip
-            .by_index(entry.index)
-            .map_err(|e| invalid(format!("unreadable entry: {e}"), shown))?;
-        let mut hasher = Sha256::new();
-        let mut written: u64 = 0;
-        let mut first = true;
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| invalid(format!("corrupt entry: {e}"), shown))?;
-            if n == 0 {
-                break;
-            }
-            if first {
-                first = false;
-                if is_binary(&buf[..n]) {
-                    return Err(invalid("native executables are not allowed", shown));
+        ArchiveFormat::TarGzip | ArchiveFormat::Tar => {
+            // Extraction re-walks the same bounded stream and matches every file
+            // against the plan inspection accepted; any disagreement refuses.
+            let bad = |_: std::io::Error| {
+                if Instant::now() > deadline {
+                    ArchiveError::Timeout
+                } else {
+                    invalid("not a readable tar archive", None)
                 }
-            }
-            written += n as u64;
-            total += n as u64;
-            if written > entry.size || written > limits.file_bytes || total > limits.total_bytes {
-                return Err(ArchiveError::TooLarge(format!(
-                    "{}: decompressed size exceeds the declared or allowed size",
-                    entry.path
-                )));
-            }
-            if Instant::now() > deadline {
-                return Err(ArchiveError::Timeout);
-            }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(io)?;
-        }
-        if written != entry.size {
-            return Err(invalid(
-                "decompressed size differs from the declared size",
-                shown,
+            };
+            let mut archive = tar::Archive::new(BoundedReader::new(
+                tar_source(bytes, plan.format == ArchiveFormat::TarGzip),
+                tar_scan_cap(limits),
+                deadline,
             ));
+            let mut ordinal = 0usize;
+            for entry in archive.entries().map_err(bad)? {
+                let mut entry = entry.map_err(bad)?;
+                match entry.header().entry_type() {
+                    tar::EntryType::Directory => continue,
+                    tar::EntryType::Regular => {}
+                    _ => {
+                        return Err(invalid(
+                            "only regular files and directories are allowed (no links or special files)",
+                            None,
+                        ));
+                    }
+                }
+                let Some(plan_entry) = plan.files.get(ordinal) else {
+                    return Err(invalid(
+                        "archive changed between validation and extraction",
+                        None,
+                    ));
+                };
+                ordinal += 1;
+                let raw = entry.path_bytes().into_owned();
+                let (path, _) = check_path(tar_normalize(&raw))?;
+                if path != plan_entry.path || entry.size() != plan_entry.size {
+                    return Err(invalid(
+                        "archive changed between validation and extraction",
+                        Some(&plan_entry.path),
+                    ));
+                }
+                write_staged(
+                    &mut entry, plan_entry, staging, &builder, &mut dirs, &mut lines, &mut total,
+                    &mut buf, limits, deadline,
+                )?;
+            }
+            if ordinal != plan.files.len() {
+                return Err(invalid(
+                    "archive changed between validation and extraction",
+                    None,
+                ));
+            }
         }
-        out.set_permissions(fs::Permissions::from_mode(0o444))
-            .map_err(io)?;
-        out.sync_all().map_err(io)?;
-        lines.insert(
-            entry.path.as_bytes().to_vec(),
-            format!("{:x}  {}\n", hasher.finalize(), entry.path),
-        );
     }
     // Deepest first, so a parent is sealed after its children. The root stays writable
     // until `seal_root`: moving a directory to a new parent needs write access to it.
@@ -1326,5 +1731,555 @@ pub mod tests {
         );
         assert_eq!(late.unwrap_err(), ArchiveError::Timeout);
         remove_tree(&s).unwrap();
+    }
+
+    fn gzip_of(bytes: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
+    }
+
+    /// A tar of regular files (a trailing `/` name becomes a directory entry),
+    /// gzipped when asked. Built with the `tar` crate's writer.
+    fn tar_of(entries: &[(&str, &[u8])], gzipped: bool) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            if name.ends_with('/') {
+                h.set_entry_type(tar::EntryType::Directory);
+            }
+            h.set_cksum();
+            b.append_data(&mut h, *name, *data).unwrap();
+        }
+        let bytes = b.into_inner().unwrap();
+        if gzipped { gzip_of(&bytes) } else { bytes }
+    }
+
+    fn ok_tar(extra: &[(&str, &[u8])], gzipped: bool) -> Vec<u8> {
+        let m = manifest("1.0.0");
+        let mut e: Vec<(&str, &[u8])> = vec![
+            ("pb_hooks/main.pb.js", b"// hook\n"),
+            ("manifest.json", m.as_bytes()),
+        ];
+        e.extend_from_slice(extra);
+        tar_of(&e, gzipped)
+    }
+
+    fn tar_inspect(bytes: &[u8], gzipped: bool, limits: &Limits) -> Result<Plan, ArchiveError> {
+        inspect_with(
+            bytes,
+            limits,
+            &[PB],
+            if gzipped {
+                ArchiveFormat::TarGzip
+            } else {
+                ArchiveFormat::Tar
+            },
+            Some(Instant::now() + std::time::Duration::from_secs(30)),
+        )
+    }
+
+    fn tar_hash(bytes: &[u8], gzipped: bool) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = tar_inspect(bytes, gzipped, &LIMITS).unwrap();
+        let x = extract(
+            bytes,
+            &plan,
+            &dir.path().join("s"),
+            &LIMITS,
+            Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        x.content_hash
+    }
+
+    fn err_of_tar(bytes: &[u8], gzipped: bool) -> ArchiveError {
+        tar_inspect(bytes, gzipped, &LIMITS)
+            .map(|_| ())
+            .and_then(|_| {
+                let dir = tempfile::tempdir().unwrap();
+                let plan = tar_inspect(bytes, gzipped, &LIMITS).unwrap();
+                extract(
+                    bytes,
+                    &plan,
+                    &dir.path().join("s"),
+                    &LIMITS,
+                    Instant::now() + std::time::Duration::from_secs(30),
+                )
+                .map(|_| ())
+            })
+            .unwrap_err()
+    }
+
+    fn raw_header(name: &str, typeflag: u8, size: u64, linkname: &str) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        let num = |h: &mut [u8; 512], off: usize, len: usize, v: u64| {
+            let s = format!("{:0>width$o}\0", v, width = len - 1);
+            h[off..off + len].copy_from_slice(s.as_bytes());
+        };
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        num(&mut h, 100, 8, 0o644);
+        num(&mut h, 124, 12, size);
+        h[156] = typeflag;
+        if !linkname.is_empty() {
+            h[157..157 + linkname.len()].copy_from_slice(linkname.as_bytes());
+        }
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        for b in &mut h[148..156] {
+            *b = b' ';
+        }
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{:06o}\0 ", sum).as_bytes());
+        h
+    }
+
+    fn raw_entry(out: &mut Vec<u8>, name: &str, typeflag: u8, data: &[u8], linkname: &str) {
+        out.extend_from_slice(&raw_header(name, typeflag, data.len() as u64, linkname));
+        out.extend_from_slice(data);
+        let pad = (512 - data.len() % 512) % 512;
+        out.resize(out.len() + pad, 0);
+    }
+
+    /// Hand-built tar bytes (Builder will not emit the hostile shapes below).
+    fn raw_tar(entries: &[(&str, u8, &[u8], &str)], gzipped: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, ty, data, link) in entries {
+            raw_entry(&mut out, name, *ty, data, link);
+        }
+        out.extend_from_slice(&[0u8; 1024]);
+        if gzipped { gzip_of(&out) } else { out }
+    }
+
+    fn pax_data(records: &[(&str, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (k, v) in records {
+            let body = format!(" {k}={v}\n");
+            let mut len = body.len() + 1;
+            loop {
+                let s = format!("{len}{body}");
+                if s.len() == len {
+                    out.extend_from_slice(s.as_bytes());
+                    break;
+                }
+                len = s.len();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tar_and_zip_of_the_same_tree_hash_the_same() {
+        let extra: &[(&str, &[u8])] = &[
+            ("pb_public/index.html", b"<p>hi</p>"),
+            ("pb_hooks/a.pb.js", b"// a"),
+        ];
+        let extra_zip: Vec<(&str, &[u8], Option<u32>)> =
+            extra.iter().map(|(n, d)| (*n, *d, None)).collect();
+        let zip = ok_zip(&extra_zip);
+        let dir = tempfile::tempdir().unwrap();
+        let plan = inspect(&zip, &LIMITS, &[PB]).unwrap();
+        let zip_hash = extract(
+            &zip,
+            &plan,
+            &dir.path().join("s"),
+            &LIMITS,
+            Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .unwrap()
+        .content_hash;
+        // The manifest is not the first tar entry (ok_tar leads with a hook), and
+        // directory entries are optional in both formats.
+        assert_eq!(tar_hash(&ok_tar(extra, true), true), zip_hash);
+        assert_eq!(tar_hash(&ok_tar(extra, false), false), zip_hash);
+        let m = manifest("1.0.0");
+        assert_eq!(
+            zip_hash,
+            content_hash(&[
+                ("manifest.json", m.as_bytes()),
+                ("pb_hooks/main.pb.js", b"// hook\n"),
+                ("pb_hooks/a.pb.js", b"// a"),
+                ("pb_public/index.html", b"<p>hi</p>"),
+            ])
+        );
+    }
+
+    #[test]
+    fn tar_dot_slash_prefixes_and_root_entry_are_normalised() {
+        // Hand-built so the `./` bytes are really in the archive, as `tar -C tree .`
+        // emits them; a lone root directory entry rides along.
+        let m = manifest("1.0.0");
+        let bytes = raw_tar(
+            &[
+                ("./", b'5', b"", ""),
+                ("./manifest.json", b'0', m.as_bytes(), ""),
+                ("./pb_hooks/", b'5', b"", ""),
+                ("./pb_hooks/main.pb.js", b'0', b"// hook\n", ""),
+            ],
+            true,
+        );
+        assert_eq!(
+            tar_hash(&bytes, true),
+            content_hash(&[
+                ("manifest.json", m.as_bytes()),
+                ("pb_hooks/main.pb.js", b"// hook\n"),
+            ])
+        );
+        assert_eq!(
+            tar_hash(&bytes, true),
+            tar_hash(
+                &raw_tar(
+                    &[
+                        ("manifest.json", b'0', m.as_bytes(), ""),
+                        ("pb_hooks/main.pb.js", b'0', b"// hook\n", ""),
+                    ],
+                    true
+                ),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn malicious_tar_archives_are_refused() {
+        let m = manifest("1.0.0");
+        let mb = m.as_bytes();
+        let man: (&str, u8, &[u8], &str) = ("manifest.json", b'0', mb, "");
+        let cases: Vec<(&str, Vec<u8>, bool)> = vec![
+            (
+                "escape",
+                raw_tar(&[man, ("pb_public/../../x", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "dotdot",
+                raw_tar(&[man, ("../x", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "absolute",
+                raw_tar(&[man, ("/etc/passwd", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "backslash",
+                raw_tar(&[man, ("pb_public\\x", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "wrapper dir",
+                raw_tar(
+                    &[
+                        ("app/manifest.json", b'0', mb, ""),
+                        ("app/pb_hooks/main.pb.js", b'0', b"x", ""),
+                    ],
+                    true,
+                ),
+                true,
+            ),
+            (
+                "pb_data",
+                raw_tar(&[man, ("pb_data/data.db", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "other top",
+                raw_tar(&[man, ("server.js", b'0', b"x", "")], false),
+                false,
+            ),
+            (
+                "node_modules",
+                raw_tar(&[man, ("pb_hooks/node_modules/a.js", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "so",
+                raw_tar(&[man, ("pb_hooks/lib.so", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "elf",
+                raw_tar(
+                    &[man, ("pb_public/a.bin", b'0', b"\x7fELF\x02\x01", "")],
+                    true,
+                ),
+                true,
+            ),
+            (
+                "symlink",
+                raw_tar(&[man, ("pb_public/link", b'2', b"", "manifest.json")], true),
+                true,
+            ),
+            (
+                "hardlink",
+                raw_tar(&[man, ("pb_public/link", b'1', b"", "manifest.json")], true),
+                true,
+            ),
+            (
+                "fifo",
+                raw_tar(&[man, ("pb_public/fifo", b'6', b"", "")], true),
+                true,
+            ),
+            (
+                "char dev",
+                raw_tar(&[man, ("pb_public/dev", b'3', b"", "")], true),
+                true,
+            ),
+            (
+                "dup after ./ strip",
+                raw_tar(&[man, ("./manifest.json", b'0', mb, "")], true),
+                true,
+            ),
+            (
+                "dup case",
+                raw_tar(
+                    &[
+                        man,
+                        ("pb_public/A.txt", b'0', b"1", ""),
+                        ("pb_public/a.txt", b'0', b"2", ""),
+                    ],
+                    true,
+                ),
+                true,
+            ),
+            (
+                "dir with content",
+                raw_tar(&[man, ("pb_public/", b'5', b"abc", "")], true),
+                true,
+            ),
+            (
+                "regular with slash",
+                raw_tar(&[man, ("pb_public/x/", b'0', b"x", "")], true),
+                true,
+            ),
+            (
+                "no manifest",
+                tar_of(&[("pb_hooks/a.pb.js", b"x")], true),
+                true,
+            ),
+            (
+                "manifest in dir",
+                tar_of(&[("pb_public/manifest.json", mb)], true),
+                true,
+            ),
+            (
+                "not a tar",
+                gzip_of(b"hello, definitely not a tar archive"),
+                true,
+            ),
+            ("empty gzip", gzip_of(b""), true),
+            ("empty tar", raw_tar(&[], false), false),
+            (
+                "pax size override",
+                raw_tar(
+                    &[
+                        man,
+                        ("PaxHeaders/x", b'x', &pax_data(&[("size", "999999")]), ""),
+                        ("pb_public/x", b'0', b"hi", ""),
+                    ],
+                    true,
+                ),
+                true,
+            ),
+            (
+                "pax sparse",
+                raw_tar(
+                    &[
+                        man,
+                        (
+                            "PaxHeaders/x",
+                            b'x',
+                            &pax_data(&[
+                                ("GNU.sparse.major", "1"),
+                                ("GNU.sparse.minor", "0"),
+                                ("GNU.sparse.name", "pb_public/x"),
+                                ("GNU.sparse.realsize", "1048576"),
+                            ]),
+                            "",
+                        ),
+                        ("pb_public/x", b'0', b"hi", ""),
+                    ],
+                    true,
+                ),
+                true,
+            ),
+        ];
+        for (what, bytes, gz) in cases {
+            let e = err_of_tar(&bytes, gz);
+            assert!(
+                matches!(e, ArchiveError::Invalid { .. } | ArchiveError::Manifest(_)),
+                "{what}: {e:?}"
+            );
+        }
+        // A GNU sparse (typeflag `S`) entry built through the writer's header API:
+        // one stored block, a realsize claiming far more. Refused either by the
+        // reader's sparse bookkeeping or by the entry-type check.
+        let mut b = tar::Builder::new(Vec::new());
+        let mut mh = tar::Header::new_gnu();
+        mh.set_size(mb.len() as u64);
+        mh.set_mode(0o644);
+        mh.set_cksum();
+        b.append_data(&mut mh, "manifest.json", mb).unwrap();
+        let mut sh = tar::Header::new_gnu();
+        sh.set_size(512);
+        sh.set_mode(0o644);
+        sh.set_entry_type(tar::EntryType::GNUSparse);
+        let octal = |v: u64| {
+            let mut a = [0u8; 12];
+            a[..11].copy_from_slice(format!("{:011o}", v).as_bytes());
+            a
+        };
+        {
+            let gnu = sh.as_gnu_mut().unwrap();
+            gnu.sparse[0].offset = octal(0);
+            gnu.sparse[0].numbytes = octal(512);
+            gnu.realsize = octal(1048576);
+        }
+        sh.set_cksum();
+        b.append(&sh, &vec![0u8; 512][..]).unwrap();
+        let sparse = gzip_of(&b.into_inner().unwrap());
+        let e = err_of_tar(&sparse, true);
+        assert!(
+            matches!(e, ArchiveError::Invalid { .. } | ArchiveError::Manifest(_)),
+            "gnu sparse: {e:?}"
+        );
+    }
+
+    #[test]
+    fn tar_gzip_framing_is_checked_to_the_end() {
+        let valid = ok_tar(&[], true);
+        // Truncated stream.
+        let e = err_of_tar(&valid[..valid.len() / 2], true);
+        assert!(
+            matches!(e, ArchiveError::Invalid { .. }),
+            "truncated: {e:?}"
+        );
+        // Corrupt trailer (CRC / length live in the last 8 bytes).
+        let mut corrupt = valid.clone();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        let e = err_of_tar(&corrupt, true);
+        assert!(matches!(e, ArchiveError::Invalid { .. }), "corrupt: {e:?}");
+        // Junk after the gzip member.
+        let mut junk = valid.clone();
+        junk.extend_from_slice(b"junk");
+        let e = err_of_tar(&junk, true);
+        assert!(matches!(e, ArchiveError::Invalid { .. }), "junk: {e:?}");
+        // Non-zero bytes inside the gzip, after the tar EOF blocks: the plain
+        // stream ends with the two zero EOF blocks (and any block padding).
+        let mut plain = ok_tar(&[], false);
+        assert!(plain.len() >= 2048 && plain[plain.len() - 1] == 0);
+        let last = plain.len() - 1;
+        plain[last] = b'x';
+        let e = err_of_tar(&gzip_of(&plain), true);
+        assert!(
+            matches!(e, ArchiveError::Invalid { .. }),
+            "padded junk: {e:?}"
+        );
+        // Plain tar with junk after the padding.
+        let mut plain_junk = ok_tar(&[], false);
+        plain_junk.extend_from_slice(b"junk");
+        let e = err_of_tar(&plain_junk, false);
+        assert!(
+            matches!(e, ArchiveError::Invalid { .. }),
+            "plain junk: {e:?}"
+        );
+        // Concatenated gzip members are one ordinary gunzip stream.
+        let plain2 = ok_tar(&[], false);
+        let split = 1000;
+        let mut multi = gzip_of(&plain2[..split]);
+        multi.extend_from_slice(&gzip_of(&plain2[split..]));
+        assert_eq!(tar_hash(&multi, true), tar_hash(&valid, true));
+        // The declared format must match the bytes.
+        let e =
+            inspect_with(&ok_zip(&[]), &LIMITS, &[PB], ArchiveFormat::TarGzip, None).unwrap_err();
+        assert!(matches!(e, ArchiveError::Invalid { .. }), "mismatch: {e:?}");
+    }
+
+    #[test]
+    fn tar_longname_and_pax_path_are_the_paths_that_are_validated() {
+        let m = manifest("1.0.0");
+        let mb = m.as_bytes();
+        let man: (&str, u8, &[u8], &str) = ("manifest.json", b'0', mb, "");
+        // GNU longname: the `L` entry, not the truncated header name, is the path.
+        let long = format!("pb_public/{}.txt", "a".repeat(200));
+        let mut longname = long.as_bytes().to_vec();
+        longname.push(0);
+        let bytes = raw_tar(
+            &[
+                man,
+                ("@LongLink", b'L', &longname, ""),
+                ("pb_public/short", b'0', b"x", ""),
+            ],
+            true,
+        );
+        let plan = tar_inspect(&bytes, true, &LIMITS).unwrap();
+        assert!(plan.files.iter().any(|f| f.path == long), "{plan:?}");
+        assert!(tar_hash(&bytes, true).starts_with("sha256:"));
+        // Pax `path`: the override names the file, so it is what extraction writes
+        // and what the duplicate rules see.
+        let bytes = raw_tar(
+            &[
+                man,
+                (
+                    "PaxHeaders/x",
+                    b'x',
+                    &pax_data(&[("path", "pb_public/real.txt")]),
+                    "",
+                ),
+                ("dummy", b'0', b"y", ""),
+            ],
+            true,
+        );
+        let plan = tar_inspect(&bytes, true, &LIMITS).unwrap();
+        assert!(
+            plan.files.iter().any(|f| f.path == "pb_public/real.txt"),
+            "{plan:?}"
+        );
+        assert!(tar_hash(&bytes, true).starts_with("sha256:"));
+    }
+
+    #[test]
+    fn tar_limits_and_deadline_are_refused_before_extraction() {
+        let zeros = vec![0u8; 3 * 1024 * 1024];
+        let bomb = ok_tar(&[("pb_public/zeros", &zeros)], true);
+        let too_total = Limits {
+            total_bytes: 1024,
+            ..LIMITS
+        };
+        assert!(matches!(
+            tar_inspect(&bomb, true, &too_total),
+            Err(ArchiveError::TooLarge(_))
+        ));
+        let too_file = Limits {
+            file_bytes: 1024,
+            ..LIMITS
+        };
+        assert!(matches!(
+            tar_inspect(&bomb, true, &too_file),
+            Err(ArchiveError::TooLarge(_))
+        ));
+        let too_few = Limits {
+            entries: 1,
+            ..LIMITS
+        };
+        assert!(matches!(
+            tar_inspect(&bomb, true, &too_few),
+            Err(ArchiveError::TooLarge(_))
+        ));
+        // Small, highly compressible files are fine without a per-entry ratio:
+        // the total cap and the deadline bound the work instead (D87).
+        let ok = ok_tar(&[("pb_public/blank.json", &vec![b' '; 64 * 1024])], true);
+        assert!(tar_inspect(&ok, true, &LIMITS).is_ok());
+        let late = inspect_with(
+            &bomb,
+            &LIMITS,
+            &[PB],
+            ArchiveFormat::TarGzip,
+            Some(Instant::now() - std::time::Duration::from_secs(1)),
+        );
+        assert_eq!(late.unwrap_err(), ArchiveError::Timeout);
     }
 }

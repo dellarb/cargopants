@@ -6,7 +6,7 @@ You need only the management URL and a host key — no CLI or MCP.
 | File | What it shows |
 | --- | --- |
 | [`curl-workflow.sh`](curl-workflow.sh) | The full agent flow: identity check, optional base domain, app provisioning, variables (including a write-only secret), release upload, activation, status and logs, plus export and delete commands to run deliberately. |
-| [`package-release.sh`](package-release.sh) | Packages [`example-app/`](example-app/) into a release ZIP with `manifest.json` at the root. |
+| [`package-release.sh`](package-release.sh) | Packages [`example-app/`](example-app/) into a release ZIP, tar.gz or tar with `manifest.json` at the root (output suffix chooses the format). |
 | [`example-app/`](example-app/) | A minimal stock PocketBase app: manifest, one hook (`/api/hello` reads `EXAMPLE_GREETING`), one static page. |
 | [`github-actions/`](github-actions/README.md) | Inert, copyable GitHub Actions templates: deploy on a `v*` release tag (recommended for live) or on every green push to `main`, using a deploy-only app key. |
 | [`github-actions/` §4 note snippet](github-actions/README.md#optional-attach-a-release-note-from-ci-d58) | One opt-in snippet that attaches a release note from CI (`X-Release-Notes`), taking a commit tag message or commit subject as **data**, never as shell. |

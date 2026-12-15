@@ -431,7 +431,7 @@ async function main() {
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
     await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
-    await uploadDialog.getByRole("button", { name: "Upload release ZIP" }).click();
+    await uploadDialog.getByRole("button", { name: "Upload archive" }).click();
     await uploadDialog.waitFor({ state: "detached" });
   }
 
@@ -446,7 +446,7 @@ async function main() {
     await noteField.fill(note);
     assert.match(await uploadDialog.locator(".notes-count").innerText(), /^\d+$/);
     assert.match(await uploadDialog.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
-    await uploadDialog.getByRole("button", { name: "Upload release ZIP" }).click();
+    await uploadDialog.getByRole("button", { name: "Upload archive" }).click();
     await uploadDialog.waitFor({ state: "detached" });
     await page.getByText("v1.0.0", { exact: true }).waitFor();
     const body = await page.locator("body").innerText();

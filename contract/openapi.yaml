@@ -955,10 +955,15 @@ paths:
     post:
       tags: [releases]
       operationId: uploadRelease
-      summary: Upload an immutable release ZIP (D7, D8, D9, D20).
+      summary: Upload an immutable release ZIP or tar archive (D7, D8, D9, D20, D87).
       description: |
-        Body is the raw ZIP (`Content-Type: application/zip`, ≤ 64 MiB, read
-        within 120 s). Four uploads can buffer and process ZIPs across the host.
+        Body is the raw release archive: a ZIP (`Content-Type: application/zip`),
+        a gzipped tar (`application/gzip`, also `application/x-gzip`) or a plain tar
+        (`application/x-tar`), ≤ 64 MiB on the wire, read within 120 s; the bytes
+        must parse as the declared format. Both wire formats carry the same tree
+        (manifest.json at the root after any `./` names are stripped, plus the
+        native directories) and hash identically (D8).
+        Four uploads can buffer and process archives across the host.
         Additional uploads get `503 capacity` before body buffering.
         Incomplete measurement of a configured allowance returns `500 internal`.
         Concurrent archive transfers reserve free space during writes (D32).
@@ -969,8 +974,8 @@ paths:
         checked against D7 before anything is written (`422 archive_invalid`
         with `details.path`, `422 manifest_invalid`, `422
         incompatible_runtime` with `details.required`/`details.available`,
-        `413 payload_too_large` for the size, entry, per-file, total and
-        compression-ratio limits, `507 insufficient_storage` when archive +
+        `413 payload_too_large` for the size, entry, per-file and total limits
+        (and, for ZIP, the compression-ratio limit), `507 insufficient_storage` when archive +
         declared size would cross the host free-space floor), extracted into
         a private staging directory within 30 s and published with an atomic
         rename. Existing-version responses and new publications both
@@ -993,6 +998,10 @@ paths:
         content:
           application/zip:
             schema: {type: string, contentMediaType: application/zip}
+          application/gzip:
+            schema: {type: string, contentMediaType: application/gzip}
+          application/x-tar:
+            schema: {type: string, contentMediaType: application/x-tar}
       responses:
         "200":
           description: Identical release already exists.

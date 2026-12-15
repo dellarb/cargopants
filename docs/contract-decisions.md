@@ -3522,3 +3522,45 @@ curated catalogue and each app is pinned to one exact version of it.
   rollback does not undo data migrations and may fail against data the newer release changed,
   and points at restoring a deploy backup (D83) to undo a deploy including its data. The
   API gains no rollback operation.
+
+### D87 — Release upload accepts ZIP, tar.gz and tar (amends D7)
+
+- **Wire formats.** `POST /api/v1/apps/{id}/releases` accepts the same release tree as a
+  raw ZIP (`application/zip`, D7 unchanged), a gzipped tar (`application/gzip`, also
+  spelled `application/x-gzip`) or a plain tar (`application/x-tar`). The declared
+  `Content-Type` chooses the parser and the bytes must parse as that format; a mismatch
+  is `422 archive_invalid`. Other media types stay `415 unsupported_media_type`. The
+  64 MiB wire limit, the 120 s read bound and the upload-slot rules are unchanged and
+  apply to the compressed bytes. This is ingress only: releases are stored as the
+  extracted tree, platform-written backup/import archives stay ZIP (D80), and no
+  download or export changes format.
+- **Same tree rules.** Layout, manifest, path safety, duplicates, native-binary,
+  size and staging rules are D7's, applied to the normalised tree before anything is
+  written: `manifest.json` at the root plus `pb_hooks/`, `pb_migrations/`,
+  `pb_public/` only; modes ignored; files `0444`, directories `0555`. Because the D8
+  hash is over the tree, the same content in any format is the same release
+  (idempotent `200`; different content at the same version still `409`).
+- **Tar normalisation.** A leading `./` on an entry name is stripped (repeatedly) and
+  a lone `.`/`./` directory entry is ignored, matching `tar -C tree .`. Nothing else
+  is normalised: absolute paths, `..`, backslashes, wrapper directories and any other
+  top-level entry are refused exactly as in ZIP. Directory entries are optional;
+  parents are created by the platform.
+- **Tar entry rules.** Only regular files and directories: symlinks, hardlinks,
+  devices, FIFOs and GNU sparse entries (typeflag `S` or pax `GNU.sparse.*`) are
+  refused, as are pax `size` overrides, so a header-declared size is always the size
+  delivered. A pax `path` is accepted only as the resulting path, which then passes
+  the same checks. A regular entry whose name ends `/`, or a directory entry carrying
+  content, is `422 archive_invalid`. Long-name (`L`) and pax (`x`/`g`) extension
+  entries are consumed by the reader and never surface as files.
+- **Bounds.** Tar has no central directory, so inspection is one bounded scan of the
+  buffered body before anything is written: entry count, per-file and total declared
+  sizes (the host-settings limits) are checked on the walked headers, the manifest is
+  captured within its 64 KiB bound, and the decompressed stream is capped at the
+  total limit plus per-entry header overhead under the same 30 s deadline as
+  extraction. There is no per-entry compression-ratio rule for tar (gzip compresses
+  across entries); the total cap, the stream cap and the deadline bound the work
+  instead, and the D32 free-space reserve still uses the declared total from the scan.
+  After the tar EOF blocks only zero padding may remain, and the gzip stream is
+  drained to its end so truncation and CRC errors are `422 archive_invalid`;
+  concatenated gzip members are one ordinary gunzip stream. Extraction re-walks the
+  stream and matches every file against the inspected plan.

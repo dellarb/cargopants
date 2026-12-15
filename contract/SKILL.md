@@ -16,9 +16,11 @@ workflow.
 An agent deploys with three calls. Everything else in this guide is detail.
 
 ```sh
-# 1. Upload a release ZIP (section 2 says what goes in it).
+# 1. Upload a release ZIP or tar.gz (section 2 says what goes in it).
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
   --data-binary @release.zip "$API/api/v1/apps/$APP/releases"
+# Tar instead: tar -czf release.tgz -C my-app .  then the same POST with
+# -H "Content-Type: application/gzip" --data-binary @release.tgz
 # 2. Activate that version.
 curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
@@ -33,7 +35,7 @@ refuse. The served name of this guide is `pocketbase-hosting`.
 ## 0. What the platform does
 
 The platform provisions apps, manages keys, host settings and variables,
-stores immutable release ZIPs, activates them (with one code-only revert on
+stores immutable release archives (ZIP or tar, same tree and hash), activates them (with one code-only revert on
 failure) and deletes apps. A new app answers `503 app_undeployed` on its
 hostname until its first successful activation, and no PocketBase worker
 runs for it. Read what happened with `GET /api/v1/apps/$APP/logs`
@@ -179,7 +181,7 @@ page, with a Delete action per row.
 
 ## 2. Package a release
 
-A release is a ZIP of a normal PocketBase project **without `pb_data`**. An ordinary compatible bundle needs no platform-specific app code or docs: use standard PocketBase configuration and layout, and zip the same tree you run locally (same PocketBase version; `manifest.json` below is the only addition):
+A release is a ZIP or tar/tar.gz of a normal PocketBase project **without `pb_data`** (the same tree and content hash either way). An ordinary compatible bundle needs no platform-specific app code or docs: use standard PocketBase configuration and layout, and archive the same tree you run locally (same PocketBase version; `manifest.json` below is the only addition):
 
 ```text
 manifest.json
@@ -261,11 +263,15 @@ first-time deployers a cycle:
 cd my-app && zip -r ../release.zip manifest.json pb_hooks pb_migrations pb_public
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
   --data-binary @../release.zip "$API/api/v1/apps/$APP/releases"
+# Or the tar form (a leading `./` on entry names is fine; a wrapper directory is not):
+cd my-app && tar -czf ../release.tgz -C . manifest.json pb_hooks pb_migrations pb_public
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/gzip" \
+  --data-binary @../release.tgz "$API/api/v1/apps/$APP/releases"
 curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
 ```
 
-- Retry `503 capacity` later (the host serves four concurrent ZIP uploads).
+- Retry `503 capacity` later (the host serves four concurrent archive uploads).
   Uploads reserve space alongside other archive writes. A storage measurement
   error with an allowance configured gives `500 internal`.
 - Re-uploading identical content is safe (`200`, `created: false`). Same

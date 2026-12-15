@@ -44,6 +44,10 @@ base64 = "0.22"
 # RFC 3339 timestamps for keys and apps.
 # Release and portability ZIP archives (D7, D17). Export writes stored entries.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+# Release upload also accepts tar and tar.gz (D87): a sequential tar reader over
+# the same single-backend flate2 the zip crate already pulls in.
+tar = "0.4"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # NFC normalisation of archive paths for duplicate detection and the content hash (D7, D8).
 unicode-normalization = "0.1"
 icu_casemap = "2.4"

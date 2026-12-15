@@ -389,12 +389,38 @@ impl Harness {
         zip: Vec<u8>,
         headers: &[(&str, &str)],
     ) -> Option<(StatusCode, Value)> {
+        self.upload_as(app, key, zip, "application/zip", headers)
+            .await
+    }
+
+    /// D87: an upload in an explicit wire format (`application/gzip` for a tar.gz,
+    /// `application/x-tar` for a plain tar).
+    pub async fn upload_typed(
+        &self,
+        app: &str,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> (StatusCode, Value) {
+        self.upload_as(app, key, body, content_type, &[])
+            .await
+            .expect("an upload without extra headers")
+    }
+
+    async fn upload_as(
+        &self,
+        app: &str,
+        key: &str,
+        zip: Vec<u8>,
+        content_type: &str,
+        headers: &[(&str, &str)],
+    ) -> Option<(StatusCode, Value)> {
         let mut b = Request::builder()
             .method("POST")
             .uri(format!("/api/v1/apps/{app}/releases"))
             .header("host", MGMT)
             .header("authorization", format!("Bearer {key}"))
-            .header("content-type", "application/zip");
+            .header("content-type", content_type);
         for (name, value) in headers {
             b = b.header(
                 *name,
@@ -546,4 +572,36 @@ pub fn release_zip_for(
         w.write_all(data).unwrap();
     }
     w.finish().unwrap().into_inner()
+}
+
+/// D87: the same release tree as `release_zip`, as a tar (gzipped when asked):
+/// `manifest.json` for `version` plus `files`, PocketBase 0.43.1.
+pub fn release_tar(
+    version: &str,
+    extra_manifest: &str,
+    files: &[(&str, &[u8])],
+    gzipped: bool,
+) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.43.1"{extra_manifest}}}"#);
+    let mut add = |name: &str, data: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, name, data).unwrap();
+    };
+    add("manifest.json", manifest.as_bytes());
+    for (name, data) in files {
+        add(name, data);
+    }
+    let bytes = b.into_inner().unwrap();
+    if gzipped {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(&bytes).unwrap();
+        e.finish().unwrap()
+    } else {
+        bytes
+    }
 }

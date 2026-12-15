@@ -3923,13 +3923,18 @@ async fn upload_release(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .map(|v| v.trim().to_ascii_lowercase());
-    if media.as_deref() != Some("application/zip") {
-        return Err(ApiError::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
-            "send the raw archive with Content-Type: application/zip",
-        ));
-    }
+    let format = match media.as_deref() {
+        Some("application/zip") => crate::release::ArchiveFormat::Zip,
+        Some("application/gzip" | "application/x-gzip") => crate::release::ArchiveFormat::TarGzip,
+        Some("application/x-tar") => crate::release::ArchiveFormat::Tar,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "send the raw archive with Content-Type: application/zip, application/gzip (.tar.gz), or application/x-tar",
+            ));
+        }
+    };
     let limit = crate::release::LIMITS.archive_bytes as usize;
     let too_large = || {
         ApiError::new(
@@ -3984,7 +3989,7 @@ async fn upload_release(
     // Detached: a dropped connection never leaves a half-published release.
     let (created, v) = tokio::spawn(async move {
         let _permit = permit;
-        p.upload_release(app, key, body, note).await
+        p.upload_release(app, key, body, note, format).await
     })
     .await
     .map_err(|e| ApiError::internal("upload task", e))??;

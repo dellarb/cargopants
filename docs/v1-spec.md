@@ -160,7 +160,7 @@ POST   /api/v1/apps
 GET    /api/v1/apps
 GET    /api/v1/apps/{id}
 DELETE /api/v1/apps/{id}                    # host key, exact ID confirmation
-POST   /api/v1/apps/{id}/releases            # upload immutable ZIP
+POST   /api/v1/apps/{id}/releases            # upload immutable ZIP or tar (D87)
 GET    /api/v1/apps/{id}/releases
 GET    /api/v1/apps/{id}/active
 PUT    /api/v1/apps/{id}/active              # {"version":"1.2.0"}
@@ -242,8 +242,10 @@ GET    /api/v1/apps/{id}/logs
 
 ## 4. Releases and activation
 
-- **Archive:** a ZIP containing `manifest.json`, plus native
-  `pb_hooks/`, `pb_migrations/` and `pb_public/`.
+- **Archive:** a ZIP, gzipped tar or plain tar (D87) containing
+  `manifest.json`, plus native `pb_hooks/`, `pb_migrations/` and `pb_public/`;
+  tar entry names may carry a `./` prefix, which is stripped. All formats carry
+  the same tree and hash identically (D8).
   - Rejected: `pb_data`, dependencies, server-side builds, executable
     plugins, path escapes, symlinks/hardlinks, duplicate or ambiguous paths
     and unsafe names.

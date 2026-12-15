@@ -2149,7 +2149,7 @@
      * the single release-notes id exists in the DOM only while open. */
     function openUploadDialog() {
       var dialogAlert = el("div", null);
-      var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
+      var fileInput = el("input", { type: "file", accept: ".zip,.tgz,.tar.gz,.tar,application/zip,application/gzip,application/x-tar" });
       var fileInfo = el("span", { class: "hint" }, "");
       fileInput.addEventListener("change", function () {
         var file = fileInput.files && fileInput.files[0];
@@ -2179,19 +2179,31 @@
       notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
       var modal = formDialog({
         title: "Upload release",
-        saveLabel: "Upload release ZIP",
+        saveLabel: "Upload archive",
         busyLabel: "Uploading…",
         nodes: [
-          el("p", { class: "muted small" }, "An immutable ZIP of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."),
+          el("p", { class: "muted small" }, "An immutable ZIP, tar.gz or tar of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."),
           dialogAlert,
-          field("Release ZIP (max 64 MiB)", fileInput),
+          field("Release archive (max 64 MiB)", fileInput),
           fileInfo,
           notesField,
         ],
         action: async function () {
           var file = fileInput.files && fileInput.files[0];
           if (!file) {
-            dialogAlert.replaceChildren(alertBox("error", null, "Choose a release ZIP first."));
+            dialogAlert.replaceChildren(alertBox("error", null, "Choose a release archive first."));
+            return false;
+          }
+          var fileName = (file.name || "").toLowerCase();
+          var contentType = fileName.endsWith(".zip")
+            ? "application/zip"
+            : fileName.endsWith(".tar")
+              ? "application/x-tar"
+              : fileName.endsWith(".tgz") || fileName.endsWith(".tar.gz")
+                ? "application/gzip"
+                : null;
+          if (!contentType) {
+            dialogAlert.replaceChildren(alertBox("error", null, "Choose a .zip, .tar.gz/.tgz or .tar release archive."));
             return false;
           }
           var note = notesInput.value.trim();
@@ -2203,7 +2215,7 @@
           var uploaded = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases", {
             method: "POST",
             rawBody: file,
-            contentType: "application/zip",
+            contentType: contentType,
             headers: note ? { "X-Release-Notes": note } : {},
           });
           var rel = uploaded && uploaded.release;
