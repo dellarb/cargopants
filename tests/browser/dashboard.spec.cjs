@@ -1380,13 +1380,28 @@ async function main() {
     assert.deepEqual(await state(), { deploy: true, read: true, edit: true, users: false, admin: false });
     await box("DB Read").uncheck();
     assert.equal(await box("DB Edit").isChecked(), false);
-    // One compact row per app on desktop: the app and all five boxes share a line.
+    // One compact row per app on desktop: the app and all six boxes share a line.
     await dialog.getByLabel("DB Read on notes").check();
     const ys = [];
-    for (const label of ["Deploy on wizardapp", "DB Read on wizardapp", "DB Edit on wizardapp", "Users on wizardapp", "Administer App on wizardapp"]) {
+    for (const label of ["Upload Releases on wizardapp", "Deploy on wizardapp", "DB Read on wizardapp", "DB Edit on wizardapp", "Users on wizardapp", "Administer App on wizardapp"]) {
       ys.push(Math.round((await dialog.getByLabel(label).boundingBox()).y));
     }
     assert.ok(Math.max(...ys) - Math.min(...ys) <= 3, "one line per app: " + ys.join(","));
+    // Every check sits under its own heading, Administer App included: a grid
+    // track short of the six columns wrapped that heading and its check under
+    // the app name instead.
+    const headCentres = await heads.evaluateAll(nodes => nodes.map(n => {
+      const r = n.getBoundingClientRect();
+      return { x: r.x + r.width / 2, bottom: r.bottom };
+    }));
+    const columnNames = ["Upload Releases", "Deploy", "DB Read", "DB Edit", "Users", "Administer App"];
+    for (let i = 0; i < columnNames.length; i++) {
+      const check = await box(columnNames[i]).boundingBox();
+      const centre = check.x + check.width / 2;
+      assert.ok(Math.abs(centre - headCentres[i].x) <= 8,
+        columnNames[i] + " check is under its heading: check centre " + centre + ", heading centre " + headCentres[i].x);
+      assert.ok(headCentres[i].bottom <= check.y + 3, columnNames[i] + " heading is above its check");
+    }
     const notesY = (await dialog.getByLabel("DB Read on notes").boundingBox()).y;
     assert.ok(Math.abs(notesY - ys[0]) > 10, "the other app is on its own row");
     await dialog.getByLabel("DB Read on notes").uncheck();
@@ -1406,7 +1421,7 @@ async function main() {
       const key = (await res.json()).keys.find((k) => k.name.startsWith("full admin key"));
       return key.scope.apps[0].permissions;
     });
-    const full = { deploy: true, read_records: true, edit_records: true, manage_users: true, administer_app: true };
+    const full = { upload_releases: true, deploy: true, read_records: true, edit_records: true, manage_users: true, administer_app: true };
     assert.deepEqual(await grants(), full);
     // An unrelated edit (the name) keeps the stored grants and shows Admin on.
     await page.locator("tr", { hasText: "full admin key" }).getByRole("button", { name: "Edit" }).click();
