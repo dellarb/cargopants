@@ -452,13 +452,65 @@
   function closeModal() {
     while (modalRoot.firstChild) modalRoot.removeChild(modalRoot.firstChild);
     document.removeEventListener("keydown", modalEscape, true);
+    if (modalKeyGuard) { document.removeEventListener("keydown", modalKeyGuard, true); modalKeyGuard = null; }
   }
+
+  /* A form dialog's own Escape listener (see formDialog), removed whenever the modal
+   * root is cleared so a programmatic close cannot leave it behind. */
+  var modalKeyGuard = null;
 
   function modalEscape(event) {
     if (event.key !== "Escape") return;
     var cancel = modalRoot.querySelector("[data-confirm-cancel]");
-    if (cancel) cancel.click();
-    else closeModal();
+    if (cancel) { cancel.click(); return; }
+    if (modalKeyGuard) return; // the form dialog owns Escape (see formDialog)
+    closeModal();
+  }
+
+  /* The controls a form dialog owns and a snapshot of their opening values, so
+   * Cancel, Esc and a click on the dim backdrop can tell whether the operator has
+   * typed anything yet (api.controlSnapshot / api.controlsDirty do the comparing). */
+  function formControlState(root) {
+    var controls = Array.prototype.slice.call(root.querySelectorAll("input, select, textarea"));
+    var baseline = controls.map(function (c) {
+      var descriptor = { type: c.type, tagName: c.tagName, checked: c.checked, value: c.value };
+      if (c.tagName === "SELECT") descriptor.selectedValues = Array.prototype.map.call(c.options, function (o) { return o.selected; });
+      return api.controlSnapshot(descriptor);
+    });
+    return { controls: controls, baseline: baseline };
+  }
+
+  function formDialogDirty(state) {
+    var descriptors = state.controls.map(function (c) {
+      var d = { type: c.type, tagName: c.tagName, checked: c.checked, value: c.value, disabled: c.disabled };
+      if (c.tagName === "SELECT") d.selectedValues = Array.prototype.map.call(c.options, function (o) { return o.selected; });
+      return d;
+    });
+    return api.controlsDirty(descriptors, state.baseline);
+  }
+
+  /* Ask before discarding what the operator typed. The form dialog's backdrop is
+   * detached while the prompt is up (only one dialog in the modal root at a time)
+   * and the prompt removes itself first, so `onDiscard(false)` can simply re-append
+   * the form; `onDiscard(true)` throws the edits away. */
+  function guardDiscard(title, formBackdrop, onDiscard) {
+    var keepBtn = el("button", { type: "button", class: "button", "data-confirm-cancel": true }, "Keep editing");
+    var discardBtn = el("button", { type: "button", class: "button danger" }, "Discard changes");
+    var modal = el("div", { class: "modal", role: "dialog", "aria-modal": "true" });
+    modal.appendChild(el("h2", null, "Discard your changes?"));
+    modal.appendChild(el("p", null, "What you entered in “" + title + "” has not been saved."));
+    modal.appendChild(el("div", { class: "modal-actions" }, keepBtn, discardBtn));
+    var backdrop = el("div", { class: "modal-backdrop" }, modal);
+    function answer(discard) {
+      backdrop.remove();
+      onDiscard(discard);
+    }
+    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) answer(false); });
+    keepBtn.addEventListener("click", function () { answer(false); });
+    discardBtn.addEventListener("click", function () { answer(true); });
+    if (formBackdrop && formBackdrop.parentNode) formBackdrop.parentNode.removeChild(formBackdrop);
+    modalRoot.appendChild(backdrop);
+    keepBtn.focus();
   }
 
   /* Confirm dialog. `action` (async) runs on confirm; a thrown error is shown
@@ -3572,17 +3624,61 @@
     modal.appendChild(errorSlot);
     modal.appendChild(el("div", { class: "modal-actions" }, cancelBtn, saveBtn));
     var backdrop = el("div", { class: "modal-backdrop" }, modal);
-    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) closeModal(); });
-    cancelBtn.addEventListener("click", closeModal);
-    document.addEventListener("keydown", modalEscape, true);
+    // Every control opens with its initial state recorded, so Cancel, Esc and a click
+    // on the dim backdrop can tell whether the operator has typed anything yet.
+    var controlState = formControlState(modal);
+    var busy = false;
+    var prompting = false;
+    function onKey(event) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (prompting) {
+        var keep = modalRoot.querySelector("[data-confirm-cancel]");
+        if (keep) keep.click();
+        return;
+      }
+      close(false);
+    }
+    function teardown() {
+      document.removeEventListener("keydown", onKey, true);
+      if (modalKeyGuard === onKey) modalKeyGuard = null;
+    }
+    function close(skipped) {
+      if (busy || prompting) return;
+      if (!skipped && formDialogDirty(controlState)) {
+        prompting = true;
+        guardDiscard(opts.title, backdrop, function (discard) {
+          prompting = false;
+          if (discard) { teardown(); closeModal(); return; }
+          // Put the form back exactly as it was, Escape listener included.
+          modalRoot.appendChild(backdrop);
+          modalKeyGuard = onKey;
+          document.addEventListener("keydown", onKey, true);
+          cancelBtn.focus();
+        });
+        return;
+      }
+      teardown();
+      closeModal();
+    }
+    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) close(false); });
+    cancelBtn.addEventListener("click", function () { close(false); });
+    // Escape is handled here, not by modalEscape, so the discard check sees the
+    // same path as Cancel and a click on the dim backdrop.
+    modalKeyGuard = onKey;
+    document.addEventListener("keydown", onKey, true);
     saveBtn.addEventListener("click", async function () {
       while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
       setBusy(saveBtn, true, opts.busyLabel || "Saving…");
+      busy = true;
       try {
         var done = await opts.action();
-        if (done === false) { setBusy(saveBtn, false); return; }
+        if (done === false) { busy = false; setBusy(saveBtn, false); return; }
+        busy = false;
+        teardown();
         closeModal();
       } catch (err) {
+        busy = false;
         errorSlot.appendChild(errorAlert(err));
         setBusy(saveBtn, false);
       }

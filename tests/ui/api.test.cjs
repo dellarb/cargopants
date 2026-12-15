@@ -547,3 +547,28 @@ test("ties and text columns keep their order and ignore case", () => {
   const same = [row("same"), row("same"), row("same")];
   assert.deepEqual(api.sortRows(same, { index: 0 }, "desc"), same, "a stable decor keeps equal rows in place");
 });
+
+test("a form control's snapshot tells an edited dialog from an untouched one", () => {
+  const text = (value) => ({ type: "text", tagName: "INPUT", value });
+  const box = (checked) => ({ type: "checkbox", tagName: "INPUT", checked });
+  const sel = (picked) => ({ tagName: "SELECT", selectedValues: picked });
+  assert.equal(api.controlSnapshot(text("Nightly")), "Nightly");
+  assert.equal(api.controlSnapshot(box(true)), "1");
+  assert.equal(api.controlSnapshot(box(false)), "0");
+  assert.equal(api.controlSnapshot(sel([true, false])), "10");
+  assert.equal(api.controlSnapshot({ type: "number", tagName: "INPUT", value: "" }), "");
+  assert.equal(api.controlSnapshot(null), "");
+  // Untouched: every control still holds its opening value.
+  let controls = [text("Nightly"), box(true), sel([true, false])];
+  let baseline = controls.map((c) => api.controlSnapshot(c));
+  assert.equal(api.controlsDirty(controls, baseline), false);
+  // Typing changes the text control.
+  assert.equal(api.controlsDirty([text("Nightly 2"), box(true), sel([true, false])], baseline), true);
+  // Unticking a checkbox counts as an edit too.
+  assert.equal(api.controlsDirty([text("Nightly"), box(false), sel([true, false])], baseline), true);
+  // So does changing the selected option.
+  assert.equal(api.controlsDirty([text("Nightly"), box(true), sel([false, true])], baseline), true);
+  // A disabled control cannot be edited, so it never makes the dialog dirty.
+  assert.equal(api.controlsDirty([{ ...text("x"), disabled: true }, box(true), sel([true, false])], baseline), false);
+  assert.equal(api.controlsDirty([], []), false);
+});

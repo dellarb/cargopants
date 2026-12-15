@@ -1020,6 +1020,10 @@ async function main() {
     await page.getByLabel("SMTP encryption").selectOption("starttls");
     await page.waitForFunction(() => document.querySelector("[data-testid=smtp-plain-warning]").innerText.trim() === "");
     await page.getByRole("button", { name: "Cancel" }).click();
+    // The form was edited, so Cancel asks before discarding it.
+    await page.getByRole("dialog").getByText("Discard your changes?").waitFor();
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    await page.locator(".modal").waitFor({ state: "detached" });
   });
 
   await step("notification settings save masked and test fails honestly", async () => {
@@ -1214,6 +1218,28 @@ async function main() {
     await page.locator(".schedule-table").getByText("No scheduled backups").waitFor();
     // The backup it made stays after the schedule is gone.
     assert.equal(await page.locator(".backup-table tbody tr").count() >= 1, true);
+  });
+
+  await step("a form dialog with unsaved edits asks before discarding them", async () => {
+    await page.goto(baseUrl + "/#/backups");
+    await page.getByRole("heading", { name: "Scheduled backups" }).waitFor();
+    await page.getByRole("button", { name: "Add schedule" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name", { exact: true }).fill("Draft schedule");
+    // Cancel with edits: the discard prompt replaces the form and keeps the edits alive.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("dialog").getByText("Discard your changes?").waitFor();
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    assert.equal(await page.getByRole("dialog").getByLabel("Name", { exact: true }).inputValue(), "Draft schedule", "Keep editing keeps the typed name");
+    // Escape takes the same path as Cancel.
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").getByText("Discard your changes?").waitFor();
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    await page.locator(".modal").waitFor({ state: "detached" });
+    // An untouched dialog closes at once, with no prompt.
+    await page.getByRole("button", { name: "Add schedule" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await page.locator(".modal").waitFor({ state: "detached" });
   });
 
   await step("import the archive as a new app through the UI", async () => {

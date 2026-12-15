@@ -682,6 +682,33 @@
     return match ? Number(match[1]) * SIZE_UNITS[match[2]] : null;
   }
 
+  /* The value a form control holds, for comparing two states of the same dialog.
+     DOM-free: takes a control-shaped object ({type, tagName, checked, value,
+     selectedValues}) so the unit tests can call it under Node. */
+  function controlSnapshot(control) {
+    if (!control) return "";
+    var type = String(control.type || "").toLowerCase();
+    if (type === "checkbox" || type === "radio") return control.checked ? "1" : "0";
+    if (String(control.tagName || "").toUpperCase() === "SELECT") {
+      var picked = control.selectedValues || [];
+      return Array.prototype.map.call(picked, function (on) { return on ? "1" : "0"; }).join("");
+    }
+    return control.value === undefined || control.value === null ? "" : String(control.value);
+  }
+
+  /* True when any enabled control holds a value different from the one it opened
+     with; `baseline` maps each control's index to its opening snapshot. A disabled
+     control is ignored (it cannot be edited). */
+  function controlsDirty(controls, baseline) {
+    controls = controls || [];
+    baseline = baseline || [];
+    for (var i = 0; i < controls.length; i++) {
+      if (controls[i] && controls[i].disabled) continue;
+      if (controlSnapshot(controls[i]) !== baseline[i]) return true;
+    }
+    return false;
+  }
+
   /* Every table sorts by any of its columns on a click in the header. Columns are
      told what a cell means (`asc` = smallest/false first) so the sort follows the
      data rather than the rendered text: sizes by byte value, percentages and counts
@@ -748,6 +775,8 @@
 
   return {
     sortRows: sortRows,
+    controlSnapshot: controlSnapshot,
+    controlsDirty: controlsDirty,
     newerRuntimes: newerRuntimes,
     releasesFor: releasesFor,
     appSetDuties: appSetDuties,
