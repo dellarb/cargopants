@@ -440,6 +440,7 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .toolbar { display: flex; gap: 0.5rem; align-items: center; margin: 1.5rem 0 0.75rem; }
 .toolbar input[type="search"] { flex: 1; max-width: 22rem; }
 .toolbar .count { margin-left: auto; }
+.superusers-toolbar { justify-content: flex-end; }
 
 .page:has(.apps-page), body:has(.apps-page) .topbar-inner {
   max-width: 120rem;

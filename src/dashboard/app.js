@@ -1511,9 +1511,10 @@
       return el("button", { type: "button", class: "button small " + (kind || ""), onclick: action }, label);
     }
     slot.appendChild(el("div", { class: "card stack" },
-      el("div", { class: "row" }, el("h2", null, "Superusers"),
-        button("Create superuser", function () { edit(null); }, "primary")),
+      el("h2", null, "Superusers"),
       el("p", { class: "muted small" }, "These accounts have full access to this app in PocketBase. The platform uses its protected account to manage the app."),
+      el("div", { class: "toolbar superusers-toolbar" },
+        button("Create superuser", function () { edit(null); }, "primary")),
       list));
 
     function edit(row) {
