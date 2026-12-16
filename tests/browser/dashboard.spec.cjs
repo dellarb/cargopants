@@ -276,7 +276,7 @@ async function main() {
     }
     // Each detail is one sentence, not a paragraph of caveats.
     const details = await page.locator(".host-settings-table .host-details").allInnerTexts();
-    assert.equal(details.length, 8, "one detail line per host setting");
+    assert.equal(details.length, 9, "one detail line per host setting");
     for (const d of details) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }
@@ -408,7 +408,7 @@ async function main() {
         JSON.stringify({
           version,
           pocketbase: info.pocketbase_version,
-          required_variables: ["DASH_GREETING"],
+          required_variables: ["DASH_GREETING", "DASH_SECRET", "DASH_NEW_REQUIRED"],
           name: "Browser fixture",
           description: "Phase 7 browser-test release",
         }),
@@ -459,19 +459,33 @@ async function main() {
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   });
 
-  await step("promote the staged release through the UI (D85)", async () => {
+  await step("create missing variables from a failed deploy and fill them in", async () => {
     await page.getByText("Staged", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Promote" }).first().click();
+    await page.getByRole("button", { name: "Deploy" }).first().click();
+    await page.locator(".modal").waitFor();
+    await page.locator(".modal .button.primary").click();
+    await page.getByRole("button", { name: "Create variables" }).waitFor();
+    await page.getByRole("button", { name: "Create variables" }).click();
+    await page.waitForURL(/tab=variables/);
+    await page.locator('.tabs a[href*="tab=variables"]').waitFor();
+    await page.getByRole("cell", { name: "DASH_NEW_REQUIRED" }).waitFor();
+    const requiredRow = page.getByRole("row").filter({ hasText: "DASH_NEW_REQUIRED" });
+    await requiredRow.locator('input[type="text"]').fill("synthetic-required-value");
+    await page.getByRole("button", { name: /Save 1 variable change/ }).click();
+    await page.getByText("No staged changes", { exact: true }).waitFor();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.getByRole("button", { name: "Deploy" }).waitFor();
+    await page.getByRole("button", { name: "Deploy" }).first().click();
     await page.locator(".modal").waitFor();
     await page.locator(".modal .button.primary").click();
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
     await page.screenshot({ path: path.join(evidenceDir, "app-detail.png") });
   });
 
-  await step("promote a second release; the prior release offers Rollback with a red warning (D86)", async () => {
+  await step("deploy a second release; the prior release offers Rollback with a red warning (D86)", async () => {
     await uploadReleaseViaUi(makeReleaseZip("1.1.0"));
     await page.getByText("v1.1.0", { exact: true }).waitFor();
-    await page.getByRole("row").filter({ hasText: "v1.1.0" }).getByRole("button", { name: "Promote" }).click();
+    await page.getByRole("row").filter({ hasText: "v1.1.0" }).getByRole("button", { name: "Deploy" }).click();
     await page.locator(".modal").waitFor();
     await page.locator(".modal .button.primary").click();
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
@@ -508,7 +522,7 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "apps-staged-flag.png") });
     await flag.click();
     await page.getByText("v1.2.0", { exact: true }).waitFor();
-    await page.getByRole("row").filter({ hasText: "v1.2.0" }).getByRole("button", { name: "Promote" }).waitFor();
+    await page.getByRole("row").filter({ hasText: "v1.2.0" }).getByRole("button", { name: "Deploy" }).waitFor();
   });
 
   await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {

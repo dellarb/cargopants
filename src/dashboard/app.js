@@ -2643,6 +2643,28 @@
         if (d.data_may_have_changed) {
           alertSlot.appendChild(alertBox("warning", null, "data_may_have_changed: migrations from the attempted release may have run. Code was reverted where possible; data was not rolled back."));
         }
+      } else if (err && err.code === "missing_variables") {
+        alertSlot.appendChild(errorAlert(err));
+        var missing = err.details && Array.isArray(err.details.missing) ? err.details.missing : [];
+        if (missing.length) {
+          var createVariablesBtn = el("button", { type: "button", class: "button primary" }, "Create variables");
+          createVariablesBtn.addEventListener("click", async function () {
+            setBusy(createVariablesBtn, true, "Creating…");
+            var variables = {};
+            missing.forEach(function (name) { variables[name] = { value: "", secret: false }; });
+            try {
+              await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables", {
+                method: "PATCH",
+                body: { variables: variables },
+              });
+              location.hash = tabHref(app.id, "variables");
+            } catch (createErr) {
+              alertSlot.appendChild(errorAlert(createErr));
+              setBusy(createVariablesBtn, false);
+            }
+          });
+          alertSlot.appendChild(createVariablesBtn);
+        }
       } else {
         alertSlot.appendChild(errorAlert(err));
       }
@@ -4154,9 +4176,9 @@
      needs no paragraph of explanation beneath the grid. */
   var KEY_PERMISSION_COLUMNS = [
     { key: "upload_releases", name: "Upload Releases", head: "Upload Releases",
-      help: "Upload release bundles without running them; a release goes live only when someone with Deploy promotes it" },
+      help: "Upload release bundles without running them; a release goes live only when someone with Deploy deploys it" },
     { key: "deploy", name: "Deploy", head: "Deploy",
-      help: "Promote and activate releases, start/stop/restart, variables and logs" },
+      help: "Deploy and activate releases, start/stop/restart, variables and logs" },
     { key: "read_records", name: "DB Read", head: "DB Read",
       help: "Read the app's PocketBase records" },
     { key: "edit_records", name: "DB Edit", head: "DB Edit",

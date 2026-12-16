@@ -457,7 +457,7 @@
     var active = releases.findIndex(function (rel) { return rel.active; });
     return releases.map(function (rel, index) {
       if (rel.active) return null;
-      return rel.staged && (active < 0 || index < active) ? "Promote" : "Rollback";
+      return rel.staged && (active < 0 || index < active) ? "Deploy" : "Rollback";
     });
   }
 
