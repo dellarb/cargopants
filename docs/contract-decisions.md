@@ -3655,3 +3655,28 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
 - **Cookies (amends D29).** App responses lose the `Domain` attribute of every `Set-Cookie`:
   all app hostnames share one base domain, so a `Domain` cookie would reach sibling apps. Apps
   that need a cookie shared across hostnames must not rely on it.
+
+### D92 — Deploy keys manage an app's external custom hostnames (amends D51, D64)
+
+- **Routes.** `POST /api/v1/apps/{id}/hostnames`, `DELETE /api/v1/apps/{id}/hostnames/{hostname}`
+  and `PUT /api/v1/apps/{id}/primary-hostname` also accept app keys (`x-scopes: [host, app]`)
+  holding **Deploy** on the addressed app (`x-app-permission: deploy`); no new permission or
+  setting. An app outside the key's scope is `404 app_not_found`, an app in scope without
+  Deploy `403 forbidden_scope` (D60). Create-enabled app-set keys (D64) hold the Deploy bundle
+  on every app they create, so they manage its names through the same calls.
+- **Host's own range is off-limits.** For an app key, a name equal to the effective app base
+  (`base_domain`, else the management hostname) or any subdomain of it — compared at DNS label
+  boundaries, so `evilbase.test` is not under `base.test` — is `403 forbidden_scope` on all
+  three calls, including a deletion of an existing `retained` alias inside that range. The
+  generated `<app-id>.<base>` name is fixed: it always routes and is never removed. A host key
+  or dashboard session (`Caller::Host`) keeps every right it had, including base names and
+  the existing refusal to remove a generated name or a primary.
+- **Deleting the primary external name.** An app key may remove the app's primary when that
+  primary is an external custom name: in one transaction the row is deleted and `apps.hostname`
+  resets to the app's `generated` row, so the generated name becomes primary and keeps routing
+  throughout. Making an external name primary is the same atomic single-row update as before;
+  adding keeps the D51 validity, management-host reservation, 16-name limit and first-saved-wins
+  conflict rules unchanged.
+- **Unchanged.** App creation (`POST /api/v1/apps`) still refuses `hostnames` for app keys
+  (names are added afterwards, D64); import still keeps hostnames host-only; DNS and TLS stay
+  the operator's job. No ownership challenge, DNS provider or proxy integration.

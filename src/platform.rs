@@ -509,6 +509,17 @@ impl UnknownHosts {
         }
     }
 
+    /// D92: the host's own hostname range: the effective app base itself and every
+    /// subdomain of it. A name is under the base when it equals the base or ends with
+    /// `.<base>` (DNS label boundary: `xbase.test` is not under `base.test`). The
+    /// generated `<app-id>.<base>` name is always in this range.
+    pub fn under_base(&self, host: &str) -> bool {
+        host == self.app_base
+            || host
+                .strip_suffix(self.app_base.as_str())
+                .is_some_and(|p| p.ends_with('.'))
+    }
+
     /// The redirect target for an unrouted `host`, if one is configured: the app URL for a
     /// name under the app base, the host URL for anything else.
     pub fn redirect_for(&self, host: &str) -> Option<&str> {
@@ -629,6 +640,15 @@ impl Platform {
 
     pub fn route_snapshot(&self) -> Arc<Routes> {
         self.routes.read().expect("routes").clone()
+    }
+
+    /// D92: whether `host` (normalised) lies in the host's own hostname range: the
+    /// effective app base and its subdomains, read live so a base change applies at once.
+    pub fn in_host_range(&self, host: &str) -> bool {
+        self.unknown_hosts
+            .read()
+            .expect("unknown hosts")
+            .under_base(host)
     }
 
     /// D53: the route an app answers on, for a route-level action that has no hostname in

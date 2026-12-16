@@ -1068,12 +1068,14 @@
         ],
         "operationId": "addHostname",
         "summary": "Route one more custom hostname to the app (D51).",
-        "description": "Adds one custom FQDN beside the generated name. The name is\nnormalised (D1) and must be free: a name already routed to another\napp is `409 hostname_taken` with `details.conflicts` naming the owner,\nand the management hostname is refused. Adding a name the app already\nroutes changes nothing. At most 16 names route to one app. The change\nis atomic and does not restart the worker, redirect any name or touch\nPocketBase's settings. DNS and certificates for the name belong to the\noperator. Responds with the app.\n",
+        "description": "Adds one custom FQDN beside the generated name. The name is\nnormalised (D1) and must be free: a name already routed to another\napp is `409 hostname_taken` with `details.conflicts` naming the owner,\nand the management hostname is refused. Adding a name the app already\nroutes changes nothing. At most 16 names route to one app. The change\nis atomic and does not restart the worker, redirect any name or touch\nPocketBase's settings. DNS and certificates for the name belong to the\noperator. Responds with the app.\n\nD92: an app key holding Deploy on the addressed app may add an external\nname to it (including an app it created through the `create_apps` duty).\nA name in the host's own range — the effective app base and every\nsubdomain of it, which includes the generated `<app-id>.<base>` name —\nis refused to app keys with `403 forbidden_scope`; a host key is not.\nA key without Deploy on the app gets `403 forbidden_scope`, and an app\noutside the key's scope `404 app_not_found`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1142,12 +1144,14 @@
         ],
         "operationId": "removeHostname",
         "summary": "Stop routing one hostname to the app (D51).",
-        "description": "Removes a `custom` or `retained` name; this is also how retained\nnames left by an app-base change are cleaned up. The primary name\n(`409 hostname_primary`) and the generated name\n(`409 hostname_generated`) cannot be removed. A name that is not one\nof the app's is `404 hostname_not_found`. The freed name may be\nclaimed by any app afterwards. Responds with the app.\n",
+        "description": "Removes a `custom` or `retained` name; this is also how retained\nnames left by an app-base change are cleaned up. For a host caller the\nprimary name (`409 hostname_primary`) and the generated name\n(`409 hostname_generated`) cannot be removed. A name that is not one\nof the app's is `404 hostname_not_found`. The freed name may be\nclaimed by any app afterwards. Responds with the app.\n\nD92: an app key holding Deploy on the addressed app may remove one of\nits external custom names, including the primary one: in the same\ntransaction the primary resets to the app's generated name, which\nalways routes. The generated name and every name in the host's own\nrange (the effective app base and its subdomains) are refused to app\nkeys with `403 forbidden_scope`, even when such an alias exists\n(for example a retained name after a base change).\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -1191,12 +1195,14 @@
         ],
         "operationId": "setPrimaryHostname",
         "summary": "Make one of the app's hostnames primary (D51).",
-        "description": "The primary is the app's preferred name, the one `hostname` reports.\nSwitching is one atomic update: no name is redirected, no worker is\nrestarted and PocketBase's Application URL, hooks, OAuth settings and\nemail links are not changed. A name that is not one of the app's is\n`404 hostname_not_found`. Responds with the app.\n",
+        "description": "The primary is the app's preferred name, the one `hostname` reports.\nSwitching is one atomic update: no name is redirected, no worker is\nrestarted and PocketBase's Application URL, hooks, OAuth settings and\nemail links are not changed. A name that is not one of the app's is\n`404 hostname_not_found`. Responds with the app.\n\nD92: an app key holding Deploy on the addressed app may make one of its\nexternal custom names primary, but never a name in the host's own\nrange — the effective app base, its subdomains or the generated name —\nwhich is `403 forbidden_scope`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host"
+          "host",
+          "app"
         ],
+        "x-app-permission": "deploy",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"

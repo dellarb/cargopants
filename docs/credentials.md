@@ -127,10 +127,12 @@ Rules an operator should know before handing one out:
   app cover another.
 - **No future apps, no wildcard and no host powers.** Apps created later are
   not included (unless the key itself creates them, below). It cannot change
-  hostnames or host settings, export/import, read or change backups, change
+  host settings, export/import, read or change backups, change
   the PocketBase delegation policy, provision a superuser, or issue or revoke
   keys. It cannot open a dashboard session. With Deploy on an app it can
-  start, stop or restart **that app** only (D64).
+  start, stop or restart **that app** only (D64), and manage that app's
+  external custom hostnames — never the generated name or any name in the
+  app base domain (D92).
 - **Optional app management (D64).** Add
   `"app_management":{"create_apps":true,"max_apps":5,"delete_apps":true}`
   inside `scope`; both duties default off. `create_apps` needs exactly one of a
@@ -142,8 +144,10 @@ Rules an operator should know before handing one out:
   no PocketBase record, user or settings access is added. `delete_apps` lets
   the key delete any app in its own set, with the usual `?confirm=<id>`;
   without scope there is nothing to delete. Deleting an app frees its slot.
-  Creating via a key sends the ID (and optionally `mode`); hostnames and a
-  superuser stay host-only.
+  Creating via a key sends the ID (and optionally `mode`); hostnames at
+  creation and a superuser stay host-only. Because the created app carries
+  Deploy, the key adds, promotes and removes its external custom hostnames
+  afterwards through the hostname operations (D92).
 - **Rotation instead of recreation (D65).** `POST
   /api/v1/keys/{key_id}/rotate` replaces one key's token and keeps its id,
   name, scope, permissions and expiry, so a leaked or shared credential is

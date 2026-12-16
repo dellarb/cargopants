@@ -63,9 +63,9 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
-| POST | /api/v1/apps/{id}/hostnames | – | ✓ | – | 11 | add a custom hostname (D51) | |
-| DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | – | 11 | not the primary or generated name (D51) | |
-| PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | – | 11 | atomic, no restart (D51) | |
+| POST | /api/v1/apps/{id}/hostnames | – | ✓ | ✓ | 11 | add an external custom hostname (D51); app key with Deploy on this app only, never a name in the host's range (D92) | deploy |
+| DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | ✓ | 11 | not the generated name (D51); app key with Deploy on this app only removes an external name, primary included — the primary resets to the generated name — and never a name in the host's range (D92) | deploy |
+| PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | ✓ | 11 | atomic, no restart (D51); app key with Deploy on this app only, external names only — never the generated name or a name in the host's range (D92) | deploy |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | ✓ | 3 | an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/start | – | ✓ | ✓ | 3 | transient start, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/stop | – | ✓ | ✓ | 3 | transient stop including always-on, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
@@ -131,10 +131,11 @@ required key switch. App-key discovery is independent of switches.
 | Restart, start or stop an app | host, app with Deploy (own app only, D64) |
 | Enable or disable an app (D79) | host, app with Deploy (own app only, D64) |
 | Read host status, change the free-space floor and log bounds | host |
-| Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host |
+| Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host — the created app's external custom names are managed afterwards through the hostname operations with Deploy (D92) |
 | Write ordinary variables and secrets | host, app with Deploy |
 | Read secret values | nobody (write-only) |
-| Add, remove or make primary a hostname; change the app base (D51) | host |
+| Add, remove or make primary an app's external custom hostname (D51) | host; app with Deploy on that app, external names only — never the generated name or any name in the effective app base domain (D92) |
+| Add, remove or make primary a hostname in the app base domain; change the app base (D51) | host |
 | See key tokens | only the creator, once, in the create response |
 | Edit a live key's name, expiry, scope and app duties without changing its token | host (D67); never the supplied management key and never a revoked or expired row |
 | Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `<ENV>_MANAGEMENT_KEY` and a restart |

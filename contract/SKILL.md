@@ -83,6 +83,15 @@ owner. Changing the app base adds the new generated name and keeps the old one
 as `retained` until you remove it, or refuses with `409 hostname_conflict`
 and changes nothing. At 16 distinct names, remove an unused alias before
 adding another (`hostname_limit` on a base move). DNS and certificates for every name are yours to provide.
+An app key with Deploy on an app (D92) may add, make primary or remove that
+app's **external** custom names through the same three calls — the one that
+created the app holds Deploy on it, so it manages its names afterwards. It
+cannot touch a name in the host's own range: the effective app base and every
+subdomain (`notes.<base>`, `<base>` itself) answer `403 forbidden_scope`, and
+the generated name always routes. Removing the primary external name resets
+the primary to the generated name; the generated name stays live throughout.
+A host key keeps every right it had, including names in the base and removing
+nothing that is primary (reset the primary first).
 Deleting an app is permanent
 and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 
@@ -96,8 +105,9 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 `caller.scope.app`), or `apps` (an explicit set: `caller.scope.apps`, one
 `{app, permissions}` entry each). App keys can upload releases, activate them,
 set ordinary variables and secrets, and read/clear logs for the apps they
-name; with Deploy on an app they may also start, stop or restart it. They
-cannot issue keys, change `PLATFORM_*` settings or hostnames, or change backup policy; import needs the create duty, and backups need Administer on the app.
+name; with Deploy on an app they may also start, stop or restart it and manage
+that app's external custom hostnames (D92), never a name in the app base
+domain. They cannot issue keys, change `PLATFORM_*` settings, or change backup policy; import needs the create duty, and backups need Administer on the app.
 An app-set key issued with `scope.app_management` (D64) may also
 `POST /api/v1/apps` (`{"id": "..."}`, optionally `mode` and `pocketbase`, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`

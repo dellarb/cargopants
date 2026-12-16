@@ -3541,7 +3541,7 @@ async fn multi_app_keys_authorise_each_route_per_app_and_per_duty() {
                     .replace("{key_id}", "k_aaaaaaaaaaaaaaaa")
                     .replace("{collection}", "pbc_123")
                     .replace("{record}", "abcdefghijklmno")
-                    .replace("{hostname}", "a.example.test")
+                    .replace("{hostname}", "bravo.external.example.org")
                     .replace("{version}", "1.0.0")
             };
             let route_duty = if r.scopes.contains(&api::Scope::App) && r.capability.is_none() {

@@ -491,18 +491,28 @@ async fn primary_moves_atomically_and_alone() {
         StatusCode::OK
     );
     assert_eq!(h.app("alpha").await["hostname"], "alpha.example.test");
-    // App keys cannot change hostnames.
+    // D92: an app key with Deploy on the app promotes the external name and back, but
+    // the generated name is off-limits to it.
     let key = h.app_key("alpha").await;
-    let (s, _, b) = h
-        .api(
-            "POST",
-            HOSTS,
-            "/api/v1/apps/alpha/hostnames",
-            Some(&key),
-            Some(json!({"hostname": "x.example.org"})),
-        )
-        .await;
-    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, b) = h.primary_as(&key, "alpha", "alpha.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["hostname"], "alpha.example.org");
+    let (s, b) = h.primary_as(&key, "alpha", "alpha.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "{b}"
+    );
+    assert_eq!(h.app("alpha").await["hostname"], "alpha.example.org");
+    // The external primary removed by this key hands the primary back to the generated
+    // name, which keeps routing.
+    let (s, b) = h.remove_as(&key, "alpha", "alpha.example.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["hostname"], "alpha.example.test");
+    assert_eq!(
+        names(&b),
+        [("alpha.example.test".into(), "generated".into(), true)]
+    );
 }
 
 #[tokio::test]
@@ -831,4 +841,207 @@ async fn unrouted_hosts_can_redirect_to_a_fixed_url() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_unknown(&h, "ghost.moved.test").await;
     assert_unknown(&h, "other.example.org").await;
+}
+
+// ---------------------------------------------------------------- D92: scoped keys
+
+impl Harness {
+    async fn scoped_key(&self, scope: Value) -> String {
+        let (s, b) = self
+            .send(
+                "POST",
+                "/api/v1/keys",
+                "/api/v1/keys",
+                BOOTSTRAP,
+                json!({"name": "scoped", "scope": scope}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        b["token"].as_str().unwrap().to_string()
+    }
+    async fn add_as(&self, key: &str, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/hostnames");
+        self.send("POST", HOSTS, &url, key, json!({"hostname": host}))
+            .await
+    }
+    async fn remove_as(&self, key: &str, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/hostnames/{host}");
+        let (s, _, b) = self.api("DELETE", ONE_HOST, &url, Some(key), None).await;
+        (s, b)
+    }
+    async fn primary_as(&self, key: &str, id: &str, host: &str) -> (StatusCode, Value) {
+        let url = format!("/api/v1/apps/{id}/primary-hostname");
+        self.send("PUT", PRIMARY, &url, key, json!({"hostname": host}))
+            .await
+    }
+}
+
+/// D92: a Create-enabled app-set key adds, promotes and removes external custom hostnames on
+/// the app it created; the generated name always routes and becomes primary when the primary
+/// external name is removed. The app base and its subdomains, a non-Deploy key and another
+/// app's key are refused. Host keys keep every right they had.
+#[tokio::test]
+async fn deploy_keys_manage_external_hostnames_but_never_the_app_base_range() {
+    let h = Harness::new().await;
+    h.base(json!("example.test")).await;
+    h.create(json!({"id": "other", "hostnames": ["inside.example.test"]}))
+        .await;
+    // A Create-enabled key with one slot and no existing apps: Deploy bundle on what it creates.
+    let creator = h
+        .scoped_key(json!({"type": "apps", "apps": [],
+            "app_management": {"create_apps": true, "max_apps": 1}}))
+        .await;
+    let (s, b) = h
+        .send(
+            "POST",
+            APPS,
+            APPS,
+            &creator,
+            json!({"id": "shop", "mode": "on-demand"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let generated = "shop.example.test";
+    assert_routes(&h, generated).await;
+
+    // Add an external name; the generated name keeps routing and stays primary.
+    let (s, b) = h.add_as(&creator, "shop", "Shop.External.Org.").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        names(&b),
+        [
+            (generated.into(), "generated".into(), true),
+            ("shop.external.org".into(), "custom".into(), false),
+        ]
+    );
+    assert_routes(&h, "shop.external.org").await;
+    // The generated name, the base apex and any subdomain of the base are refused; a
+    // lookalike suffix is an ordinary external name.
+    for host in [
+        generated,
+        "example.test",
+        "anything.example.test",
+        "deep.sub.example.test",
+    ] {
+        let (s, b) = h.add_as(&creator, "shop", host).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "{host}: {b}"
+        );
+    }
+    for host in ["notexample.test", "x.example.test.evil.org"] {
+        let (s, b) = h.add_as(&creator, "shop", host).await;
+        assert_eq!(s, StatusCode::OK, "{host}: {b}");
+        assert_eq!(h.remove_as(&creator, "shop", host).await.0, StatusCode::OK);
+    }
+    // Promote the external name; both route, nothing restarted or redirected.
+    let (s, b) = h.primary_as(&creator, "shop", "shop.external.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["hostname"], "shop.external.org");
+    assert_routes(&h, generated).await;
+    assert_routes(&h, "shop.external.org").await;
+    // The generated name and any name in the base range cannot be made primary by a scope key.
+    for host in [generated, "example.test", "x.example.test"] {
+        let (s, b) = h.primary_as(&creator, "shop", host).await;
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::FORBIDDEN, "forbidden_scope"),
+            "{host}: {b}"
+        );
+    }
+    // Removing the primary external name resets primary to the generated name, atomically.
+    let (s, b) = h.remove_as(&creator, "shop", "shop.external.org").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["hostname"], generated);
+    assert_eq!(names(&b), [(generated.into(), "generated".into(), true)]);
+    assert_routes(&h, generated).await;
+    assert_unknown(&h, "shop.external.org").await;
+    // The generated name can never be deleted by a scoped caller.
+    let (s, b) = h.remove_as(&creator, "shop", generated).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    assert_routes(&h, generated).await;
+
+    // An existing alias inside the base range (another app's, or a host-added name) is
+    // off-limits to scoped callers; the host key keeps every right, including the
+    // existing refusal to remove a primary.
+    let (s, b) = h.add_as(&creator, "shop", "shared.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "{b}"
+    );
+    let (s, b) = h.add_as(BOOTSTRAP, "shop", "shared.example.test").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = h.remove_as(&creator, "shop", "shared.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "{b}"
+    );
+    let (s, b) = h.primary_as(&creator, "shop", "shared.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "{b}"
+    );
+    let (s, b) = h.add_as(&creator, "shop", "inside.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "another app's alias in the base range is refused too: {b}"
+    );
+    let (s, _) = h.remove_as(BOOTSTRAP, "shop", "shared.example.test").await;
+    assert_eq!(s, StatusCode::OK, "host keeps the right");
+    // The host can still add a base-range name and remove the primary after resetting it.
+    let (s, b) = h.add_as(BOOTSTRAP, "shop", "hostsown.example.test").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = h
+        .primary_as(BOOTSTRAP, "shop", "hostsown.example.test")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = h
+        .remove_as(BOOTSTRAP, "shop", "hostsown.example.test")
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "hostname_primary"),
+        "host still resets a primary first: {b}"
+    );
+
+    // An app key without Deploy on the app (Upload Releases only) is refused everywhere.
+    let upload_only = h
+        .scoped_key(json!({"type": "apps", "apps": [
+            {"app": "shop", "permissions": {"upload_releases": true, "deploy": false}}]}))
+        .await;
+    let (s, b) = h.add_as(&upload_only, "shop", "ext.example.org").await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, b) = h.primary_as(&upload_only, "shop", generated).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+    let (s, b) = h
+        .remove_as(&upload_only, "shop", "hostsown.example.test")
+        .await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+
+    // A Deploy key scoped to another app cannot reach shop at all; its own app is fine.
+    let other = h.app_key("other").await;
+    for (s, b) in [
+        h.add_as(&other, "shop", "ext.example.org").await,
+        h.primary_as(&other, "shop", generated).await,
+        h.remove_as(&other, "shop", "hostsown.example.test").await,
+    ] {
+        assert_eq!(
+            (s, code(&b)),
+            (StatusCode::NOT_FOUND, "app_not_found"),
+            "{b}"
+        );
+    }
+    let (s, b) = h.add_as(&other, "other", "outside.example.org").await;
+    assert_eq!(s, StatusCode::OK, "its own app is fine: {b}");
+    let (s, b) = h.remove_as(&other, "other", "inside.example.test").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_scope"),
+        "its own app, but a base-range name: {b}"
+    );
 }

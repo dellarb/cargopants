@@ -3,7 +3,16 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D91)
+## V1 candidate (decisions D1–D92)
+
+- Deploy keys manage an app's external custom hostnames (D92). `POST /apps/{id}/hostnames`,
+  `DELETE /apps/{id}/hostnames/{hostname}` and `PUT /apps/{id}/primary-hostname` also accept
+  app keys holding Deploy on the addressed app, including one that created the app through
+  the `create_apps` duty; no new permission or setting. The effective app base and every
+  subdomain of it (compared at DNS label boundaries) are off-limits to app keys with
+  `403 forbidden_scope`; the generated `<app-id>.<base>` name always routes. Removing the
+  primary external name resets the primary to the generated name in the same transaction.
+  Host keys keep every right they had.
 
 - Production-readiness audit fixes (D91). The gateway raises its open-file limit and bounds
   open realtime streams (`503 capacity` past the bound); a worker holding only streams can be

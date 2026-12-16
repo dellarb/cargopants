@@ -1764,6 +1764,9 @@ pub enum HostnameOpError {
     IsPrimary,
     /// The generated name always routes.
     IsGenerated,
+    /// D92: a scoped caller named a hostname in the host's own range (the effective app
+    /// base and its subdomains).
+    NotHostRange,
     TooMany,
     Db(rusqlite::Error),
 }
@@ -1809,15 +1812,23 @@ pub fn add_hostname(
     Ok(changed)
 }
 
-/// Remove one name. The primary and the generated name cannot be removed.
+/// Remove one name. For a host caller the primary and the generated name cannot be
+/// removed. D92: a scoped caller (`scoped`) may remove the primary external name; the
+/// removal and the reset of the primary to the generated name are one transaction, and
+/// the generated name and any name in the host's range (`in_host_range`) stay off-limits.
 /// Success always removed a row, so the result is always `true`.
 pub fn remove_hostname(
     c: &mut Connection,
     app_id: &str,
     hostname: &str,
+    scoped: bool,
+    in_host_range: impl Fn(&str) -> bool,
 ) -> Result<bool, HostnameOpError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let app = live_app(&tx, app_id)?;
+    if scoped && in_host_range(hostname) {
+        return Err(HostnameOpError::NotHostRange);
+    }
     let kind: String = tx
         .query_row(
             "SELECT kind FROM app_hostnames WHERE hostname = ?1 AND app_id = ?2",
@@ -1827,7 +1838,24 @@ pub fn remove_hostname(
         .optional()?
         .ok_or(HostnameOpError::NotFound)?;
     if app.hostname == hostname {
-        return Err(HostnameOpError::IsPrimary);
+        if !scoped {
+            return Err(HostnameOpError::IsPrimary);
+        }
+        // D92: a scoped caller removing the primary external name hands the primary back
+        // to the app's generated name in the same transaction; it always routes.
+        let generated: String = tx
+            .query_row(
+                "SELECT hostname FROM app_hostnames
+                  WHERE app_id = ?1 AND kind = 'generated' ORDER BY hostname LIMIT 1",
+                [app_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(HostnameOpError::IsGenerated)?;
+        tx.execute(
+            "UPDATE apps SET hostname = ?2 WHERE id = ?1",
+            params![app_id, generated],
+        )?;
     }
     if kind == "generated" {
         return Err(HostnameOpError::IsGenerated);
@@ -1844,9 +1872,14 @@ pub fn set_primary_hostname(
     c: &mut Connection,
     app_id: &str,
     hostname: &str,
+    scoped: bool,
+    in_host_range: impl Fn(&str) -> bool,
 ) -> Result<bool, HostnameOpError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let app = live_app(&tx, app_id)?;
+    if scoped && in_host_range(hostname) {
+        return Err(HostnameOpError::NotHostRange);
+    }
     if owner_of(&tx, hostname)?.as_deref() != Some(app_id) {
         return Err(HostnameOpError::NotFound);
     }
@@ -4513,7 +4546,7 @@ mod tests {
             .unwrap();
         assert_eq!(names(&c, "alpha").len(), 2);
         // Switching primary changes the one row and nothing else.
-        set_primary_hostname(&mut c, "alpha", "a.custom.test")
+        set_primary_hostname(&mut c, "alpha", "a.custom.test", false, |_| false)
             .ok()
             .unwrap();
         let row = get_app(&c, "alpha").unwrap().unwrap();
@@ -4525,23 +4558,23 @@ mod tests {
         // Not another app's name, and not an unknown name.
         for h in ["beta.example.test", "nope.custom.test"] {
             assert!(matches!(
-                set_primary_hostname(&mut c, "alpha", h),
+                set_primary_hostname(&mut c, "alpha", h, false, |_| false),
                 Err(HostnameOpError::NotFound)
             ));
         }
         // The primary and the generated name stay.
         assert!(matches!(
-            remove_hostname(&mut c, "alpha", "a.custom.test"),
+            remove_hostname(&mut c, "alpha", "a.custom.test", false, |_| false),
             Err(HostnameOpError::IsPrimary)
         ));
         assert!(matches!(
-            remove_hostname(&mut c, "alpha", "alpha.example.test"),
+            remove_hostname(&mut c, "alpha", "alpha.example.test", false, |_| false),
             Err(HostnameOpError::IsGenerated)
         ));
-        set_primary_hostname(&mut c, "alpha", "alpha.example.test")
+        set_primary_hostname(&mut c, "alpha", "alpha.example.test", false, |_| false)
             .ok()
             .unwrap();
-        remove_hostname(&mut c, "alpha", "a.custom.test")
+        remove_hostname(&mut c, "alpha", "a.custom.test", false, |_| false)
             .ok()
             .unwrap();
         assert!(owner_of(&c, "a.custom.test").unwrap().is_none());
@@ -4643,7 +4676,7 @@ mod tests {
         app_with(&mut c, "alpha", &["alpha.custom.test"]);
         app(&mut c, "beta");
         app_with(&mut c, "fixed", &["alpha.other.test"]);
-        set_primary_hostname(&mut c, "alpha", "alpha.custom.test")
+        set_primary_hostname(&mut c, "alpha", "alpha.custom.test", false, |_| false)
             .ok()
             .unwrap();
         let mut patch = patch_base(Some("new.test"));

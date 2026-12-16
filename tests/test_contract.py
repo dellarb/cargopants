@@ -117,12 +117,22 @@ class RealFilesPass(unittest.TestCase):
                      ("POST", "/api/v1/backup-schedules/{schedule}/run"),
                      ("GET", "/api/v1/backup-schedules/preview"),
                      ("GET", "/api/v1/backup-deploy"), ("PATCH", "/api/v1/backup-deploy"),
-                     ("POST", "/api/v1/apps/{id}/hostnames"),
                      ("POST", "/api/v1/apps/{id}/superusers"),
                      ("PUT", "/api/v1/apps/{id}/pocketbase/policy"), ("PATCH", "/api/v1/host/settings")]
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in host_only:
             self.assertNotIn("app", ops[key]["x-scopes"], key)
+
+    def test_external_hostnames_ride_deploy_and_the_base_stays_host_only(self):
+        # D92: the three hostname operations accept app keys with Deploy on the app; the
+        # host's own range is enforced in the handler, not by a new permission.
+        ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
+        for key in [("POST", "/api/v1/apps/{id}/hostnames"),
+                    ("DELETE", "/api/v1/apps/{id}/hostnames/{hostname}"),
+                    ("PUT", "/api/v1/apps/{id}/primary-hostname")]:
+            self.assertEqual((ops[key]["x-scopes"], ops[key]["x-app-permission"]), (["host", "app"], "deploy"), key)
+            self.assertNotIn("x-app-capability", ops[key], key)
+        self.assertIn("D92", ops[("DELETE", "/api/v1/apps/{id}/hostnames/{hostname}")]["description"])
 
     def test_an_apps_own_backups_need_administer_and_import_needs_the_create_duty(self):
         # D83: no new permission; Administer (D69) covers every backup operation of the app.

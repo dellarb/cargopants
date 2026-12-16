@@ -114,6 +114,122 @@ class Hostnames(unittest.TestCase):
         self.assertEqual(settings_fingerprint(gw, HOST)[0], before)
         note(self, f"appURL stays {settings['meta'].get('appURL')!r}")
 
+    def test_deploy_key_manages_external_names_and_never_the_base_range(self):
+        """D92: through the normal API against a real PocketBase worker. A Create-enabled
+        app-set key creates and deploys an app, adds an external name, promotes it, and
+        removes it — the generated name stays live throughout and becomes primary again.
+        The base apex, its subdomains, a non-Deploy key and another app's key are refused;
+        the host key keeps every right."""
+        gw = self.procs.add(Gateway(self.root / "gw"))
+        gw.start()
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+        self.assertEqual(gw.api("POST", "/api/v1/apps", {"id": "other"})[0], 201)
+
+        s, _, b = gw.api("POST", "/api/v1/keys", {"name": "creator", "scope": {
+            "type": "apps", "apps": [], "app_management": {"create_apps": True, "max_apps": 1}}})
+        self.assertEqual(s, 201, b)
+        key = b["token"]
+        s, _, app = gw.api("POST", "/api/v1/apps", {"id": "shop"}, key=key)
+        self.assertEqual(s, 201, app)
+        # The app-creating key cannot set a superuser; the host adds one after creation.
+        s, _, b = gw.api("POST", "/api/v1/apps/shop/superusers", {"email": "admin@example.test",
+                                                                   "password": SUPERUSER_PASSWORD})
+        self.assertEqual(s, 201, b)
+        generated = "shop." + BASE
+        self.assertEqual(app["hostname"], generated)
+
+        # The key uploads and activates a release: it holds the Deploy bundle on its app.
+        self.assertEqual(gw.set_vars("shop", {"NOTES_GREETING": {"value": "d92"}}, key=key)[0], 200)
+        # The host enables the native admin UI for the PocketBase login below.
+        self.assertEqual(gw.set_vars("shop", {"PLATFORM_ADMIN_UI": {"value": "on"}})[0], 200)
+        s, _, b = gw.upload("shop", zip_release("notes-v1"), key=key)
+        self.assertEqual(s, 201, b)
+        s, _, b = gw.activate("shop", "1.0.0", key=key)
+        self.assertEqual(s, 200, b)
+        for host in (generated,):
+            self.assertEqual(http(gw.port, "GET", "/api/health", host)[0], 200, host)
+
+        # Add an external name through the normal hostname API.
+        s, _, b = gw.api("POST", "/api/v1/apps/shop/hostnames", {"hostname": "Shop.External.Org."}, key=key)
+        self.assertEqual(s, 200, b)
+        self.assertEqual([(h["hostname"], h["kind"], h["primary"]) for h in b["hostnames"]],
+                         [(generated, "generated", True), ("shop.external.org", "custom", False)])
+        # Both names serve the same live PocketBase worker.
+        for host in (generated, "shop.external.org"):
+            s, _, auth = http(gw.port, "POST", AUTH, host, CREDENTIALS)
+            self.assertEqual(s, 200, (host, auth))
+
+        # Promote the external name: both names stay live, no redirect.
+        s, _, b = gw.api("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": "shop.external.org"}, key=key)
+        self.assertEqual((s, b["hostname"]), (200, "shop.external.org"), b)
+        for host in (generated, "shop.external.org"):
+            s, headers, _ = http(gw.port, "GET", "/api/health", host)
+            self.assertEqual(s, 200, host)
+            self.assertFalse(headers.get("location"), host)
+
+        # The base apex, its subdomains and the generated name are refused to the key.
+        for host in (BASE, "anything." + BASE, "deep.sub." + BASE, generated):
+            for method, path, body in [
+                ("POST", "/api/v1/apps/shop/hostnames", {"hostname": host}),
+                ("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": host}),
+                ("DELETE", f"/api/v1/apps/shop/hostnames/{host}", None),
+            ]:
+                s, _, b = gw.api(method, path, body, key=key)
+                self.assertEqual((s, code(b)), (403, "forbidden_scope"), (method, path, b))
+        # A lookalike suffix is an ordinary external name.
+        s, _, b = gw.api("POST", "/api/v1/apps/shop/hostnames", {"hostname": "not" + BASE}, key=key)
+        self.assertEqual(s, 200, b)
+        self.assertEqual(gw.api("DELETE", f"/api/v1/apps/shop/hostnames/not{BASE}", key=key)[0], 200)
+
+        # Another app's Deploy key cannot reach shop.
+        s, _, b = gw.api("POST", "/api/v1/keys", {"name": "other", "scope": {"type": "app", "app": "other"}})
+        self.assertEqual(s, 201, b)
+        other = b["token"]
+        for method, path, body in [
+            ("POST", "/api/v1/apps/shop/hostnames", {"hostname": "x.example.org"}),
+            ("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": "shop.external.org"}),
+            ("DELETE", "/api/v1/apps/shop/hostnames/shop.external.org", None),
+        ]:
+            s, _, b = gw.api(method, path, body, key=other)
+            self.assertEqual((s, code(b)), (404, "app_not_found"), (method, path, b))
+
+        # Remove the primary external name: the generated name becomes primary and keeps live.
+        s, _, b = gw.api("DELETE", "/api/v1/apps/shop/hostnames/shop.external.org", key=key)
+        self.assertEqual((s, b["hostname"]), (200, generated), b)
+        self.assertEqual([(h["hostname"], h["kind"], h["primary"]) for h in b["hostnames"]],
+                         [(generated, "generated", True)])
+        s, _, b = http(gw.port, "GET", "/api/health", generated)
+        self.assertEqual(s, 200, b)
+        s, _, b = http(gw.port, "GET", "/api/health", "shop.external.org")
+        self.assertEqual((s, code(b)), (404, "unknown_host"), b)
+
+        # A key on the app without Deploy (Upload Releases only) is refused everywhere.
+        s, _, b = gw.api("POST", "/api/v1/keys", {"name": "uploader", "scope": {
+            "type": "apps", "apps": [{"app": "shop", "permissions": {"upload_releases": True, "deploy": False}}]}})
+        self.assertEqual(s, 201, b)
+        uploader = b["token"]
+        for method, path, body in [
+            ("POST", "/api/v1/apps/shop/hostnames", {"hostname": "x.example.org"}),
+            ("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": "shop.external.org"}),
+            ("DELETE", "/api/v1/apps/shop/hostnames/shop.external.org", None),
+        ]:
+            s, _, b = gw.api(method, path, body, key=uploader)
+            self.assertEqual((s, code(b)), (403, "forbidden_scope"), (method, path, b))
+
+        # The host key keeps every right: a name in the base range, and the existing
+        # refusal to remove a primary until it is reset.
+        s, _, b = gw.api("POST", "/api/v1/apps/shop/hostnames", {"hostname": "hosts." + BASE})
+        self.assertEqual(s, 200, b)
+        self.assertEqual(http(gw.port, "GET", "/api/health", "hosts." + BASE)[0], 200)
+        s, _, b = gw.api("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": "hosts." + BASE})
+        self.assertEqual((s, b["hostname"]), (200, "hosts." + BASE), b)
+        s, _, b = gw.api("DELETE", f"/api/v1/apps/shop/hostnames/hosts.{BASE}")
+        self.assertEqual((s, code(b)), (409, "hostname_primary"), b)
+        self.assertEqual(gw.api("DELETE", f"/api/v1/apps/shop/hostnames/{generated}")[0], 409,
+                         "the generated name cannot be removed by the host either")
+        self.assertEqual(gw.api("PUT", "/api/v1/apps/shop/primary-hostname", {"hostname": generated})[0], 200)
+        self.assertEqual(gw.api("DELETE", f"/api/v1/apps/shop/hostnames/hosts.{BASE}")[0], 200)
+
     def test_import_reports_every_conflict_and_claims_nothing(self):
         gw, _ = self.deploy()
         s, _, other = gw.api("POST", "/api/v1/apps", {"id": "other", "hostnames": ["copy." + BASE, "other.example.org"]})

@@ -108,6 +108,9 @@ pub struct RouteInfo {
     /// D64: a route an app-set key reaches through an app-management duty instead of a
     /// per-app permission.
     pub capability: Option<AppCapability>,
+    /// D92: the route is served to app keys for the host's own hostnames only (the
+    /// generated name and the host's app base); every other name is refused at the route.
+    pub host_only_names: bool,
 }
 
 /// D64: the two app-management duties of an app-set key.
@@ -124,6 +127,7 @@ struct AuthState {
     app_permission: Option<AppPermission>,
     also_permission: Option<AppPermission>,
     capability: Option<AppCapability>,
+    host_only_names: bool,
 }
 
 struct Routes {
@@ -141,7 +145,29 @@ impl Routes {
     ) {
         let permission =
             (scopes.contains(&App) && path != INFO_PATH).then_some(AppPermission::Deploy);
-        self.add_permission(method, path, scopes, (permission, None), None, handler);
+        self.add_permission(
+            method,
+            path,
+            scopes,
+            (permission, None),
+            None,
+            false,
+            handler,
+        );
+    }
+
+    /// D92: the D51 hostname operations open to Deploy on the addressed app, for names
+    /// outside the host's generated/app-base range only (checked by the handler).
+    fn add_hostname_op(&mut self, method: &'static str, path: &'static str, handler: MethodRouter) {
+        self.add_permission(
+            method,
+            path,
+            &[Host, App],
+            (Some(AppPermission::Deploy), None),
+            None,
+            true,
+            handler,
+        );
     }
 
     /// D85: a release route with its own permission (`also` opens it too, for read views).
@@ -159,6 +185,7 @@ impl Routes {
             &[Host, App],
             (Some(permission), also),
             None,
+            false,
             handler,
         );
     }
@@ -178,10 +205,12 @@ impl Routes {
             &[Host, App],
             (None, None),
             Some(capability),
+            false,
             handler,
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_permission(
         &mut self,
         method: &'static str,
@@ -190,6 +219,7 @@ impl Routes {
         // D85: the route's permission and the one other permission that also opens it.
         (app_permission, also_permission): (Option<AppPermission>, Option<AppPermission>),
         capability: Option<AppCapability>,
+        host_only_names: bool,
         handler: MethodRouter,
     ) {
         let st = AuthState {
@@ -198,6 +228,7 @@ impl Routes {
             app_permission,
             also_permission,
             capability,
+            host_only_names,
         };
         let guarded = handler.layer(middleware::from_fn_with_state(st, auth));
         self.router = std::mem::take(&mut self.router).route(path, guarded);
@@ -208,6 +239,7 @@ impl Routes {
             app_permission,
             also_permission,
             capability,
+            host_only_names,
         });
     }
 }
@@ -342,22 +374,19 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         AppCapability::DeleteApps,
         delete(delete_app).with_state(p.clone()),
     );
-    r.add(
+    r.add_hostname_op(
         "POST",
         "/api/v1/apps/{id}/hostnames",
-        &[Host],
         post(add_hostname).with_state(p.clone()),
     );
-    r.add(
+    r.add_hostname_op(
         "DELETE",
         "/api/v1/apps/{id}/hostnames/{hostname}",
-        &[Host],
         delete(remove_hostname).with_state(p.clone()),
     );
-    r.add(
+    r.add_hostname_op(
         "PUT",
         "/api/v1/apps/{id}/primary-hostname",
-        &[Host],
         put(set_primary_hostname).with_state(p.clone()),
     );
     r.add(
@@ -548,6 +577,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             &[Host, App],
             (Some(AppPermission::AdministerApp), None),
             None,
+            false,
             handler,
         );
     }
@@ -744,6 +774,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             &[Host, App],
             (Some(permission), None),
             None,
+            false,
             axum::routing::on(filter, delegated::handle)
                 .layer(Extension(target))
                 .with_state(r.p.clone()),
@@ -869,6 +900,15 @@ async fn authorize(
                 if !held {
                     return Err(ApiError::forbidden_scope());
                 }
+            }
+            // D92: the hostname operations reach only names outside the host's own range
+            // (the effective app base and its subdomains). A scoped caller asking for one
+            // there is refused before the handler runs.
+            if st.host_only_names
+                && let Some((_, name)) = params.iter().find(|(k, _)| *k == "hostname")
+                && crate::validate::normalise_fqdn(name).is_ok_and(|h| p.in_host_range(&h))
+            {
+                return Err(hostname_host_range());
             }
         }
         _ => {}
@@ -3108,6 +3148,26 @@ struct HostnameReq {
     hostname: String,
 }
 
+/// D92: the refusal for a scoped caller that named a host in the host's own range (the
+/// effective app base and its subdomains: the generated names and the host's own).
+fn hostname_host_range() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "forbidden_scope",
+        "a scoped key cannot change a hostname in the app base domain (the generated hostname and its subdomains are the host's own); choose an external name",
+    )
+}
+
+/// D92: refuse a hostname change by a scoped caller on a name inside the host's range.
+/// A host key or dashboard session is never refused here.
+fn scoped_hostname_guard(p: &Platform, caller: &Caller, host: &str) -> Result<(), ApiError> {
+    match caller {
+        Caller::Host { .. } => Ok(()),
+        _ if p.in_host_range(host) => Err(hostname_host_range()),
+        _ => Ok(()),
+    }
+}
+
 fn hostname_op_error(e: db::HostnameOpError) -> ApiError {
     use db::HostnameOpError::*;
     match e {
@@ -3123,6 +3183,7 @@ fn hostname_op_error(e: db::HostnameOpError) -> ApiError {
             "hostname_primary",
             "the primary hostname cannot be removed; make another hostname primary first",
         ),
+        NotHostRange => hostname_host_range(),
         IsGenerated => ApiError::new(
             StatusCode::CONFLICT,
             "hostname_generated",
@@ -3163,10 +3224,12 @@ where
 
 async fn add_hostname(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     JsonBody(req): JsonBody<HostnameReq>,
 ) -> Result<Response, ApiError> {
     let host = custom_hostnames(&[req.hostname])?.remove(0);
+    scoped_hostname_guard(&p, &caller, &host)?;
     let mgmt = p.cfg.management_host.clone();
     let idc = id.clone();
     let host_for_op = host.clone();
@@ -3187,6 +3250,7 @@ async fn add_hostname(
 
 async fn remove_hostname(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     Path((id, hostname)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let host = validate::normalise_fqdn(&hostname).map_err(|_| {
@@ -3196,10 +3260,13 @@ async fn remove_hostname(
             "this hostname is not one of the app's hostnames",
         )
     })?;
+    scoped_hostname_guard(&p, &caller, &host)?;
+    let scoped = !matches!(caller, Caller::Host { .. });
     let idc = id.clone();
     let host_for_op = host.clone();
+    let platform = p.clone();
     let (resp, changed) = hostname_change(p.clone(), id.clone(), move |c| {
-        db::remove_hostname(c, &idc, &host_for_op)
+        db::remove_hostname(c, &idc, &host_for_op, scoped, |h| platform.in_host_range(h))
     })
     .await?;
     if changed {
@@ -3215,14 +3282,18 @@ async fn remove_hostname(
 
 async fn set_primary_hostname(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     JsonBody(req): JsonBody<HostnameReq>,
 ) -> Result<Response, ApiError> {
     let host = custom_hostnames(&[req.hostname])?.remove(0);
+    scoped_hostname_guard(&p, &caller, &host)?;
+    let scoped = !matches!(caller, Caller::Host { .. });
     let idc = id.clone();
     let host_for_op = host.clone();
+    let platform = p.clone();
     let (resp, changed) = hostname_change(p.clone(), id.clone(), move |c| {
-        db::set_primary_hostname(c, &idc, &host_for_op)
+        db::set_primary_hostname(c, &idc, &host_for_op, scoped, |h| platform.in_host_range(h))
     })
     .await?;
     if changed {

@@ -678,9 +678,18 @@ paths:
         is atomic and does not restart the worker, redirect any name or touch
         PocketBase's settings. DNS and certificates for the name belong to the
         operator. Responds with the app.
+
+        D92: an app key holding Deploy on the addressed app may add an external
+        name to it (including an app it created through the `create_apps` duty).
+        A name in the host's own range — the effective app base and every
+        subdomain of it, which includes the generated `<app-id>.<base>` name —
+        is refused to app keys with `403 forbidden_scope`; a host key is not.
+        A key without Deploy on the app gets `403 forbidden_scope`, and an app
+        outside the key's scope `404 app_not_found`.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host]
+      x-scopes: [host, app]
+      x-app-permission: deploy
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -713,14 +722,23 @@ paths:
       summary: Stop routing one hostname to the app (D51).
       description: |
         Removes a `custom` or `retained` name; this is also how retained
-        names left by an app-base change are cleaned up. The primary name
-        (`409 hostname_primary`) and the generated name
+        names left by an app-base change are cleaned up. For a host caller the
+        primary name (`409 hostname_primary`) and the generated name
         (`409 hostname_generated`) cannot be removed. A name that is not one
         of the app's is `404 hostname_not_found`. The freed name may be
         claimed by any app afterwards. Responds with the app.
+
+        D92: an app key holding Deploy on the addressed app may remove one of
+        its external custom names, including the primary one: in the same
+        transaction the primary resets to the app's generated name, which
+        always routes. The generated name and every name in the host's own
+        range (the effective app base and its subdomains) are refused to app
+        keys with `403 forbidden_scope`, even when such an alias exists
+        (for example a retained name after a base change).
       x-status: implemented
       x-phase: 11
-      x-scopes: [host]
+      x-scopes: [host, app]
+      x-app-permission: deploy
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
@@ -746,9 +764,15 @@ paths:
         restarted and PocketBase's Application URL, hooks, OAuth settings and
         email links are not changed. A name that is not one of the app's is
         `404 hostname_not_found`. Responds with the app.
+
+        D92: an app key holding Deploy on the addressed app may make one of its
+        external custom names primary, but never a name in the host's own
+        range — the effective app base, its subdomains or the generated name —
+        which is `403 forbidden_scope`.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host]
+      x-scopes: [host, app]
+      x-app-permission: deploy
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
