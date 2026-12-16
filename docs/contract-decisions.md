@@ -3508,15 +3508,19 @@ curated catalogue and each app is pinned to one exact version of it.
   gets `403 forbidden_scope`; a key that lost the app's scope or was revoked keeps its existing
   answers. No API or permission-model change.
 
-### D86 — `App.staged_releases` counts staged releases; re-activating a former release is Rollback (amends D85)
+### D86 — Count only pending staged releases; re-activating an older release is Rollback (amends D85)
 
-- **Count.** `App` gains required `staged_releases`: the number of the app's release rows that
-  were never activated (`activated_at IS NULL`, the D85 definition of `staged`). An active
-  release always carries `activated_at`, so no exclusion is needed. Computed at read time by
-  one grouped count in the apps list and single-app reads; zero when nothing is staged. No
+- **Count.** `App` gains required `staged_releases`: the number of never-activated releases
+  (`activated_at IS NULL`, D85 `staged`) uploaded after the currently selected active release.
+  With no active release, all never-activated releases count. Upload order is the release
+  insertion order, not semantic version ordering. Older never-activated releases remain
+  available as rollback candidates, but are no longer pending promotion. Computed at read time
+  by one grouped count in the apps list and single-app reads; zero when nothing is pending. No
   migration and no permission change (same routes, same `x-app-permission-also` reads).
 - **Purpose.** The dashboard's Apps page shows a Releases column flagging any app with a
-  staged release awaiting promotion, linking to its Releases tab. Display only.
+  pending staged release, linking to its Releases tab. The Releases tab marks only pending
+  staged uploads as Staged; older never-activated uploads remain Rollback candidates without
+  the pending badge. Display only.
 - **Rollback label.** An inactive release that has been active before is offered in the
   dashboard as **Rollback** (danger styling), as is a staged release uploaded before
   the active release. Other staged releases show **Promote**, including before first activation.

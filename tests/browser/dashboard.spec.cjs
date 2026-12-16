@@ -483,6 +483,8 @@ async function main() {
   });
 
   await step("deploy a second release; the prior release offers Rollback with a red warning (D86)", async () => {
+    await uploadReleaseViaUi(makeReleaseZip("1.0.5"));
+    await page.getByRole("row").filter({ hasText: "v1.0.5" }).getByRole("button", { name: "Deploy" }).waitFor();
     await uploadReleaseViaUi(makeReleaseZip("1.1.0"));
     await page.getByText("v1.1.0", { exact: true }).waitFor();
     await page.getByRole("row").filter({ hasText: "v1.1.0" }).getByRole("button", { name: "Deploy" }).click();
@@ -493,6 +495,10 @@ async function main() {
     const priorRow = page.getByRole("row").filter({ hasText: "v1.0.0" });
     const rollbackBtn = priorRow.getByRole("button", { name: "Rollback" });
     await rollbackBtn.waitFor();
+    const olderStagedRow = page.getByRole("row").filter({ hasText: "v1.0.5" });
+    await olderStagedRow.getByRole("button", { name: "Rollback" }).waitFor();
+    assert.equal(await olderStagedRow.getByText("Staged", { exact: true }).count(), 0,
+      "an older never-activated upload remains a rollback candidate without a pending badge");
     assert.match(await rollbackBtn.getAttribute("class"), /danger/);
     assert.equal(await priorRow.getByRole("button", { name: "Activate" }).count(), 0);
     await rollbackBtn.click();

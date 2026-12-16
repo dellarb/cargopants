@@ -618,4 +618,6 @@ test("older staged uploads offer rollback even if never activated", () => {
   assert.deepEqual(api.releaseActions([staged, prior, { active: true }, staged, prior]),
     ["Deploy", "Rollback", null, "Rollback", "Rollback"]);
   assert.deepEqual(api.releaseActions([staged, staged]), ["Deploy", "Deploy"]);
+  assert.deepEqual(api.releaseActions([staged, staged, { active: true }]),
+    ["Deploy", "Deploy", null]);
 });

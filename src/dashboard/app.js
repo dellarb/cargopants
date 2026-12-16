@@ -2574,9 +2574,9 @@
   function buildReleaseRow(app, rel, verb, alertSlot, reload) {
     var versionCell = el("td", { class: "hash-cell" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
-    if (rel.active || rel.staged) versionCell.appendChild(document.createTextNode(" "));
+    if (rel.active || (rel.staged && verb === "Deploy")) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
-    if (rel.staged) versionCell.appendChild(badge("Staged", "info"));
+    if (rel.staged && verb === "Deploy") versionCell.appendChild(badge("Staged", "info"));
     var hash = rel.content_hash.replace(/^sha256:/, "");
     versionCell.appendChild(el("div", { class: "mono small muted", title: rel.content_hash }, hash.slice(0, 12)));
     versionCell.setAttribute("data-sort", "v" + rel.version);

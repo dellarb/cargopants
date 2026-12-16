@@ -5301,7 +5301,7 @@
           "staged_releases": {
             "type": "integer",
             "minimum": 0,
-            "description": "Releases uploaded but never activated (D85 `staged`), counted at read time (D86). The dashboard flags an app with any on the Apps page."
+            "description": "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."
           },
           "id": {
             "$ref": "#/components/schemas/AppId"

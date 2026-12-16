@@ -2863,7 +2863,7 @@ components:
       additionalProperties: false
       required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases]
       properties:
-        staged_releases: {type: integer, minimum: 0, description: "Releases uploaded but never activated (D85 `staged`), counted at read time (D86). The dashboard flags an app with any on the Apps page."}
+        staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
         hostname: {type: string, description: The primary hostname (D51).}

@@ -2642,13 +2642,19 @@ pub fn all_release_versions(c: &Connection) -> rusqlite::Result<Vec<(String, Str
         .collect()
 }
 
-/// Staged (never-activated, D85) release count per app, for `App.staged_releases` (D86).
-/// An active release always carries `activated_at`, so the count needs no exclusion.
+/// Pending staged releases per app for `App.staged_releases` (D86).
+/// Never-activated uploads older than the selected active release remain rollback
+/// candidates, but are no longer pending promotion. Rowid is the upload order used
+/// by `list_releases`, so version tags need no ordering semantics.
 pub fn staged_release_counts(
     c: &Connection,
 ) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
     let mut stmt = c.prepare(
-        "SELECT app_id, COUNT(*) FROM releases WHERE activated_at IS NULL GROUP BY app_id",
+        "SELECT r.app_id, COUNT(*) FROM releases r
+         LEFT JOIN apps a ON a.id = r.app_id
+         LEFT JOIN releases active ON active.app_id = r.app_id AND active.version = a.active_version
+         WHERE r.activated_at IS NULL AND (active.rowid IS NULL OR r.rowid > active.rowid)
+         GROUP BY r.app_id",
     )?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()

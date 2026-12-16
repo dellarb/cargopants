@@ -22,6 +22,43 @@ async fn app_with_base(h: &Harness, id: &str) {
     h.create_app(id).await;
 }
 
+#[tokio::test]
+async fn staged_release_count_excludes_uploads_older_than_the_active_release() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1.0.0", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1.1.0", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    seed_active(&h, "notes", "1.1.0", "ok");
+
+    let (_, app) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(app["staged_releases"], 0, "{app}");
+    let (_, apps) = h.get("/api/v1/apps", "/api/v1/apps", Some(BOOTSTRAP)).await;
+    assert_eq!(apps["apps"][0]["staged_releases"], 0, "{apps}");
+
+    assert_eq!(
+        h.upload("notes", BOOTSTRAP, release_zip("1.2.0", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let (_, app) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(app["staged_releases"], 1, "{app}");
+}
+
 fn releases_dir(h: &Harness, app: &str) -> std::path::PathBuf {
     h.p.app_dir(app).join("releases")
 }
