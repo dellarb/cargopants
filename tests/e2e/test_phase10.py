@@ -140,7 +140,7 @@ class DelegatedAdministration(unittest.TestCase):
             enrolled = self.native_superusers(source.port, HOST)
             self.assertEqual(enrolled, original)
             humans = {row["id"] for row in self.request(
-                source, "GET", "/superusers", 200, key=self.key(source, "listing", administer_app=True)["token"])["items"]}
+                source, "GET", "/superusers", 200, key=self.key(source, "listing", administer_app=True)["token"])["items"] if not row["managed"]}
             source_managed = original - humans
             self.assertEqual(len(source_managed), 1)
             self.exercise(source, legacy, record, collection, policy)
@@ -300,12 +300,11 @@ class DelegatedAdministration(unittest.TestCase):
             legacy = self.setup_notes(gw)
             gw.create_app("sibling", hostname=f"sibling.{BASE}")
             original = self.native_superusers(gw.port, HOST)
-            self.request(gw, "PUT", "/policy", 204, {"collections": {}})
-            self.assertEqual(gw.host(HOST)[0], 200)
-            self.assertEqual(self.native_superusers(gw.port, HOST), original)
+            # No record policy is configured. A host request wakes the stopped worker.
+            self.assertEqual(gw.api("POST", "/api/v1/apps/notes/stop", {})[0], 200)
+            rows = self.request(gw, "GET", "/superusers", 200)["items"]
+            self.assertEqual({row["id"] for row in rows}, original)
             admin = self.key(gw, "admin", administer_app=True)["token"]
-            humans = {row["id"] for row in self.request(gw, "GET", "/superusers", 200, key=admin)["items"]}
-            managed = original - humans
             ordinary = self.key(gw, "ordinary", deploy=True, read_records=True, edit_records=True,
                                 manage_users=True)["token"]
             password = "synthetic-superuser-pw-1"
@@ -321,22 +320,28 @@ class DelegatedAdministration(unittest.TestCase):
             call("GET", "/superusers", 404, app="sibling")
             call("POST", "/superusers", 404, {"email": "h@example.test", "password": password}, app="sibling")
 
-            # The listing carries the human superuser and never the managed identity.
-            listed = call("GET", "/superusers", 200)
-            self.assertEqual([row["email"] for row in listed["items"]], ["admin@example.test"])
-            self.assertEqual(set(listed["items"][0]), {"id", "email"})
-            managed_id = next(iter(managed)) if managed else None
-            self.assertTrue(managed_id)
-            self.assertNotIn(managed_id, json.dumps(listed))
-            for method, body in (("GET", None), ("PATCH", {"password": new}), ("DELETE", None)):
-                call(method, f"/superusers/{managed_id}", 404, body)
+            listed = call("GET", "/superusers", 200)["items"]
+            self.assertEqual(listed, rows)
+            managed, = [row for row in listed if row["managed"]]
+            human, = [row for row in listed if not row["managed"]]
+            self.assertEqual(human["email"], "admin@example.test")
+            for row in listed:
+                self.assertEqual(set(row), {"id", "email", "managed", "created", "updated"})
+                self.assertTrue(row["created"] and row["updated"])
+            path = f"/superusers/{managed['id']}"
+            self.assertEqual(call("GET", path, 200), managed)
+            for body in ({"password": new}, {"email": "x@example.test"}, {"revoke_tokens": True}):
+                call("PATCH", path, 404, body)
+            call("DELETE", path, 404)
+            call("PATCH", f"/superusers/{human['id']}", 422, {"email": managed["email"]})
 
             # Create, read, update and remove a human superuser.
             call("POST", "/superusers", 422, {"email": "h@example.test"})
             call("POST", "/superusers", 422, {"email": "h@example.test", "password": password, "verified": True})
             call("POST", "/superusers", 422, {"email": "h@example.test", "password": "short"})
             created = call("POST", "/superusers", 201, {"email": "h@example.test", "password": password})
-            self.assertEqual(set(created), {"id", "email"})
+            self.assertEqual(set(created), set(human))
+            self.assertFalse(created["managed"])
             call("POST", "/superusers", 422, {"email": "h@example.test", "password": password})  # duplicate
             self.assertEqual(call("GET", f"/superusers/{created['id']}", 200)["email"], "h@example.test")
             self.assertEqual(self.native_superusers(gw.port, HOST) & {created["id"]}, {created["id"]})
@@ -345,6 +350,18 @@ class DelegatedAdministration(unittest.TestCase):
                 return http(gw.port, "POST", "/api/collections/_superusers/auth-with-password", HOST,
                             {"identity": email, "password": secret})[0]
 
+            native = "/api/collections/_superusers"
+            token = http(gw.port, "POST", native + "/auth-with-password", HOST,
+                         {"identity": "h@example.test", "password": password})[2]["token"]
+
+            def list_with_token():
+                return http(gw.port, "GET", native + "/records", HOST,
+                            headers={"Authorization": token})[0]
+
+            self.assertEqual(list_with_token(), 200)
+            call("PATCH", f"/superusers/{created['id']}", 422, {"tokenKey": password})
+            call("PATCH", f"/superusers/{created['id']}", 204, {"revoke_tokens": True})
+            self.assertEqual(list_with_token(), 401)
             self.assertEqual(login("h@example.test", password), 200)
             call("PATCH", f"/superusers/{created['id']}", 204, {"password": new})
             self.assertEqual(login("h@example.test", password), 400)
@@ -368,22 +385,23 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(created_event["superuser"]["fields"], ["email", "password"])
             updates = [e["superuser"]["fields"] for e in events
                        if e["operation"] == "superusers.update" and e["status"] == 204]
-            self.assertEqual(sorted(updates), [["email"], ["password"]])
+            self.assertEqual(sorted(updates), [["email"], ["password"], ["revoke_tokens"]])
             everything = json.dumps(logged) + gw.log_tail(10**6)
-            for secret in (password, new):
+            for secret in (password, new, token):
                 self.assertNotIn(secret, everything)
 
             # Host recovery survives: removing every human superuser leaves the managed identity
             # (the app still serves) and the host-key route can add one again.
             for row in call("GET", "/superusers", 200)["items"]:
-                call("DELETE", f"/superusers/{row['id']}", 204)
-            self.assertEqual(call("GET", "/superusers", 200)["items"], [])
+                if not row["managed"]:
+                    call("DELETE", f"/superusers/{row['id']}", 204)
+            self.assertEqual(call("GET", "/superusers", 200)["items"], [managed])
             self.assertEqual(gw.host(HOST)[0], 200)
             status, _, result = gw.api("POST", "/api/v1/apps/notes/superusers",
                                        {"email": "recovery@example.test", "password": password})
             self.assertEqual(status, 201, result)
             self.assertEqual(gw.host(HOST)[0], 200)  # the provisioning stopped the worker; wake it
-            self.assertEqual([row["email"] for row in call("GET", "/superusers", 200)["items"]],
+            self.assertEqual([row["email"] for row in call("GET", "/superusers", 200)["items"] if not row["managed"]],
                              ["recovery@example.test"])
 
     def test_human_login_survives_managed_identity_drift(self):

@@ -2941,11 +2941,13 @@ deletion (D64 duties remain separate), hostnames, import or export.
 - **Superusers.** Five operations under `/api/v1/apps/{id}/pocketbase/superusers`
   (list, create, read, update, delete) manage the app's *human* native superusers
   through the managed identity (D42): `{email, password}` on create, `email` and/or
-  `password` on update, `id` and `email` only in responses, 25 per page. No credential,
+  `password` on update, or `{"revoke_tokens":true}` alone to rotate the native token
+  key without changing the password. Responses contain `id`, `email`, `created`,
+  `updated` and `managed`, 25 per page. No credential,
   hash or token is ever returned or logged; the password is write-only. Creating
   answers `201`, updating and deleting `204`.
-- **The managed identity is protected.** It is excluded from the list and answers
-  `404 not_found` on read, update and delete, and no human account may be created or
+- **The managed identity is protected.** It appears in lists and reads but answers
+  `404 not_found` on update and delete, and no human account may be created or
   renamed to its email (`422`). Host recovery is unchanged: `POST
   /api/v1/apps/{id}/superusers` (host key) and the app's native CLI still work, and
   deleting every human superuser is allowed because the managed identity remains.
@@ -2977,8 +2979,9 @@ deletion (D64 duties remain separate), hostnames, import or export.
 delegation. Every new app, with or without a supplied human superuser and including
 scoped creation (D64), and every import without Data gets its own freshly generated
 identity, sealed in the platform database exactly like an enrolled one. Existence is
-separate from policy: no policy, endpoint or grant is enabled by it, and
-delegated routes still answer `403` until a host enrolls the app (D42).
+separate from policy. D69 uses this identity with explicit host or Administer App
+authority even without collection enrollment. Other delegated routes still answer
+`403` until a host enrolls the app (D42).
 
 - **Atomic.** A new identity is provisioned before publication and its row commits in
   the same transaction as the app row. A failure at any step discards the staged
@@ -3195,8 +3198,8 @@ account when an operator or agent meets the row in a native `_superusers` list.
   reads or parses the email's format, so no migration, re-provisioning or restart is
   performed and no stored credential is rewritten.
 - **Unchanged properties.** The suffix stays 32 random hex characters, so identities
-  remain random and distinct and a collision still fails closed. The email is never
-  returned by the API (D69) and remains reserved: no human account may take it, in
+  remain random and distinct and a collision still fails closed. The email is visible
+  to administrators (D69) and remains reserved: no human account may take it, in
   either format, because the check compares against the stored identity's own email
   rather than a pattern.
 

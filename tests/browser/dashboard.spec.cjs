@@ -463,8 +463,19 @@ async function main() {
     await page.getByText("Staged", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Deploy" }).first().click();
     await page.locator(".modal").waitFor();
+    const before = consoleErrors.length;
+    const rejection = page.waitForResponse((res) =>
+      res.request().method() === "PUT" && new URL(res.url()).pathname === "/api/v1/apps/notes/active");
     await page.locator(".modal .button.primary").click();
     await page.getByRole("button", { name: "Create variables" }).waitFor();
+    const response = await rejection;
+    assert.equal(response.status(), 422);
+    assert.equal((await response.json()).error.code, "missing_variables");
+    // Chromium logs this deliberate rejection. Account for exactly that line.
+    assert.deepEqual(consoleErrors.slice(before), [
+      "Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)",
+    ]);
+    consoleErrors.pop();
     await page.getByRole("button", { name: "Create variables" }).click();
     await page.waitForURL(/tab=variables/);
     await page.locator('.tabs a[href*="tab=variables"]').waitFor();
@@ -658,6 +669,25 @@ async function main() {
     }
     await row.getByRole("link", { name: "Manage notes" }).click();
     await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+  });
+
+  await step("manage native superusers while public admin access is off", async () => {
+    await page.getByRole("link", { name: "Superusers", exact: true }).click();
+    const managed = page.getByRole("row").filter({ hasText: "Platform managed" });
+    await managed.waitFor();
+    assert.equal(await managed.getByRole("button").count(), 0);
+    await page.getByRole("button", { name: "Create superuser" }).click();
+    const modal = page.locator(".modal");
+    await modal.locator('input[type=email]').fill("browser-admin@example.test");
+    await modal.getByRole("checkbox").check();
+    await modal.getByRole("button", { name: "Create superuser" }).click();
+    assert.equal((await page.getByLabel("Generated password", { exact: true }).inputValue()).length, 48);
+    await modal.getByText("Dismiss — I saved it").click();
+    const account = page.getByRole("row").filter({ hasText: "browser-admin@example.test" });
+    await account.getByRole("button", { name: "Delete" }).click();
+    await modal.getByRole("button", { name: "Delete superuser" }).click();
+    await account.waitFor({ state: "detached" });
+    await page.getByRole("link", { name: "Overview", exact: true }).click();
   });
 
   await step("detail top bar starts/stops, and a host can open the PocketBase Admin whatever PLATFORM_ADMIN_UI says (D76)", async () => {
@@ -1586,7 +1616,7 @@ async function main() {
     await page.locator("tr", { hasText: "full admin key" }).getByRole("button", { name: "Edit" }).click();
     const edit = page.locator("dialog");
     await edit.getByLabel("Key name", { exact: true }).fill("full admin key 2");
-    await edit.getByRole("button", { name: "Next" }).click();
+    await edit.getByLabel(/^Administer App on wizardapp/).waitFor({ state: "visible" });
     assert.equal(await edit.getByLabel(/^Administer App on wizardapp/).isChecked(), true);
     await edit.getByRole("button", { name: "Save changes" }).click();
     await page.getByText(/Key settings saved\./).first().waitFor();

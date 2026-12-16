@@ -613,7 +613,7 @@ fn page(query: Option<&str>, list: bool) -> Result<u32, ApiError> {
 }
 
 async fn execute(
-    p: &Platform,
+    p: &Arc<Platform>,
     id: &str,
     caller: &Caller,
     target: Target,
@@ -657,17 +657,44 @@ async fn execute(
     let enrolled = enrollment(p, id)
         .await?
         .ok_or_else(ApiError::forbidden_scope)?;
-    let policy = enrolled.policy.ok_or_else(ApiError::forbidden_scope)?;
     if enrolled.identity.next.is_some() {
         return Err(failed());
     }
+    let lease = if matches!(target, Target::Superusers) {
+        // D69 uses the identity directly, independent of the collection allowlist.
+        let global = p
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy(None))?;
+        let local = rt
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy(None))?;
+        Some(
+            tokio::spawn(p.clone().acquire(route.clone(), global, local))
+                .await
+                .map_err(|_| failed())?
+                .map_err(|_| failed())?,
+        )
+    } else {
+        enrolled
+            .policy
+            .as_ref()
+            .ok_or_else(ApiError::forbidden_scope)?;
+        None
+    };
     let collection = match target {
         Target::Records => {
             let name = params
                 .get("collection")
                 .filter(|name| identifier(name))
                 .ok_or_else(ApiError::forbidden_scope)?;
-            let fields = policy
+            let fields = enrolled
+                .policy
+                .as_ref()
+                .ok_or_else(ApiError::forbidden_scope)?
                 .collections
                 .get(name)
                 .ok_or_else(ApiError::forbidden_scope)?;
@@ -689,7 +716,9 @@ async fn execute(
     // restart, mode changes, deletion and the reconciler away, and `Native::call` re-checks
     // the generation and the caller's key before every native request, so a slow native
     // call never makes ordinary app traffic queue behind this dispatch.
-    let generation = {
+    let generation = if let Some(lease) = &lease {
+        lease.generation
+    } else {
         let mut slot = rt.worker.lock().await;
         let worker = slot.as_mut().ok_or_else(failed)?;
         if Some(worker.version.as_str()) != current.active_version.as_deref()
@@ -804,15 +833,12 @@ fn superuser_not_found() -> ApiError {
     )
 }
 
-fn superuser_fields(record: &Value) -> Value {
-    json!({"id": record["id"], "email": record["email"]})
+fn superuser_fields(record: &Value, managed: &Identity) -> Value {
+    json!({"id": record["id"], "email": record["email"], "created": record["created"],
+           "updated": record["updated"], "managed": record["id"] == managed.id})
 }
 
-/// D69. Human PocketBase superusers of one app, administered through the app's managed
-/// identity. The managed identity is the platform's own credential: it is never listed,
-/// read, changed or removed here, and no human account may take its email, so a caller can
-/// neither see it nor lock the platform out of the app. Values are never audited; only
-/// the record, its email and the names of the fields that were sent.
+/// D69. Project only public metadata and reserve the platform account for internal use.
 #[allow(clippy::too_many_arguments)]
 async fn superusers(
     native: &Native<'_>,
@@ -825,7 +851,7 @@ async fn superusers(
     detail: &mut Option<Value>,
 ) -> Result<Response, ApiError> {
     let base = format!("/api/collections/{SUPERUSERS}/records");
-    if record == Some(managed.id.as_str()) {
+    if method != Method::GET && record == Some(managed.id.as_str()) {
         return Err(superuser_not_found());
     }
     let is_managed_email = |email: Option<&Value>| {
@@ -833,16 +859,9 @@ async fn superusers(
             .and_then(Value::as_str)
             .is_some_and(|email| email.eq_ignore_ascii_case(&managed.email))
     };
-    let names = |input: &Option<Map<String, Value>>| -> Vec<String> {
-        input.iter().flat_map(|m| m.keys().cloned()).collect()
-    };
     match (method, record) {
         (&Method::GET, None) => {
-            // The managed record is filtered out by native filter so a page is never short.
-            let path = format!(
-                "{base}?page={page}&perPage=25&skipTotal=1&filter=id%21%3D%27{}%27",
-                managed.id
-            );
+            let path = format!("{base}?page={page}&perPage=25&skipTotal=1&sort=id");
             let value = native.call(Method::GET, &path, Some(token), None).await?;
             let items = value["items"]
                 .as_array()
@@ -851,8 +870,7 @@ async fn superusers(
             Ok(Json(json!({
                 "page": page,
                 "items": items.iter()
-                    .filter(|item| item["id"] != managed.id)
-                    .map(superuser_fields)
+                    .map(|item| superuser_fields(item, managed))
                     .collect::<Vec<_>>(),
             }))
             .into_response())
@@ -861,11 +879,10 @@ async fn superusers(
             let value = native
                 .call(Method::GET, &format!("{base}/{record}"), Some(token), None)
                 .await?;
-            Ok(Json(superuser_fields(&value)).into_response())
+            Ok(Json(superuser_fields(&value, managed)).into_response())
         }
         (&Method::POST, None) => {
             let mut input = input.ok_or_else(failed)?;
-            *detail = Some(json!({"fields": names(&Some(input.clone()))}));
             let fields = BTreeSet::from(["email".to_owned()]);
             validate_record(&mut input, &fields, true, false, true)?;
             if input.len() != 3 || is_managed_email(input.get("email")) {
@@ -873,6 +890,7 @@ async fn superusers(
                     "a superuser needs only an email and a password, and may not use the managed email",
                 ));
             }
+            *detail = Some(json!({"fields": ["email", "password"]}));
             let value = native
                 .call(Method::POST, &base, Some(token), Some(Value::Object(input)))
                 .await?;
@@ -883,7 +901,7 @@ async fn superusers(
                 "record_id": value["id"], "email": value["email"],
                 "fields": ["email", "password"],
             }));
-            Ok((StatusCode::CREATED, Json(superuser_fields(&value))).into_response())
+            Ok((StatusCode::CREATED, Json(superuser_fields(&value, managed))).into_response())
         }
         (&Method::PATCH | &Method::DELETE, Some(record)) => {
             // Read first: the audit names the account, and a missing or managed record
@@ -894,13 +912,18 @@ async fn superusers(
             let mut changed = Vec::new();
             let mut input = input;
             if let Some(input) = &mut input {
-                changed = names(&Some(input.clone()));
-                let fields = BTreeSet::from(["email".to_owned()]);
-                validate_record(input, &fields, true, false, false)?;
-                if is_managed_email(input.get("email")) {
-                    return Err(ApiError::validation(
-                        "a superuser may not use the managed email",
-                    ));
+                changed = input.keys().cloned().collect();
+                if input.get("revoke_tokens") == Some(&Value::Bool(true)) && input.len() == 1 {
+                    input.clear();
+                    input.insert("tokenKey".into(), json!(crypto::random_hex::<24>()));
+                } else {
+                    let fields = BTreeSet::from(["email".to_owned()]);
+                    validate_record(input, &fields, true, false, false)?;
+                    if is_managed_email(input.get("email")) {
+                        return Err(ApiError::validation(
+                            "a superuser may not use the managed email",
+                        ));
+                    }
                 }
             }
             *detail = Some(json!({

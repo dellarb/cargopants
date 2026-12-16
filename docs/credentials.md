@@ -128,7 +128,7 @@ Rules an operator should know before handing one out:
 - **No future apps, no wildcard and no host powers.** Apps created later are
   not included (unless the key itself creates them, below). It cannot change
   host settings, export/import, read or change backups, change
-  the PocketBase delegation policy, provision a superuser, or issue or revoke
+  the PocketBase delegation policy, use host superuser recovery, or issue or revoke
   keys. It cannot open a dashboard session. With Deploy on an app it can
   start, stop or restart **that app** only (D64), and manage that app's
   external custom hostnames — never the generated name or any name in the
@@ -336,3 +336,20 @@ before it replaces any data, and the same archive imports as a new app.
 
 If a new value is the token of an existing key, startup refuses instead of
 taking that key over; pick a value that is not used by any key.
+
+## Native PocketBase superusers
+
+Open an app’s **Superusers** tab with a host session. A management client
+can also use a host key or an app key with `administer_app: true` for that app.
+The app must have a deployed, enabled release and a managed identity. For
+legacy apps missing one, enroll the app or use host recovery (D70).
+Opening the tab wakes a sleeping worker. Public admin access can stay off.
+
+Use `/api/v1/apps/{id}/pocketbase/superusers` with the usual management
+authentication. GET lists 25 accounts per page (`?page=1`). POST accepts
+`email` and `password`. Append `/{record}` for GET, PATCH or DELETE.
+PATCH accepts an email, a new password, or both. Send
+`{"revoke_tokens":true}` as a separate PATCH to invalidate that account’s
+tokens while keeping its password. Managed rows are read-only.
+Save a browser-generated password when shown. It cannot be retrieved.
+Revoking a management key leaves any native accounts it created intact.

@@ -4422,7 +4422,7 @@
       ],
       "get": {
         "operationId": "listPocketbaseSuperusers",
-        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4444,7 +4444,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Projected PocketBase response (id and email only; the managed identity is omitted).",
+            "description": "Up to 25 accounts in ID order, including the managed account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4487,7 +4487,7 @@
       },
       "post": {
         "operationId": "createPocketbaseSuperuser",
-        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4571,7 +4571,7 @@
       ],
       "get": {
         "operationId": "getPocketbaseSuperuser",
-        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4581,7 +4581,7 @@
         "x-app-permission": "administer_app",
         "responses": {
           "200": {
-            "description": "Projected PocketBase response (id and email only).",
+            "description": "Native account metadata.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4624,7 +4624,7 @@
       },
       "patch": {
         "operationId": "editPocketbaseSuperuser",
-        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4685,7 +4685,7 @@
       },
       "delete": {
         "operationId": "deletePocketbaseSuperuser",
-        "description": "Human native PocketBase superusers of this app, administered through its managed identity; needs Administer this app (D69). The managed identity is never listed, read, changed or removed, no human account may take its email, and no credential or token is ever returned.",
+        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -6152,7 +6152,10 @@
         "additionalProperties": false,
         "required": [
           "id",
-          "email"
+          "email",
+          "created",
+          "updated",
+          "managed"
         ],
         "properties": {
           "id": {
@@ -6161,6 +6164,18 @@
           },
           "email": {
             "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "description": "Native PocketBase UTC timestamp"
+          },
+          "updated": {
+            "type": "string",
+            "description": "Native PocketBase UTC timestamp"
+          },
+          "managed": {
+            "type": "boolean",
+            "description": "Protected platform account"
           }
         }
       },
@@ -6201,18 +6216,35 @@
         }
       },
       "SuperuserUpdate": {
-        "type": "object",
-        "additionalProperties": false,
-        "minProperties": 1,
-        "properties": {
-          "email": {
-            "type": "string"
+        "description": "Change email and/or password, or send revoke_tokens alone to invalidate existing authentication tokens without changing the password.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string",
+                "writeOnly": true
+              }
+            }
           },
-          "password": {
-            "type": "string",
-            "writeOnly": true
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "revoke_tokens"
+            ],
+            "properties": {
+              "revoke_tokens": {
+                "const": true
+              }
+            }
           }
-        }
+        ]
       },
       "DelegatedAccount": {
         "description": "Email, verified, emailVisibility, write-only password and the collection's own visible scalar fields; PocketBase validates the values.",

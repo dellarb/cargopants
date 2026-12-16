@@ -1463,7 +1463,7 @@
   /* After success: offer the app's stock admin (D76: a host can always open it from here)
    * and say what its policy is for everyone else. Nothing here changes the policy. */
   async function showLoginCreated(app, email) {
-    var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, change it from that admin, not from here.")];
+    var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, reset it on the Superusers tab.")];
     var policy = await adminUiPolicy(app.id);
     var url = adminUrl(app);
     var actions = [el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "button" }, "Close")];
@@ -1494,10 +1494,112 @@
     if (closeBtn) closeBtn.focus();
   }
 
+  function canManageSuperusers(id) {
+    var caller = state.caller || {};
+    return isHostCaller() ||
+      (caller.scope && caller.scope.app === id && caller.effective_permissions && caller.effective_permissions.administer_app) ||
+      (caller.effective_apps || []).some(function (entry) {
+        return entry.app === id && entry.permissions.administer_app;
+      });
+  }
+
+  function renderSuperusersTab(app, slot) {
+    var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/pocketbase/superusers";
+    var list = el("div");
+    var page = 1;
+    function button(label, action, kind) {
+      return el("button", { type: "button", class: "button small " + (kind || ""), onclick: action }, label);
+    }
+    slot.appendChild(el("div", { class: "card stack" },
+      el("div", { class: "row" }, el("h2", null, "Superusers"),
+        button("Create superuser", function () { edit(null); }, "primary")),
+      el("p", { class: "muted small" }, "These accounts have full access to this app in PocketBase. The platform uses its protected account to manage the app."),
+      list));
+
+    function edit(row) {
+      var email = textInput({ type: "email", value: row ? row.email : "", autocomplete: "off" });
+      var password = textInput({ type: "password", autocomplete: "new-password", maxlength: 71 });
+      var generate = checkbox("Generate a password and show it once", false);
+      generate.input.onchange = function () {
+        password.value = "";
+        password.disabled = generate.input.checked;
+      };
+      var error = el("div");
+      formDialog({
+        title: row ? "Edit superuser" : "Create superuser",
+        saveLabel: row ? "Save changes" : "Create superuser",
+        nodes: [error, field("Email", email), field(row ? "New password (leave blank to keep)" : "Password (8–71 characters)", password), generate.label],
+        action: async function () {
+          var body = {};
+          var generated = generate.input.checked;
+          if (!row || email.value.trim() !== row.email) body.email = email.value.trim();
+          if (generated) {
+            body.password = Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) {
+              return b.toString(16).padStart(2, "0");
+            }).join("");
+          } else if (password.value) body.password = password.value;
+          if (!email.value.trim() || !email.checkValidity() || (!row && !body.password) ||
+              (body.password && body.password.length < 8) || !Object.keys(body).length) {
+            error.replaceChildren(alertBox("error", null, "Enter a valid email and a password of at least 8 characters, or change one of them when editing."));
+            return false;
+          }
+          password.value = "";
+          await transport.request(row ? base + "/" + row.id : base, { method: row ? "PATCH" : "POST", body: body });
+          if (generated) {
+            setTimeout(function () { showNewToken(null, body.password, body.email || row.email); }, 0);
+          } else toast("success", row ? "Superuser updated." : "Superuser created.");
+          load();
+        },
+      });
+    }
+
+    function confirmChange(row, remove) {
+      confirmDialog({
+        title: (remove ? "Delete " : "Revoke tokens for ") + row.email + "?",
+        body: remove ? "This permanently deletes the PocketBase superuser." : "Existing tokens will stop working. The password will stay the same.",
+        confirmLabel: remove ? "Delete superuser" : "Revoke tokens",
+        danger: true,
+        action: async function () {
+          await transport.request(base + "/" + row.id, remove ? { method: "DELETE" } : { method: "PATCH", body: { revoke_tokens: true } });
+          toast("success", remove ? "Superuser deleted." : "Tokens revoked.");
+          load();
+        },
+      });
+    }
+
+    async function load() {
+      list.replaceChildren(el("p", { class: "muted" }, "Loading superusers…"));
+      try {
+        var rows = (await transport.request(base + "?page=" + page)).items;
+        var tbody = el("tbody");
+        rows.forEach(function (row) {
+          tbody.appendChild(el("tr", null,
+            el("td", null, row.email, el("div", { class: "mono small muted" }, row.id)),
+            el("td", null, api.formatDateTime(row.created)),
+            el("td", null, api.formatDateTime(row.updated)),
+            el("td", null, row.managed ? badge("Platform managed") : "Manual"),
+            el("td", null, row.managed ? "Protected" : el("div", { class: "row" },
+              button("Edit", function () { edit(row); }),
+              button("Revoke tokens", function () { confirmChange(row, false); }),
+              button("Delete", function () { confirmChange(row, true); }, "danger")))));
+        });
+        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", null,
+          el("thead", null, el("tr", null, ["Email / ID", "Created", "Updated", "Management", "Actions"].map(function (name) {
+            return el("th", null, name);
+          }))), tbody)) : el("p", null, "No more superusers."),
+          el("div", { class: "row" },
+            page > 1 ? button("Previous", function () { page--; load(); }) : null,
+            rows.length === 25 ? button("Next", function () { page++; load(); }) : null));
+      } catch (err) { list.replaceChildren(errorAlert(err)); }
+    }
+    load();
+  }
+
   var APP_TABS = [
     { id: "overview", label: "Overview" },
     { id: "releases", label: "Releases" },
     { id: "variables", label: "Variables & settings" },
+    { id: "superusers", label: "Superusers" },
     { id: "backups", label: "Backups" },
     { id: "logs", label: "Logs" },
   ];
@@ -1616,7 +1718,8 @@
     }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
-    APP_TABS.forEach(function (tab) {
+    var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || canManageSuperusers(app.id); });
+    visibleTabs.forEach(function (tab) {
       var active = tab.id === requestedTab || (!requestedTab && tab.id === "overview");
       var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
       if (active) link.setAttribute("aria-current", "page");
@@ -1625,10 +1728,11 @@
     bodySlot.appendChild(tabs);
     var tabSlot = el("div", null);
     bodySlot.appendChild(tabSlot);
-    var tab = APP_TABS.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
+    var tab = visibleTabs.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
     if (tab !== "overview") head.appendChild(badgeRow);
     if (tab === "releases") renderReleasesTab(app, tabSlot, alertSlot);
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
+    else if (tab === "superusers") renderSuperusersTab(app, tabSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
     else renderOverviewTab(app, activeView, tabSlot, alertSlot);
@@ -4443,22 +4547,22 @@
 
   /* D65: the rotated token exists only in this response, so it is shown once, in
      the same token box creation uses. Nothing is written to browser storage. */
-  function showNewToken(key, token) {
+  function showNewToken(key, token, email) {
     var shown = el("input", { type: "text", readonly: true, class: "mono", value: token || "" });
-    shown.setAttribute("aria-label", "New key token (shown once)");
+    shown.setAttribute("aria-label", email ? "Generated password" : "New key token (shown once)");
     var copyBtn = el("button", { type: "button", class: "button small" }, "Copy");
     copyBtn.addEventListener("click", function () {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(token).then(
-          function () { toast("success", "Token copied."); },
+          function () { toast("success", email ? "Password copied." : "Token copied."); },
           function () {
             shown.select();
-            toast("error", "Copy failed — copy the selected token manually.");
+            toast("error", "Copy failed — copy the selected text manually.");
           }
         );
       } else {
         shown.select();
-        toast("error", "Clipboard unavailable — copy the selected token manually.");
+        toast("error", "Clipboard unavailable — copy the selected text manually.");
       }
     });
     var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
@@ -4466,8 +4570,8 @@
       shown.value = "";
       closeModal();
     });
-    var modal = infoDialog("New token for \"" + key.name + "\"", [
-      alertBox("warning", "Shown once", "The previous token no longer works and its sessions have ended. Copy this one now; only its hash is stored."),
+    var modal = infoDialog(email ? "Password for " + email : "New token for \"" + key.name + "\"", [
+      alertBox("warning", "Shown once", email ? "Save this password now. You cannot view it again." : "The previous token no longer works and its sessions have ended. Copy this one now; only its hash is stored."),
       el("div", { class: "token-box" }, shown, el("div", { class: "row" }, copyBtn, dismissBtn)),
     ]);
     shown.focus();

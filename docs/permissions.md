@@ -114,10 +114,10 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
 | PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69 | administer_app |
-| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69 | administer_app |
+| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69, managed account read-only | administer_app |
+| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69, managed account read-only | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
-| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
+| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69, edit email/password or revoke tokens | administer_app |
 | DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
 | GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
 | PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |

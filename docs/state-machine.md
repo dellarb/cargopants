@@ -249,11 +249,16 @@ and is never reported as an activation.
 
 ## D42 delegated requests
 
-Delegated reads and writes run only against the already-running worker for
+D69 superuser operations use the ordinary request limits and wake path under
+the app operation lock. They require a deployed, enabled app and its managed
+identity, independent of collection policy or public admin access. Normal
+idle shutdown applies after the request.
+
+Other delegated reads and writes run only against the already-running worker for
 the current active version. Undeployed, disabled, dormant, exited and wrong
 generation workers return `503 pocketbase_unavailable`. Maintenance or a
-concurrent app operation returns `409 operation_in_progress`. No delegated
-call wakes a worker or retries a write. Host-only enrollment and rotation
+concurrent app operation returns `409 operation_in_progress`. Only D69 wakes a worker. No delegated
+call retries a write. Host-only enrollment and rotation
 serialize with lifecycle changes and may stop a worker to run the private
 provisioning step. Key permissions, collection policy and the managed
 identity are outside the release generation and survive activations.
