@@ -260,7 +260,10 @@
     },
     "": {
       Version: { kind: "version" },
-      "Size / uploaded": { kind: "number" },
+      PocketBase: { kind: "version" },
+      Variables: { kind: "number" },
+      Uploaded: { kind: "text" },
+      Size: { kind: "number" },
       Kind: { kind: "rank", order: ["generated", "custom", "retained"] },
       Secret: { kind: "rank", order: ["false", "true"] },
     },
@@ -2477,14 +2480,17 @@
           listSlot.appendChild(alertBox("warning", null, "No releases uploaded yet. Upload a ZIP with the Upload release button, then activate it."));
           return;
         }
-        var tableWrap = el("div", { class: "table-wrap" });
+        var tableWrap = el("div", { class: "table-wrap releases" });
         var table = el("table", null);
         table.appendChild(
-          el("tr", null, el("th", null, "Version"), el("th", null, "Manifest"), el("th", null, "Size / uploaded"), el("th", { class: "sort-blank" }, "Actions"))
+          el("thead", null, el("tr", null, el("th", null, "Version"), el("th", null, "PocketBase"),
+            el("th", null, "Variables"), el("th", null, "Uploaded"),
+            el("th", null, "Size"), el("th", { class: "sort-blank" }, "Actions")))
         );
+        var body = table.createTBody();
         var verbs = api.releaseActions(releases);
         releases.forEach(function (rel, index) {
-          table.appendChild(buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases));
+          body.appendChild(buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases));
         });
         tableWrap.appendChild(table);
         listSlot.appendChild(tableWrap);
@@ -2535,23 +2541,22 @@
     if (rel.active || rel.staged) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
     if (rel.staged) versionCell.appendChild(badge("Staged", "info"));
-    if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
-    versionCell.appendChild(el("div", { class: "mono small muted" }, rel.content_hash));
-    var manifest = rel.manifest || {};
+    var hash = rel.content_hash.replace(/^sha256:/, "");
+    versionCell.appendChild(el("div", { class: "mono small muted", title: rel.content_hash }, hash.slice(0, 12)));
     versionCell.setAttribute("data-sort", "v" + rel.version);
-    var manifestCell = el("td", { "data-sort": manifest.name || manifest.pocketbase || null });
-    if (manifest.name) manifestCell.appendChild(el("div", null, manifest.name));
-    manifestCell.appendChild(el("div", { class: "small muted" }, "PocketBase " + (manifest.pocketbase || "—")));
-    if (rel.runnable === false) manifestCell.appendChild(titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated."));
-    if (manifest.description) manifestCell.appendChild(el("div", { class: "small" }, manifest.description));
-    if (manifest.required_variables && manifest.required_variables.length) {
-      var chips = el("div", { class: "row" }, el("span", { class: "small muted" }, "requires:"));
-      manifest.required_variables.forEach(function (name) {
-        chips.appendChild(badge(name, "info"));
-      });
-      manifestCell.appendChild(chips);
-    }
-    var sizeCell = el("td", { "data-sort": String(rel.size_bytes) }, el("div", null, api.formatBytes(rel.size_bytes)), el("div", { class: "small muted" }, api.formatDateTime(rel.uploaded_at)));
+    var manifest = rel.manifest || {};
+    if (manifest.name) versionCell.appendChild(el("div", { class: "small" }, manifest.name));
+    if (manifest.description) versionCell.appendChild(el("div", { class: "small muted" }, manifest.description));
+    if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
+
+    var runtime = el("td", null, manifest.pocketbase || "—");
+    if (rel.runnable === false) runtime.appendChild(el("div", null, titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated.")));
+    var names = manifest.required_variables || [];
+    var count = badge(names.length + (names.length === 1 ? " variable" : " variables"), names.length ? "info" : "");
+    if (names.length) count.title = names.join("\n");
+    var variables = el("td", { "data-sort": String(names.length) }, count);
+    var uploaded = el("td", { "data-sort": rel.uploaded_at }, api.formatDateTime(rel.uploaded_at));
+    var sizeCell = el("td", { "data-sort": String(rel.size_bytes) }, api.formatBytes(rel.size_bytes));
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (verb) {
@@ -2585,7 +2590,7 @@
       actionRow.appendChild(badge("serving", "ok"));
     }
     actions.appendChild(actionRow);
-    return el("tr", null, versionCell, manifestCell, sizeCell, actions);
+    return el("tr", null, versionCell, runtime, variables, uploaded, sizeCell, actions);
   }
 
   /* D85/D86: both actions use the same activation endpoint. */

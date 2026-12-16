@@ -425,7 +425,15 @@ th {
 .app-list .th-sort { justify-content: flex-end; }
 td .button + .button, td .row { gap: 0.4rem; }
 td input[type="text"], td input[type="password"] { min-width: 12rem; }
-td.hash-cell .mono { word-break: break-all; }
+td.hash-cell { overflow-wrap: anywhere; }
+.releases td [title] { cursor: help; }
+.releases td:last-child .row { flex-wrap: nowrap; }
+@media (min-width: 861px) {
+  .releases td { vertical-align: middle; }
+  .releases td:nth-child(n+3) { white-space: nowrap; }
+  .releases td:last-child { width: 1%; }
+  .releases td:last-child .row { justify-content: flex-end; }
+}
 tr.staged-delete td { opacity: 0.55; text-decoration: line-through; }
 tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 
