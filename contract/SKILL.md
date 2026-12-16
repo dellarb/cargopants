@@ -640,7 +640,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   ZIPs (they contain PocketBase account data and password hashes, and secrets when
   they hold variables), have no passphrase, and are never uploaded anywhere.
   `GET …/backups/$ID/download` streams one; `DELETE …/backups/$ID` removes one.
-  Protect the data mount and every copy.
+  Protect the data mount and every copy. `POST …/backups/import` (multipart `archive`) attaches an uploaded archive of the same app to its history without restoring it (D93); an archive of another app is refused.
 - **Types.** `manual` (`POST /api/v1/apps/$APP/backups`, optional `notes`), `scheduled`
   (made by a schedule, which stores its ID and starts with its name as the notes) and
   `deploy` (before an activation replaces an existing release; notes start as

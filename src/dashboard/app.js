@@ -1364,6 +1364,37 @@
     return modal;
   }
 
+  /* Import on an app's page: the archive joins that app's own backups (D93). No new ID,
+   * hostnames or superuser, and the same name is the point. Restore applies it. */
+  function openAppImportDialog(app, onDone) {
+    var alertSlot = el("div", null);
+    var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
+    var modal = formDialog({
+      title: "Import a backup for " + app.id,
+      saveLabel: "Import backup",
+      busyLabel: "Importing…",
+      nodes: [
+        el("p", { class: "muted small" }, "Adds an archive of this app to its backups. Nothing changes until you restore it."),
+        alertSlot,
+        field("Archive (.zip)", fileInput),
+        alertBox("warning", null, "Use only trusted ZIPs. Archives are not encrypted."),
+      ],
+      action: async function () {
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          alertSlot.appendChild(alertBox("error", null, "Choose an archive first."));
+          return false;
+        }
+        var formData = new FormData();
+        formData.append("archive", new File([file], file.name || "backup.zip", { type: "application/zip" }));
+        var created = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/backups/import", { method: "POST", body: formData });
+        toast("success", "Backup " + created.short_id + " imported. Restore it when ready.");
+        if (onDone) onDone();
+      },
+    });
+    return modal;
+  }
+
   /* ---------- App detail ---------- */
 
   /* D71: create a separate human PocketBase superuser for one app, through the host-only
@@ -1960,7 +1991,7 @@
     }
 
     createBtn.addEventListener("click", openCreate);
-    importBtn.addEventListener("click", openImportDialog);
+    importBtn.addEventListener("click", function () { openAppImportDialog(app, load); });
     load();
     return card;
   }

@@ -3681,3 +3681,18 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
 - **Unchanged.** App creation (`POST /api/v1/apps`) still refuses `hostnames` for app keys
   (names are added afterwards, D64); import still keeps hostnames host-only; DNS and TLS stay
   the operator's job. No ownership challenge, DNS provider or proxy integration.
+
+### D93 — Import on an app's page attaches the archive to that app (amends D80)
+
+- **Tied to the app.** The Backups card's Import on an app's page no longer opens the new-app
+  form (no new ID, hostnames or superuser, no name clash). `POST /api/v1/apps/{id}/backups/import`
+  takes one `archive` part, verifies it as a stored backup is verified (D80, D84) and records it
+  as a backup of **that** app, with the type its metadata names and notes `Imported from <file>`.
+  It needs Administer on the app (host, or an app key), like every other backup call (D83).
+- **Same app only.** An archive whose metadata names another app is `422 validation_failed`; the
+  message points to `POST /imports`, which keeps creating new apps and never overwrites (D18).
+  The same name is the point, so it is never a conflict.
+- **No restore, no lock.** Nothing is replaced and no worker is touched; the entry is restored
+  with the existing Restore dialog (D59), which keeps its confirmation and part choice. Importing
+  the same file twice records two entries. A scheduled or deploy-type archive rotates with its
+  type (D83). No migration.

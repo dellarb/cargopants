@@ -3,7 +3,12 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D92)
+## V1 candidate (decisions D1–D93)
+
+- Import on an app's page is tied to that app (D93). `POST /apps/{id}/backups/import` verifies an
+  uploaded archive of this app and adds it to its backups; Restore applies it. No new app ID or
+  hostnames, and the same name is not an error. An archive of another app is refused and pointed
+  to the Apps page Import. No migration.
 
 - Deploy keys manage an app's external custom hostnames (D92). `POST /apps/{id}/hostnames`,
   `DELETE /apps/{id}/hostnames/{hostname}` and `PUT /apps/{id}/primary-hostname` also accept

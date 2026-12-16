@@ -725,6 +725,22 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(backup_json(&row))).into_response())
 }
 
+/// `POST /apps/{id}/backups/import`: attach an uploaded archive of **this** app to its backup
+/// list. Nothing is created, replaced or restored; Restore applies it, like any backup. An
+/// archive of another app is refused: use the new-app import for that.
+pub async fn import(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+    req: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    p.app_row(&id).await?;
+    // The client may disconnect; the attach still finishes or cleans up after itself.
+    let row = tokio::spawn(async move { p.import_backup(&id, req).await })
+        .await
+        .map_err(|e| ApiError::internal("backup import task", e))??;
+    Ok((StatusCode::CREATED, Json(backup_json(&row))).into_response())
+}
+
 /// `GET /apps/{id}/backups/{backup}/download`: stream one recorded archive as it is stored.
 pub async fn download(
     State(p): State<Arc<Platform>>,
@@ -1382,6 +1398,100 @@ impl Platform {
                 "variables": scope.variables,
                 "data": scope.data,
             }),
+        );
+        Ok(row)
+    }
+
+    /// Receive, fully verify and record one uploaded archive as a backup of `id`. It keeps the
+    /// type its metadata names (restore compares it with the history row).
+    async fn import_backup(
+        self: &Arc<Self>,
+        id: &str,
+        req: axum::extract::Request,
+    ) -> Result<db::BackupRow, ApiError> {
+        let snapshot = crypto::random_hex::<32>();
+        self.backups
+            .create_root()
+            .map_err(|e| ApiError::internal("backup import", e.kind()))?;
+        let incoming = Incoming(
+            self.backups
+                .root
+                .join(format!("{INCOMING_PREFIX}{snapshot}.{ARCHIVE_EXT}")),
+        );
+        let file_name = crate::portability::receive_archive(self, req, &incoming.0).await?;
+        let p = self.clone();
+        let (path, app) = (incoming.0.clone(), id.to_string());
+        let (metadata, size) = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + BACKUP_TIMEOUT;
+            let opened = archive::open(&path, deadline)?;
+            if opened.metadata.app_id != app {
+                return Err(ApiError::validation(format!(
+                    "this archive belongs to app {}, not {app}; use Import app on the Apps page to create an app from it",
+                    opened.metadata.app_id.chars().take(64).collect::<String>()
+                )));
+            }
+            let metadata = opened.metadata;
+            drop(opened.zip);
+            verify_archive(&p, &path, &app).map_err(ApiError::validation)?;
+            let size = fs::metadata(&path)
+                .map(|m| m.len() as i64)
+                .map_err(|e| ApiError::internal("backup import", e.kind()))?;
+            Ok::<_, ApiError>((metadata, size))
+        })
+        .await
+        .map_err(|e| ApiError::internal("backup import validation", e))??;
+        let trigger = Trigger::parse(&metadata.trigger)
+            .ok_or_else(|| ApiError::validation("the archive names an unknown backup type"))?;
+        let notes = file_name
+            .map(|n| {
+                n.chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            })
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                let n: String = n.chars().take(db::MAX_BACKUP_NOTES - 16).collect();
+                format!("Imported from {n}")
+            })
+            .or_else(|| Some("Imported archive".to_string()));
+        let row = db::BackupRow {
+            app_id: id.to_string(),
+            snapshot: snapshot.clone(),
+            trigger: trigger.as_str().to_string(),
+            release: metadata.release.clone(),
+            created_at: metadata.captured_at.clone(),
+            size_bytes: size,
+            files: metadata
+                .files
+                .keys()
+                .filter(|k| k.as_str() != archive::VARIABLES && k.as_str() != archive::IDENTITY)
+                .count() as i64,
+            variables: metadata.variables,
+            data: metadata.data,
+            schedule_id: None,
+            notes,
+            pocketbase: Some(metadata.pocketbase.clone()),
+        };
+        let dir = self.backups.dir(id, trigger);
+        self.backups
+            .create_dir(&dir)
+            .map_err(|e| ApiError::internal("backup import", e.kind()))?;
+        fs::rename(&incoming.0, self.backups.archive(id, trigger, &snapshot))
+            .map_err(|e| ApiError::internal("backup import", e.kind()))?;
+        archive::sync_dir(&dir)?;
+        let stored = row.clone();
+        if let Err(e) = self.db.run(move |c| db::insert_backup(c, &stored)).await {
+            // No row, no archive: never leave a file the history does not know.
+            let _ = fs::remove_file(self.backups.archive(id, trigger, &snapshot));
+            return Err(e.into());
+        }
+        self.logs.lifecycle(
+            id,
+            Level::Info,
+            format!("backup {} imported from an uploaded archive", &snapshot[..8]),
+            json!({"operation": "backup_import", "trigger": row.trigger, "release": row.release, "backup": snapshot, "size_bytes": size, "variables": row.variables, "data": row.data}),
         );
         Ok(row)
     }

@@ -1726,6 +1726,56 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "500": {$ref: "#/components/responses/Internal"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/backups/import:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    post:
+      tags: [backups]
+      operationId: importAppBackup
+      summary: Attach an uploaded archive of this app to its backups (D93). Host, or an app key with Administer.
+      description: |
+        Multipart with one `archive` part (`application/zip`), the same ZIP v2 a
+        backup writes. The archive is read in full and verified exactly like a
+        stored one, then recorded as a backup of **this** app with the type its
+        metadata names and notes `Imported from <file name>`. Nothing is created,
+        replaced or restored: Restore (`POST /apps/{id}/restores`) applies it,
+        and its normal confirmation and part choice apply. The archive must
+        belong to this app (`422 validation_failed` otherwise, naming the
+        archive's own app: use `POST /imports` to create an app from it) and
+        carry a PocketBase runtime this image bundles (`422 incompatible_runtime`).
+        Importing the same archive twice records two entries. An imported
+        scheduled or deploy-type archive rotates with its type like any other.
+        No worker is touched and no operation lock is taken.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host, app]
+      x-app-permission: administer_app
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [archive]
+              properties:
+                archive: {type: string, format: binary}
+      responses:
+        "201":
+          description: The recorded archive.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BackupEntry"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/backups/{backup}:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"

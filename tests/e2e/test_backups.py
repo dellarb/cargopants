@@ -34,6 +34,17 @@ def read_data(pb_data):
     return (row[0] if row else None), (upload.read_text() if upload.exists() else None)
 
 
+def archive_body(blob, name="notes-backup.zip"):
+    boundary = "backup-import-e2e-boundary"
+    chunks = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="{name}"\r\n'
+        'Content-Type: application/zip\r\n\r\n'.encode(),
+        blob,
+        f"\r\n--{boundary}--\r\n".encode(),
+    ]
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
 class LocalBackups(unittest.TestCase):
     def gateway(self, root, **kw):
         gw = Gateway(root / "data", **kw)
@@ -157,6 +168,48 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(s, 200)
             for needle in ("Backups", "/backups", "/restores", "Restore this backup"):
                 self.assertIn(needle, js)
+
+    def test_importing_an_archive_on_an_app_attaches_it_to_that_app(self):
+        """D93: the same name is the point; the archive joins the app's backups, then restores."""
+        with Workdir() as root:
+            gw = self.provision(self.gateway(root))
+            self.deploy(gw, "notes", "1.0.0")
+            pb_data = gw.data / "apps" / "notes" / "pb_data"
+            write_data(pb_data, "before")
+            s, _, made = gw.api("POST", "/api/v1/apps/notes/backups", {})
+            self.assertEqual(s, 201, made)
+            s, _, blob = http(gw.port, "GET", f"/api/v1/apps/notes/backups/{made['id']}/download",
+                              MGMT_HOST, None, BOOTSTRAP, timeout=60, raw=True)
+            self.assertEqual(s, 200)
+            self.assertEqual(gw.api("DELETE", f"/api/v1/apps/notes/backups/{made['id']}")[0], 204)
+            write_data(pb_data, "after")
+
+            body, ctype = archive_body(blob)
+            s, _, row = http(gw.port, "POST", "/api/v1/apps/notes/backups/import", MGMT_HOST, body,
+                             BOOTSTRAP, {"Content-Type": ctype}, timeout=60)
+            self.assertEqual((s, row["type"], row["release"], row["notes"], row["variables"], row["data"]),
+                             (201, "manual", "1.0.0", "Imported from notes-backup.zip", True, True), row)
+            self.assertNotEqual(row["id"], made["id"])
+            self.assertEqual([b["id"] for b in self.settings(gw)["backups"]], [row["id"]])
+            self.assertTrue((self.backups_dir(gw, trigger="manual") / f"{row['id']}.zip").is_file())
+
+            s, _, result = gw.api("POST", "/api/v1/apps/notes/restores", {"id": row["id"], "confirm": True})
+            self.assertEqual((s, result["outcome"]), (200, "restored"), result)
+            self.assertEqual(read_data(pb_data), ("before", "before"))
+
+            # Another app's archive is refused, naming where to import it as a new app.
+            gw.create_app("other")
+            s, _, b = http(gw.port, "POST", "/api/v1/apps/other/backups/import", MGMT_HOST, body,
+                           BOOTSTRAP, {"Content-Type": ctype}, timeout=60)
+            self.assertEqual(s, 422, b)
+            self.assertIn("belongs to app notes", b["error"]["message"])
+            self.assertEqual(gw.api("GET", "/api/v1/apps/other/backups")[2]["backups"], [])
+            self.assertEqual([p.name for p in gw.data.joinpath("backups").glob(".incoming-*")], [])
+            # Not a ZIP, and no archive part.
+            junk, ctype2 = archive_body(b"not a zip")
+            s, _, b = http(gw.port, "POST", "/api/v1/apps/notes/backups/import", MGMT_HOST, junk,
+                           BOOTSTRAP, {"Content-Type": ctype2}, timeout=60)
+            self.assertIn(s, (400, 422), b)
 
     def test_restore_rebuilds_a_missing_or_damaged_release(self):
         """D81: a self-contained archive restores even when the app's own release is gone."""

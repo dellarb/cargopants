@@ -194,6 +194,82 @@ fn multipart_error(e: multer::Error) -> ApiError {
     }
 }
 
+/// Receive a body of exactly one `archive` part into `dest` (created new, 0600) and return
+/// the client's file name for it. Used by the per-app backup import, which has no options.
+pub(crate) async fn receive_archive(
+    p: &Platform,
+    req: Request,
+    dest: &Path,
+) -> Result<Option<String>, ApiError> {
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| media_error("send multipart/form-data with an archive part"))?;
+    let boundary = multer::parse_boundary(content_type)
+        .map_err(|_| media_error("send multipart/form-data with a boundary"))?;
+    let max_upload = archive::ARCHIVE_BYTES + 64 * 1024;
+    if let Some(len) = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if len > max_upload {
+            return Err(limit("the import upload exceeds its size limits"));
+        }
+        p.check_space(len)?;
+    }
+    let constraints = Constraints::new()
+        .allowed_fields(vec!["archive"])
+        .size_limit(
+            SizeLimit::new()
+                .whole_stream(max_upload)
+                .for_field("archive", archive::ARCHIVE_BYTES),
+        );
+    let mut multipart =
+        Multipart::with_constraints(req.into_body().into_data_stream(), boundary, constraints);
+    tokio::time::timeout(UPLOAD_TIMEOUT, async {
+        let mut name = None;
+        let mut received = false;
+        while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+            if field.name() != Some("archive") || received {
+                return Err(ApiError::bad_request("send exactly one archive part"));
+            }
+            if field.content_type().map(|m| m.essence_str()) != Some("application/zip") {
+                return Err(media_error("the archive part must be application/zip"));
+            }
+            name = field.file_name().map(str::to_string);
+            p.check_space(SPACE_BLOCK)?;
+            let out = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(dest)
+                .map_err(io_error)?;
+            let mut out = tokio::fs::File::from_std(out);
+            while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+                for bytes in chunk.chunks(64 * 1024) {
+                    let _space =
+                        p.reserve_space((bytes.len() as u64).next_multiple_of(SPACE_BLOCK))?;
+                    out.write_all(bytes).await.map_err(io_error)?;
+                    out.flush().await.map_err(io_error)?;
+                }
+            }
+            out.flush().await.map_err(io_error)?;
+            out.sync_all().await.map_err(io_error)?;
+            p.check_space(0)?;
+            received = true;
+        }
+        if !received {
+            return Err(ApiError::bad_request("missing archive part"));
+        }
+        Ok(name)
+    })
+    .await
+    .map_err(|_| ApiError::bad_request("the import upload was not received within 600 s"))?
+}
+
 pub(crate) async fn import(
     State(p): State<Arc<Platform>>,
     axum::Extension(caller): axum::Extension<crate::api::Caller>,
