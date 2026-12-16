@@ -100,6 +100,27 @@
     return node;
   }
 
+  function updateAppStatus(st, runtime, status) {
+    var off = st.mode === "disabled";
+    updateText(runtime, off ? "disabled" : st.runtime);
+    runtime.classList.toggle("ok", !off && st.runtime === "running" && st.health === "ok");
+    runtime.classList.toggle("bad", off);
+    var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
+    if (st.health === "start_failed" || st.health === "degraded") {
+      detail = [detail, st.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
+    }
+    updateText(status, detail);
+  }
+
+  function pendingReleasesLink(id, stagedCount) {
+    return el("a", {
+      class: "badge warn releases-pending",
+      href: tabHref(id, "releases"),
+      title: "Open Releases for " + id,
+      "aria-label": stagedCount + " staged release" + (stagedCount === 1 ? "" : "s") + " pending for " + id,
+    }, warningIcon(), document.createTextNode(stagedCount + " staged"));
+  }
+
   /* Status chips in reading order: is it running, is it deployed, how does it
    * wake, and how did its last start go. Each carries a tooltip naming the field. */
   function stateBadges(appState) {
@@ -1115,15 +1136,7 @@
       var hostUrl = appUrl(app.hostname);
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
       updateText(hostLink, app.hostname);
-      var off = st.mode === "disabled";
-      updateText(runtime, off ? "disabled" : st.runtime);
-      runtime.classList.toggle("ok", !off && st.runtime === "running" && st.health === "ok");
-      runtime.classList.toggle("bad", off);
-      var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
-      if (st.health === "start_failed" || st.health === "degraded") {
-        detail = [detail, st.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
-      }
-      updateText(status, detail);
+      updateAppStatus(st, runtime, status);
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
       /* D86: flag staged releases awaiting promotion; rebuild only on change,
@@ -1136,12 +1149,7 @@
         // The cell sorts by how many are pending, never by the rendered label.
         cellReleases.setAttribute("data-sort", String(stagedCount));
         if (stagedCount) {
-          staged.appendChild(el("a", {
-            class: "badge warn releases-pending",
-            href: tabHref(id, "releases"),
-            title: "Open Releases for " + id,
-            "aria-label": stagedCount + " staged release" + (stagedCount === 1 ? "" : "s") + " pending for " + id,
-          }, warningIcon(), document.createTextNode(stagedCount + " staged")));
+          staged.appendChild(pendingReleasesLink(id, stagedCount));
         } else {
           staged.appendChild(document.createTextNode("—"));
         }
@@ -1373,7 +1381,7 @@
       saveLabel: "Create login",
       busyLabel: "Creating…",
       nodes: [
-        el("p", { class: "muted small" }, "A separate human superuser of this app's own PocketBase, for signing in to its admin dashboard at /_/ yourself. The platform's private managed account is never shown, used for your sign-in, or changed here; an email that already exists is refused rather than reset."),
+        el("p", { class: "muted small" }, "Create a PocketBase superuser for this app with an unused email address."),
         alertSlot,
         el("div", { class: "form-grid" },
           el("div", { class: "full" }, field("Email", emailInput)),
@@ -1497,7 +1505,7 @@
     var badgeRow = el("div", { class: "badges" });
     head.appendChild(titleRow);
     head.appendChild(hostLine);
-    head.appendChild(badgeRow);
+
     page.appendChild(head);
     var alertSlot = el("div", null);
     var bodySlot = el("div", null);
@@ -1587,6 +1595,7 @@
     var tabSlot = el("div", null);
     bodySlot.appendChild(tabSlot);
     var tab = APP_TABS.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
+    if (tab !== "overview") head.appendChild(badgeRow);
     if (tab === "releases") renderReleasesTab(app, tabSlot, alertSlot);
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
@@ -1603,7 +1612,7 @@
   function renderOverviewTab(app, activeView, slot, alertSlot) {
     var wrap = el("div", { class: "stack" });
     var st = app.state || {};
-    var statusCard = el("div", { class: "card" });
+    var statusCard = el("div", { class: "card overview-status" });
     if (isHostCaller()) {
       var loginBtn = el("button", { type: "button", class: "button primary small" }, "Create PocketBase login");
       loginBtn.addEventListener("click", function () { openCreateLoginDialog(app); });
@@ -1619,66 +1628,62 @@
     } else {
       statusCard.appendChild(el("h2", null, "Status"));
     }
-    statusCard.appendChild(
-      kvList([
-        ["Lifecycle", st.lifecycle || "—"],
-        ["Mode (PLATFORM_MODE)", st.mode || "—"],
-        ["Health of last start", st.health || "—"],
-        ["Runtime", st.runtime || "—"],
-        ["Active release", st.active_version ? "v" + st.active_version : "none (undeployed — hostname answers 503)"],
-        ["PocketBase", app.pocketbase || "—"],
-        ["Primary hostname", appHostnameLink(app.hostname, "mono app-url")],
-        ["Created", api.formatDateTime(app.created_at)],
-      ])
-    );
-    if (isHostCaller()) {
-      statusCard.appendChild(el("p", { class: "small muted" }, "Create PocketBase login adds a separate human superuser for this app's own admin (/_/), with an email and password you choose. The platform's private managed account is never used for your sign-in."));
-    }
+    var runtime = badge("", "dot");
+    var detail = el("span", { class: "app-status-detail" });
+    updateAppStatus(st, runtime, detail);
+    var release = el("div", { class: "row" }, el("span", { class: "mono" }, st.active_version || "—"));
+    if (app.staged_releases) release.appendChild(pendingReleasesLink(app.id, app.staged_releases));
+    statusCard.appendChild(kvList([
+      ["Runtime", el("div", null, runtime, detail)],
+      ["Mode", st.mode],
+      ["Active release", release],
+      ["PocketBase", app.pocketbase],
+      ["Created", api.formatDateTime(app.created_at)],
+    ]));
     wrap.appendChild(statusCard);
     wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "overview"); }));
 
     var res = app.resources;
-    var resCard = el("div", { class: "card" });
+    var resCard = el("div", { class: "card overview-resources" });
     resCard.appendChild(el("h2", null, "Live resources"));
     if (!res) {
-      resCard.appendChild(el("p", { class: "muted" }, "No live sample attached to this response. Re-open the app or refresh — a single-app read refreshes storage."));
+      resCard.appendChild(el("p", { class: "muted" }, "Refresh to check resource usage."));
     } else {
       var storage = res.storage_bytes || {};
       resCard.appendChild(
         kvList([
-          ["Memory (RSS)", res.rss_bytes ? api.formatBytes(res.rss_bytes) : "— (not running)", ],
-          ["CPU (sampled)", res.cpu_percent === null || res.cpu_percent === undefined ? "—" : Math.round(res.cpu_percent * 10) / 10 + "%"],
+          ["Memory (RSS)", res.rss_bytes ? api.formatBytes(res.rss_bytes) : "—"],
+          ["Memory limit (reactive)", res.memory_limit_bytes ? api.formatBytes(res.memory_limit_bytes) : "unlimited"],
+          ["CPU", res.cpu_percent === null || res.cpu_percent === undefined ? "—" : Math.round(res.cpu_percent * 10) / 10 + "%"],
           ["Uptime", res.uptime_seconds ? res.uptime_seconds + " s" : "—"],
-          ["Last activity", api.formatDateTime(res.last_activity_at)],
-          ["HTTP in flight", String(res.http_inflight !== undefined ? res.http_inflight : "—")],
-          ["SSE streams", String(res.sse_streams !== undefined ? res.sse_streams : "—")],
-          ["Next wake", res.next_wake_at ? api.formatDateTime(res.next_wake_at) : "— (none planned under the default gate)"],
           ["Storage: data", api.formatBytes(storage.data)],
           ["Storage: releases", api.formatBytes(storage.releases)],
           ["Storage: logs", api.formatBytes(storage.logs)],
           ["Storage allowance", res.storage_allowance_bytes ? api.formatBytes(res.storage_allowance_bytes) : "unlimited"],
-          ["Memory limit", res.memory_limit_bytes ? api.formatBytes(res.memory_limit_bytes) + " (reactive, not a hard quota)" : "unlimited"],
+          ["HTTP in flight", String(res.http_inflight !== undefined ? res.http_inflight : "—")],
+          ["SSE streams", String(res.sse_streams !== undefined ? res.sse_streams : "—")],
+          ["Last activity", api.formatDateTime(res.last_activity_at)],
+          ["Next wake", res.next_wake_at ? api.formatDateTime(res.next_wake_at) : "—"],
         ])
       );
       if (res.storage_over_allowance) {
-        resCard.appendChild(alertBox("warning", "Over storage allowance", "The last sample exceeded PLATFORM_STORAGE_ALLOWANCE. A running worker over its allowance is terminated reactively and may wake again after a cooldown."));
+        resCard.appendChild(alertBox("warning", "Over storage allowance", "Workers over the limit are stopped and may restart after a cooldown."));
       }
       var jobs = res.scheduled_jobs;
       if (jobs) {
-        resCard.appendChild(el("h3", null, "Scheduled jobs"));
-        var jobBits = el("div", { class: "row" });
+        var jobBits = el("div", { class: "row" }, el("h3", null, "Scheduled jobs"));
         jobBits.appendChild(badge(jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""));
         jobBits.appendChild(badge(jobs.running + " running", ""));
         resCard.appendChild(jobBits);
         if (jobs.reason) resCard.appendChild(el("p", { class: "small muted" }, jobs.reason));
         if (jobs.jobs && jobs.jobs.length) {
-          var jobList = el("ul", null);
+          var body = el("tbody", null);
           jobs.jobs.forEach(function (job) {
-            jobList.appendChild(el("li", null, el("span", { class: "mono" }, job.id), document.createTextNode(" — "), el("span", { class: "mono" }, job.expression)));
+            body.appendChild(el("tr", null, el("td", { class: "mono" }, job.id), el("td", { class: "mono" }, job.expression)));
           });
-          resCard.appendChild(jobList);
+          resCard.appendChild(el("div", { class: "table-wrap" }, el("table", { class: "table" },
+            el("thead", null, el("tr", null, el("th", null, "Job"), el("th", null, "Schedule"))), body)));
         }
-        resCard.appendChild(el("p", { class: "small muted" }, "PocketBase runs the jobs. Unless the host setting lets scheduled apps sleep, an on-demand app with known jobs is kept awake instead of sleeping between runs; schedules that cannot be reliably detected should use the always-on mode. Missed runs are not caught up."));
       }
     }
     wrap.appendChild(resCard);
@@ -1690,7 +1695,7 @@
     } else if (activeView.in_progress && activeView.intent) {
       var intent = activeView.intent;
       actCard.appendChild(el("div", { class: "row" }, badge("in progress", "warn")));
-      actCard.appendChild(el("p", { class: "small" }, "Attempt " + intent.attempt_id + " for v" + intent.attempted_version + " started " + api.formatDateTime(intent.started_at) + ". Poll GET /active after a timed-out activation to follow it."));
+      actCard.appendChild(el("p", { class: "small" }, "Attempt " + intent.attempt_id + " for v" + intent.attempted_version + " started " + api.formatDateTime(intent.started_at) + "."));
     } else if (activeView.last) {
       var last = activeView.last;
       var row = el("div", { class: "row" });
@@ -2747,7 +2752,6 @@
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add hostname");
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Hostnames"), el("div", { class: "card-head-actions" }, addBtn)));
     addBtn.addEventListener("click", openAddHostnameDialog);
-    card.appendChild(el("p", { class: "muted small" }, "Every name below routes to this app at once. Primary is a label only: changing it redirects nothing, restarts no worker and leaves PocketBase's own URL settings alone. DNS and certificates are yours to provide."));
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", { class: "table" });
     table.appendChild(el("thead", null, el("tr", null, el("th", null, "Hostname"), el("th", null, "Kind"), el("th", { class: "sort-blank" }, ""))));

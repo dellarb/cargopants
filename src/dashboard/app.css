@@ -991,3 +991,17 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 .row-actions { white-space: nowrap; text-align: right; }
 .row-actions .button + .button { margin-left: 0.35rem; }
 .modal-wide { max-width: 34rem; max-height: 90vh; overflow-y: auto; }
+
+.overview-status .kv { grid-template-columns: 1fr 1fr 1.6fr 1fr 1.5fr; }
+.overview-resources .kv { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.overview-resources .kv + .row {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+.overview-resources .row h3 { margin: 0 auto 0 0; }
+.overview-resources td { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .overview-status .kv, .overview-resources .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-status .kv > :nth-child(3) { grid-column: 1 / -1; }
+}
