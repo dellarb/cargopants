@@ -2482,8 +2482,9 @@
         table.appendChild(
           el("tr", null, el("th", null, "Version"), el("th", null, "Manifest"), el("th", null, "Size / uploaded"), el("th", { class: "sort-blank" }, "Actions"))
         );
-        releases.forEach(function (rel) {
-          table.appendChild(buildReleaseRow(app, rel, alertSlot, loadReleases));
+        var verbs = api.releaseActions(releases);
+        releases.forEach(function (rel, index) {
+          table.appendChild(buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases));
         });
         tableWrap.appendChild(table);
         listSlot.appendChild(tableWrap);
@@ -2528,7 +2529,7 @@
     return wrap;
   }
 
-  function buildReleaseRow(app, rel, alertSlot, reload) {
+  function buildReleaseRow(app, rel, verb, alertSlot, reload) {
     var versionCell = el("td", { class: "hash-cell" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
     if (rel.active || rel.staged) versionCell.appendChild(document.createTextNode(" "));
@@ -2553,10 +2554,8 @@
     var sizeCell = el("td", { "data-sort": String(rel.size_bytes) }, el("div", null, api.formatBytes(rel.size_bytes)), el("div", { class: "small muted" }, api.formatDateTime(rel.uploaded_at)));
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
-    if (!rel.active) {
-      /* D86: a release that served before is a rollback; a staged one is promoted. */
-      var rollback = !rel.staged;
-      var verb = rel.staged ? "Promote" : "Rollback";
+    if (verb) {
+      var rollback = verb === "Rollback";
       var activateBtn = el("button", { type: "button", class: "button small " + (rollback ? "danger" : "primary") }, verb);
       if (rel.runnable === false) {
         activateBtn.disabled = true;
@@ -2589,8 +2588,7 @@
     return el("tr", null, versionCell, manifestCell, sizeCell, actions);
   }
 
-  /* D85/D86: Promote and Rollback are the same activation, named for a release that
-   * was never active (Promote) or served before (Rollback). */
+  /* D85/D86: both actions use the same activation endpoint. */
   async function activateReleaseFlow(app, version, alertSlot, reload, verb) {
     verb = verb || "Activate";
     var rollback = verb === "Rollback";

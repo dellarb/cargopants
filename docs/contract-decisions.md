@@ -3518,7 +3518,8 @@ curated catalogue and each app is pinned to one exact version of it.
 - **Purpose.** The dashboard's Apps page shows a Releases column flagging any app with a
   staged release awaiting promotion, linking to its Releases tab. Display only.
 - **Rollback label.** An inactive release that has been active before is offered in the
-  dashboard as **Rollback** (danger styling), where a staged release stays **Promote** (D85).
+  dashboard as **Rollback** (danger styling), as is a staged release uploaded before
+  the active release. Other staged releases show **Promote**, including before first activation.
   It is the same `PUT /active` with the same pre-activation deploy backup, health check and
   code recovery; only the label and warnings differ. The confirmation warns in red that a
   rollback does not undo data migrations and may fail against data the newer release changed,

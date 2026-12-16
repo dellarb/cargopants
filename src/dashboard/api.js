@@ -452,6 +452,15 @@
     return unescape(encodeURIComponent(str)).length;
   }
 
+  /* D86: the release list arrives newest first, before any table sorting. */
+  function releaseActions(releases) {
+    var active = releases.findIndex(function (rel) { return rel.active; });
+    return releases.map(function (rel, index) {
+      if (rel.active) return null;
+      return rel.staged && (active < 0 || index < active) ? "Promote" : "Rollback";
+    });
+  }
+
   function formatBytes(n) {
     if (n === null || n === undefined) return "—";
     var num = Number(n);
@@ -818,6 +827,7 @@
     pocketBaseAdminLink: pocketBaseAdminLink,
     lifecycleActions: lifecycleActions,
     messageOf: messageOf,
+    releaseActions: releaseActions,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,
     logLine: logLine,

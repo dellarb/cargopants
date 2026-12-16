@@ -611,3 +611,11 @@ test("a form control's snapshot tells an edited dialog from an untouched one", (
   assert.equal(api.controlsDirty([{ ...text("x"), disabled: true }, box(true), sel([true, false])], baseline), false);
   assert.equal(api.controlsDirty([], []), false);
 });
+
+test("older staged uploads offer rollback even if never activated", () => {
+  const staged = { staged: true };
+  const prior = { staged: false };
+  assert.deepEqual(api.releaseActions([staged, prior, { active: true }, staged, prior]),
+    ["Promote", "Rollback", null, "Rollback", "Rollback"]);
+  assert.deepEqual(api.releaseActions([staged, staged]), ["Promote", "Promote"]);
+});
