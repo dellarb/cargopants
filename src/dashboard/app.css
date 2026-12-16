@@ -430,7 +430,7 @@ td.hash-cell { overflow-wrap: anywhere; }
 .releases td:last-child .row { flex-wrap: nowrap; }
 @media (min-width: 861px) {
   .releases td { vertical-align: middle; }
-  .releases td:nth-child(n+3) { white-space: nowrap; }
+  .releases td:nth-child(n+4) { white-space: nowrap; }
   .releases td:last-child { width: 1%; }
   .releases td:last-child .row { justify-content: flex-end; }
 }

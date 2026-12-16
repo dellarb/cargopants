@@ -2519,7 +2519,7 @@
         var tableWrap = el("div", { class: "table-wrap releases" });
         var table = el("table", null);
         table.appendChild(
-          el("thead", null, el("tr", null, el("th", null, "Version"), el("th", null, "PocketBase"),
+          el("thead", null, el("tr", null, el("th", null, "Version"), el("th", null, "Name / description"), el("th", null, "PocketBase"),
             el("th", null, "Variables"), el("th", null, "Uploaded"),
             el("th", null, "Size"), el("th", { class: "sort-blank" }, "Actions")))
         );
@@ -2572,7 +2572,7 @@
   }
 
   function buildReleaseRow(app, rel, verb, alertSlot, reload) {
-    var versionCell = el("td", { class: "hash-cell" });
+    var versionCell = el("td", { class: "hash-cell", "data-label": "Version" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
     if (rel.active || (rel.staged && verb === "Deploy")) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("active", "ok"));
@@ -2581,18 +2581,19 @@
     versionCell.appendChild(el("div", { class: "mono small muted", title: rel.content_hash }, hash.slice(0, 12)));
     versionCell.setAttribute("data-sort", "v" + rel.version);
     var manifest = rel.manifest || {};
-    if (manifest.name) versionCell.appendChild(el("div", { class: "small" }, manifest.name));
-    if (manifest.description) versionCell.appendChild(el("div", { class: "small muted" }, manifest.description));
-    if (rel.release_notes) versionCell.appendChild(releaseNote(rel.release_notes));
+    var details = el("td", { "data-label": "Name / description" });
+    if (manifest.name) details.appendChild(el("div", { class: "small" }, manifest.name));
+    if (manifest.description) details.appendChild(el("div", { class: "small muted" }, manifest.description));
+    if (rel.release_notes) details.appendChild(releaseNote(rel.release_notes));
 
-    var runtime = el("td", null, manifest.pocketbase || "—");
+    var runtime = el("td", { "data-label": "PocketBase" }, manifest.pocketbase || "—");
     if (rel.runnable === false) runtime.appendChild(el("div", null, titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated.")));
     var names = manifest.required_variables || [];
     var count = badge(names.length + (names.length === 1 ? " variable" : " variables"), names.length ? "info" : "");
     if (names.length) count.title = names.join("\n");
-    var variables = el("td", { "data-sort": String(names.length) }, count);
-    var uploaded = el("td", { "data-sort": rel.uploaded_at }, api.formatDateTime(rel.uploaded_at));
-    var sizeCell = el("td", { "data-sort": String(rel.size_bytes) }, api.formatBytes(rel.size_bytes));
+    var variables = el("td", { "data-sort": String(names.length), "data-label": "Variables" }, count);
+    var uploaded = el("td", { "data-sort": rel.uploaded_at, "data-label": "Uploaded" }, api.formatDateTime(rel.uploaded_at));
+    var sizeCell = el("td", { "data-sort": String(rel.size_bytes), "data-label": "Size" }, api.formatBytes(rel.size_bytes));
     var actions = el("td", { "data-label": "" });
     var actionRow = el("div", { class: "row" });
     if (verb) {
@@ -2626,7 +2627,7 @@
       actionRow.appendChild(badge("serving", "ok"));
     }
     actions.appendChild(actionRow);
-    return el("tr", null, versionCell, runtime, variables, uploaded, sizeCell, actions);
+    return el("tr", null, versionCell, details, runtime, variables, uploaded, sizeCell, actions);
   }
 
   /* D85/D86: both actions use the same activation endpoint. */
