@@ -498,7 +498,12 @@ int main(int argc, char **argv) {
         if (setsid() < 0) die("worker session");
         umask(077);
         if (chdir(job) < 0) die("chdir");
-        if (clearenv() || setenv("HOME", job, 1) || setenv("TMPDIR", job, 1) || setenv("TZ", "UTC", 1) || setenv("LC_ALL", "C", 1)) die("environment");
+        /* Add-on workers have a fixed environment independent of PocketBase's
+         * variable policy. absolute() leaves room for both prefixes. */
+        char home[MAX_ARG], tmpdir[MAX_ARG];
+        snprintf(home, sizeof home, "HOME=%s", job);
+        snprintf(tmpdir, sizeof tmpdir, "TMPDIR=%s", job);
+        char *env[] = {home, tmpdir, "TZ=UTC", "LC_ALL=C", NULL};
         /* Only stdin, stdout and stderr survive. */
         for (int fd = 0; fd < 3; fd++) if (fcntl(fd, F_GETFD) < 0) { fprintf(stderr, "standard streams missing\n"); return 125; }
         if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) die("close_range");
@@ -524,7 +529,7 @@ int main(int argc, char **argv) {
         }
         filter(3);
         char *args[] = {worker, NULL};
-        execv(worker, args);
+        execve(worker, args, env);
         die("exec add-on worker");
     }
     if (argc == 6 && !strcmp(argv[1], "native-log")) {

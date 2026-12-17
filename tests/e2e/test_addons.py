@@ -358,12 +358,16 @@ class Isolation(unittest.TestCase):
             return dict(l.split("=", 1) for l in p.stdout.splitlines() if "=" in l and not l.startswith("env=")), p
 
     def test_worker_identity_privileges_and_limits(self):
-        r, p = self.run_probe(["id", "caps", "env", "fds", "rlimits", "fork", "net", "fill /tmp/x"])
+        r, p = self.run_probe(["id", "caps", "env", "cwd", "fds", "rlimits", "fork", "net", "fill /tmp/x"])
         self.assertIn("uid=60005 euid=60005 gid=60005 egid=60005 groups=0", p.stdout)
         for cap in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
             self.assertEqual(int(r[cap], 16), 0, cap)
         self.assertEqual((r["NoNewPrivs"], r["Seccomp"]), ("1", "2"))
         self.assertEqual(r["env_count"], "4", p.stdout)
+        self.assertCountEqual(
+            [line[4:] for line in p.stdout.splitlines() if line.startswith("env=")],
+            ["HOME=" + r["cwd"], "TMPDIR=" + r["cwd"], "TZ=UTC", "LC_ALL=C"],
+        )
         self.assertEqual(r["fds"], "3")
         self.assertEqual((r["rlimit_as"], r["rlimit_fsize"], r["rlimit_nproc"], r["rlimit_nofile"]), (str(512 << 20), "0", "8", "16"))
         self.assertIn("not permitted", r["fork"])
