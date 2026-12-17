@@ -72,6 +72,8 @@ pub(crate) fn config_changes(
 ) -> Result<Vec<db::VarChange>, ApiError> {
     // D51: a hostname is never carried; hostnames are the destination's own.
     settings.remove("PLATFORM_HOSTNAME");
+    // D94: even an externally constructed archive cannot grant an add-on.
+    settings.retain(|name, _| crate::addons::grant_for(name).is_none());
     if let Some(security) = security {
         for (name, value) in [
             ("PLATFORM_ADMIN_UI", &security.admin_ui),

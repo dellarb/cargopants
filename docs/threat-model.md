@@ -52,7 +52,7 @@ Each must be backed by a test.
 | I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
-| I18 | Default-off egress denies worker connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
+| I18 | Default-off egress denies network connects. The private add-on socketpair is broker-local (D94). With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
 | I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
@@ -248,7 +248,7 @@ read another UID's `/proc` environ or memory, signal, ptrace, exec, fork or
 run `$os.cmd` from a hook, query a sibling database, reach the management
 API or a sibling port over loopback or hostname, and reach private, LAN or
 `169.254.169.254` metadata targets or DNS were all refused. With egress off
-(the default) every connect was denied; with egress on for one app only,
+(the default) every outbound network connect was denied; with egress on for one app only,
 `example.com` worked by design while loopback sibling and management ports,
 the LAN gateway, metadata and sibling and management hostnames stayed
 refused by the broker.
@@ -297,3 +297,21 @@ these controls.
 | LAN egress (optional reach into a private network) | off by default and subordinate to egress (D66): with ordinary egress off, a LAN grant allows nothing. Enforced by the same broker, at connect time, on the destination the worker resolved. |
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |
+
+## Trusted add-ons (D94)
+
+Any code running in the app can use its grants. Hosts should review hooks
+before enabling them and again when changing releases. Hooks must authenticate
+their own callers and treat text, embedded files, names and links as untrusted.
+An app cannot choose another caller identity, worker executable or filesystem
+path. The broker supplies the identity and the gateway checks the current
+grant before upload and again before dispatch. Import and restore cannot
+confer a grant.
+
+PDFium processes hostile bytes outside the gateway and PocketBase. Each
+call gets a separate UID/GID, cleared environment, no capabilities, no
+network sockets, limited resources and a private scratch directory. D49
+applies with the same optional Landlock layer. Without it, world-readable
+image files are visible. Keep secrets out of them. Workers share the host
+kernel and container memory budget. Concurrent calls may compete for RAM
+and the two global slots. The limits bound work but do not ensure fairness.

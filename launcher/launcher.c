@@ -9,6 +9,7 @@
  *                      < NAME=VALUE\0...   (I8; D35-D37, D49)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR LANDLOCK  (D6: no TCP)
  *   launcher native-log GATEWAY DATA_DIR LANDLOCK QUERY   (D82: execs `GATEWAY native-log-read DATA_DIR QUERY`)
+ *   launcher addon     WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK   (D94: one add-on call; stdin/stdout/stderr only)
  *
  * D49: the gateway starts this program already switched to the app's own uid/gid (one
  * persistent pair per app, no supplementary groups). The launcher refuses to run unless that
@@ -16,10 +17,10 @@
  * range, never root or the gateway) with every capability set empty; no_new_privs then keeps
  * it that way. Filesystem isolation is ordinary ownership and modes on ./data; LANDLOCK `on`
  * adds the Landlock policy below as a second layer (`off` when the gateway's isolation mode
- * does not use it). Network isolation never depends on Landlock: in serve mode bind(2) (and,
- * with EGRESS `on`, connect(2)) is a seccomp user notification decided by the gateway's broker
+ * does not use it). Network isolation never depends on Landlock: in serve mode bind(2) and
+ * connect(2) are seccomp user notifications decided by the gateway's broker
  * over fd 3, which binds or connects its own socket to a checked address; with EGRESS `off`
- * connect(2) is refused by the filter itself. Provision mode refuses bind, listen and connect.
+ * only the private add-on channel is available. Provision mode refuses bind, listen and connect.
  *
  * D43: the gateway forwards the resolved client address of each request in the Remote-Address
  * header. Stock PocketBase is told to read exactly that header by the image-owned provisioning
@@ -32,6 +33,15 @@
  * so the -wal/-shm side files that opening a WAL database creates are the app's own, never the
  * gateway's (which also holds DAC_OVERRIDE). It has the worker's hardening and Landlock policy
  * (pb_data plus the loader's libraries only) and no TCP.
+ *
+ * D94: addon mode runs one bundled add-on worker for one call as an add-on identity (a separate
+ * range from every app, never an app's uid or gid): no capabilities, no network of any kind
+ * (socket(2) itself is refused), no file data written (RLIMIT_FSIZE 0), a bounded address space,
+ * CPU time, descriptors and processes, an empty environment, and only the three inherited
+ * standard streams. The job directory is its working directory and the only place it may
+ * name besides the worker's own directory and the system libraries. LANDLOCK `on` adds the
+ * Landlock policy as a second layer; with `off` the identity separation, ownership and modes
+ * of ./data and the seccomp filter are the boundary (the same as the app workers, D49).
  *
  * MEMORY is 0 (unlimited) or bytes (D37): RLIMIT_DATA backstop plus a GOMEMLIMIT target.
  *
@@ -104,7 +114,7 @@ static void deny(scmp_filter_ctx ctx, const char *name, uint32_t action) {
     if (nr != __NR_SCMP_ERROR)
         check(seccomp_rule_add(ctx,action,nr,0),name);
 }
-/* mode: 0 provision (no TCP at all), 1 serve egress off, 2 serve egress on. */
+/* mode: 0 provision (no TCP at all), 1 serve egress off, 2 serve egress on, 3 add-on (no sockets). */
 static void filter(int mode) {
     int egress = mode == 2;
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
@@ -153,14 +163,20 @@ static void filter(int mode) {
         check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_EQ,p)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_GT,IPPROTO_TCP)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(prlimit64),1,SCMP_A0(SCMP_CMP_NE,0)),"other process rlimits");
-    /* D49 network policy without Landlock. Egress off: every connect is refused here (loopback,
-     * siblings, the management API, private and metadata addresses, IPv4 and IPv6). Serve-mode
-     * bind is decided by the broker (notification filter, see broker_setup). Provision: no TCP. */
-    if (mode != 2) deny(ctx,"connect",refused);
-    if (mode == 0) { deny(ctx,"bind",refused); deny(ctx,"listen",refused); }
+    /* D49/D94: the broker decides serve-mode bind and connect (see broker_setup).
+     * Provision and add-on workers cannot connect. */
+    if (mode != 2 && mode != 1) deny(ctx,"connect",refused);
+    if (mode == 0 || mode == 3) { deny(ctx,"bind",refused); deny(ctx,"listen",refused); }
+    /* D94: an add-on worker needs no socket of any family: it reads stdin and writes stdout. */
+    if (mode == 3) {
+        const char *net[] = {"socket","accept","accept4","sendto","recvfrom","recvmsg","recvmmsg","shutdown","getsockname","getpeername"};
+        for (size_t i=0;i<sizeof(net)/sizeof(net[0]);i++) deny(ctx,net[i],refused);
+    }
     check(seccomp_load(ctx),"seccomp_load");
     seccomp_release(ctx);
 }
+/* D94: the private add-on channel's address; src/addons/mod.rs holds the same value (checked there). */
+#define ADDON_CHANNEL_URL "http://127.255.255.254"
 #ifndef REQUIRED_ABI
 #define REQUIRED_ABI 6
 #endif
@@ -258,13 +274,16 @@ static void oom_preference(void) {
  * test there). uid = gid for every app; the gateway is CONTAINER_UID, never in this range. */
 #define APP_ID_MIN 30000U
 #define APP_ID_MAX 59999U
+/* D94: the add-on worker identities, a range of their own (also checked against src/isolation.rs). */
+#define ADDON_ID_MIN 60000U
+#define ADDON_ID_MAX 60999U
 /* Fail closed unless this process is exactly one app identity with no privilege left: real,
  * effective and saved ids equal, uid = gid inside the app range, no supplementary groups and
  * every capability set (effective, permitted, inheritable, ambient) empty. */
-static void verify_identity(void) {
+static void verify_identity_in(unsigned lo, unsigned hi) {
     uid_t ru, eu, su; gid_t rg, eg, sg;
     if (getresuid(&ru, &eu, &su) || getresgid(&rg, &eg, &sg)) die("identity");
-    if (ru != eu || ru != su || rg != eg || rg != sg || ru != rg || ru < APP_ID_MIN || ru > APP_ID_MAX) {
+    if (ru != eu || ru != su || rg != eg || rg != sg || ru != rg || ru < lo || ru > hi) {
         fprintf(stderr, "worker identity %u/%u/%u:%u/%u/%u is not an app identity\n", ru, eu, su, rg, eg, sg);
         exit(125);
     }
@@ -281,6 +300,7 @@ static void verify_identity(void) {
         if (r) { fprintf(stderr, "worker holds ambient capabilities\n"); exit(125); }
     }
 }
+static void verify_identity(void) { verify_identity_in(APP_ID_MIN, APP_ID_MAX); }
 static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned keep_fd3) {
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
@@ -340,18 +360,20 @@ static void optional_rule(int fd, const char *path) {
     struct stat st;
     if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) rule(fd, path, READ);
 }
-/* D35/D49: the socket broker. bind(2) always, and connect(2) with egress on, wait for the
+/* D35/D49/D94: the socket broker. bind(2) and connect(2) always wait for the
  * gateway, which answers with its own socket (bound to this worker's one port, or connected to
  * a checked destination) or an error; the worker's own call never runs. If the gateway is gone,
  * the kernel fails the call: there is no unbrokered fallback. */
-static void broker_setup(int egress) {
+static void broker_setup(void) {
     struct stat st;
     if (fstat(3, &st) < 0 || !S_ISSOCK(st.st_mode)) { fprintf(stderr, "socket broker missing\n"); exit(125); }
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
     if (!ctx) die("seccomp_init");
     check(seccomp_attr_set(ctx, SCMP_FLTATR_CTL_WAITKILL, 1), "seccomp wait-killable");
     check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(bind), 0), "notify bind");
-    if (egress) check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(connect), 0), "notify connect");
+    /* D94: connect is always brokered. With egress off the broker still answers one destination,
+     * the private add-on channel, and refuses every other connect (EACCES, as the filter did). */
+    check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(connect), 0), "notify connect");
     check(seccomp_load(ctx), "seccomp_load notify");
     int listener = seccomp_notify_fd(ctx);
     if (listener < 0) { fprintf(stderr, "no seccomp listener\n"); exit(125); }
@@ -422,6 +444,9 @@ int main(int argc, char **argv) {
         /* D72: the primary public URL, after app variables and from argv only: the name is refused in
          * the variable block, so nothing stored or inherited can have set it; empty publishes nothing. */
         if (*public_url && setenv(PUBLIC_URL_ENV, public_url, 1)) die("environment");
+        /* D94: where the private add-on channel is. Always the same value, from the launcher alone
+         * (PLATFORM_* is refused in the variable block), so a call needs no configuration. */
+        if (setenv("PLATFORM_ADDON_URL", ADDON_CHANNEL_URL, 1)) die("environment");
         if (memory) {
             /* D37: a kernel backstop on writable private memory (not RSS): measured Go/PocketBase
              * overhead is ~57 MiB above RSS at idle and more under load, so the backstop sits 256 MiB above the limit; the
@@ -448,12 +473,59 @@ int main(int argc, char **argv) {
             if (syscall(SYS_landlock_add_rule, fd, 2, &net, 0) < 0) die("landlock port");
             landlock_enforce(fd);
         }
-        broker_setup(egress);
+        broker_setup();
         filter(egress ? 2 : 1);
         char *args[] = {binary, "serve", http, dataarg, hooksarg, migarg, pubarg,
                         "--hooksWatch=false", "--automigrate=false", "--encryptionEnv=" PB_SETTINGS_KEY, NULL};
         execv(binary, args);
         die("exec PocketBase");
+    }
+    if (argc == 7 && !strcmp(argv[1], "addon")) {
+        /* D94: argv = addon WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK. The request arrives on stdin,
+         * the result leaves on stdout; both are the gateway's pipes. Nothing app-controlled reaches
+         * argv: the gateway passes a fixed worker path, its own job directory and registered limits. */
+        char *worker = argv[2], *job = argv[3], *end;
+        for (int i = 2; i <= 3; i++) if (!absolute(argv[i])) { fprintf(stderr, "paths must be absolute\n"); return 125; }
+        unsigned long long memory = strtoull(argv[4], &end, 10);
+        if (!*argv[4] || *end || memory < (64ULL << 20) || memory > (16ULL << 30)) { fprintf(stderr, "invalid memory limit\n"); return 125; }
+        unsigned long cpu = strtoul(argv[5], &end, 10);
+        if (!*argv[5] || *end || cpu < 1 || cpu > 3600) { fprintf(stderr, "invalid cpu limit\n"); return 125; }
+        int landlock = landlock_arg(argv[6]);
+        if (landlock) require_landlock();
+        pid_t parent = getppid();
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
+        verify_identity_in(ADDON_ID_MIN, ADDON_ID_MAX);
+        if (setsid() < 0) die("worker session");
+        umask(077);
+        if (chdir(job) < 0) die("chdir");
+        if (clearenv() || setenv("HOME", job, 1) || setenv("TMPDIR", job, 1) || setenv("TZ", "UTC", 1) || setenv("LC_ALL", "C", 1)) die("environment");
+        /* Only stdin, stdout and stderr survive. */
+        for (int fd = 0; fd < 3; fd++) if (fcntl(fd, F_GETFD) < 0) { fprintf(stderr, "standard streams missing\n"); return 125; }
+        if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) die("close_range");
+        oom_preference();
+        struct rlimit nofile = {16, 16}, fsize = {0, 0}, core = {0, 0}, as = {memory, memory}, cpu_lim = {cpu, cpu + 2}, nproc = {8, 8};
+        if (setrlimit(RLIMIT_NOFILE, &nofile) < 0 || setrlimit(RLIMIT_FSIZE, &fsize) < 0 || setrlimit(RLIMIT_CORE, &core) < 0 ||
+            setrlimit(RLIMIT_AS, &as) < 0 || setrlimit(RLIMIT_CPU, &cpu_lim) < 0 || setrlimit(RLIMIT_NPROC, &nproc) < 0) die("resource limits");
+        /* A write to a file would raise SIGXFSZ; the worker never writes one. */
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) die("no_new_privs");
+        if (landlock) {
+            char dir[MAX_ARG];
+            snprintf(dir, sizeof dir, "%s", worker);
+            char *slash = strrchr(dir, '/');
+            if (!slash || slash == dir) { fprintf(stderr, "invalid worker path\n"); return 125; }
+            *slash = '\0';
+            int fd = landlock_begin(0);
+            rule(fd, dir, EXEC | READ | READDIR);        /* the worker and its bundled libpdfium.so */
+            rule(fd, "/usr/lib", EXEC | READ | READDIR); /* the dynamic loader and libc */
+            optional_rule(fd, "/etc/ld.so.cache");
+            rule(fd, job, FS_RW);
+            rule(fd, "/dev/null", READ | WRITE);
+            landlock_enforce(fd);
+        }
+        filter(3);
+        char *args[] = {worker, NULL};
+        execv(worker, args);
+        die("exec add-on worker");
     }
     if (argc == 6 && !strcmp(argv[1], "native-log")) {
         /* D82: argv = native-log GATEWAY DATA_DIR LANDLOCK QUERY (a short JSON
@@ -514,6 +586,6 @@ int main(int argc, char **argv) {
         dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
         return 125;
     }
-    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log GATEWAY DATA LANDLOCK QUERY\n");
+    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log GATEWAY DATA LANDLOCK QUERY | addon WORKER JOB MEMORY CPU LANDLOCK\n");
     return 125;
 }

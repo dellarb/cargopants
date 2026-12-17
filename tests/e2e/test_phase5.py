@@ -114,6 +114,7 @@ class Portability(unittest.TestCase):
                                        "PLATFORM_IDLE_TIMEOUT": {"value": "2"},
                                        "PLATFORM_MEMORY_LIMIT": {"value": "268435456"},
                                        "PLATFORM_STORAGE_ALLOWANCE": {"value": allow},
+                                       "PLATFORM_ADDON_PDF_READER": {"value": "on"},
                                        # D66: carried unless overridden.
                                        "PLATFORM_LAN_EGRESS": {"value": "on"},
                                        "PLATFORM_ADMIN_UI": {"value": "on"}})
@@ -271,6 +272,7 @@ class Portability(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 meta = json.loads(z.read("backup.json"))
                 self.assertEqual((meta["release"], meta["variables"], meta["data"]), ("1.0.0", True, True))
+                self.assertNotIn("PLATFORM_ADDON_PDF_READER", meta["platform_settings"])
                 self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
                 self.assertEqual(meta["platform_settings"]["PLATFORM_LAN_EGRESS"], "on")
                 self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
@@ -292,7 +294,10 @@ class Portability(unittest.TestCase):
             self.assertNotEqual((src.data / "platform.key").read_bytes(), (dst.data / "platform.key").read_bytes())
             sibling = self.setup_sibling(dst)
             started = time.monotonic()
-            s, _, imported = import_app(dst, blob)
+            # An archive supplied by another host cannot grant an add-on.
+            forged = rebuild_zip(blob, meta_patch={"platform_settings": {
+                **meta["platform_settings"], "PLATFORM_ADDON_PDF_READER": "on"}})
+            s, _, imported = import_app(dst, forged)
             note(self, f"import in {time.monotonic() - started:.3f} s")
             self.assertEqual(s, 201, imported)
             self.assertEqual((imported["hostname"], imported["state"]["lifecycle"], imported["state"]["mode"],
@@ -308,7 +313,7 @@ class Portability(unittest.TestCase):
             self.assertNotIn(SECRET, json.dumps(variables))
             vars_by_name = {v["name"]: v for v in variables["variables"]}
             for k, v in {"PLATFORM_ADMIN_UI": "on", "PLATFORM_EGRESS": "off",
-                         "PLATFORM_LAN_EGRESS": "on",
+                         "PLATFORM_LAN_EGRESS": "on", "PLATFORM_ADDON_PDF_READER": "off",
                          "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
                          "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():
                 self.assertEqual(vars_by_name[k]["value"], v)

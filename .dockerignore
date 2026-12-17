@@ -5,8 +5,10 @@
 !src/
 !contract/
 !launcher/
+!addons/
 !build/
 !tests/e2e/
 !tests/fixtures/
 build/*/.sha256
 build/*/runtimes/*/.sha256
+build/*/pdfium/.sha256

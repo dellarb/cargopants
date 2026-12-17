@@ -228,12 +228,16 @@ class LocalBackups(unittest.TestCase):
                             if n.startswith("release/") and not n.endswith("/")}
             self.assertIn("manifest.json", archived)
 
+            self.assertEqual(gw.set_vars("notes", {"PLATFORM_ADDON_PDF_READER": {"value": "on"}})[0], 200)
+
             def restore():
                 s, _, body = gw.api("POST", "/api/v1/apps/notes/restores",
                                     {"id": row["id"], "confirm": True})
                 self.assertEqual(s, 200, body)
                 self.assertEqual((body["outcome"], body["release"], body["release_recovered"]),
                                  ("restored", "1.0.0", True), body)
+                settings = gw.api("GET", "/api/v1/apps/notes/variables")[2]["variables"]
+                self.assertEqual(next(v["value"] for v in settings if v["name"] == "PLATFORM_ADDON_PDF_READER"), "on")
                 self.assertEqual(read_data(pb_data), ("before", "before"),
                                  "the archive's data is restored")
                 self.assertEqual(self.release_hashes(gw), recorded,

@@ -1105,7 +1105,7 @@ impl Platform {
             .and_then(|r| r);
             match received {
                 Ok(listener) => {
-                    match crate::egress::spawn_broker(
+                    match crate::egress::spawn_broker_with(
                         id.to_string(),
                         listener,
                         crate::egress::Policy {
@@ -1116,6 +1116,9 @@ impl Platform {
                         },
                         self.net.clone(),
                         self.egress_logger(rt, opts.egress && opts.lan),
+                        // D94: this worker's private channel to the add-ons; the app it
+                        // belongs to is this broker's, never anything the worker sends.
+                        Some(crate::addons::opener(&self.addons, id)),
                     ) {
                         Ok(handle) => broker = Some(handle),
                         Err(e) => {

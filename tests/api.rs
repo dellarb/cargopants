@@ -2112,6 +2112,7 @@ async fn variables_secrets_and_reserved_settings() {
         "PLATFORM_EGRESS",
         "PLATFORM_EXEC_TIMEOUT",
         "PLATFORM_IDLE_TIMEOUT",
+        "PLATFORM_ADDON_PDF_READER",
         "PLATFORM_LAN_EGRESS",
         "PLATFORM_MEMORY_LIMIT",
         "PLATFORM_MODE",
@@ -2372,6 +2373,7 @@ async fn variables_secrets_and_reserved_settings() {
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
     for (name, want) in [
         ("PLATFORM_EGRESS", "validation_failed"),
+        ("PLATFORM_ADDON_PDF_READER", "validation_failed"),
         ("PLATFORM_LAN_EGRESS", "validation_failed"),
         ("PLATFORM_MEMORY_LIMIT", "validation_failed"),
         ("PLATFORM_NOTIFY", "validation_failed"),

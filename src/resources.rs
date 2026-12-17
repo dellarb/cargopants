@@ -380,7 +380,7 @@ pub fn capabilities_json(
     json!({
         "egress": {
             "mode": "public-only",
-            "reason": format!("per app, PLATFORM_EGRESS (default off: every outbound connection is refused by the worker's seccomp filter, and by Landlock too when that layer is active). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused unless PLATFORM_LAN_EGRESS is on too. No per-host or sibling filtering. Startup with egress on also requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
+            "reason": format!("per app, PLATFORM_EGRESS (default off: the socket broker denies outbound network connections. The private add-on channel uses a local socketpair and checks grants separately). On: a seccomp connect broker in the gateway allows TCP to public IPv4/IPv6 addresses and DNS (TCP/UDP port 53) to the {resolvers} resolver(s) in /etc/resolv.conf; loopback, private, CGNAT, link-local, metadata, multicast and reserved addresses are refused unless PLATFORM_LAN_EGRESS is on too. No per-host or sibling filtering. Startup always requires the broker's ready signal within the start deadline; if the broker exits later the app is health degraded, outbound fails closed and the worker is not restarted."),
         },
         // D38/D66: the opt-in LAN extension, honest about what it does and does not reach.
         "lan_egress": {

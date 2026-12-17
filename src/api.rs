@@ -3447,17 +3447,26 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
     let _ = p;
     let by_name: HashMap<&str, &db::VarRow> = rows.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut out = Vec::new();
-    for name in SETTINGS_NOW {
+    let grants: Vec<String> = crate::addons::CATALOGUE
+        .iter()
+        .map(|a| a.setting())
+        .collect();
+    for name in SETTINGS_NOW
+        .iter()
+        .copied()
+        .chain(grants.iter().map(String::as_str))
+    {
         let (value, at) = match by_name.get(name) {
             Some(r) => (r.value.clone().unwrap_or_default(), r.updated_at.clone()),
             None => (
-                match *name {
+                match name {
                     "PLATFORM_MODE" => "on-demand".into(),
                     "PLATFORM_EXEC_TIMEOUT" => DEFAULT_EXEC_SECONDS.to_string(),
                     "PLATFORM_ADMIN_UI" => "off".into(),
                     "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".into(),
                     "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => "off".into(),
                     "PLATFORM_NOTIFY" => "on".into(),
+                    _ if crate::addons::grant_for(name).is_some() => "off".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
                 app.created_at.clone(),
@@ -3522,7 +3531,8 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "PLATFORM_HOSTNAME no longer exists: hostnames are managed with POST/DELETE /api/v1/apps/{id}/hostnames and PUT /api/v1/apps/{id}/primary-hostname (D51)",
         ));
     }
-    if !SETTINGS_NOW.contains(&name) {
+    let addon_grant = crate::addons::grant_for(name);
+    if !SETTINGS_NOW.contains(&name) && addon_grant.is_none() {
         return Err(reserved_err(
             name,
             unprocessable,
@@ -3545,6 +3555,8 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "PLATFORM_MODE" => set("on-demand".into()),
             "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => set("off".into()),
             "PLATFORM_NOTIFY" => set("on".into()),
+            // D94: deleting a grant revokes it (the default is off).
+            _ if addon_grant.is_some() => set("off".into()),
             _ => db::VarChange {
                 name: name.into(),
                 op: db::VarOp::Delete,
@@ -3619,6 +3631,15 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "validation_failed",
             "PLATFORM_LAN_EGRESS must be off or on",
         )),
+        // D94: one grant per app per add-on, nothing finer: `on` or `off`.
+        _ if addon_grant.is_some() && !matches!(w.value.as_str(), "off" | "on") => {
+            Err(reserved_err(
+                name,
+                unprocessable,
+                "validation_failed",
+                &format!("{name} must be off or on"),
+            ))
+        }
         "PLATFORM_NOTIFY" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
             name,
             unprocessable,
@@ -3861,6 +3882,7 @@ async fn apply_app_variables(
                 "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".to_string(),
                 "PLATFORM_NOTIFY" => "on".to_string(),
                 "PLATFORM_IDLE_TIMEOUT" => DEFAULT_IDLE_SECONDS.to_string(),
+                _ if crate::addons::grant_for(name).is_some() => "off".to_string(),
                 _ => return None,
             })
         };

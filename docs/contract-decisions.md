@@ -3703,3 +3703,19 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   with the existing Restore dialog (D59), which keeps its confirmation and part choice. Importing
   the same file twice records two entries. A scheduled or deploy-type archive rotates with its
   type (D83). No migration.
+
+### D94 — Trusted add-ons and the private PDF Reader channel
+
+- Only the image supplies add-ons. The compiled catalogue selects the worker,
+  operations and limits. PDF Reader is the first entry. There is no installation,
+  executable upload, shell command or arbitrary file path in the API.
+- The host grants all operations for one app through the reserved variable
+  `PLATFORM_ADDON_PDF_READER` (D11). Only `on` enables it. Default, deletion
+  and `off` deny it. Grants stay with the destination, outside archives (D80).
+- The D49 broker handles serving workers' connects even with egress off. One
+  fixed address selects an internal socketpair. It creates no network listener.
+  The broker supplies the app identity. Every other destination retains D35/D66.
+  Discovery and calls belong to the [private API](addons.md) only.
+- Each accepted invocation gets a separate identity and process with hard
+  limits. Isolation failure denies the call. No new platform database schema,
+  worker restart, per-call audit payload or public management route.

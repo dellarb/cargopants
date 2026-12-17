@@ -82,6 +82,7 @@ root_cat() { # DIR FILE: print FILE (only the gateway can read private files)
 
 # --- Image + env file -------------------------------------------------------
 if [ ! -f build/amd64/pocketbase ]; then scripts/fetch-pocketbase.sh >/dev/null; fi
+scripts/fetch-pdfium.sh amd64 >/dev/null
 if [ -z "$IMAGE" ]; then
   docker build -q -t platform:runtime --target runtime . >"$T/build.log" 2>&1 \
     || { tail -20 "$T/build.log" >&2; die "runtime image build failed"; }

@@ -389,6 +389,8 @@ pub struct Paths {
     pub provision_migrations: PathBuf,
     /// D36: the image-owned scheduled-job reporting hook.
     pub cron_hooks: PathBuf,
+    /// D94: the bundled add-ons, `<addon dir>/<worker>`; read-only to every identity but root.
+    pub addons: PathBuf,
 }
 
 pub struct ProvisionRequest<'a> {
@@ -486,6 +488,8 @@ pub struct Platform {
     /// D35/D66: the container's DNS resolvers and its own interface addresses, the network
     /// context every worker's socket broker decides on.
     pub net: Arc<crate::egress::Net>,
+    /// D94: the trusted add-ons, their grants and their isolated workers.
+    pub addons: Arc<crate::addons::Addons>,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,

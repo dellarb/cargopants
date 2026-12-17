@@ -328,6 +328,11 @@ GET    /api/v1/apps/{id}/logs
     forwarded headers.
   - Ordinary users' native auth must keep working.
   - No platform management routes on app domains.
+- **Trusted add-ons (D94):** the host may grant an app access to a bundled
+  read-only PDF Reader. Stock hooks call named operations over a private
+  broker channel, independent of network egress. Each call uses a fresh,
+  bounded worker with a separate identity. No app-supplied executables.
+  Grants default off and stay local across import and restore.
 - **Egress (D35):** outbound stays off by default. The per-app, admin-only
   opt-in allows TCP to addresses classified as public and DNS to the
   configured resolvers (TCP/UDP port 53, the only UDP allowance). Ordinary

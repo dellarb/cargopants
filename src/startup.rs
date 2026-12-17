@@ -42,6 +42,7 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
         provision_hooks: libexec.join("provision/pb_hooks"),
         provision_migrations: libexec.join("provision/empty_migrations"),
         cron_hooks: libexec.join("cron"),
+        addons: libexec.join(crate::addons::BUNDLE_DIR),
     };
     ensure!(
         paths.launcher.is_file(),
@@ -268,7 +269,24 @@ pub async fn build(
     let notify_transport: Arc<dyn crate::notify::Transport> =
         Arc::new(crate::notify::RealTransport::new()?);
     let unknown_hosts = crate::platform::UnknownHosts::new(&host, &cfg.management_host);
+    // D94: the trusted add-ons. Nothing here can stop the platform from starting: an add-on that
+    // cannot be isolated on this host answers every call with `addon_unavailable` instead.
+    let (addons, addon_channel) = crate::addons::Addons::new(
+        db.clone(),
+        data.clone(),
+        paths.addons.clone(),
+        paths.launcher.clone(),
+        isolation.clone(),
+        cfg.addon_timeout,
+    );
+    for addon in crate::addons::CATALOGUE {
+        match addons.runner.check(addon) {
+            Ok(_) => eprintln!("add-ons: {} v{} available", addon.id, addon.api_version),
+            Err(why) => eprintln!("add-ons: {} unavailable: {why}", addon.id),
+        }
+    }
     let p = Arc::new(Platform {
+        addons: addons.clone(),
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
         skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
@@ -314,6 +332,7 @@ pub async fn build(
         }),
         _lock: lock,
     });
+    addons.serve(addon_channel);
     p.startup_recovery().await?;
     p.reload_routes()
         .await

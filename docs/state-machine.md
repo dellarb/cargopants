@@ -120,6 +120,10 @@ absent ── POST /imports (validate + publish) ──► undeployed (inactive 
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
 
+Add-on grants (D94) change no lifecycle or runtime state. The gateway checks
+the grant again after upload. Revocation leaves a running call to finish
+within its deadline. Restore preserves the destination grant.
+
 `mode` transitions are independent writes of `PLATFORM_MODE` (host only),
 allowed in `undeployed` and `deployed`, refused in `maintenance`/`deleting`
 with `409 operation_in_progress`:

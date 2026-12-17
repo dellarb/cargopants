@@ -1264,6 +1264,10 @@ impl Platform {
         let mut variables = Vec::new();
         for row in rows {
             if crate::validate::is_reserved_prefix(&row.name) {
+                // D94: grants belong to this host and app, never to the archive.
+                if crate::addons::grant_for(&row.name).is_some() {
+                    continue;
+                }
                 if let Some(value) = row.value {
                     platform_settings.insert(row.name, value);
                 }
@@ -2798,7 +2802,10 @@ impl Platform {
         let mut rows: Vec<db::StoredVar> = previous
             .variables
             .iter()
-            .filter(|v| !want_variables && !crate::validate::is_reserved_prefix(&v.name))
+            .filter(|v| {
+                crate::addons::grant_for(&v.name).is_some()
+                    || (!want_variables && !crate::validate::is_reserved_prefix(&v.name))
+            })
             .cloned()
             .collect();
         rows.extend(db::stored_vars(crate::portability::config_changes(

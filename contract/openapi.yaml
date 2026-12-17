@@ -1210,7 +1210,12 @@ paths:
         start_failed`. Deleting a variable the active release lists in
         `required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names
         (`403 reserved_variable`). Host keys may write the supported
-        settings `PLATFORM_MODE`,
+        settings `PLATFORM_ADDON_PDF_READER` (D94, off by default,
+        `on` grants this app all PDF Reader operations through its private
+        channel without enabling network access. Deletion resets to `off`.
+        Changes apply on the next call without restarting PocketBase.
+        Grants stay local on restore and are never imported),
+        `PLATFORM_MODE`,
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
         `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
         `PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated
@@ -1879,6 +1884,7 @@ paths:
         choose which of the archive's optional parts are restored (default: all
         it holds; asking for a part it lacks is 400). Configuration
         is always restored, subject to explicit security overrides.
+        Local add-on grants are outside the archive and stay unchanged (D94).
         Omitting Data retains the current database and managed identity.
         Omitting Variables retains existing ordinary variables and secrets.
         The original tree and saved database state allow rollback of every

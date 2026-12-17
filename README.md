@@ -40,6 +40,7 @@ the schema and ownership migration in
 
 ```sh
 scripts/fetch-pocketbase.sh
+scripts/fetch-pdfium.sh
 docker compose build
 prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
   | sed -n 's/^ENV_PREFIX=//p')

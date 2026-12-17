@@ -77,7 +77,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy or upload_releases |
 | PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | Promote and Activate (D85); implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone | deploy |
-| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403) | deploy |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403), including add-on grants (D94) | deploy |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | GET | /api/v1/apps/{id}/pocketbase-logs | – | ✓ | – | 3 | PocketBase's own `_logs`, read-only (D74), host only | |

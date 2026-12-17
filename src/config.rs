@@ -36,6 +36,9 @@ pub struct Config {
     pub cookie_secure: bool,
     /// D49: `<ENV>_ISOLATION` (`auto`, the default; `standard`; `strict`).
     pub isolation: crate::isolation::Mode,
+    /// D94: `<ENV>_ADDON_TIMEOUT_SECONDS` lowers every add-on operation's wall-clock limit
+    /// (never raises it). `None` keeps each operation's registered limit.
+    pub addon_timeout: Option<std::time::Duration>,
 }
 
 const KNOWN: &[&str] = &[
@@ -46,6 +49,7 @@ const KNOWN: &[&str] = &[
     "BOOTSTRAP_KEY",
     "MANAGEMENT_KEY",
     "ISOLATION",
+    "ADDON_TIMEOUT_SECONDS",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -169,7 +173,22 @@ impl Config {
                 )
             })?,
         };
+        let addon_timeout = match get("ADDON_TIMEOUT_SECONDS").filter(|v| !v.is_empty()) {
+            None => None,
+            Some(v) => Some(std::time::Duration::from_secs(
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=3600).contains(n))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "{} must be a whole number of seconds from 1 to 3600",
+                            env_name("ADDON_TIMEOUT_SECONDS")
+                        )
+                    })?,
+            )),
+        };
         Ok(Config {
+            addon_timeout,
             data_dir,
             listen,
             management_listen,
@@ -232,6 +251,23 @@ mod tests {
     }
     fn base() -> Vec<(String, String)> {
         env(&[(&env_name("MANAGEMENT_HOST"), "manage.example.test")])
+    }
+
+    #[test]
+    fn the_add_on_timeout_cap_is_optional_and_bounded() {
+        let name = env_name("ADDON_TIMEOUT_SECONDS");
+        assert_eq!(Config::from_pairs(&base()).unwrap().addon_timeout, None);
+        let mut vars = base();
+        vars.push((name.clone(), "7".into()));
+        assert_eq!(
+            Config::from_pairs(&vars).unwrap().addon_timeout,
+            Some(std::time::Duration::from_secs(7))
+        );
+        for bad in ["0", "3601", "-1", "ten", "1.5"] {
+            let mut vars = base();
+            vars.push((name.clone(), bad.into()));
+            assert!(Config::from_pairs(&vars).is_err(), "{bad}");
+        }
     }
 
     #[test]

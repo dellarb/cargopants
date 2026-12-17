@@ -1,13 +1,13 @@
 //! Worker sockets (D35, D49): the socket broker in the gateway.
 //!
-//! Every worker's launcher installs a seccomp user-notification filter for `bind(2)` and,
-//! with `PLATFORM_EGRESS=on`, `connect(2)`, and hands its listener to the gateway. Each such
+//! Every worker's launcher installs a seccomp user-notification filter for `bind(2)` and
+//! `connect(2)`, and hands its listener to the gateway. Each such
 //! call then waits here: the gateway reads the address from the worker, checks it, and either
 //! answers with its own socket — bound to the worker's one assigned loopback port, or already
 //! connecting to that exact destination — injected over the worker's file descriptor
 //! (`SECCOMP_ADDFD_FLAG_SETFD`), or with `EACCES`. The worker's own call is never executed, so
-//! an address it changes after the check is never used. With egress off the launcher's filter
-//! refuses `connect(2)` itself. No namespace or host Docker privilege is involved; the broker
+//! an address it changes after the check is never used. With egress off only the private
+//! add-on socketpair is available (D94). No namespace or host Docker privilege is involved; the broker
 //! thread takes the worker's file-system identity (`setfsuid`, D49) to read the call's
 //! arguments through `/proc/<pid>`, which the kernel grants only to the same uid.
 //!
@@ -39,6 +39,14 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+/// D94: the private add-on channel. A `connect(2)` to exactly this destination is answered
+/// with a socketpair whose far end the gateway serves (src/addons); it is reserved loopback
+/// space no other service uses, and the broker answers it before any egress decision.
+pub const ADDON_CHANNEL: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 255, 255, 254)), 80);
+/// What the broker calls with the gateway's end of a new channel connection.
+pub type ChannelOpener = Arc<dyn Fn(UnixStream) + Send + Sync>;
 
 /// DNS is the one service reachable on a non-public address, and only on this port.
 pub const DNS_PORT: u16 = 53;
@@ -460,6 +468,19 @@ pub fn spawn_broker(
     net: Arc<Net>,
     on_block: OnBlock,
 ) -> io::Result<BrokerHandle> {
+    spawn_broker_with(app, listener, policy, net, on_block, None)
+}
+
+/// [`spawn_broker`] with the private add-on channel (D94): a connect to [`ADDON_CHANNEL`] is
+/// served through `channel`, or refused when there is none.
+pub fn spawn_broker_with(
+    app: String,
+    listener: OwnedFd,
+    policy: Policy,
+    net: Arc<Net>,
+    on_block: OnBlock,
+    channel: Option<ChannelOpener>,
+) -> io::Result<BrokerHandle> {
     let shared = Arc::new(BrokerShared::new());
     let thread_shared = shared.clone();
     std::thread::Builder::new()
@@ -473,7 +494,14 @@ pub fn spawn_broker(
                 thread_shared.set(BrokerState::Failed, Some(e.to_string()));
                 return;
             }
-            broker_loop(listener, thread_shared, policy, &net, &on_block)
+            broker_loop(
+                listener,
+                thread_shared,
+                policy,
+                &net,
+                &on_block,
+                channel.as_ref(),
+            )
         })?;
     Ok(BrokerHandle { shared })
 }
@@ -490,6 +518,7 @@ fn broker_loop(
     policy: Policy,
     net: &Net,
     on_block: &OnBlock,
+    channel: Option<&ChannelOpener>,
 ) {
     // Positive readiness: this thread is alive and about to poll the listener (D39).
     shared.set(BrokerState::Ready, None);
@@ -523,7 +552,7 @@ fn broker_loop(
                     None => continue,
                 }
             }
-            handle(fd, &req, policy, net, on_block);
+            handle(fd, &req, policy, net, on_block, channel);
             continue;
         }
         if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
@@ -610,10 +639,17 @@ fn socket_proto(pid: u32, fd: i32) -> Option<Proto> {
     }
 }
 
-fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &OnBlock) {
+fn handle(
+    listener: RawFd,
+    req: &Notif,
+    policy: Policy,
+    net: &Net,
+    on_block: &OnBlock,
+    channel: Option<&ChannelOpener>,
+) {
     let nr = req.data.nr as libc::c_long;
     let is_bind = nr == libc::SYS_bind;
-    if !is_bind && (nr != libc::SYS_connect || !policy.egress) {
+    if !is_bind && nr != libc::SYS_connect {
         respond(listener, req.id, libc::EPERM);
         return;
     }
@@ -629,12 +665,29 @@ fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &On
         match (caller.dest, caller.proto) {
             (Some(addr), Some(proto)) if bind_allowed(proto, addr, policy.port) => {
                 match bind_own(addr, caller.flags & libc::O_NONBLOCK != 0) {
-                    Ok(sock) => inject(listener, req, sock, caller.flags, 0),
+                    Ok(sock) => {
+                        inject(listener, req, sock, caller.flags, 0);
+                    }
                     Err(errno) => respond(listener, req.id, errno),
                 }
             }
             _ => respond(listener, req.id, libc::EACCES),
         }
+        return;
+    }
+    // D94: the one destination that is not the outside world. Decided on the address the
+    // worker asked for, before any egress decision, and only for a TCP stream socket.
+    if caller.dest == Some(ADDON_CHANNEL) && caller.proto == Some(Proto::Tcp) {
+        match channel {
+            Some(open) => open_channel(listener, req, caller.flags, open),
+            None => respond(listener, req.id, libc::ECONNREFUSED),
+        }
+        return;
+    }
+    // With egress off every other connect is refused, as the launcher's filter did before the
+    // channel existed (D49); nothing is reported, there was never anything to report.
+    if !policy.egress {
+        respond(listener, req.id, libc::EACCES);
         return;
     }
     let (Some(dest), Some(proto)) = (caller.dest, caller.proto) else {
@@ -648,13 +701,34 @@ fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &On
         return;
     }
     match connect_own(proto, dest, caller.flags & libc::O_NONBLOCK != 0) {
-        Ok((sock, error)) => inject(listener, req, sock, caller.flags, error),
+        Ok((sock, error)) => {
+            inject(listener, req, sock, caller.flags, error);
+        }
         Err(errno) => respond(listener, req.id, errno),
     }
 }
 
-/// Replace the worker's descriptor with our socket, then answer the call.
-fn inject(listener: RawFd, req: &Notif, sock: OwnedFd, flags: i32, error: i32) {
+/// D94: connect the worker's socket to a fresh socketpair, one end its own descriptor and the
+/// other served by the gateway. The connect completes at once; there is no address to change.
+fn open_channel(listener: RawFd, req: &Notif, flags: i32, open: &ChannelOpener) {
+    let Ok((theirs, ours)) = UnixStream::pair() else {
+        respond(listener, req.id, libc::ENOBUFS);
+        return;
+    };
+    if flags & libc::O_NONBLOCK != 0 && theirs.set_nonblocking(true).is_err()
+        || ours.set_nonblocking(true).is_err()
+    {
+        respond(listener, req.id, libc::ENOBUFS);
+        return;
+    }
+    if inject(listener, req, theirs.into(), flags, 0) {
+        open(ours);
+    }
+}
+
+/// Replace the worker's descriptor with our socket, then answer the call. False when the
+/// worker went away first.
+fn inject(listener: RawFd, req: &Notif, sock: OwnedFd, flags: i32, error: i32) -> bool {
     let mut add = NotifAddfd {
         id: req.id,
         flags: ADDFD_FLAG_SETFD,
@@ -663,10 +737,11 @@ fn inject(listener: RawFd, req: &Notif, sock: OwnedFd, flags: i32, error: i32) {
         newfd_flags: (flags & libc::O_CLOEXEC) as u32,
     };
     if unsafe { libc::ioctl(listener, NOTIF_ADDFD, &mut add) } < 0 {
-        return; // the worker went away
+        return false; // the worker went away
     }
     drop(sock); // the worker holds its own reference now
     respond(listener, req.id, error);
+    true
 }
 
 /// D49: our own TCP socket bound to the checked loopback address, ready for the worker's

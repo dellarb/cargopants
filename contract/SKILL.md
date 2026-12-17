@@ -518,6 +518,14 @@ operation on the same app is running: wait and re-read state.
 
 - Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked, ≤ 10,000 entries, ≤ 128 MiB per
   file (defaults). Validation and extraction must finish within 30 s.
+- **PDF Reader (D94)** is off by default. Only a host can PATCH
+  `/api/v1/apps/$APP/variables` with
+  `{"variables":{"PLATFORM_ADDON_PDF_READER":{"value":"on"}}}`.
+  In a serving hook, use `$os.getenv("PLATFORM_ADDON_URL")` as the base for
+  `GET /v1/addons` (check `granted`, `available`, operations and limits) and
+  `POST /v1/addons/pdf-reader/render.page` (multipart file `document` and
+  text `options` such as `{"page":1,"scale":1}`, returns PNG). No egress
+  or key required. Keep this channel private. Grants stay local on restore.
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS

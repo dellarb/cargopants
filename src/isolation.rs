@@ -42,6 +42,13 @@ use std::{
 /// gateway's [`crate::naming::CONTAINER_UID`]. The launcher holds the same numbers.
 pub const APP_ID_MIN: u32 = 30000;
 pub const APP_ID_MAX: u32 = 59999;
+/// D94: add-on workers run as identities of their own, above the app range and still inside
+/// the 65 536 ids every user-namespace mapping provides. A call takes one for its duration (the
+/// slot number is added to the first); no app ever has one, so an add-on worker owns nothing
+/// of any app and no app owns anything of it. The launcher holds the same numbers.
+pub const ADDON_ID_MIN: u32 = 60000;
+pub const ADDON_ID_MAX: u32 = 60999;
+const _: () = assert!(APP_ID_MAX < ADDON_ID_MIN && ADDON_ID_MAX < 65536);
 /// D91: the last identity is never given to an app. It runs the integrity check of an
 /// imported archive's database, which has no app (and so no identity) yet.
 pub const SCRATCH_ID: u32 = APP_ID_MAX;
@@ -295,6 +302,18 @@ pub fn become_app(id: u32) -> io::Result<()> {
     if !is_app_id(id) {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     }
+    switch_identity(id)
+}
+
+/// D94: the same switch for an add-on identity (never an app's).
+pub fn become_addon(id: u32) -> io::Result<()> {
+    if !is_addon_id(id) {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
+    switch_identity(id)
+}
+
+fn switch_identity(id: u32) -> io::Result<()> {
     unsafe {
         if libc::syscall(libc::SYS_setgroups, 0usize, std::ptr::null::<libc::gid_t>()) != 0
             || libc::syscall(libc::SYS_setresgid, id, id, id) != 0
@@ -338,6 +357,10 @@ pub fn assume_fs_identity(id: u32) -> io::Result<()> {
 
 pub fn is_app_id(id: u32) -> bool {
     (APP_ID_MIN..=APP_ID_MAX).contains(&id)
+}
+
+pub fn is_addon_id(id: u32) -> bool {
+    (ADDON_ID_MIN..=ADDON_ID_MAX).contains(&id)
 }
 
 // ------------------------------------------------------------------ ownership (no-follow)
@@ -667,8 +690,14 @@ mod tests {
         let src = include_str!("../launcher/launcher.c");
         assert!(src.contains(&format!("#define APP_ID_MIN {APP_ID_MIN}U")));
         assert!(src.contains(&format!("#define APP_ID_MAX {APP_ID_MAX}U")));
+        assert!(src.contains(&format!("#define ADDON_ID_MIN {ADDON_ID_MIN}U")));
+        assert!(src.contains(&format!("#define ADDON_ID_MAX {ADDON_ID_MAX}U")));
         assert!(!is_app_id(crate::naming::CONTAINER_UID));
         assert!(!is_app_id(0) && !is_app_id(65534));
+        // D94: the two ranges never overlap, so an add-on identity can never be an app's.
+        assert!(
+            !is_addon_id(APP_ID_MAX) && is_addon_id(ADDON_ID_MIN) && !is_addon_id(ADDON_ID_MAX + 1)
+        );
         const { assert!(APP_ID_MAX < 65536, "inside every user-namespace mapping") };
     }
 
