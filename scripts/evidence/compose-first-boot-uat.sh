@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable native first-boot UAT on native AMD64 (synthetic data only).
+# Disposable first-boot UAT on the native host architecture (synthetic data only).
 #
 # Proves the gateway binary's own bootstrap (src/bootstrap.rs) in
 # compose.yaml / compose.production.yaml against stock Docker Compose in
@@ -38,6 +38,13 @@ mkdir -p "$(dirname "$EVIDENCE_OUT")"
 exec > >(tee "$EVIDENCE_OUT") 2>&1
 echo "commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean) date=$(date -u +%FT%TZ)"
 echo "host=$(uname -srm) docker=$(docker version --format '{{.Server.Version}}' 2>/dev/null) compose=$(docker compose version --short 2>/dev/null)"
+
+arch=$(uname -m)
+case "$arch" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo "FAIL: unsupported host architecture $arch" >&2; exit 1 ;;
+esac
 
 T=$(mktemp -d /tmp/first-boot-uat.XXXXXX)
 PORT=18179
@@ -81,8 +88,8 @@ root_cat() { # DIR FILE: print FILE (only the gateway can read private files)
 }
 
 # --- Image + env file -------------------------------------------------------
-if [ ! -f build/amd64/pocketbase ]; then scripts/fetch-pocketbase.sh >/dev/null; fi
-scripts/fetch-pdfium.sh amd64 >/dev/null
+if [ ! -f "build/$arch/pocketbase" ]; then scripts/fetch-pocketbase.sh "$arch" >/dev/null; fi
+scripts/fetch-pdfium.sh "$arch" >/dev/null
 if [ -z "$IMAGE" ]; then
   docker build -q -t platform:runtime --target runtime . >"$T/build.log" 2>&1 \
     || { tail -20 "$T/build.log" >&2; die "runtime image build failed"; }
