@@ -311,8 +311,12 @@ class Grants(unittest.TestCase):
                     deploy(gw, app)
                 doc = pdf("invoice.pdf")
                 for app in ("alpha", "beta"):
-                    s, _, b = jcall(gw, app, "document.info", doc)
-                    self.assertEqual((s, b["error"]["code"]), (403, "addon_not_granted"), "off by default")
+                    # A refusal must reach the hook even while it is still writing
+                    # a multipart upload larger than the channel's socket buffer.
+                    for upload in (doc, doc.ljust(1024 * 1024, b" ")):
+                        s, _, b = jcall(gw, app, "document.info", upload)
+                        self.assertEqual(s, 403, (app, str(b)[:200]))
+                        self.assertEqual(b["error"]["code"], "addon_not_granted", "off by default")
                 row = [v for v in gw.api("GET", "/api/v1/apps/alpha/variables")[2]["variables"] if v["name"] == SETTING][0]
                 self.assertEqual((row["value"], row["reserved"]), ("off", True))
                 s, _, b = gw.set_vars("alpha", {SETTING: {"value": "yes"}})

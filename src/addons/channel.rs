@@ -17,6 +17,7 @@ use axum::{
     routing::{get, post},
     serve::IncomingStream,
 };
+use futures_util::StreamExt;
 use multer::{Constraints, Multipart, SizeLimit};
 use serde_json::{Value, json};
 use std::{
@@ -231,9 +232,42 @@ async fn call(
     Path((addon_id, op_name)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    match handle(&addons, &peer, &addon_id, &op_name, req).await {
+    let (parts, body) = req.into_parts();
+    let mut stream = body.into_data_stream().fuse();
+    let deadline = tokio::time::Instant::now() + UPLOAD_TIMEOUT;
+    match handle(
+        &addons,
+        &peer,
+        &addon_id,
+        &op_name,
+        &parts.headers,
+        &mut stream,
+        deadline,
+    )
+    .await
+    {
         Ok(r) => r,
-        Err(e) => e.into_api().into_response(),
+        Err(e) => {
+            // PocketBase writes the multipart body concurrently with reading the reply.
+            // Closing a socketpair with unread data can replace a refusal with EPIPE.
+            // Discard bounded input without parsing it, retaining it or starting a job.
+            let limit = CATALOGUE
+                .iter()
+                .map(|a| a.limits.max_input_bytes)
+                .max()
+                .unwrap_or(0);
+            let _ = tokio::time::timeout_at(deadline, async {
+                let mut remaining = limit as u64 + OPTIONS_BYTES + MULTIPART_OVERHEAD;
+                while let Some(Ok(chunk)) = stream.next().await {
+                    remaining = remaining.saturating_sub(chunk.len() as u64);
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+            })
+            .await;
+            e.into_api().into_response()
+        }
     }
 }
 
@@ -242,7 +276,9 @@ async fn handle(
     peer: &Peer,
     addon_id: &str,
     op_name: &str,
-    req: Request,
+    headers: &axum::http::HeaderMap,
+    stream: &mut futures_util::stream::Fuse<axum::body::BodyDataStream>,
+    deadline: tokio::time::Instant,
 ) -> Result<Response, CallError> {
     let addon = find(addon_id).ok_or(CallError::UnknownAddon)?;
     // The grant is read on every call: revoking it blocks the next call on any connection.
@@ -253,8 +289,7 @@ async fn handle(
         .operation(op_name)
         .ok_or(CallError::UnsupportedOperation)?;
     let limits = &addon.limits;
-    let content_type = req
-        .headers()
+    let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| {
@@ -265,8 +300,7 @@ async fn handle(
     let boundary = multer::parse_boundary(content_type)
         .map_err(|_| CallError::Malformed("send multipart/form-data with a boundary".into()))?;
     let max_stream = limits.max_input_bytes as u64 + OPTIONS_BYTES + MULTIPART_OVERHEAD;
-    if let Some(len) = req
-        .headers()
+    if let Some(len) = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
@@ -284,9 +318,8 @@ async fn handle(
                 .for_field("document", limits.max_input_bytes as u64)
                 .for_field("options", OPTIONS_BYTES),
         );
-    let mut multipart =
-        Multipart::with_constraints(req.into_body().into_data_stream(), boundary, constraints);
-    let (document, options) = tokio::time::timeout(UPLOAD_TIMEOUT, async {
+    let mut multipart = Multipart::with_constraints(stream, boundary, constraints);
+    let (document, options) = tokio::time::timeout_at(deadline, async {
         let mut document: Option<Vec<u8>> = None;
         let mut options: Option<Value> = None;
         while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
