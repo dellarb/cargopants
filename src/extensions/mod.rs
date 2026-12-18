@@ -436,7 +436,11 @@ pub static CATALOGUE: &[Extension] = &[
         limits: Limits {
             max_input_bytes: 50 * MIB,
             max_output_bytes: 50 * MIB,
-            memory_bytes: 256 * MIB as u64,
+            // Measured: a 0.9-1.8 MB dense workbook (10,000-20,000 rows x 20 cells) peaks
+            // near 390 MiB resident and needs over 256 MiB of address space to finish; 256
+            // MiB aborted it. 768 MiB keeps such workbooks inside the ceiling with headroom,
+            // and two at once stay within the container's memory budget beside PDFium's two.
+            memory_bytes: 768 * MIB as u64,
             max_concurrency: 2,
             engine: &[
                 ("max_package_bytes", 256 * MIB as u64),
