@@ -63,7 +63,7 @@ echo "PASS up: /api/v1/info 200 on the plain HTTP normal port with no proxy/trus
 
 # 1. Documented agent flow: app -> variables -> release -> activation.
 [ "$(api PATCH /api/v1/host/settings '{"base_domain":"apps.example.test"}')" = 200 ] || die "host settings"
-[ "$(api POST /api/v1/apps '{"id":"uat","hostname":"uat.example.test","superuser":{"email":"admin@example.test","password":"uat-synthetic-password-123"}}')" = 201 ] || die "create app"
+[ "$(api POST /api/v1/apps '{"id":"uat","hostnames":["uat.example.test"],"superuser":{"email":"admin@example.test","password":"uat-synthetic-password-123"}}')" = 201 ] || die "create app"
 [ "$(api PATCH /api/v1/apps/uat/variables '{"variables":{"EXAMPLE_GREETING":{"value":"uat-hello"},"UAT_SECRET":{"value":"uat-secret-marker-xyz","secret":true}}}')" = 200 ] || die "variables"
 examples/package-release.sh "$T/release.zip" >/dev/null
 up=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
@@ -91,17 +91,20 @@ wait_mgmt || die "gateway not ready after recreate"
 curl -s -H "Host: uat.example.test" "$API/api/hello" | grep -q 'uat-hello' || die "app not serving after recreate"
 echo "PASS recreate: app, release and data persist across container recreation"
 
-# 4. Export, then import into a second app on the same host (synthetic).
-exp=$(curl -s -o "$T/uat.zip" -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
-  -H "Content-Type: application/json" -d '{"passphrase":"uat-passphrase-long-enough-123"}' "$API/api/v1/apps/uat/export")
-[ "$exp" = 200 ] || die "export ($exp)"
+# 4. Portable backup of the app, downloaded, then imported as a second app (synthetic, D80).
+bak=$(curl -s -H "Authorization: Bearer $BOOT" -H "Host: $MH" -H "Content-Type: application/json" \
+  -d '{"variables":true,"data":true}' "$API/api/v1/apps/uat/backups")
+bid=$(printf '%s' "$bak" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+[ -n "$bid" ] || die "create backup: $bak"
+dl=$(curl -s -o "$T/uat.zip" -w '%{http_code}' -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  "$API/api/v1/apps/uat/backups/$bid/download")
+[ "$dl" = 200 ] || die "download backup ($dl)"
 python3 - "$T/uat.zip" "$T/body.multipart" <<'PY'
-# POST /api/v1/imports (D18): multipart archive + options (passphrase, new id/hostname).
+# POST /api/v1/imports (D18, D80): multipart archive + options (id, hostnames, superuser).
 import json, sys
 blob = open(sys.argv[1], "rb").read()
 b = "local-uat-boundary"
-opts = {"passphrase": "uat-passphrase-long-enough-123", "id": "uat2",
-        "hostname": "uat2.example.test",
+opts = {"id": "uat2", "hostnames": ["uat2.example.test"],
         "superuser": {"email": "admin2@example.test", "password": "uat-synthetic-password-456"}}
 parts = [f'--{b}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
          'Content-Type: application/zip\r\n\r\n'.encode(), blob,
@@ -121,7 +124,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [ "$ok" = 1 ] || die "imported app did not serve"
-echo "PASS export/import: portable ZIP restored to a second app that serves on its own hostname"
+echo "PASS backup/import: portable ZIP downloaded, imported as a second app that serves on its own hostname"
 
 # 5. Failed start rolls back (negative path) on the imported app. Each response is
 #    checked against the documented contract: a normal upload is 201 (the archive is

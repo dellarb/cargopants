@@ -23,16 +23,18 @@ export SUPERUSER_PASSWORD=...          # 8-71 chars; sent once, never stored by 
 
 The app is served at `<id>.<app base>` (the management hostname is the base
 unless you set `BASE_DOMAIN`, the optional app base).
-The manifest's `pocketbase` field must equal the platform's bundled version
-(check `GET /api/v1/info` → `pocketbase_version`); a contract test keeps the
-example in step with `pocketbase.lock`.
+The manifest's `pocketbase` field must equal the app's pinned runtime
+version (check `GET /api/v1/info` → `pocketbase_version`); a contract test
+keeps the example in step with the newest version in `pocketbase.lock`.
 
 ## Dashboard equivalent
 
 Everything above also works in the browser dashboard served at the
-management URL root (`/`): sign in with the host key, then use Apps (create,
-upload, activate, start/stop, variables/settings, logs, export/import, danger-zone
-delete), Host (settings, live status, honest limit kinds) and Keys (create
-with the token shown once, revoke). The authoritative API behaviour is the
-served agent guide — `GET /SKILL.md` on your management host — and the
-contract at `/openapi.json`.
+management URL root (`/`): sign in with a host key, then use **Apps** (New
+app; an app page with **Releases**, **Settings**, **Variables**, **Backups**,
+**Scheduled jobs**, **Superusers** and **Logs** tabs, and a danger zone to
+delete), **Host** (host settings, live status with each limit's true
+enforcement kind, notifications) and **Keys** (App keys and Host Admin Keys:
+create with the token shown once, edit, rotate, revoke). The authoritative API
+behaviour is the served agent guide — `GET /SKILL.md` on your management host
+— and the contract at `/openapi.json`.

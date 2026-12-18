@@ -51,8 +51,8 @@ esac
 
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable (is the daemon running and are you allowed to use it?)"
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not available ('docker compose version' failed)"
-[ -f "$ROOT/build/$pb_arch/pocketbase" ] \
-  || die "pinned PocketBase binary not found at build/$pb_arch/pocketbase; run scripts/fetch-pocketbase.sh first"
+[ -d "$ROOT/build/$pb_arch/runtimes" ] && [ -n "$(ls -A "$ROOT/build/$pb_arch/runtimes" 2>/dev/null)" ] \
+  || die "pinned PocketBase runtimes not found under build/$pb_arch/runtimes; run scripts/fetch-pocketbase.sh first"
 
 # --- Management hostname (the container env var is derived after build) --
 : "${MANAGEMENT_HOST:?set MANAGEMENT_HOST to the dedicated management hostname, e.g. MANAGEMENT_HOST=manage.example.com}"

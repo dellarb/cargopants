@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook.
-# D103: no bundled extension workers, runtime libraries or their licences are in the image (the
-# the bundled extension runtime was removed); the build context needs only the pinned
+# D103: no bundled extension workers, runtime libraries or their licences are in the image
+# (the bundled extension runtime was removed); the build context needs only the pinned
 # PocketBase runtimes below. Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
 # own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain

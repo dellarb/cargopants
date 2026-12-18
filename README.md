@@ -1,45 +1,77 @@
 # PocketBase hosting platform (working title)
 
-Self-hosted, agent-first hosting platform for **stock PocketBase** apps: one
-container, one `./data` bind mount, a Rust gateway that routes by hostname
-and supervises one sandboxed native PocketBase worker per active app.
+Self-hosted hosting for **stock PocketBase** apps: one container, one
+`./data` bind mount, a Rust gateway that routes by hostname and supervises one
+sandboxed native PocketBase worker per active app. The management API and a
+responsive management dashboard (browser-session sign-in) provision apps,
+manage host keys and app keys, app variables and host settings, accept
+immutable release ZIP and tar archives, activate them with a single code-only
+revert on failure, serve bounded logs and lifecycle controls, and take,
+download, restore and import app archives. Host notifications (webhook/ntfy,
+Telegram, SMTP; D41) are delivered in the background from sealed host settings.
 
 Native AMD64 is the supported target; ARM64 packaging is code-ready but
-**ARM64 support is not claimed**. Delegated PocketBase administration is
-opt-in — its permission switches default off — and provides no native
-dashboard handoff. The management API provisions apps, manages keys, app variables and host settings, accepts immutable release ZIPs and tar archives,
-activates them with a single code-only revert on failure, serves bounded
-logs and lifecycle controls, and takes, downloads, restores and imports app archives.
-A responsive management dashboard is served on the management hostname
-(see below) with browser-session sign-in. Host notifications (webhook/
-ntfy, Telegram, SMTP; D41) are delivered in the background from sealed
-host settings, with a per-app opt-out (`PLATFORM_NOTIFY`).
+**ARM64 support is not claimed**. There are no bundled extensions: the
+platform runs upstream stock PocketBase and nothing else. The product name is
+a working title derived from `src/naming.rs` (`gateway names`); docs use
+neutral terms, see [`docs/naming.md`](docs/naming.md).
 
 | What | Where |
 | --- | --- |
+| Quick start (install to rollback) | this file, [Quick start](#quick-start) |
+| Production deployment (hardened Compose, upgrades, isolation modes) | [`docs/production.md`](docs/production.md) |
+| Reverse proxy (Caddy, NPM, wildcard DNS) | [`docs/reverse-proxy.md`](docs/reverse-proxy.md) |
+| Credentials (encryption key, management key, scoped keys) | [`docs/credentials.md`](docs/credentials.md) |
+| Runnable examples (curl workflow, sample app, GitHub Actions) | [`examples/README.md`](examples/README.md) |
 | Doc index | [`docs/README.md`](docs/README.md) |
 | Functional spec | [`docs/v1-spec.md`](docs/v1-spec.md) |
-| Release, upgrade notes | [`CHANGELOG.md`](CHANGELOG.md) |
-| Reverse proxy (Caddy, NPM, wildcard DNS) | [`docs/reverse-proxy.md`](docs/reverse-proxy.md) |
-| Runnable examples | [`examples/`](examples/README.md) (curl workflow, sample release) |
 | API contract (source) | [`contract/openapi.yaml`](contract/openapi.yaml) |
-| Agent guide (`/SKILL.md`) | [`contract/SKILL.md`](contract/SKILL.md) |
+| Agent guide (`/SKILL.md` on the management host) | [`contract/SKILL.md`](contract/SKILL.md) |
+| Release notes, upgrade notes | [`CHANGELOG.md`](CHANGELOG.md) |
+| Contributing, security reports, third-party software | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
 
-## Local Compose bootstrap
+## Terminology
 
-On a Linux host with Docker Compose and seccomp notification support, run these
-commands from a fresh checkout. The management hostname is selected by the
-HTTP `Host` header. The data directory needs no manual setup: on
-`docker compose up` the gateway binary itself initializes a missing or
-empty `./data` to the container UID/GID (`10001:10001`, mode `0711`)
-during an early bootstrap — before any listener binds — then drops to
-that user with five supervisor capabilities. Workers run as separate
-app users. Before upgrading, back up the stopped data tree and review
-the schema and ownership migration in
-[`docs/production.md`](docs/production.md).
+The dashboard, CLI output and API use these words for the same things:
+
+| Term | Meaning |
+| --- | --- |
+| **host key** | A key that reaches the whole platform: host settings, keys, apps, backups. Issued on the **Keys** page under **Host Admin Keys** (`POST /api/v1/keys` with a host scope), or supplied through the operator env file (`<ENV>_MANAGEMENT_KEY`, `<ENV>_BOOTSTRAP_KEY`). |
+| **app key** | A key scoped to one app, or to an explicit set of apps with per-app permissions. Issued on the **Keys** page under **App keys**. |
+| **app** | One PocketBase application, identified by its ID (for example `notes`). Hosted at `<id>.<app base>` and any custom hostnames. |
+| **hostnames** | The app's names: the generated `<id>.<app base>` name plus external custom names. Under **Hostnames** on the app page's **Settings** tab; the primary name is the public URL. |
+| **release** | An immutable uploaded archive (ZIP, tar.gz or tar) with a `manifest.json` at its root and `pb_hooks/`, `pb_migrations/`, `pb_public/` entries. |
+| **activate** | `PUT /api/v1/apps/{id}/active` with a version: the running release is replaced and the app health-checked, reverting on failure. A release row offers **Activate** (or **Deploy** for a staged upload) and a formerly active release offers **Roll back**. |
+| **backup** | A plaintext ZIP archive of an app (release, settings, optionally variables and `pb_data`). Manual, scheduled and deploy backups appear in one **Backup history** per app and on the host **Backups** page. |
+| **restore** | `POST /api/v1/apps/{id}/restores` with a backup ID: puts that archive back on the same app. The dashboard action is **Restore**. |
+| **mode** (`PLATFORM_MODE`) | `on-demand` (default), `always-on` or `disabled`, set in the **Platform settings** card under **Ordinary variables** on the **Variables** tab. |
+| **PocketBase Admin** | The app's stock PocketBase admin (`/_/`). Blocked on an app hostname until a host key sets `PLATFORM_ADMIN_UI`; a signed-in dashboard session can always open it with **Open PocketBase Admin**. |
+
+The CLI is the gateway binary inside the image:
 
 ```sh
-scripts/fetch-pocketbase.sh
+docker compose exec platform /usr/local/bin/gateway --version   # product name and version
+docker compose exec platform /usr/local/bin/gateway names       # naming constants (KEY=value)
+docker compose exec platform /usr/local/bin/gateway healthcheck # probe the management listener
+```
+
+`gateway names` prints the operator env prefix (`ENV_PREFIX`), so scripts
+derive `<ENV>` from it rather than spelling it out.
+
+## Quick start
+
+Run these from a fresh checkout of this repository on a Linux AMD64 host
+with Docker, Docker Compose v2 and OpenSSL. The management hostname is
+selected by the HTTP `Host` header; this walkthrough uses
+`manage.example.test` and the local Compose file, which publishes the
+listener on loopback only. For a long-running host use the hardened
+[`compose.production.yaml`](compose.production.yaml) and its quickstart
+script instead: [`docs/production.md`](docs/production.md).
+
+### 1. Install
+
+```sh
+scripts/fetch-pocketbase.sh   # downloads and SHA-256 verifies the pinned PocketBase runtimes
 docker compose build
 prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
   | sed -n 's/^ENV_PREFIX=//p')
@@ -47,22 +79,227 @@ prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway p
   printf '%s_MANAGEMENT_HOST=manage.example.test\n%s_BOOTSTRAP_KEY=%s\n' \
     "$prefix" "$prefix" "$(openssl rand -hex 32)" > .env)
 docker compose up -d
+```
+
+`fetch-pocketbase.sh` puts every runtime pinned in
+[`pocketbase.lock`](pocketbase.lock) under `build/<arch>/runtimes/`; the image
+ships them and refuses to start if one is missing or writable. The data
+directory needs no manual setup: on first start the gateway container runs
+an early bootstrap that initializes a missing or empty `./data` to the
+container UID/GID (`10001:10001`, mode `0711`), then drops to that user
+before serving. Compose keeps `cap_drop: [ALL]` plus the bootstrap
+capabilities for this; do not remove them.
+
+Save the bootstrap key into your credential store. After first boot the
+gateway ignores `<ENV>_BOOTSTRAP_KEY`; remove that line from `.env` and run
+`docker compose up -d --force-recreate`. For a key that stays in force on
+every start, keep `<ENV>_MANAGEMENT_KEY` in `.env` instead
+([`docs/credentials.md`](docs/credentials.md)).
+
+Check the host answers:
+
+```sh
 curl -fsS -H 'Host: manage.example.test' http://127.0.0.1:8080/api/v1/info
 ```
 
-Save the bootstrap key in your credential store. After first boot, remove
-its entry from `.env` and recreate the container. Compose publishes the
-listener to loopback for local testing. Use a TLS-terminating reverse proxy
-when exposing it to other machines; an ordinary proxy that forwards the
-original `Host` to the normal HTTP listener needs no platform setting, for
-the API or the dashboard.
+For a real browser, resolve the management hostname to `127.0.0.1` (a hosts
+entry is enough) and open `http://manage.example.test:8080/`. Do not expose
+the plain-HTTP listener to other machines: put a TLS-terminating reverse
+proxy in front of it that forwards the original `Host` header
+([`docs/reverse-proxy.md`](docs/reverse-proxy.md)).
 
-For a long-running host, use the production example instead: it keeps the
-same single container and data directory, and adds an `unless-stopped`
-restart policy, a dependency-free healthcheck, bounded Docker logs,
-conservative memory/CPU/PID limits and architecture and data-directory
-checks in a quickstart script. See [`docs/production.md`](docs/production.md)
-(`compose.production.yaml`, `scripts/quickstart-production.sh`).
+### 2. A scoped deploy key
+
+Sign in to the dashboard with the host key and open **Keys**, or use the
+API:
+
+```sh
+export API=http://127.0.0.1:8080
+export HOST_KEY=...   # the bootstrap or management key
+api() { curl -fsS -H "Authorization: Bearer $HOST_KEY" -H "Host: manage.example.test" "$@"; }
+
+# One app, deploy only: Upload Releases and Deploy, the other four permissions off.
+api -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"notes deploy","scope":{"type":"app","app":"notes",
+        "permissions":{"upload_releases":true,"deploy":true}},"expires_at":null}' \
+  "$API/api/v1/keys"
+```
+
+The response contains `token` exactly once (`<prefix>_<43 chars>`, the
+prefix from `gateway names` `KEY_TOKEN_PREFIX`); store it. An app key of this
+shape can upload releases, activate, roll back, set ordinary variables and
+read logs for that one app, and nothing else: no host settings, no other
+apps, no dashboard session, no backups. Add `administer_app` for the full
+grant on that app, or use the app-set scope for several apps with per-app
+permissions; [`contract/SKILL.md`](contract/SKILL.md) §1 lists them all. The
+same key is created in the dashboard with **New key** under **App keys**.
+
+### 3. First deploy
+
+Provision the app with the host key (it starts empty; no worker runs yet),
+then upload the example release and activate it with the app key. The example
+in [`examples/example-app/`](examples/example-app/) is a stock PocketBase app:
+a manifest, a hook that reads `EXAMPLE_GREETING` and one static page.
+
+```sh
+api -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"notes","superuser":{"email":"admin@example.com","password":"<8-71 chars>"}}' \
+  "$API/api/v1/apps"
+
+examples/package-release.sh   # writes examples/release.zip from examples/example-app
+export KEY=...                # the app key token from step 2
+export APP=notes
+
+curl -fsS -X PATCH -H "Authorization: Bearer $KEY" -H "Host: manage.example.test" \
+  -H 'Content-Type: application/json' \
+  -d '{"variables":{"EXAMPLE_GREETING":{"value":"hello"}}}' "$API/api/v1/apps/$APP/variables"
+
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Host: manage.example.test" \
+  -H 'Content-Type: application/zip' --data-binary @examples/release.zip \
+  "$API/api/v1/apps/$APP/releases"
+curl -fsS -X PUT -H "Authorization: Bearer $KEY" -H "Host: manage.example.test" \
+  -H 'Content-Type: application/json' -d '{"version":"1.0.0"}' \
+  "$API/api/v1/apps/$APP/active"
+```
+
+The app is served at `notes.manage.example.test` (with no app base set, the
+management hostname is the base; set `base_domain` in **Host settings** for
+a different one). Activation can take up to a minute; until then `GET
+/api/v1/apps/$APP/active` reports the outcome:
+
+```sh
+curl -fsS -H 'Host: notes.manage.example.test' http://127.0.0.1:8080/api/hello
+```
+
+The example's `manifest.json` targets the newest PocketBase version in
+`pocketbase.lock`; check `GET /api/v1/info` → `pocketbase_version` against it
+if you upgrade the checkout. [`examples/curl-workflow.sh`](examples/curl-workflow.sh)
+does the same steps end to end, and the dashboard does them in the browser:
+**Apps → New app** (with the host key), then on the app page's **Releases**
+tab **Upload release** and **Activate** (with the app key).
+
+### 4. Update
+
+A new release is a new version. Bump `version` in `manifest.json`, package
+the archive and upload it; the active release keeps serving until you
+activate it:
+
+```sh
+zip -r release-1.1.0.zip manifest.json pb_hooks pb_migrations pb_public   # in your app directory
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H 'Host: manage.example.test' \
+  -H 'Content-Type: application/zip' --data-binary @release-1.1.0.zip \
+  "$API/api/v1/apps/$APP/releases"
+curl -fsS -X PUT -H "Authorization: Bearer $KEY" -H 'Host: manage.example.test' \
+  -H 'Content-Type: application/json' -d '{"version":"1.1.0"}' \
+  "$API/api/v1/apps/$APP/active"
+```
+
+On failure the previous release is restarted and the answer is
+`422 activation_failed` with `details.errors`; `GET /api/v1/apps/$APP/active`
+shows the outcome (`activated`, `reverted`, `failed`, …). PocketBase
+migrations run once and are never undone, so code rolls back but data does
+not: keep the deploy backup policy on (**Backups** page, **Deploy backups**,
+on by default) before shipping a release that changes the schema. The dashboard
+equivalent is **Upload release** then **Activate** on the **Releases** tab.
+
+### 5. Backup and restore
+
+Backups are plaintext ZIPs owned by the platform under
+`<data>/backups/<app>/<trigger>/<id>.zip` and are never uploaded anywhere;
+protect the data mount and every copy.
+
+```sh
+# Take one now (holds the release, settings, variables and pb_data unless told otherwise).
+curl -fsS -X POST -H "Authorization: Bearer $HOST_KEY" -H 'Host: manage.example.test' \
+  -H 'Content-Type: application/json' -d '{}' \
+  "$API/api/v1/apps/$APP/backups"
+# The response is the backup entry; its 64-hex `id` is what restore accepts.
+# Download an archive (the ZIP is not encrypted: it holds password hashes and secrets).
+curl -fsS -H "Authorization: Bearer $HOST_KEY" -H 'Host: manage.example.test' \
+  "$API/api/v1/apps/$APP/backups/<id>/download" -o "$APP-backup.zip"
+```
+
+Restore one recorded backup of the same app with its exact ID and
+`"confirm": true` (optionally `"data"` and `"variables"` to choose parts):
+
+```sh
+curl -fsS -X POST -H "Authorization: Bearer $HOST_KEY" -H 'Host: manage.example.test' \
+  -H 'Content-Type: application/json' -d '{"id":"<64-hex id>","confirm":true}' \
+  "$API/api/v1/apps/$APP/restores"
+```
+
+The archive is validated, `pb_data` swapped and the previous pair restored on
+any failure. In the dashboard: **Create backup** on the app's **Backups**
+tab, then **Download** or **Restore** in its **Backup history**; the host
+**Backups** page schedules automatic backups per app and sets the deploy
+policy. Host-level backup details are in [`contract/SKILL.md`](contract/SKILL.md)
+("Backups and same-app restore").
+
+### 6. Rollback
+
+- **Code rollback:** activate the earlier version again
+  (`PUT /api/v1/apps/$APP/active` with `{"version":"1.0.0"}`; in the
+  dashboard, **Roll back** on that release's row). Data written by the newer
+  release stays and migrations are not undone.
+- **Code and data rollback:** restore the deploy backup taken before the
+  failed activation from **Backup history** (**Restore**), or the restore call
+  above with that backup's ID. That returns the release, `pb_data` and (if
+  archived) the variables together.
+- **Host rollback:** to undo a platform upgrade, stop the container and
+  restore the whole `./data` tree you backed up before upgrading, with its
+  numeric owners and modes, then run the previous image and Compose file
+  together ([`docs/production.md`](docs/production.md), "Isolation and
+  upgrades").
+
+## Management dashboard
+
+Open the management URL root (`/`) in a browser — the management hostname,
+never an app hostname — and sign in with a **host key**. App keys are refused
+by the dashboard (they can still use the API directly for their app).
+
+- **Sign-in:** the host key is exchanged once for a browser session (D10):
+  an `HttpOnly; SameSite=Strict` cookie, `Secure` and `__Host-` named by
+  default, valid at most 8 hours and ended after 30 idle minutes, on
+  sign-out, or when its key is revoked or expires. The key is not kept;
+  nothing credential-like is saved in browser storage, sent in a URL, or
+  logged; a page reload resumes a live session. Changes made with the
+  cookie carry a CSRF token; scripts keep using bearer keys unchanged.
+- **Apps:** live status and resources; **New app** provisions an empty app
+  with its initial superuser, and **Import app** creates one from a backup
+  archive; an app page has tabs for **Releases** (upload
+  release ZIPs or tar archives, activate, roll back, delete inactive
+  releases, and **Open PocketBase Admin** when the policy allows it),
+  **Settings** (**Hostnames** — the generated name, custom names, Make
+  primary — with the public URL beside them, the app's settings and the
+  danger zone), **Variables** (**Ordinary variables** and secrets in one
+  staged table saved atomically, secrets masked and write-only, and the
+  `PLATFORM_*` **Platform settings**, where blank restores the default),
+  **Backups** (Create backup,
+  **Import** an archive of this app into its history, and **Backup history**
+  with Download, Restore, Notes and Delete), **Scheduled jobs**,
+  **Superusers** and **Logs** (**Platform logs**, **PocketBase logs**).
+- **Host:** host settings (app base, worker cap, storage floor and log
+  bounds), live status with each limit's true enforcement kind, and
+  notifications (event subscriptions plus webhook/ntfy, Telegram and SMTP
+  settings, credentials masked and write-only, stored sealed, with per-channel
+  test buttons).
+- **Backups:** the host **Backups** page for scheduled backups (a calendar
+  editor, apps selector, contents and a count per app), the deploy backup
+  policy and one history of every app's archives.
+- **Keys:** **App keys** and **Host Admin Keys** — create (token shown once),
+  edit, rotate, revoke and delete dead rows.
+
+For local Compose testing the management hostname must resolve to the
+listener (for example a `127.0.0.1 manage.example.test` hosts entry); in
+real deployments your proxy/DNS already does this. Do not expose the
+plain-HTTP listener directly: put it behind TLS termination as for the API.
+An ordinary HTTPS reverse proxy that forwards the original `Host` works
+with the defaults — no cookie, proxy or forwarding setting is needed (the
+`Secure` cookie is on by default; `<ENV>_TRUSTED_PROXIES` is only needed
+when clients must be told apart behind the proxy, for the optional per-app
+admin-UI IP allow-list and for what an app's PocketBase sees as its client).
+`<ENV>_COOKIE_SECURE=false` is for plain-HTTP local testing only and is
+logged as a warning when set.
 
 ## Optional private management listener
 
@@ -84,58 +321,7 @@ The production healthcheck automatically follows the management listener.
 See [separate management listener](docs/reverse-proxy.md#optional-separate-management-listener)
 for the network configuration and verification steps.
 
-## Management dashboard
-
-Open the management URL root (`/`) in a browser — the same dedicated
-management hostname/port that serves the API, never an app hostname — and
-sign in with a **host key**. App keys are refused by the dashboard (they
-can still use the API directly for their app).
-
-- **Sign-in:** the host key is exchanged once for a browser session (D10):
-  an `HttpOnly; SameSite=Strict` cookie, `Secure` and `__Host-` named by
-  default, valid at most 8 hours and ended after 30 idle minutes, on
-  sign-out, or when its key is revoked or expires. The key is not kept;
-  nothing credential-like is saved in browser storage, sent in a URL, or
-  logged; a page reload resumes a live session. Changes made with the
-  cookie carry a CSRF token; scripts keep using bearer keys unchanged.
-- **Apps:** live status and resources; provision an empty app with its
-  initial superuser; upload release ZIPs or tar archives, activate (with the 58 s timeout
-  polled via `GET /active`), delete inactive releases; start, stop and
-  restart; and an "Open PocketBase Admin" shortcut to the app's stock
-  admin when its policy allows it.
-- **Variables & settings:** atomic bulk edits with secrets masked
-  (write-only — a secret is shown as bullets and must be re-entered to
-  change), plus the `PLATFORM_*` settings with reset-to-default.
-- **Logs:** filtered, paged browsing and clearing.
-- **Backups:** a host Backups page for scheduled backups (a calendar editor, apps
-  selector, contents and a count per app), the deploy backup policy and one
-  history of every app's archives. Each app page keeps Create backup, Import as a
-  new app and its own history with Download, Restore, Notes and Delete. Archives are
-  plain ZIPs.
-- **Danger zone:** permanent deletion requires typing the exact app ID
-  and confirming in a separate dialog.
-- **Hostnames:** the generated name, custom names, add/remove and Make primary,
-  on the Settings tab with the primary public URL shown beside them.
-- **Host & Keys pages:** app base, worker cap, storage floor and log
-  bounds; live status with each limit's true enforcement kind; key
-  create (token shown once) and revoke.
-- **Notifications:** event subscriptions plus webhook/ntfy, Telegram and
-  SMTP settings (credentials masked and write-only, stored sealed) with
-  per-channel test buttons.
-
-For local Compose testing the management hostname must resolve to the
-listener (for example a `127.0.0.1 manage.example.test` hosts entry); in
-real deployments your proxy/DNS already does this. Do not expose the
-plain-HTTP listener directly: put it behind TLS termination as for the
-API. An ordinary HTTPS reverse proxy that forwards the original `Host`
-works with the defaults — no cookie, proxy or forwarding setting is needed
-(the `Secure` cookie is on by default; `<ENV>_TRUSTED_PROXIES` is only needed
-when clients must be told apart behind the proxy, for the optional per-app
-admin-UI IP allow-list and for what an app's PocketBase sees as its client).
-`<ENV>_COOKIE_SECURE=false`
-is for plain-HTTP local testing only and is logged as a warning when set.
-
-## Checks
+## Checks and development
 
 Run the required suite through the layered runner, which writes all
 detail to a per-run folder and prints only a short summary. Run only
@@ -144,7 +330,7 @@ or a blast-radius change (startup, isolation, naming, config, DB
 migrations, Dockerfile, compose, shared harnesses), not routine edits.
 
 ```sh
-scripts/test.sh                       # full gate: fmt, clippy, rust tests, contract, e2e (releases / blast-radius only)
+scripts/test.sh                       # full gate: fmt, clippy, rust tests, contract, e2e (release / blast-radius only)
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
 scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4 out as its shards; see tests/e2e/run.py)
@@ -214,10 +400,16 @@ is set in the dashboard form and two synthetic client addresses make ordinary
 requests through the proxy. Nginx Proxy Manager is not tested; see
 [`docs/reverse-proxy.md`](docs/reverse-proxy.md).
 
-The product name is a placeholder; see [`docs/naming.md`](docs/naming.md).
 Native AMD64 is the supported V1 target (optional Landlock ABI 6+, see
 [`docs/production.md`](docs/production.md)). Native Linux ARM64 packaging
 is code-ready but ARM64 support is **not claimed** until the native
 contract, Rust, launcher, gateway and Compose UAT suites pass on a real
-ARM64 host under
-normal restrictions.
+ARM64 host under normal restrictions.
+
+## Contributing, security and licensing
+
+Contributions welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report
+vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+Built on stock PocketBase and other open-source software; their licences
+and notices are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+The project's own licence has not been chosen yet; see that file.

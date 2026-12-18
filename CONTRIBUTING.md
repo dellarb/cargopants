@@ -1,0 +1,64 @@
+# Contributing
+
+Thanks for helping. Bug reports, fixes and small improvements are all welcome.
+
+## Before you start
+
+For anything bigger than a bug fix, please open an issue first. The platform deliberately stays small — one container, one data directory, stock PocketBase — so it's worth agreeing on the idea before you write the code.
+
+Report security problems privately. See [SECURITY.md](SECURITY.md).
+
+## Making a change
+
+1. Fork the repository and create a branch from `main`.
+2. Make your change. Keep it focused: one fix or feature per pull request.
+3. Run only the suites your change touches through the layered runner (full gate details in the [README](README.md#checks-and-development)). For an ordinary Rust change:
+
+   ```bash
+   scripts/cargo.sh fmt --check
+   scripts/cargo.sh clippy --locked --all-targets -- -D warnings
+   scripts/test.sh --suite rust --exact <test-name>
+   scripts/check.sh
+   ```
+
+   Run the full `scripts/test.sh` only for a release or a blast-radius change (startup, isolation, naming, config, DB migrations, Dockerfile, Compose, shared harnesses); CI and the manual release checks run the rest.
+4. If your change touches the HTTP API or its behaviour, update `contract/openapi.yaml` together with the code and the docs (`docs/permissions.md`, `docs/state-machine.md`, `docs/contract-decisions.md` with a `D<n>` record), then `python3 scripts/contract_checks.py render` and `scripts/check.sh`. `scripts/check.sh` fails on a broken contract, a missing decision or an undefined `D<n>`, and on the product literal outside `src/naming.rs` and `docs/naming.md`.
+5. Update `README.md` or the relevant doc in `docs/` if you changed behaviour or configuration, and `CHANGELOG.md` for a user-visible change.
+6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
+
+## Project layout and tests
+
+| Path | What it is |
+| --- | --- |
+| `src/` | Rust gateway: management API, reverse proxy, app lifecycle, releases, backups, notifications, sandbox supervision |
+| `src/dashboard/` | Embedded management dashboard (HTML, CSS, JS, no build step) |
+| `launcher/` | C sandbox launcher (`launcher.c`) and the provisioning hook and cron scripts it installs |
+| `contract/` | OpenAPI contract (`openapi.yaml` source, `openapi.json` generated) and the served agent guide (`SKILL.md`) |
+| `docs/` | Spec and operator guides: naming, credentials, permissions, state machine, contract decisions, threat model, production, reverse proxy |
+| `examples/` | Runnable synthetic examples: curl workflow, packaging script, sample app, GitHub Actions templates |
+| `scripts/` | Test wrappers (`test.sh`, `cargo.sh`, `check.sh`, `e2e.sh`, `test-ui.sh`, `browser-test.sh`), contract checks, PocketBase runtime fetch and verification, production quickstart, evidence scripts |
+| `tests/` | Contract tests (`test_contract.py`), Rust integration tests (`tests/*.rs`), end-to-end tests (`tests/e2e/`), dashboard unit tests (`tests/ui/`) and browser spec (`tests/browser/`) |
+| `Dockerfile`, `compose.yaml`, `compose.production.yaml` | Image (runtime + test stages) and the local and production Compose files |
+| `pocketbase.lock` | The pinned stock PocketBase runtimes and their SHA-256 digests |
+
+```bash
+scripts/test.sh --suite rust dashboard   # Rust integration tests for the dashboard
+scripts/test-ui.sh                       # dashboard client unit tests (mock; needs node)
+scripts/test.sh --suite e2e <group>      # one end-to-end group in a container (see README)
+scripts/test.sh --last                   # reprint the newest summary
+scripts/test.sh --full <test-id>         # one test's detail log
+```
+
+Every run writes `failures.txt`, per-test `detail/` logs and `raw.log` under `build/test-logs/run-<id>/` (newest linked as `build/test-logs/latest`). Read `failures.txt` first, then the named detail log. Do not rerun a test just to see more detail. The wrapper tools run in pinned containers: never bare `cargo`.
+
+## Guidelines
+
+- Stock PocketBase compatibility comes first: a normal PocketBase app deploys without platform-specific code. Isolation must fail closed; normal operation must not require Landlock.
+- The single-container model is fixed: no second service, no Docker socket, no broader container privileges than the shipped Compose files.
+- The product name is a working title. Code and docs derive names from `src/naming.rs` (`gateway names`); never spell the literal anywhere else.
+- Keep secrets out of Git and out of tests: use synthetic data only.
+- Add or update tests for behaviour you change, especially anything about isolation, permissions, hostnames, backups or the contract.
+
+## License
+
+No licence for this project's own code has been chosen yet. By contributing you agree that your contributions may be licensed under the licence the project owner eventually adopts. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
