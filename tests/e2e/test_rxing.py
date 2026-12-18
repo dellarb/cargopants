@@ -631,7 +631,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual((s, code(b)), (403, "extension_not_declared"))
                 # The catalogue and the app's discovery both carry rxing with its actual metadata.
                 cat = {c["id"]: c for c in gw.host(host_of("rxlife"), path="/api/test/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
+                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "openpyxl", "pdfium", "pypdf", "python-docx", "python-pptx", "reportlab", "rxing"])
                 r = cat["rxing"]
                 self.assertEqual((r["declared"], r["granted"], r["enabled"], r["available"], r["effective"]),
                                  ("required", True, True, True, True))
@@ -644,7 +644,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(r["operations"][0]["output"], "application/json")
                 self.assertEqual(r["operations"][0]["workspace"]["process"], "each")
                 host = {e["id"]: e for e in gw.api("GET", "/api/v1/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
+                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "openpyxl", "pdfium", "pypdf", "python-docx", "python-pptx", "reportlab", "rxing"])
                 self.assertEqual(host["rxing"]["granted_apps"], ["rxlife", "rxundecl"])
                 self.assertEqual({a["app"]: a["requirement"] for a in host["rxing"]["declaring_apps"]},
                                  {"rxlife": "required"})

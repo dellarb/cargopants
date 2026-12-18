@@ -163,6 +163,11 @@ struct Request {
     #[serde(default)]
     options: Value,
     limits: Limits,
+    /// The extension the gateway addressed (D101). Additive: older workers ignored it, this one
+    /// accepts it for the shared header shape and does not need it.
+    #[serde(default)]
+    #[allow(dead_code)]
+    extension: Option<String>,
 }
 
 fn respond(result: Result<Output, Fail>) {

@@ -14,7 +14,14 @@ import sys
 # Isolated mode was requested on the command line; keep the worker's own modules importable and
 # never write bytecode (the launcher's RLIMIT_FSIZE is 0 and the job directory is discarded).
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+# The image installs the pinned engines beside the worker (site-packages under this directory, so
+# the launcher's Landlock rule on the worker's own directory covers them); a development venv
+# provides them from its own site-packages.
+_VENDOR = os.path.join(HERE, "site-packages")
+if os.path.isdir(_VENDOR):
+    sys.path.insert(1, _VENDOR)
 
 from worker.main import main  # noqa: E402
 

@@ -4093,3 +4093,134 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   uses the D95 catalogue and channel with the codes the channel already maps, and the D99
   workspace invocation over files, several files or a directory. Grants are per extension and
   `rxing` is granted to no existing application.
+
+### D101 — Document extensions: openpyxl, python-docx, python-pptx, pypdf and reportlab (amends D95, D99)
+
+- **Registration.** Five more bundled trusted extensions are entries in the production catalogue
+  beside `pdfium`, `office-oxide`, `mail-parser`, `msg-parser` and `rxing`, all experimental:
+  `openpyxl` (XLSX workbooks; MIT, engine 3.1.5), `python-docx` (DOCX documents; MIT, 1.2.0),
+  `python-pptx` (PPTX presentations; MIT, 1.0.2), `pypdf` (PDF inspection and manipulation;
+  BSD-3-Clause, 7.4.1) and `reportlab` (PDF generation; BSD-3-Clause, 5.1.3). They inspect,
+  create and edit documents; unlike every extension before them, most operations produce a
+  document file rather than JSON or rendered bytes. The catalogue, grants, release
+  declarations, promotion approval, private channel and workspace invocation are unchanged.
+  The engines are pinned in `extensions/python/requirements.txt` with `--require-hashes`
+  (amd64 and arm64 wheels only), and `extensions/python/deps.lock` records the engine versions
+  (a unit test keeps it equal to the catalogue and the requirements file's hash). Their
+  licences ship under `/usr/local/share/licenses/python-document`.
+- **One worker, one protocol.** All five extensions are served by one Python program
+  (`extensions/python/document-worker`) that the image runs with its `python3`
+  (`/usr/bin/python3 -I`), with the pinned packages installed beside it
+  (`/usr/local/libexec/extensions/python/site-packages`, which the launcher's Landlock rule on
+  the worker's own directory covers; the interpreter's `/usr/bin` and the standard library
+  under `/usr/lib` are allowed too). A call is still one fresh isolated process per operation
+  with the same launcher, identity, seccomp filter, address-space ceiling (512 MiB), CPU and
+  file-size limits and optional Landlock as every other extension; there is no network, no
+  persistent worker, nothing is written to disk, and nothing is logged. The protocol is
+  D95's header-plus-bytes exchange, extended in two ways: a `together` operation receives all
+  its inputs in one call (`inputs`: `{path, size}` entries followed by their bytes in order),
+  and a `Document` operation answers with the produced file's bytes and its MIME type
+  (`application/pdf`, the DOCX, XLSX or PPTX type) or, when it produces several files
+  (`pdf.split`), `application/json` with `{"files": [{name, content_type, data (base64)}]}`.
+  Assets (images, extra documents) are supplied as named `options.assets` entries or as extra
+  `asset:<name>` inputs, addressed as `{"asset": …}` or `"@name"`, never by path.
+- **Document output (a new `Output::Document`).** The `Document` output kind answers inline
+  with the document's own bytes, served inert with `Content-Type` set to the document type and
+  `Content-Disposition: attachment` (like `Bytes`). Over the workspace it is the only kind
+  that may answer with files *and* change its inputs in place: a writing operation declares
+  `read_output` and `read_write` access, `file`, `files` and `directory` inputs, `file` and
+  `directory` outputs, and `together` processing; inspection operations (`Output::Json`) stay
+  `each` with `read`/`read_output` access as before. A writing call produces one unnamed file
+  whose destination the gateway decides: `output.path` names it, `output.directory` places it
+  under the named directory keeping the first input's relative path (the path below a
+  directory input, or the file name of a file input) with its extension replaced by the
+  document type's (`.pdf`, `.docx`, `.xlsx`, `.pptx`), and `read_write` replaces the single
+  selected input in place (several inputs combined into one document are refused with `422
+  workspace_output_invalid`; use `read_output` with `output.path`). A multi-file result
+  (`pdf.split`) names each output explicitly. Every output lists `path`, `size`, `sha256`,
+  `content_type` and `created` exactly as D99's outputs do, is staged and published the same
+  atomic way, and follows the same overwrite, confinement, conflict and limit rules.
+- **Inputs may be absent.** A writing operation that creates a document from nothing
+  (`workbook.create`, `document.create`, `presentation.create`, `pdf.generate`) also accepts
+  no input: inline, the `document` part is then absent or empty; over the workspace, `inputs`
+  may be omitted. `reportlab capabilities` takes no document at all and, over the workspace,
+  answers `read` in the response (`inputs: ["none"]`, `access: ["read"]`, `outputs: ["api"]`,
+  `process: "each"`). Every other operation still needs its document.
+- **Operations.** `openpyxl`: `workbook.inspect`, `cells.read` (JSON) and `workbook.create`,
+  `workbook.edit`, `template.fill` (XLSX). `python-docx`: `document.inspect`,
+  `paragraphs.list`, `tables.list` (JSON) and `document.create`, `document.edit`,
+  `template.fill` (DOCX). `python-pptx`: `presentation.inspect`, `slides.list` (JSON) and
+  `presentation.create`, `presentation.edit`, `template.fill` (PPTX). `pypdf`:
+  `document.inspect`, `forms.list`, `attachments.list` (JSON) and `pdf.merge`, `pdf.split`,
+  `pdf.edit` (PDF: extract, remove, reorder, rotate, crop, overlay, underlay, watermark fill
+  forms, metadata, bookmarks, attach/detach, encrypt/decrypt, insert blank pages, graft pages
+  from another document). `reportlab`: `capabilities` (JSON, takes no document: page sizes,
+  fonts, which fonts cover a given character, the content model and the limits) and
+  `pdf.generate` (flowing paragraphs, headings, lists, tables, images, page breaks, spacers and
+  dividers; page templates with headers, footers, page numbers and a first-page override; and
+  explicitly positioned text boxes, images, shapes, lines and bar, line or pie charts drawn on
+  the canvas). Every operation refuses unknown option fields with `invalid_options`; an
+  option the operation needs but did not get, an unknown edit `op` or an out-of-range argument
+  is `invalid_options` too.
+- **Inspection and editing.** Inspection never changes the document. Editing opens the
+  document from bytes, applies the requested edits in order and writes the whole document back
+  to bytes; nothing is merged into the original file. The edits are described by a JSON list
+  (`edits`: objects with an `op` and its arguments) for the three Office formats and `pypdf`;
+  `reportlab` takes structured `content` blocks and `positioned` elements. `template.fill`
+  replaces `{{ name }}` placeholders with `values` (dotted names reach nested objects),
+  `missing` chooses `error` (default), `keep` or `empty`, and `repeat` / `repeat_slides`
+  clone a template row or slide once per item with `{{ key.field }}` placeholders. Values are
+  typed where the format has types: a number stays a number, `{"formula": …}`, `{"date": …}`
+  and friends keep their cell type in a workbook.
+- **Fidelity guards (the one rule that can refuse an edit).** Content that the engine would
+  silently drop or invalidate on a round trip is refused (`unsupported_content`, HTTP 422)
+  rather than lost, unless the caller passes `allow_loss: true`, which accepts the loss and
+  reports it as a `warnings` entry that names what was dropped. Macro-enabled packages (VBA)
+  are refused outright for the Office formats and never kept or run. A digital signature is
+  refused without `allow_loss` because any edit invalidates it. For the Office formats the
+  guard compares the package parts before and after the save: parts of a kind openpyxl,
+  python-docx or python-pptx cannot keep (ActiveX, embedded objects, pivot tables, slicers,
+  timelines, connections, SmartArt, web extensions, form controls, custom XML, VML drawings,
+  OLE objects, chart style parts, printer settings, thumbnails) that would disappear are
+  reported; a deleted sheet that other sheets' formulas still name is a `dangling_references`
+  warning, a renamed sheet's references are rewritten with a `rename_scope` warning naming
+  what was not rewritten, and a placeholder inside a formula is noted as
+  `formula_placeholder`. For `python-pptx`, duplicating a slide copies its chart and the
+  chart's embedded workbook as new parts (never shared), and deleting a slide removes the
+  parts only it used (which the guard is told about, so that is not reported as a loss).
+  For `pypdf`, encrypted documents are refused (`encrypted_document`, HTTP 422) unless the call
+  supplies `password` (an empty string for a permissions-only document); a wrong password is
+  `invalid_options`. Editing an encrypted document with the password writes the result
+  unencrypted unless a later `encrypt` edit asks for it; `encrypt` accepts `rc4-128` (default)
+  and `rc4-40` — AES needs the optional cryptography package that the pinned requirements do
+  not bundle and is refused with a message saying so — and takes optional `permissions`
+  flags. Overlay, underlay and watermark text is rendered in memory by reportlab.
+- **Passive by construction.** Documents arrive as bytes and are parsed from memory; macros,
+  embedded scripts, formulas and JavaScript are never executed, formula results are never
+  calculated, external links and references are never fetched, and nothing is written to disk.
+  Images come only from the supplied assets. Hyperlinks are checked against `http://`,
+  `https://`, `mailto:`, `tel:` and `#` locations; external-reference formulas are stored as
+  text with a warning. Nothing is logged; error messages carry a bounded excerpt of a value,
+  never the document.
+- **Limits.** Every extension keeps D95's isolation limits; registered `Limits` per extension
+  are: `openpyxl` and `python-docx` 20 MiB input and output, `python-pptx` and `reportlab`
+  20 MiB input and 32 MiB output (`pypdf` 32 MiB in and out), 512 MiB address space and two
+  concurrent calls across the host; timeouts range from 10 s (`capabilities`) to 45 s for
+  edits and merges. Registered typed limits bound the workspace: `max_package_bytes` (128 MiB
+  of a decompressed Office package), `max_package_entries` (20,000), `max_compression_ratio`
+  (100:1 for entries over 1 MiB, checked from the zip header before any decompression),
+  `max_operations` (2,000 edits per call), `max_cells` (200,000 read in one `cells.read`),
+  `max_blocks`, `max_tables`, `max_table_rows`, `max_slides`, `max_shapes`, `max_image_bytes`
+  (8 MiB), `max_images` (200), `max_text_chars` (4 Mi), `max_series_points` (50,000),
+  `max_assets` (64), `max_pages` (5,000 for pypdf, 1,000 for reportlab), `max_forms`,
+  `max_attachments` (500), `max_attachment_bytes` (16 MiB), `max_outputs` (64 files from one
+  split). A result beyond a limit answers `limit_exceeded` (HTTP 422); a document that cannot
+  be read answers `malformed_document`; an option that is wrong answers `invalid_options`.
+- **No new API surface.** No contract endpoint, schema, error code, key scope or permission is
+  added: the extensions use the D95 catalogue and channel with the codes the channel already
+  maps (`malformed_document`, `invalid_options`, `limit_exceeded`, `not_found`,
+  `unsupported_operation`, `encrypted_document`, `unsupported_content`, the `extension_*`
+  refusals, `input_too_large`, `busy`, `timeout`, `worker_failed`, `extension_unavailable`),
+  and D99's workspace invocation with the two new capability values (`together`, `read_write`)
+  it already describes. Grants are per extension and none is granted to an existing
+  application.

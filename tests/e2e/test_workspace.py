@@ -16,7 +16,8 @@ from test_extensions import dark_pixels, deploy, grant, host_of, jcall, leftover
 from test_mail import eml
 from test_office_oxide import doc as office
 
-ALL = {"pdfium": "required", "office-oxide": "required", "mail-parser": "required", "msg-parser": "required", "rxing": "required"}
+ALL = {"pdfium": "required", "office-oxide": "required", "mail-parser": "required", "msg-parser": "required", "rxing": "required",
+       "openpyxl": "required", "python-docx": "required", "python-pptx": "required", "pypdf": "required", "reportlab": "required"}
 
 
 def put(gw, app, path, data):
@@ -98,9 +99,22 @@ class Workspace(unittest.TestCase):
         for ext in cat["extensions"]:
             for op in ext["operations"]:
                 self.assertEqual(op["invocation"], ["inline", "workspace"], (ext["id"], op["name"]))
-                self.assertEqual(op["workspace"]["process"], "each")
-                self.assertEqual(op["workspace"]["access"], ["read", "read_output"] if op["output"] == "application/json" else ["read_output"])
-                self.assertEqual(op["workspace"]["inputs"], ["file", "files", "directory"])
+                if op["workspace"]["inputs"] == ["none"]:
+                    # D101: reportlab's capabilities takes no document and answers in the response.
+                    self.assertEqual(op["workspace"]["process"], "each", (ext["id"], op["name"]))
+                    self.assertEqual(op["workspace"]["access"], ["read"], (ext["id"], op["name"]))
+                    self.assertEqual(op["workspace"]["outputs"], ["api"], (ext["id"], op["name"]))
+                elif op["workspace"]["process"] == "together":
+                    # D101: a document-writing operation takes its inputs together and may also
+                    # change the selected files in place.
+                    self.assertEqual(op["workspace"]["access"], ["read_output", "read_write"], (ext["id"], op["name"]))
+                    self.assertEqual(op["workspace"]["outputs"], ["file", "directory"], (ext["id"], op["name"]))
+                    self.assertIn(op["workspace"]["inputs"], (["file", "files", "directory"], ["none", "file", "files", "directory"]),
+                                  (ext["id"], op["name"]))
+                else:
+                    self.assertEqual(op["workspace"]["inputs"], ["file", "files", "directory"], (ext["id"], op["name"]))
+                    self.assertEqual(op["workspace"]["process"], "each", (ext["id"], op["name"]))
+                    self.assertEqual(op["workspace"]["access"], ["read", "read_output"] if op["output"] == "application/json" else ["read_output"], (ext["id"], op["name"]))
         # The host's own view (the dashboard) carries the same capabilities.
         s, _, host = self.gw.api("GET", "/api/v1/extensions")
         pdfium = next(e for e in host["extensions"] if e["id"] == "pdfium")

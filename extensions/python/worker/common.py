@@ -423,7 +423,7 @@ class Assets:
             if ref in self.by_name:
                 return self.by_name[ref][0]
             for path, data in self.req.inputs:
-                if path == "asset:" + ref:
+                if path == "asset:" + ref or path == ref:
                     if len(data) > self.max_image_bytes:
                         raise limit(f"asset `{clip(ref, 80)}` is larger than {self.max_image_bytes // MIB} MiB")
                     return data

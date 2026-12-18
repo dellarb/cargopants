@@ -1306,8 +1306,12 @@ paths:
         workspace_limit_exceeded`, `422 workspace_unsupported`, `409
         workspace_exists`, `409 workspace_modified`, `409 workspace_conflict` and
         `503 workspace_unavailable`, besides every refusal above and each worker
-        refusal. Each operation reports the invocation modes and workspace
-        access it supports in `GET /api/v1/extensions` and on the channel.
+        refusal (`422 malformed_document`, `422 limit_exceeded`, `422
+        encrypted_document` for an encrypted document opened without its
+        password, `422 unsupported_content` when an edit would silently drop
+        content and `allow_loss` was not given; D101). Each operation reports the
+        invocation modes and workspace access it supports in `GET
+        /api/v1/extensions` and on the channel.
       x-status: implemented
       x-phase: 11
       x-scopes: [host, app]

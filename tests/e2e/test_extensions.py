@@ -443,7 +443,8 @@ class Grants(unittest.TestCase):
                 self.assertEqual([(c["id"], c["declared"], c["effective"]) for c in cat],
                                  [("pdfium", "optional", False), ("office-oxide", "optional", False),
                                   ("mail-parser", None, False), ("msg-parser", None, False),
-                                  ("rxing", None, False)])
+                                  ("rxing", None, False), ("openpyxl", None, False), ("python-docx", None, False),
+                                  ("python-pptx", None, False), ("pypdf", None, False), ("reportlab", None, False)])
                 # Office Oxide is registered, experimental and available next to PDFium; its own
                 # grants are independent.
                 oxide = cat[1]

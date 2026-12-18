@@ -3,7 +3,20 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D100)
+## V1 candidate (decisions D1–D101)
+
+- **Document extensions (D101).** Five more bundled trusted extensions, all experimental:
+  `openpyxl` (XLSX workbooks), `python-docx` (DOCX documents), `python-pptx` (PPTX
+  presentations), `pypdf` (PDF inspection, merging, splitting, page edits, forms, bookmarks,
+  attachments and encryption) and `reportlab` (PDF generation from structured content). They
+  inspect, create and edit documents through the existing catalogue, grants, declarations,
+  private channel and workspace invocation; a writing call answers the produced document
+  (inline as its bytes and content type; over the workspace to `output.path` or
+  `output.directory`, or in place with `read_write`) and an edit that would silently drop
+  content is refused unless `allow_loss` accepts it. All five are one Python worker run by
+  the image's `python3` from the pinned, hashed `extensions/python/requirements.txt`, with
+  the same isolation as every other extension. Registered limits keep packages, pages,
+  images, edits and text bounded.
 
 - **rxing extension (D100).** A fifth trusted extension, `rxing` (experimental), reads QR codes
   and barcodes from PNG, JPEG, WebP, BMP and TIFF images through the existing catalogue, grants,

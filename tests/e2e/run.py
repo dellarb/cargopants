@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "test_platform", "releases": "test_releases", "phase3": "test_phase3", "phase4": "test_phase4", "phase5": "test_phase5", "dashboard": "test_dashboard", "notifications": "test_notifications", "phase10": "test_phase10", "clientaddress": "test_client_address", "stockcompat": "test_stock_compat", "hostnames": "test_hostnames", "backups": "test_backups", "runtimes": "test_runtimes", "extensions": "test_extensions", "officeoxide": "test_office_oxide", "mail": "test_mail", "workspace": "test_workspace", "rxing": "test_rxing"}
+GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "test_platform", "releases": "test_releases", "phase3": "test_phase3", "phase4": "test_phase4", "phase5": "test_phase5", "dashboard": "test_dashboard", "notifications": "test_notifications", "phase10": "test_phase10", "clientaddress": "test_client_address", "stockcompat": "test_stock_compat", "hostnames": "test_hostnames", "backups": "test_backups", "runtimes": "test_runtimes", "extensions": "test_extensions", "officeoxide": "test_office_oxide", "mail": "test_mail", "workspace": "test_workspace", "rxing": "test_rxing", "documents": "test_documents"}
 
 # Fan-out shards used by scripts/test.sh's parallel full run: each name is one
 # container holding only the listed tests from the module. `phase4` stays a

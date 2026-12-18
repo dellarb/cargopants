@@ -19,7 +19,7 @@ FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789
 # TARGETARCH (automatic under BuildKit) keys the cargo cache mounts below, so
 # amd64 and arm64 artifacts never share a target directory.
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev python3 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock pocketbase.lock ./
@@ -34,6 +34,7 @@ COPY contract ./contract
 # own fingerprints re-verify everything.
 COPY launcher ./launcher
 COPY extensions ./extensions
+COPY extensions/python/requirements.txt ./extensions/python/requirements.txt
 # D96: the checksum-verified Office Oxide source (scripts/fetch-office-oxide.sh) the
 # office-oxide-worker crate builds against; the worker is a native executable in /out.
 COPY build/office-oxide-src ./build/office-oxide-src
@@ -56,6 +57,11 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     install -m 0755 target/extensions/msg-parser/release/msg-parser-worker /out/libexec/extensions/msg-parser/msg-parser-worker; \
     cargo build --release --locked --manifest-path extensions/rxing/Cargo.toml --target-dir /src/target/extensions/rxing; \
     install -m 0755 target/extensions/rxing/release/rxing-worker /out/libexec/extensions/rxing/rxing-worker; \
+    mkdir -p /out/libexec/extensions/python/site-packages; \
+    cp -R extensions/python/worker /out/libexec/extensions/python/worker; \
+    install -m 0755 extensions/python/document-worker /out/libexec/extensions/python/document-worker; \
+    python3 -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
+        --target=/out/libexec/extensions/python/site-packages -r extensions/python/requirements.txt; \
     gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
@@ -66,7 +72,7 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 python3 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
@@ -93,6 +99,11 @@ COPY --chmod=0644 extensions/msg-parser/licenses/LICENSE-MIT /usr/local/share/li
 # release (extensions/rxing); its upstream licence (Apache-2.0, as is ZXing's, which it
 # reimplements) ships beside the others.
 COPY --chmod=0644 extensions/rxing/licenses/LICENSE-APACHE-2.0.txt /usr/local/share/licenses/rxing/LICENSE-APACHE-2.0.txt
+# D101: the document workers are one Python program (extensions/python/document-worker) run by the
+# image's python3 with the pinned, hashed engines installed beside it (site-packages under the
+# worker's own directory, covered by the launcher's rule on that directory); their upstream
+# licence texts ship beside the others.
+COPY --chmod=0644 extensions/python/licenses/ /usr/local/share/licenses/python-document/
 # D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway
 # refuses to start if one is missing or writable by anyone but root.
 COPY --chmod=0755 build/${TARGETARCH}/runtimes/ /usr/local/libexec/pocketbase/

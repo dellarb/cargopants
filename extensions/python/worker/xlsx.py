@@ -76,11 +76,52 @@ def load(req, data):
     return wb
 
 
+def _save_in_memory(wb, buf):
+    """openpyxl's writer spools each worksheet to a NamedTemporaryFile on disk before zipping
+    (openpyxl.worksheet._writer.WorksheetWriter) when saving an ordinary workbook; the worker
+    never writes a file (the launcher gives it RLIMIT_FSIZE 0). The worksheet writer already
+    accepts a BytesIO `out` and reads it back in `read()`; write each sheet to memory and add
+    it to the zip with `writestr` instead."""
+    import openpyxl.writer.excel as xl
+    from openpyxl.worksheet._writer import WorksheetWriter
+
+    class InMemoryWorksheetWriter(WorksheetWriter):
+        def __init__(self, ws):
+            super().__init__(ws, out=io.BytesIO())
+
+        def cleanup(self):  # nothing on disk to remove
+            pass
+
+    def write_worksheet(self, ws):
+        ws._drawing = xl.SpreadsheetDrawing()
+        ws._drawing.charts = ws._charts
+        ws._drawing.images = ws._images
+        if self.workbook.write_only:
+            if not ws.closed:
+                ws.close()
+            writer = ws._writer
+            self._archive.writestr(ws.path[1:], writer.read())
+        else:
+            writer = InMemoryWorksheetWriter(ws)
+            writer.write()
+            self._archive.writestr(ws.path[1:], writer.read())
+        ws._rels = writer._rels
+        self.manifest.append(ws)
+        writer.cleanup()
+
+    original = xl.ExcelWriter.write_worksheet
+    xl.ExcelWriter.write_worksheet = write_worksheet
+    try:
+        wb.save(buf)
+    finally:
+        xl.ExcelWriter.write_worksheet = original
+
+
 def save(ctx, ignore=()):
     wb = ctx.wb
     buf = io.BytesIO()
     try:
-        wb.save(buf)
+        _save_in_memory(wb, buf)
     except common.Fail:
         raise
     except Exception as e:  # noqa: BLE001
@@ -432,7 +473,7 @@ def rewrite_sheet_refs(ctx, old, new):
     for ws in ctx.wb.worksheets:
         for row in ws.iter_rows():
             for c in row:
-                if c.data_type == "f" and isinstance(c.value, str):
+                if isinstance(c.value, str) and (c.data_type == "f" or c.value.startswith("=")):
                     c.value = fix(c.value)
         for dv in ws.data_validations.dataValidation:
             dv.formula1, dv.formula2 = fix(dv.formula1), fix(dv.formula2)
@@ -475,7 +516,7 @@ def e_delete_sheet(ctx, e):
     ws = ws_arg(ctx, e)
     if len(ctx.wb.worksheets) == 1:
         raise invalid("a workbook must keep at least one sheet")
-    refs = any(isinstance(c.value, str) and c.data_type == "f" and ws.title in c.value
+    refs = any(isinstance(c.value, str) and c.data_type in ("f", "s") and c.value.startswith("=") and ws.title in c.value
                for other in ctx.wb.worksheets if other is not ws for row in other.iter_rows() for c in row)
     ctx.wb.remove(ws)
     ctx.removed.add("sheet")
@@ -689,7 +730,7 @@ def _shift(ctx, e, kind, sign):
     fn = {("row", 1): ws.insert_rows, ("row", -1): ws.delete_rows, ("col", 1): ws.insert_cols, ("col", -1): ws.delete_cols}[(kind, sign)]
     fn(at, n)
     adjusted = bool(ws.merged_cells.ranges or ws.tables or ws.data_validations.dataValidation or ws.conditional_formatting
-                    or any(c.data_type == "f" for row in ws.iter_rows() for c in row))
+                    or any(c.data_type == "f" or (isinstance(c.value, str) and c.value.startswith("=")) for row in ws.iter_rows() for c in row))
     warn(ctx.warnings, "references_not_adjusted",
          f"{'inserted' if sign > 0 else 'deleted'} {n} {kind}{'s' if n != 1 else ''} at {at} in `{ws.title}`: formulas, merged ranges, tables, "
          "validations, conditional formats, names and charts are not renumbered" + ("; this sheet has some" if adjusted else ""))
@@ -1332,7 +1373,7 @@ def fill(req):
                 v = cell.value
                 if not isinstance(v, str) or "{{" not in v:
                     continue
-                if cell.data_type == "f":
+                if cell.data_type == "f" or (isinstance(v, str) and v.startswith("=")):
                     warn(ctx.warnings, "formula_placeholder", f"{ws.title}!{cell.coordinate}: a placeholder inside a formula is not filled")
                     continue
                 new, changed = fill_text(ctx, v, values, missing, miss, ws.title)
@@ -1486,7 +1527,7 @@ def sheet_info(ctx, ws, detail=True):
     formulas = comments = links = 0
     for row in ws.iter_rows():
         for c in row:
-            if c.data_type == "f":
+            if c.data_type == "f" or (isinstance(c.value, str) and c.value.startswith("=")):
                 formulas += 1
             if c.comment is not None:
                 comments += 1
@@ -1581,7 +1622,7 @@ def read_cells(req):
                 truncated = True
                 break
             item = {"ref": c.coordinate}
-            if c.data_type == "f":
+            if c.data_type == "f" or (isinstance(c.value, str) and c.value.startswith("=")):
                 item.update({"formula": c.value, "type": "formula"})
                 if cached is not None:
                     item["cached_value"] = jv(cached[c.coordinate].value)

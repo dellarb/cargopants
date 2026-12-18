@@ -82,8 +82,12 @@ def kinds_present(names):
     return found
 
 
-def lost_kinds(before_names, after_names, ignore=()):
-    """Kinds of content in the original package with fewer parts (or none) in the result."""
+def lost_kinds(before_names, after_names, ignore=(), ignore_parts=()):
+    """Kinds of content in the original package with fewer parts (or none) in the result.
+    `ignore_parts` lists part names the call deliberately removed (a deleted slide's chart and
+    its embedded workbook): they are not damage from the save."""
+    drop = set(ignore_parts)
+    before_names = [n for n in before_names if n not in drop]
     a, b = kinds_present(before_names), kinds_present(after_names)
     lost = []
     for label, n in a.items():
@@ -94,10 +98,10 @@ def lost_kinds(before_names, after_names, ignore=()):
     return lost
 
 
-def enforce_fidelity(before, after, options, warnings, *, ignore=(), what="document"):
+def enforce_fidelity(before, after, options, warnings, *, ignore=(), what="document", ignore_parts=()):
     """Refuse (or, with `allow_loss`, warn about) content the engine dropped on save."""
     allow = bool(options.get("allow_loss", False))
-    lost = lost_kinds(read_names(before), read_names(after), ignore)
+    lost = lost_kinds(read_names(before), read_names(after), ignore, ignore_parts)
     sigs = signatures(before)
     if sigs:
         if not allow:

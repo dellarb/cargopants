@@ -550,7 +550,26 @@ operation on the same app is running: wait and re-read state.
   returns `{"image": {...}, "codes": [{"format", "text", "encoding", "raw",
   "points", "orientation", "inverted", "metadata", ...}], "warnings", "truncated"}`;
   no code found is `codes: []`, and decoded payloads are untrusted data (never
-  opened, fetched or executed). No egress or key required. Keep this channel
+  opened, fetched or executed). Five document extensions (D101, all experimental)
+  share the same channel and each has its own grant and declaration: `openpyxl`
+  (XLSX), `python-docx` (DOCX), `python-pptx` (PPTX), `pypdf` (PDF) and
+  `reportlab` (PDF generation). They inspect documents (JSON: e.g.
+  `openpyxl` `workbook.inspect` / `cells.read`, `python-docx` `document.inspect` /
+  `paragraphs.list` / `tables.list`, `python-pptx` `presentation.inspect` /
+  `slides.list`, `pypdf` `document.inspect` / `forms.list` / `attachments.list`,
+  `reportlab` `capabilities`) and create or edit them (e.g. `workbook.create`,
+  `workbook.edit`, `document.create`, `document.edit`, `presentation.create`,
+  `presentation.edit`, `pdf.merge`, `pdf.split`, `pdf.edit`, `pdf.generate`, and
+  `template.fill` with `{{ name }}` placeholders). A writing call answers with the
+  document's bytes and its own content type inline (`pdf.split` answers
+  `{"files": [{"name", "content_type", "data"}]}`); over the workspace the same
+  operations take their inputs together (`"process": "together"`) and may write
+  `output.path` / `output.directory` or change the selected file in place with
+  `"access": "read_write"` (one file). An edit that would silently drop content
+  answers `422 unsupported_content` unless `"allow_loss": true`; encrypted PDFs
+  answer `422 encrypted_document` unless `password` is supplied; macros are never
+  run and nothing is calculated, fetched or written to disk. No egress or key
+  required. Keep this channel
   private. Grants stay local on restore. A host can also decline an optional
   declaration (`PUT /api/v1/apps/$APP/extensions/pdfium/decline`, D98): an
   acknowledgement that silences the dashboard prompt for that release

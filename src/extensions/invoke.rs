@@ -680,7 +680,12 @@ pub async fn run(
             if !reply.meta.is_null() {
                 entry["meta"] = reply.meta.clone();
             }
-            if reply.content_type == "application/json" && !reply.body.is_empty() {
+            // A Document operation's file-list answer is files, not a JSON result (D101); every
+            // other JSON answer is returned inline.
+            if reply.content_type == "application/json"
+                && !reply.body.is_empty()
+                && reply.files.is_empty()
+            {
                 entry["result"] = serde_json::from_slice(&reply.body)
                     .map_err(|_| CallError::Failed("the worker's result was not JSON".into()))?;
             }
@@ -708,14 +713,18 @@ pub async fn run(
             if files.len() == 1 && files[0].0.is_empty() {
                 let name = match (&plan.dest, plan.access) {
                     (Some(Dest::File(p)), _) => p.to_string(),
-                    (Some(Dest::Directory(d)), _) => {
+                    (Some(Dest::Directory(_)), _) => {
                         let Some(first) = items.first() else {
                             return Err(CallError::Workspace(WsError::output_invalid(
                                 "the operation produced a document without an input to name it after; name one output with `output.path`",
                             )));
                         };
-                        d.join_path(&first.rel)
-                            .with_suffix(suffix_for(&files[0].1))
+                        // Below `output.directory` the output keeps the first input's relative
+                        // path (which the directory is joined to again below) with its suffix
+                        // replaced by the produced document type's.
+                        first
+                            .rel
+                            .with_extension(suffix_for(&files[0].1))
                             .map_err(CallError::Workspace)?
                             .to_string()
                     }
@@ -877,12 +886,23 @@ impl Executor for super::Extensions {
         deadline: Duration,
     ) -> BoxFuture<'a, Result<WorkerOutput, CallError>> {
         Box::pin(async move {
-            if inputs.is_empty() && op.workspace.is_none_or(|c| !c.inputs.contains(&InputKind::None)) {
+            if inputs.is_empty()
+                && op
+                    .workspace
+                    .is_none_or(|c| !c.inputs.contains(&InputKind::None))
+            {
                 return Err(CallError::Unavailable(
                     "this extension's worker processes one document per call".into(),
                 ));
             }
-            let named = inputs.into_iter().map(|i| (i.path, i.bytes)).collect::<Vec<_>>();
+            // One input is the plain single-document call every worker already speaks (no
+            // `inputs` list in the header, D95); the path is the gateway's business, the worker
+            // never sees it. Several inputs are the `together` call of D101.
+            let named: Vec<(String, Vec<u8>)> = if inputs.len() == 1 {
+                vec![(String::new(), inputs.into_iter().next().unwrap().bytes)]
+            } else {
+                inputs.into_iter().map(|i| (i.path, i.bytes)).collect()
+            };
             let reply = self
                 .runner
                 .run_inputs(extension, op, options.clone(), named, None, deadline)
@@ -940,6 +960,13 @@ mod tests {
         outputs: &[OutputKind::File, OutputKind::Directory],
         process: Process::Each,
     };
+    /// D101: a document-writing operation, as the catalogue declares one.
+    static DOCUMENT_WRITE: WorkspaceCaps = WorkspaceCaps {
+        access: &[Access::ReadOutput, Access::ReadWrite],
+        inputs: &[InputKind::File, InputKind::Files, InputKind::Directory],
+        outputs: &[OutputKind::File, OutputKind::Directory],
+        process: Process::Together,
+    };
     const fn fixture_op(
         name: &'static str,
         output: Output,
@@ -953,7 +980,7 @@ mod tests {
             workspace: caps,
         }
     }
-    static OPS: [Operation; 12] = [
+    static OPS: [Operation; 15] = [
         fixture_op("generate", Output::Json, Some(&GENERATE)),
         fixture_op("merge", Output::Json, Some(&MERGE)),
         fixture_op("edit", Output::Json, Some(&EDIT)),
@@ -966,6 +993,9 @@ mod tests {
         fixture_op("twice", Output::Json, Some(&GENERATE)),
         fixture_op("slow", Output::Json, Some(&EACH_JSON)),
         fixture_op("delete-unselected", Output::Json, Some(&EDIT)),
+        fixture_op("doc-write", Output::Document, Some(&DOCUMENT_WRITE)),
+        fixture_op("doc-split", Output::Document, Some(&DOCUMENT_WRITE)),
+        fixture_op("doc-bad", Output::Document, Some(&DOCUMENT_WRITE)),
     ];
     static FIXTURE: Extension = Extension {
         id: "fixture",
@@ -1062,16 +1092,24 @@ mod tests {
                             if i.path.ends_with(".tmp") {
                                 out.deleted.push(i.path.clone());
                             } else {
-                                out.files
-                                    .push((i.path.clone(), "text/plain".into(), i.bytes.to_ascii_uppercase()));
+                                out.files.push((
+                                    i.path.clone(),
+                                    "text/plain".into(),
+                                    i.bytes.to_ascii_uppercase(),
+                                ));
                             }
                         }
                         if !inputs.iter().any(|i| i.path == "project/added.txt") {
-                            out.files
-                                .push(("project/added.txt".into(), "text/plain".into(), b"ADDED".to_vec()));
+                            out.files.push((
+                                "project/added.txt".into(),
+                                "text/plain".into(),
+                                b"ADDED".to_vec(),
+                            ));
                         }
                     }
-                    "escape" => out.files = vec![("../escape".into(), "text/plain".into(), b"x".to_vec())],
+                    "escape" => {
+                        out.files = vec![("../escape".into(), "text/plain".into(), b"x".to_vec())]
+                    }
                     "late-failure" => {
                         out.files = vec![("ok.txt".into(), "text/plain".into(), b"x".to_vec())];
                         return Err(CallError::Worker {
@@ -1079,11 +1117,52 @@ mod tests {
                             message: "too much".into(),
                         });
                     }
-                    "stray-edit" => out.files = vec![("outside/x.txt".into(), "text/plain".into(), b"x".to_vec())],
+                    "stray-edit" => {
+                        out.files =
+                            vec![("outside/x.txt".into(), "text/plain".into(), b"x".to_vec())]
+                    }
                     "twice" => {
-                        out.files = vec![("x".into(), "text/plain".into(), b"1".to_vec()), ("x".into(), "text/plain".into(), b"2".to_vec())]
+                        out.files = vec![
+                            ("x".into(), "text/plain".into(), b"1".to_vec()),
+                            ("x".into(), "text/plain".into(), b"2".to_vec()),
+                        ]
                     }
                     "delete-unselected" => out.deleted = vec!["other/keep.txt".into()],
+                    "doc-write" => {
+                        // One unnamed document: the gateway names it (D101). The bytes report how
+                        // many inputs were combined so a test can tell a together call happened.
+                        out.content_type =
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into();
+                        out.body = format!("DOC:{}", inputs.len()).into_bytes();
+                        // As the runner does for a Document operation: the body is one unnamed file.
+                        out.files =
+                            vec![(String::new(), out.content_type.clone(), out.body.clone())];
+                    }
+                    "doc-split" => {
+                        // As the runner does for a multi-file Document answer.
+                        out.content_type = "application/json".into();
+                        out.body = serde_json::to_vec(&json!({"files": [
+                            {"name": "part-001.pdf", "content_type": "application/pdf", "data": "JVBERi0xLjQ="},
+                            {"name": "part-002.pdf", "content_type": "application/pdf", "data": "JVBERi0xLjU="},
+                        ]}))
+                        .unwrap();
+                        out.files = vec![
+                            (
+                                "part-001.pdf".into(),
+                                "application/pdf".into(),
+                                b"%PDF-1.4".to_vec(),
+                            ),
+                            (
+                                "part-002.pdf".into(),
+                                "application/pdf".into(),
+                                b"%PDF-1.5".to_vec(),
+                            ),
+                        ];
+                    }
+                    "doc-bad" => {
+                        out.content_type = "application/json".into();
+                        out.body = br#"{"files": [{"name": "a.txt", "content_type": "text/plain", "data": "eA=="}]}"#.to_vec();
+                    }
                     _ => {}
                 }
                 Ok(out)
@@ -1155,6 +1234,161 @@ mod tests {
                 .map_or(true, |mut d| d.next().is_none())
         }
     }
+    #[tokio::test]
+    async fn a_document_operation_writes_its_one_file_to_the_named_output() {
+        let f = fix();
+        f.put("docs/a.docx", b"alpha");
+        let x = Fixtures::default();
+        // output.path names the file; the call received the one input.
+        let done = f
+            .go(
+                &x,
+                "doc-write",
+                json!({"access": "read_output", "inputs": ["docs/a.docx"], "output": {"path": "out/final.docx"}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(f.get("out/final.docx"), b"DOC:1");
+        let out = &done.response["outputs"][0];
+        assert_eq!(out["path"], "out/final.docx");
+        assert_eq!(out["created"], true);
+        assert_eq!(
+            out["content_type"],
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        // output.directory keeps the input's relative path with the extension replaced.
+        f.go(
+            &x,
+            "doc-write",
+            json!({"access": "read_output", "inputs": ["docs/a.docx"], "output": {"directory": "rendered"}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.get("rendered/a.docx"), b"DOC:1");
+        // Several inputs are sent together (one worker call) and land under the directory.
+        f.put("docs/b.docx", b"beta");
+        f.go(
+            &x,
+            "doc-write",
+            json!({"access": "read_output", "inputs": ["docs/a.docx", "docs/b.docx"], "output": {"directory": "both"}}),
+        )
+        .await
+        .unwrap();
+        // The unnamed file is named after the first input.
+        assert_eq!(f.get("both/a.docx"), b"DOC:2");
+        assert_eq!(
+            x.calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "one worker call per request"
+        );
+        // The existing output is not replaced unless overwrite is asked for.
+        assert_eq!(
+            code(
+                f.go(
+                    &x,
+                    "doc-write",
+                    json!({"access": "read_output", "inputs": ["docs/a.docx"], "output": {"path": "out/final.docx"}})
+                )
+                .await
+            ),
+            "workspace_exists"
+        );
+        f.go(
+            &x,
+            "doc-write",
+            json!({"access": "read_output", "inputs": ["docs/a.docx"], "output": {"path": "out/final.docx", "overwrite": true}}),
+        )
+        .await
+        .unwrap();
+        assert!(f.staging_clean());
+    }
+
+    #[tokio::test]
+    async fn a_document_operation_changes_one_input_in_place() {
+        let f = fix();
+        f.put("docs/a.docx", b"alpha");
+        f.put("docs/b.docx", b"beta");
+        let x = Fixtures::default();
+        let done = f
+            .go(
+                &x,
+                "doc-write",
+                json!({"access": "read_write", "inputs": ["docs/a.docx"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(f.get("docs/a.docx"), b"DOC:1", "replaced in place");
+        assert_eq!(f.get("docs/b.docx"), b"beta", "other files untouched");
+        assert_eq!(done.response["outputs"][0]["created"], false);
+        assert_eq!(done.response["outputs"][0]["path"], "docs/a.docx");
+        // Several inputs combined into one document cannot replace them in place.
+        assert_eq!(
+            code(
+                f.go(
+                    &x,
+                    "doc-write",
+                    json!({"access": "read_write", "inputs": ["docs/a.docx", "docs/b.docx"]})
+                )
+                .await
+            ),
+            "workspace_output_invalid"
+        );
+        assert!(f.staging_clean());
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_document_result_names_each_output_and_is_type_checked() {
+        let f = fix();
+        f.put("docs/a.pdf", b"pdf");
+        let x = Fixtures::default();
+        let done = f
+            .go(
+                &x,
+                "doc-split",
+                json!({"access": "read_output", "inputs": ["docs/a.pdf"], "output": {"directory": "parts"}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            done.response["outputs"].as_array().unwrap().len(),
+            2,
+            "{}",
+            done.response
+        );
+        assert_eq!(f.get("parts/part-001.pdf"), b"%PDF-1.4");
+        assert_eq!(f.get("parts/part-002.pdf"), b"%PDF-1.5");
+        assert_eq!(done.response["outputs"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            done.response["outputs"][0]["content_type"],
+            "application/pdf"
+        );
+        // output.path takes exactly one file.
+        assert_eq!(
+            code(
+                f.go(
+                    &x,
+                    "doc-split",
+                    json!({"access": "read_output", "inputs": ["docs/a.pdf"], "output": {"path": "one.pdf"}})
+                )
+                .await
+            ),
+            "workspace_output_invalid"
+        );
+        // A Document answer that is neither a document type nor a file list is not a result.
+        assert_eq!(
+            code(
+                f.go(
+                    &x,
+                    "doc-bad",
+                    json!({"access": "read_output", "inputs": ["docs/a.pdf"], "output": {"path": "x.bin"}})
+                )
+                .await
+            ),
+            "workspace_output_invalid"
+        );
+        assert!(f.staging_clean());
+    }
+
     fn code(r: Result<Done, CallError>) -> String {
         let api = r.err().expect("expected a refusal").into_api();
         api.code.to_string()
@@ -1802,7 +2036,16 @@ mod tests {
                     op.name
                 );
                 if caps.inputs.contains(&InputKind::None) {
-                    assert_eq!(caps.process, Process::Together, "{}", op.name);
+                    // A `together` operation may be called with no input (a document that is
+                    // created from nothing, D101); an inspection that takes no document at all
+                    // is `each` and answers `read` only.
+                    if caps.process == Process::Each {
+                        assert_eq!(caps.inputs, [InputKind::None], "{}", op.name);
+                        assert_eq!(caps.access, [Access::Read], "{}", op.name);
+                        assert_eq!(caps.outputs, [OutputKind::Api], "{}", op.name);
+                    }
+                } else {
+                    assert_ne!(caps.inputs, [InputKind::None], "{}", op.name);
                 }
                 if caps.access.contains(&Access::Read) {
                     assert!(caps.outputs.contains(&OutputKind::Api), "{}", op.name);
@@ -1830,6 +2073,12 @@ mod tests {
         for ext in crate::extensions::CATALOGUE {
             for op in ext.operations {
                 let caps = op.workspace.unwrap();
+                if caps.inputs == [InputKind::None] && caps.process == Process::Each {
+                    // An inspection that takes no document returns JSON in the response (D101).
+                    assert_eq!(op.output, Output::Json, "{}", op.name);
+                    assert_eq!(caps.access, [Access::Read], "{}", op.name);
+                    continue;
+                }
                 assert!(caps.access.contains(&Access::ReadOutput), "{}", op.name);
                 if op.output == Output::Document {
                     assert!(caps.access.contains(&Access::ReadWrite), "{}", op.name);

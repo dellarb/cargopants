@@ -226,6 +226,21 @@ impl RelPath {
     pub fn overlaps(&self, other: &RelPath) -> bool {
         self.starts_with(other) || other.starts_with(self)
     }
+    /// A copy with `suffix` as the last component's extension (replacing an existing one, as
+    /// `Path::with_extension` does), or with `suffix` added when it has none.
+    pub fn with_extension(&self, suffix: &str) -> Result<RelPath> {
+        let mut v = self.0.clone();
+        let last = v
+            .last_mut()
+            .ok_or_else(|| WsError::invalid("the workspace root has no file name"))?;
+        match last.rfind('.') {
+            Some(i) if i > 0 => last.truncate(i),
+            _ => {}
+        }
+        last.push_str(suffix);
+        valid_name(last, last)?;
+        Ok(RelPath(v))
+    }
     /// A copy with `suffix` added to the last component.
     pub fn with_suffix(&self, suffix: &str) -> Result<RelPath> {
         let mut v = self.0.clone();

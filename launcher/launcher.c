@@ -525,9 +525,11 @@ int main(int argc, char **argv) {
             if (!slash || slash == dir) { fprintf(stderr, "invalid worker path\n"); return 125; }
             *slash = '\0';
             int fd = landlock_begin(0);
-            rule(fd, dir, EXEC | READ | READDIR);        /* the worker and its bundled libpdfium.so */
-            rule(fd, "/usr/lib", EXEC | READ | READDIR); /* the dynamic loader and libc */
+            rule(fd, dir, EXEC | READ | READDIR);        /* the worker, its bundled libpdfium.so, a script worker's site-packages */
+            rule(fd, "/usr/lib", EXEC | READ | READDIR); /* the dynamic loader, libc and the python standard library (D101) */
+            rule(fd, "/usr/bin", EXEC | READ);           /* a script worker's interpreter (/usr/bin/python3, D101) */
             optional_rule(fd, "/etc/ld.so.cache");
+            optional_rule(fd, "/etc/mime.types");        /* Python's mimetypes opens it at import (D101) */
             rule(fd, job, FS_RW);
             rule(fd, "/dev/null", READ | WRITE);
             landlock_enforce(fd);

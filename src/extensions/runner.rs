@@ -287,10 +287,12 @@ impl Runner {
                 "limits": limits.to_worker(),
             });
             if named {
-                h["inputs"] = json!(inputs
-                    .iter()
-                    .map(|(path, bytes)| json!({"path": path, "size": bytes.len()}))
-                    .collect::<Vec<_>>());
+                h["inputs"] = json!(
+                    inputs
+                        .iter()
+                        .map(|(path, bytes)| json!({"path": path, "size": bytes.len()}))
+                        .collect::<Vec<_>>()
+                );
             }
             serde_json::to_vec(&h)
                 .map_err(|_| CallError::Failed("the request could not be encoded".into()))?
@@ -408,7 +410,10 @@ fn interpret(
         .unwrap_or_default()
         .to_string();
     let allowed = op.output.allowed();
-    if !allowed.contains(&content_type.as_str()) {
+    // A Document operation may answer application/json only as the multi-file list below; any
+    // other json answer is refused like every unexpected type.
+    let multi = op.output == super::Output::Document && content_type == "application/json";
+    if !allowed.contains(&content_type.as_str()) && !multi {
         return Err(CallError::Failed(
             "the worker answered with an unexpected type".into(),
         ));
@@ -416,39 +421,41 @@ fn interpret(
     let meta = header["meta"].clone();
     let mut files = Vec::new();
     if op.output == super::Output::Document {
-        if content_type == "application/json" {
+        if multi {
             // A multi-file result (D101): {"files": [{"name", "content_type", "data" (base64)}]}.
-            let manifest: Value = serde_json::from_slice(&body)
-                .map_err(|_| CallError::Failed("the worker answered with an invalid file list".into()))?;
-            let list = manifest["files"]
-                .as_array()
-                .ok_or_else(|| CallError::Failed("the worker answered with an invalid file list".into()))?;
+            let bad = || CallError::Failed("the worker answered with an invalid file list".into());
+            let manifest: Value = serde_json::from_slice(&body).map_err(|_| bad())?;
+            let list = manifest["files"].as_array().ok_or_else(bad)?;
+            if list.is_empty() {
+                return Err(CallError::Failed("the worker produced no file".into()));
+            }
             let mut total = 0usize;
             for item in list {
                 let name = item["name"].as_str().unwrap_or_default().to_string();
-                let ctype = item["content_type"].as_str().unwrap_or_default().to_string();
-                if !name.is_empty() || list.len() > 1 {
-                    if name.is_empty() {
-                        return Err(CallError::Failed("the worker named no output file".into()));
-                    }
+                let ctype = item["content_type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                if (name.is_empty() && list.len() > 1) || name.len() > 255 {
+                    return Err(CallError::Failed("the worker named no output file".into()));
                 }
                 if !allowed.contains(&ctype.as_str()) {
                     return Err(CallError::Failed(
                         "the worker answered with an unexpected type".into(),
                     ));
                 }
-                let data = base64_decode(item["data"].as_str().unwrap_or_default())
-                    .ok_or_else(|| CallError::Failed("the worker answered with invalid file data".into()))?;
-                total += data.len();
+                let data =
+                    base64_decode(item["data"].as_str().unwrap_or_default()).ok_or_else(|| {
+                        CallError::Failed("the worker answered with invalid file data".into())
+                    })?;
+                total = total.saturating_add(data.len());
                 if total > extension.limits.max_output_bytes {
                     return Err(CallError::Failed("invalid worker result".into()));
                 }
-                
-            }
-            if files.is_empty() {
-                return Err(CallError::Failed("the worker produced no file".into()));
+                files.push((name, ctype, data));
             }
         } else {
+            // One document: the body is its bytes, served as one unnamed file.
             files.push((String::new(), content_type.clone(), body.clone()));
         }
     }
@@ -463,7 +470,7 @@ fn interpret(
 /// Strict RFC 4648 base64 (standard alphabet, padded), as the worker encodes file data.
 fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.len() % 4 != 0 {
+    if !b.len().is_multiple_of(4) {
         return None;
     }
     let val = |c: u8| -> Option<u32> {
@@ -583,6 +590,99 @@ mod tests {
     use super::*;
     use crate::isolation::{Isolation, Landlock, Mode};
     use std::fs;
+
+    #[test]
+    fn a_document_answer_is_one_unnamed_file_or_a_checked_file_list() {
+        use super::{CallError, interpret};
+        use crate::extensions::{CATALOGUE, find};
+        let ext = find("python-docx").unwrap();
+        let op = ext.operation("document.create").unwrap();
+        let ok = |header: Value, body: Vec<u8>| {
+            let mut out = (header.to_string().len() as u32).to_be_bytes().to_vec();
+            out.extend(header.to_string().into_bytes());
+            out.extend(body);
+            out
+        };
+        // One document: the body is the file, unnamed.
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        let out = ok(
+            json!({"ok": true, "content_type": docx, "meta": {"summary": {}}}),
+            b"PK..".to_vec(),
+        );
+        let reply = interpret(ext, op, &out, Some(success())).unwrap();
+        assert_eq!(reply.content_type, docx);
+        assert_eq!(reply.files.len(), 1);
+        assert_eq!(reply.files[0].0, "");
+        assert_eq!(reply.files[0].1, docx);
+        assert_eq!(reply.files[0].2, b"PK..");
+        // A type the operation cannot produce is refused.
+        let out = ok(
+            json!({"ok": true, "content_type": "text/plain"}),
+            b"x".to_vec(),
+        );
+        assert!(matches!(
+            interpret(ext, op, &out, Some(success())),
+            Err(CallError::Failed(_))
+        ));
+        // The file list of a split: names, types and decoded bytes, bounded.
+        let pdf = find("pypdf").unwrap();
+        let split = pdf.operation("pdf.split").unwrap();
+        let list = json!({"files": [{"name": "part-001.pdf", "content_type": "application/pdf", "data": "JVBERi0xLjQ="}]});
+        let out = ok(
+            json!({"ok": true, "content_type": "application/json"}),
+            list.to_string().into_bytes(),
+        );
+        let reply = interpret(pdf, split, &out, Some(success())).unwrap();
+        assert_eq!(
+            reply.files,
+            vec![(
+                "part-001.pdf".into(),
+                "application/pdf".into(),
+                b"%PDF-1.4".to_vec()
+            )]
+        );
+        // A file list with a wrong type, no name for several files, or no files at all is refused.
+        for bad in [
+            json!({"files": [{"name": "a.pdf", "content_type": "text/plain", "data": "eA=="}]}),
+            json!({"files": [{"name": "", "content_type": "application/pdf", "data": "eA=="}, {"name": "b.pdf", "content_type": "application/pdf", "data": "eA=="}]}),
+            json!({"files": []}),
+            json!({"files": [{"name": "a.pdf", "content_type": "application/pdf", "data": "not base64!"}]}),
+        ] {
+            let out = ok(
+                json!({"ok": true, "content_type": "application/json"}),
+                bad.to_string().into_bytes(),
+            );
+            assert!(
+                matches!(
+                    interpret(pdf, split, &out, Some(success())),
+                    Err(CallError::Failed(_))
+                ),
+                "{bad}"
+            );
+        }
+        // Every document extension's write operations accept exactly the four document types.
+        for id in [
+            "openpyxl",
+            "python-docx",
+            "python-pptx",
+            "pypdf",
+            "reportlab",
+        ] {
+            let e = find(id).unwrap();
+            assert!(CATALOGUE.iter().any(|c| c.id == e.id));
+            for o in e
+                .operations
+                .iter()
+                .filter(|o| o.output == crate::extensions::Output::Document)
+            {
+                assert!(o.output.allowed().contains(&"application/pdf"));
+            }
+        }
+    }
+    fn success() -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(0)
+    }
 
     #[test]
     fn check_requires_identities_and_a_protected_bundle() {

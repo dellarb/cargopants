@@ -346,7 +346,7 @@ class Grants(unittest.TestCase):
 
                 # The host catalogue lists both, each with its own grants and declaring apps.
                 host = {e["id"]: e for e in gw.api("GET", "/api/v1/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
+                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "openpyxl", "pdfium", "pypdf", "python-docx", "python-pptx", "reportlab", "rxing"])
                 self.assertEqual(host["mail-parser"]["granted_apps"], [])
                 self.assertEqual(host["msg-parser"]["granted_apps"], [])
                 self.assertEqual(host["rxing"]["granted_apps"], [])

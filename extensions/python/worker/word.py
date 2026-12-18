@@ -120,9 +120,10 @@ def resolve_block(ctx, sel, what="block"):
             raise invalid(f"`{what}` {sel} is out of range (the document has {len(blocks)} blocks)")
         return blocks[sel]
     if isinstance(sel, dict):
-        check_options(sel, {"contains", "style", "occurrence", "kind"})
+        check_options(sel, {"contains", "style", "occurrence", "kind", "index"})
         occ = opt_int(sel, "occurrence", 1, minimum=1)
-        n = 0
+        want_index = opt_int(sel, "index", None, minimum=0)
+        n = -1
         for el in blocks:
             if sel.get("kind") == "table" and el.tag != W("w:tbl"):
                 continue
@@ -136,7 +137,11 @@ def resolve_block(ctx, sel, what="block"):
                 if el.tag != W("w:p") or Paragraph(el, ctx.doc._body).style.name != sel["style"]:
                     continue
             n += 1
-            if n == occ:
+            if want_index is not None:
+                if n == want_index:
+                    return el
+                continue
+            if n + 1 == occ:
                 return el
         raise invalid(f"`{what}`: no block matches {common.clip(str(sel), 80)}")
     raise invalid(f"`{what}` must be a block index or an object with `contains`, `style`, `occurrence`")
@@ -348,13 +353,21 @@ def e_add_heading(ctx, e):
 
 
 def e_add_list(ctx, e):
-    check_options(e, {"op", "type", "items", "kind", "where", "level"})
+    check_options(e, {"op", "type", "items", "kind", "ordered", "style", "where", "level"})
     items = opt_list(e, "items", max_items=1000)
     if not items:
         raise invalid("`items` needs at least one entry")
-    kind = common.check_choice(e.get("kind", "bullet"), "kind", ("bullet", "number"))
     level = opt_int(e, "level", 1, minimum=1, maximum=3)
+    if e.get("kind") is not None and e.get("ordered") is not None:
+        raise invalid("give `kind` or `ordered`, not both")
+    if e.get("kind") is not None:
+        kind = common.check_choice(e["kind"], "kind", ("bullet", "number"))
+    else:
+        kind = "number" if opt_bool(e, "ordered", False) else "bullet"
     style = ("List Bullet" if kind == "bullet" else "List Number") + ("" if level == 1 else f" {level}")
+    if e.get("style") is not None:
+        style = check_str(e["style"], "style", max_len=100)
+        style_by_name(ctx, style, "paragraph", "style")
     anchor = e.get("where")
     last = None
     for i, item in enumerate(items):
@@ -697,8 +710,11 @@ def iter_paragraphs(el):
 def e_set_paragraph(ctx, e):
     from docx.text.paragraph import Paragraph
 
-    check_options(e, PARA_KEYS | {"op", "type", "block", "text", "runs"}, ("block",))
-    el = resolve_block(ctx, e["block"])
+    check_options(e, PARA_KEYS | {"op", "type", "block", "index", "text", "runs"})
+    sel = e.get("block", e.get("index"))
+    if sel is None:
+        raise invalid("`block` is required")
+    el = resolve_block(ctx, sel)
     if el.tag != W("w:p"):
         raise invalid("`block` is not a paragraph")
     para = Paragraph(el, ctx.doc._body)
@@ -744,9 +760,18 @@ def e_move_block(ctx, e):
 
 
 def table_arg(ctx, e, key="table"):
+    """A table by position among the body's tables (0 = the first), by block index into the
+    result of `tables.list` with `{"index": n}`, or by a selector object like any block."""
     from docx.table import Table
 
-    el = resolve_block(ctx, e.get(key), key)
+    sel = e.get(key)
+    if isinstance(sel, int) and not isinstance(sel, bool) and 0 <= sel < len(ctx.doc.tables):
+        return ctx.doc.tables[sel]
+    if isinstance(sel, dict):
+        sel = dict(sel)
+        if sel.get("index") is not None and sel.get("kind") is None:
+            sel["kind"] = "table"
+    el = resolve_block(ctx, sel, key)
     if el.tag != W("w:tbl"):
         raise invalid(f"`{key}` is not a table")
     return Table(el, ctx.doc._body)

@@ -428,9 +428,20 @@ async fn handle(
     })
     .await
     .map_err(|_| CallError::UploadTimeout)??;
-    let document = document
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| CallError::Malformed("a non-empty `document` part is required".into()))?;
+    // A writing operation may start from nothing (`workbook.create`, `pdf.generate`, D101): the
+    // `document` part is then absent or empty, and the worker receives no input.
+    let optional_input = op
+        .workspace
+        .is_some_and(|c| c.inputs.contains(&super::InputKind::None));
+    let document = match document.filter(|d| !d.is_empty()) {
+        Some(d) => d,
+        None if optional_input => Vec::new(),
+        None => {
+            return Err(CallError::Malformed(
+                "a non-empty `document` part is required".into(),
+            ));
+        }
+    };
     let options = options.unwrap_or_else(|| json!({}));
     if !options.is_object() {
         return Err(CallError::Malformed(

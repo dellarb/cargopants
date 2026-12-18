@@ -6,7 +6,7 @@ worker process: no network, no app data, no secrets, no persistent worker. The
 host decides which apps may use which extension, and each release declares
 which extensions it needs.
 
-Five extensions are bundled (D95, D96, D97, D100):
+Ten extensions are bundled (D95, D96, D97, D100, D101):
 
 - **`pdfium`** — PDF inspection, extraction and rendering. The image includes its
   worker and a pinned PDFium build without V8 or XFA. Licences ship under
@@ -29,6 +29,16 @@ Five extensions are bundled (D95, D96, D97, D100):
   TIFF), experimental. The image includes its native Rust worker built from the
   pinned `rxing` crates.io release (`rxing.lock`), Apache-2.0. Licences ship
   under `/usr/local/share/licenses/rxing`.
+- **`openpyxl`**, **`python-docx`**, **`python-pptx`**, **`pypdf`** and **`reportlab`**
+  (D101) — Excel workbooks (XLSX), Word documents (DOCX), PowerPoint presentations
+  (PPTX) and PDFs: inspection, creation and editing of the Office formats, PDF
+  inspection, merging, splitting, page edits, forms, bookmarks, attachments and
+  encryption (pypdf), and PDF generation from structured content (reportlab). All
+  five are experimental and are served by one Python worker
+  (`extensions/python/document-worker`) run by the image's `python3`, with the
+  engines installed from the pinned, hashed `extensions/python/requirements.txt`
+  (amd64 and arm64 wheels only). Licences ship under
+  `/usr/local/share/licenses/python-document`.
 
 Nothing is downloaded at run time. For a source build, run
 `scripts/fetch-pdfium.sh` and `scripts/fetch-office-oxide.sh` alongside
@@ -262,8 +272,23 @@ worker, under one concurrency slot. Extract email attachments by listing them
   are read, the operation answers with the files it changes, creates or deletes inside the
   selection, and they are swapped in atomically together. Every file it replaces must still
   be exactly the file that was read; otherwise everything is swapped back and the call is
-  `409 workspace_modified`. Do not write the selected files while it runs. None of the
-  bundled extensions modifies documents yet, so none declares `read_write`.
+  `409 workspace_modified`. Do not write the selected files while it runs. The document
+  operations (D101) are the ones that declare `read_write`: a writing call takes its
+  selected files together, answers one produced document and replaces the single selected
+  file in place (several files combined into one document need `read_output` with an
+  `output`).
+- **Produced documents (D101).** A writing operation (openpyxl `workbook.create`,
+  `workbook.edit`, `template.fill`; python-docx `document.create`, `document.edit`,
+  `template.fill`; python-pptx `presentation.create`, `presentation.edit`, `template.fill`;
+  pypdf `pdf.merge`, `pdf.split`, `pdf.edit`; reportlab `pdf.generate`) answers with a
+  document file under `read_output`, or replaces an input under `read_write`. With
+  `output.path` that file is named by the request; with `output.directory` it keeps the
+  first input's relative path (its path below a directory input, or its file name) with its
+  extension replaced by the document's (`.pdf`, `.docx`, `.xlsx`, `.pptx`); `pdf.split`
+  names each output itself (`part-001.pdf`, … or its `names`). A create or generate
+  operation may also take no input at all (inline: no `document` part; workspace: omit
+  `inputs`), and `reportlab capabilities` takes no document at all. The response's `outputs` list carries each file's `path`, `size`,
+  `sha256`, `content_type` and `created`, like every other output.
 - **Only the app's own files.** Paths are plain relative names: no `..`, empty or `.`
   parts, control characters or backslashes. A symbolic link, FIFO, socket, device,
   hard-linked file, file owned by another identity or a path through any of them is refused
@@ -274,7 +299,7 @@ worker, under one concurrency slot. Extract email attachments by listing them
 (`["inline"]` or `["inline", "workspace"]`) and `workspace`: `access` (`read`,
 `read_output`, `read_write`), `inputs` (`none`, `file`, `files`, `directory`), `outputs`
 (`api`, `file`, `directory`) and `process` (`each`: one worker call per file; `together`: one
-call with every input). A top-level `workspace` object gives the directory variable and the
+call with every input, as the document operations declare). A top-level `workspace` object gives the directory variable and the
 limits. An invocation never gets more than the operation declares (`422
 workspace_unsupported`). The host's Extensions page lists the same per operation.
 
@@ -526,6 +551,142 @@ The result is `image` (`format`, the original `width` and `height`, `frames` 1,
   and photographed barcodes are recognised to the extent rxing does; there is no
   OCR, no machine-learning model and no PDF input.
 
+## Document operations (D101)
+
+Five extensions share one Python worker and one operation pattern. The three Office formats
+and `pypdf` have JSON inspection operations (`output` `application/json`, one file at a
+time, never modifying the document) and document-writing operations (`output`
+`application/octet-stream`, which answers with the document's bytes and its own content
+type: `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
+`...wordprocessingml.document` or `...presentationml.presentation`, or `application/pdf`;
+`pdf.split` answers `application/json` with a list of files). `reportlab` only generates.
+
+| Extension | Inspection (JSON) | Writing (document) |
+| --- | --- | --- |
+| `openpyxl` | `workbook.inspect`, `cells.read` | `workbook.create`, `workbook.edit`, `template.fill` |
+| `python-docx` | `document.inspect`, `paragraphs.list`, `tables.list` | `document.create`, `document.edit`, `template.fill` |
+| `python-pptx` | `presentation.inspect`, `slides.list` | `presentation.create`, `presentation.edit`, `template.fill` |
+| `pypdf` | `document.inspect`, `forms.list`, `attachments.list` | `pdf.merge`, `pdf.split`, `pdf.edit` |
+| `reportlab` | `capabilities` (takes no document) | `pdf.generate` |
+
+Every option is optional unless the operation needs it; unknown fields are refused with
+`invalid_options`. Every operation that reads or changes an existing document takes it as
+the `document` part (inline) or its first `inputs` entry (workspace); with several workspace
+inputs, name the document with the `document` option (an index or a path) and the rest are
+assets. `workbook.create`, `document.create`, `presentation.create`, `pdf.generate` and
+`capabilities` need no existing document. Images and extra
+documents arrive as `options.assets` entries (`{"name", "base64"}` or `{"text"}`, never a
+path) and are addressed as `{"asset": "logo"}` or `"@logo"`.
+
+**Inspection** examples: `cells.read` takes `sheet`, `range`, `include` (`value`, `style`,
+`comment`, `hyperlink`), `cached`, `include_empty` and `max_cells`; `paragraphs.list` and
+`tables.list` take `contains`, `style`, `offset`, `limit` and `include_runs` or give whole
+tables; `slides.list` takes `contains`, `layout`, `offset`, `limit` and `full`;
+`document.inspect` (pypdf) takes `password`, `pages_limit` and `include_bookmarks`;
+`pypdf` `forms.list` and `attachments.list` list field descriptors and attachment names and
+sizes (never attachment bytes); `reportlab` `capabilities` takes an optional `character` and
+reports the page sizes, fonts, which fonts cover that character, the content model and the
+limits.
+
+**Editing** takes a list of edits, each an object with an `op` and its arguments, applied
+in order and written back into the whole document. Every engine refuses an unknown `op` or
+an argument outside its range with `invalid_options`.
+
+- **openpyxl** `workbook.edit`: `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`,
+  `copy_sheet`, `set_sheet` (state, tab colour, zoom, gridlines, headers, right-to-left,
+  freeze panes, auto filter, protection), `set_cells`, `set_range`, `append_rows`,
+  `clear_range`, `style_range`, `merge`, `unmerge`, `dimensions` (column widths and row
+  heights), `insert_rows`/`delete_rows`/`insert_cols`/`delete_cols`, `add_table`,
+  `remove_table`, `define_name`, `remove_name`, `validation`, `conditional_format`,
+  `clear_conditional_formats`, `page_setup`, `add_chart`, `remove_charts`, `add_image`,
+  `remove_images`, `hyperlink`, `comment`, `properties`. Cell values are typed: a number
+  stays a number, and `{"formula": "SUM(A1:A3)"}` (stored as text, never calculated),
+  `{"date": …}`, `{"datetime": …}` or `{"time": …}` keep their cell type. `workbook.create`
+  takes `sheets` (each a name or `{name, rows, start, style, state, tab_color, columns,
+  freeze_panes, auto_filter}`), `edits`, `properties`, `assets` and `allow_loss`.
+- **python-docx** `document.edit`: `add_paragraph`, `add_heading`, `add_list` (`kind`
+  `bullet` or `number`, or `ordered: true`), `add_table`, `add_table_row`,
+  `delete_table_row`, `set_cell`, `add_image`, `add_page_break`, `add_section`,
+  `section_setup`, `header_footer`, `set_style`, `set_paragraph`, `replace_text` (across
+  run boundaries), `move_block`, `delete_block`, `comment`, `properties`. `document.create`
+  takes `blocks` (a string or an object with `type`: `paragraph`, `heading`, `list`,
+  `table`, `image`, `page_break`, `section`), `properties`, `page`, `styles`,
+  `default_font`, `header`, `footer`, `assets` and `allow_loss`.
+- **python-pptx** `presentation.edit`: `add_slide`, `move_slide`, `delete_slide`,
+  `duplicate_slide` (a slide's chart and its workbook are copied as new parts and deleting
+  a slide removes the parts only it used), `set_text`, `add_textbox`, `add_shape`,
+  `add_image`, `add_table`, `set_table_cell`, `add_chart`, `update_chart`, `set_notes`,
+  `set_background`, `delete_shape`, `format_shape`, `replace_text`, `properties`,
+  `slide_size`. `presentation.create` takes `slides` (each `{layout, title, placeholders,
+  notes, background, elements}` with `elements` of `textbox`, `shape`, `image`, `table` or
+  `chart`), `slide_size`, `edits`, `properties` and `assets`. Layouts are named as the
+  presentation names them (e.g. `Title Slide`, `Title and Content`) or by index.
+- **pypdf** `pdf.edit`: `extract`, `remove`, `reorder`, `rotate`, `crop`, `overlay`,
+  `underlay`, `watermark`, `fill_form`, `metadata`, `bookmarks`, `attach`, `detach`,
+  `encrypt`, `decrypt`, `insert_blank`, `merge` (graft pages from another document).
+  `pdf.merge` takes the PDFs in order (inline: `document` plus `asset:<name>` parts, or
+  `document` naming the first), optional `passwords`, `bookmark`, `blank_page` and
+  `metadata`. `pdf.split` takes `mode` (`each`, `ranges` with `ranges`, `chunks` with `size`
+  and optional `range`), optional `names` and `metadata`, and answers the files.
+- **reportlab** `pdf.generate` takes `content` (a list of blocks: `heading`, `paragraph`,
+  `list`, `table`, `image`, `page_break`, `spacer`, `divider`), `positioned` (elements on a
+  page: `text`, `image`, `shape`, `line`, `chart` of type `bar`, `line` or `pie`), page setup
+  (`page_size`, `margins`, `header`, `footer`, `first_page`, `background`), document
+  properties (`title`, `author`, `subject`, `keywords`, `creator`, `metadata`) and
+  `assets`. Headers and footers may use `{page}` and `{pages}`. Inline markup in paragraph
+  and heading text is limited to `<b>`, `<i>`, `<u>`, `<br/>`, `<super>`, `<sub>` and
+  `<font color="…">`; any other tag is `invalid_options` and literal `<`, `>` and `&` are
+  safe.
+
+`template.fill` (all four formats) replaces `{{ name }}` placeholders with `values`
+(dotted names reach nested objects), `missing` selects `error` (the default), `keep` or
+`empty`, and `repeat` (a table row or worksheet row, or `repeat_slides` for a whole slide)
+clones the template row or slide once per item with `{{ key.field }}` placeholders.
+
+**Fidelity (the rule that can refuse an edit).** Content the engine would silently drop
+or invalidate on a round trip is refused (`422 unsupported_content`) unless the call passes
+`allow_loss: true`, which accepts the loss and reports it in `warnings` naming what was
+dropped. Macro-enabled packages are refused outright and macros are never kept or run. A
+digital signature is refused without `allow_loss` because any edit invalidates it. For the
+Office formats the guard compares the package parts before and after the save: parts of a
+kind that openpyxl, python-docx or python-pptx cannot keep (ActiveX, embedded objects,
+pivot tables, slicers, timelines, connections, SmartArt, web extensions, form controls,
+custom XML, VML drawings, OLE objects, chart style parts, printer settings, thumbnails) that
+would disappear are reported as `content_dropped` or refused. Warnings name other caveats:
+`dangling_references` (a deleted sheet that formulas still name), `rename_scope` (a renamed
+sheet's references were rewritten, other places were not), `formula_placeholder` (a
+placeholder inside a formula), `references_not_adjusted`, `copy_scope`,
+`attachment_not_copied`, `no_match`, `tracked_changes`, `placeholders_unfilled`,
+`risky_formula` and `external_reference_formula` (stored as text, never evaluated).
+
+**PDF encryption (pypdf).** An encrypted PDF is refused (`422 encrypted_document`) unless
+the call supplies `password` (an empty string for a permissions-only document); a wrong
+password is `invalid_options`. Editing an encrypted document with the password writes the
+result unencrypted unless the edits re-`encrypt` it. `encrypt` accepts `rc4-128` (the
+default) and `rc4-40`; `aes-128` and `aes-256` need the optional `cryptography` package the
+pinned requirements do not bundle and are refused with a message saying so. The optional
+`permissions` object takes `print`, `modify`, `copy`, `annotate`, `forms`, `extract`,
+`assemble` and `print_high_quality` booleans (all allowed unless false).
+
+**Bound typed limits.** From the extension's registered limits: `max_package_bytes`
+(128 MiB of a decompressed Office package), `max_package_entries` (20,000),
+`max_compression_ratio` (100:1 for entries over 1 MiB, checked from the zip header before
+any decompression), `max_operations` (2,000 edits per call), `max_cells` (200,000 cells in
+one `cells.read`), `max_blocks`, `max_tables`, `max_table_rows`, `max_slides`,
+`max_shapes`, `max_image_bytes` (8 MiB), `max_images` (200), `max_text_chars` (4 Mi
+characters), `max_series_points` (50,000), `max_assets` (64), `max_pages` (5,000 for
+pypdf, 1,000 for reportlab), `max_forms`, `max_attachments` (500), `max_attachment_bytes`
+(16 MiB) and `max_outputs` (64 files from one split). A result beyond a limit answers
+`limit_exceeded` (422); a document that cannot be read answers `malformed_document`; an
+option that is wrong answers `invalid_options`; an edit the engine cannot keep answers
+`unsupported_content`.
+
+**Passive by construction.** Documents arrive as bytes and are parsed from memory; macros,
+embedded scripts, formulas and JavaScript are never executed, formula results are never
+calculated, external links and references are never fetched, and nothing is written to disk.
+Images come only from the supplied assets. Nothing is logged; error messages carry a bounded
+excerpt of a value, never the document.
+
 ## Limits and failures
 
 The private channel allows four connections per worker and 64 overall. Excess
@@ -537,6 +698,12 @@ calling hook's own timeout.
 
 rxing: 20 MiB input, 1 MiB output, 256 MiB address space, 10 seconds, two calls at
 once, and the registered bounds listed under "rxing operation".
+
+The document extensions (D101): 20 MiB input and output for `openpyxl` and `python-docx`,
+20 MiB input and 32 MiB output for `python-pptx` and `reportlab`, 32 MiB each way for
+`pypdf`; 512 MiB address space; two calls at once; 10 to 30 seconds per inspection, create
+or generate call and 45 seconds for edits, merges, splits and template fills, and the
+registered bounds listed under "Document operations" below.
 
 PDFium: 32 MiB input, 16 MiB output, 1,536 MiB address space, and its own limits
 of 5,000 document pages, 100 selected pages, 8,192 pixels per side, 16,777,216

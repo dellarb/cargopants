@@ -96,7 +96,7 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let list = b["extensions"].as_array().unwrap();
-    assert_eq!(list.len(), 5);
+    assert_eq!(list.len(), 10);
     let e = &list[0];
     assert_eq!(e["id"], "pdfium");
     assert_eq!(e["name"], "PDFium");
@@ -177,11 +177,98 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
     assert_eq!(r["limits"]["max_barcodes"], 100);
     assert_eq!(r["limits"]["max_pixels"], 20_000_000);
     assert_eq!(r["available"], false);
+    // The document extensions (D101): five Python engines sharing one worker, experimental.
+    let expected = [
+        (
+            "openpyxl",
+            "3.1.5",
+            "XLSX",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            5,
+            "MIT",
+        ),
+        (
+            "python-docx",
+            "1.2.0",
+            "DOCX",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            6,
+            "MIT",
+        ),
+        (
+            "python-pptx",
+            "1.0.2",
+            "PPTX",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            5,
+            "MIT",
+        ),
+        (
+            "pypdf",
+            "7.4.1",
+            "PDF",
+            "application/pdf",
+            6,
+            "BSD-3-Clause",
+        ),
+        (
+            "reportlab",
+            "5.1.3",
+            "PDF",
+            "application/pdf",
+            2,
+            "BSD-3-Clause",
+        ),
+    ];
+    for (i, (id, version, format, mime, ops, licence)) in expected.iter().enumerate() {
+        let e = &list[5 + i];
+        assert_eq!(e["id"], *id);
+        assert_eq!(e["name"], *id);
+        assert_eq!(e["experimental"], true, "{id}");
+        assert_eq!(
+            e["formats"],
+            json!([{"name": format, "mime": mime}]),
+            "{id}"
+        );
+        assert_eq!(e["engine"], json!({"name": id, "version": version}), "{id}");
+        assert_eq!(e["licence"], *licence, "{id}");
+        assert_eq!(e["operations"].as_array().unwrap().len(), *ops, "{id}");
+        assert_eq!(e["available"], false, "{id}");
+        assert_eq!(
+            e["operations"][0]["invocation"],
+            json!(["inline", "workspace"]),
+            "{id}"
+        );
+    }
+    // The write operations produce a document (D101): inline their output is the document's own
+    // type, in the workspace they read and write the selected files together.
+    let docx = &list[6];
+    let create = docx["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "document.create")
+        .unwrap();
+    assert_eq!(create["output"], "application/octet-stream");
+    assert_eq!(create["workspace"]["process"], "together");
+    assert_eq!(
+        create["workspace"]["access"],
+        json!(["read_output", "read_write"])
+    );
+    let inspect = docx["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "document.inspect")
+        .unwrap();
+    assert_eq!(inspect["output"], "application/json");
+    assert_eq!(inspect["workspace"]["process"], "each");
     let text = b.to_string();
     assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
     assert!(!text.contains("office-oxide-worker"));
     assert!(!text.contains("mail-parser-worker") && !text.contains("msg-parser-worker"));
     assert!(!text.contains("rxing-worker") && !text.contains("libexec"));
+    assert!(!text.contains("document-worker"));
     let key = admin_key(&h, "alpha").await;
     let (s, b) = h
         .get("/api/v1/extensions", "/api/v1/extensions", Some(&key))

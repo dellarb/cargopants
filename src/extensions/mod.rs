@@ -225,6 +225,26 @@ const DOCUMENT_WRITE: WorkspaceCaps = WorkspaceCaps {
     outputs: &[OutputKind::File, OutputKind::Directory],
     process: Process::Together,
 };
+/// A writing operation that can also start from nothing (`workbook.create`, `document.create`,
+/// `presentation.create`, `pdf.generate`): it may be called with no input at all.
+const DOCUMENT_CREATE: WorkspaceCaps = WorkspaceCaps {
+    access: &[Access::ReadOutput, Access::ReadWrite],
+    inputs: &[
+        InputKind::None,
+        InputKind::File,
+        InputKind::Files,
+        InputKind::Directory,
+    ],
+    outputs: &[OutputKind::File, OutputKind::Directory],
+    process: Process::Together,
+};
+/// An inspection operation that takes no document (`reportlab capabilities`).
+const NO_INPUT_JSON: WorkspaceCaps = WorkspaceCaps {
+    access: &[Access::Read],
+    inputs: &[InputKind::None],
+    outputs: &[OutputKind::Api],
+    process: Process::Each,
+};
 /// Operations that only inspect documents: JSON results, one file at a time, as for every reader.
 const DOCUMENT_INSPECT: WorkspaceCaps = READ_JSON;
 
@@ -553,11 +573,7 @@ const RXING_OPERATIONS: &[Operation] = &[op(
 /// inspection operations are the same for the three Office formats, and every extension adds its
 /// own creation and editing operations. `op_write` is a writing operation (its workspace
 /// capabilities are [`DOCUMENT_WRITE`]); `op_read` is an inspection operation (JSON, [`READ_JSON`]).
-const fn op_write(
-    name: &'static str,
-    summary: &'static str,
-    timeout_secs: u64,
-) -> Operation {
+const fn op_write(name: &'static str, summary: &'static str, timeout_secs: u64) -> Operation {
     Operation {
         name,
         summary,
@@ -566,11 +582,27 @@ const fn op_write(
         workspace: Some(&DOCUMENT_WRITE),
     }
 }
-const fn op_read(
-    name: &'static str,
-    summary: &'static str,
-    timeout_secs: u64,
-) -> Operation {
+/// A writing operation that may also be called with no input (it creates the document).
+const fn op_create(name: &'static str, summary: &'static str, timeout_secs: u64) -> Operation {
+    Operation {
+        name,
+        summary,
+        output: Output::Document,
+        timeout_secs,
+        workspace: Some(&DOCUMENT_CREATE),
+    }
+}
+/// An inspection operation that takes no document.
+const fn op_meta(name: &'static str, summary: &'static str, timeout_secs: u64) -> Operation {
+    Operation {
+        name,
+        summary,
+        output: Output::Json,
+        timeout_secs,
+        workspace: Some(&NO_INPUT_JSON),
+    }
+}
+const fn op_read(name: &'static str, summary: &'static str, timeout_secs: u64) -> Operation {
     Operation {
         name,
         summary,
@@ -582,46 +614,142 @@ const fn op_read(
 
 /// `openpyxl` (D101): XLSX workbook inspection, creation and editing.
 const OPENPYXL_OPERATIONS: &[Operation] = &[
-    op_read("workbook.inspect", "Workbook and worksheet structure, settings, defined names, tables, merged cells, charts and images", 20),
-    op_read("cells.read", "Cell values, formulas and formatting of a range, with optional styles, comments and hyperlinks", 20),
-    op_write("workbook.create", "Create a workbook from a description of sheets, cells, styles, tables, charts and settings", 30),
-    op_write("workbook.edit", "Apply a list of edits to an existing workbook: sheets, cells, ranges, rows and columns, styles, merges, panes, filters, tables, validation, conditional formatting, charts, images, page setup, metadata", 45),
-    op_write("template.fill", "Fill placeholders in an existing workbook template with supplied values and assets", 45),
+    op_read(
+        "workbook.inspect",
+        "Workbook and worksheet structure, settings, defined names, tables, merged cells, charts and images",
+        20,
+    ),
+    op_read(
+        "cells.read",
+        "Cell values, formulas and formatting of a range, with optional styles, comments and hyperlinks",
+        20,
+    ),
+    op_create(
+        "workbook.create",
+        "Create a workbook from a description of sheets, cells, styles, tables, charts and settings",
+        30,
+    ),
+    op_write(
+        "workbook.edit",
+        "Apply a list of edits to an existing workbook: sheets, cells, ranges, rows and columns, styles, merges, panes, filters, tables, validation, conditional formatting, charts, images, page setup, metadata",
+        45,
+    ),
+    op_write(
+        "template.fill",
+        "Fill placeholders in an existing workbook template with supplied values and assets",
+        45,
+    ),
 ];
 
 /// `python-docx` (D101): DOCX document inspection, creation and editing.
 const PYTHON_DOCX_OPERATIONS: &[Operation] = &[
-    op_read("document.inspect", "Document metadata, sections, page setup, styles, paragraphs, tables, headers and footers, images", 20),
-    op_read("paragraphs.list", "Paragraphs with style, text, run formatting, alignment and spacing, filterable and paged", 20),
-    op_read("tables.list", "Tables with rows, cells, spans, widths and cell content, filterable and paged", 20),
-    op_write("document.create", "Create a document from a description of blocks: headings, paragraphs, tables, lists, images, page breaks, sections, headers and footers, styles, metadata", 30),
-    op_write("document.edit", "Apply a list of edits to an existing document: paragraphs, text replacement, styles, formatting, tables, images, page breaks, sections, headers and footers, metadata", 45),
-    op_write("template.fill", "Fill placeholders in an existing document template with supplied values and assets, across formatted runs", 45),
+    op_read(
+        "document.inspect",
+        "Document metadata, sections, page setup, styles, paragraphs, tables, headers and footers, images",
+        20,
+    ),
+    op_read(
+        "paragraphs.list",
+        "Paragraphs with style, text, run formatting, alignment and spacing, filterable and paged",
+        20,
+    ),
+    op_read(
+        "tables.list",
+        "Tables with rows, cells, spans, widths and cell content, filterable and paged",
+        20,
+    ),
+    op_create(
+        "document.create",
+        "Create a document from a description of blocks: headings, paragraphs, tables, lists, images, page breaks, sections, headers and footers, styles, metadata",
+        30,
+    ),
+    op_write(
+        "document.edit",
+        "Apply a list of edits to an existing document: paragraphs, text replacement, styles, formatting, tables, images, page breaks, sections, headers and footers, metadata",
+        45,
+    ),
+    op_write(
+        "template.fill",
+        "Fill placeholders in an existing document template with supplied values and assets, across formatted runs",
+        45,
+    ),
 ];
 
 /// `python-pptx` (D101): PPTX presentation inspection, creation and editing.
 const PYTHON_PPTX_OPERATIONS: &[Operation] = &[
-    op_read("presentation.inspect", "Presentation metadata, slide size, slide order, layouts, masters, shapes, placeholders, tables, charts, images and notes", 30),
-    op_read("slides.list", "Slides with layout, title, shape summaries, text and notes, filterable and paged", 20),
-    op_write("presentation.create", "Create a presentation from a description of slides: layouts, placeholders, text boxes, shapes, tables, charts, images, notes, background, metadata", 30),
-    op_write("presentation.edit", "Apply a list of edits to an existing presentation: slides, placeholders, text, shapes, formatting, tables, charts, images, notes, background, metadata", 45),
-    op_write("template.fill", "Fill placeholders in an existing presentation template with supplied values and assets", 45),
+    op_read(
+        "presentation.inspect",
+        "Presentation metadata, slide size, slide order, layouts, masters, shapes, placeholders, tables, charts, images and notes",
+        30,
+    ),
+    op_read(
+        "slides.list",
+        "Slides with layout, title, shape summaries, text and notes, filterable and paged",
+        20,
+    ),
+    op_create(
+        "presentation.create",
+        "Create a presentation from a description of slides: layouts, placeholders, text boxes, shapes, tables, charts, images, notes, background, metadata",
+        30,
+    ),
+    op_write(
+        "presentation.edit",
+        "Apply a list of edits to an existing presentation: slides, placeholders, text, shapes, formatting, tables, charts, images, notes, background, metadata",
+        45,
+    ),
+    op_write(
+        "template.fill",
+        "Fill placeholders in an existing presentation template with supplied values and assets",
+        45,
+    ),
 ];
 
 /// `pypdf` (D101): PDF inspection and manipulation.
 const PYPDF_OPERATIONS: &[Operation] = &[
-    op_read("document.inspect", "Metadata, page count, page sizes and rotation, encryption status, form fields, bookmarks and attachments", 20),
-    op_read("forms.list", "Form fields with their types, current values, options and flags", 20),
-    op_read("attachments.list", "Embedded attachments with their names, sizes and indices", 20),
-    op_write("pdf.merge", "Merge several PDFs into one document in the order given", 45),
-    op_write("pdf.split", "Split a PDF into several documents by page ranges or every page", 45),
-    op_write("pdf.edit", "Apply a list of page edits to a PDF: extract, remove, reorder, rotate, crop, overlay, underlay, watermark, fill forms, metadata, bookmarks, attach and detach files, encrypt, decrypt", 45),
+    op_read(
+        "document.inspect",
+        "Metadata, page count, page sizes and rotation, encryption status, form fields, bookmarks and attachments",
+        20,
+    ),
+    op_read(
+        "forms.list",
+        "Form fields with their types, current values, options and flags",
+        20,
+    ),
+    op_read(
+        "attachments.list",
+        "Embedded attachments with their names, sizes and indices",
+        20,
+    ),
+    op_write(
+        "pdf.merge",
+        "Merge several PDFs into one document in the order given",
+        45,
+    ),
+    op_write(
+        "pdf.split",
+        "Split a PDF into several documents by page ranges or every page",
+        45,
+    ),
+    op_write(
+        "pdf.edit",
+        "Apply a list of page edits to a PDF: extract, remove, reorder, rotate, crop, overlay, underlay, watermark, fill forms, metadata, bookmarks, attach and detach files, encrypt, decrypt",
+        45,
+    ),
 ];
 
 /// `reportlab` (D101): PDF generation from structured content.
 const REPORTLAB_OPERATIONS: &[Operation] = &[
-    op_read("capabilities", "The page sizes, fonts, fonts that cover a character, and the content model the generator supports (takes no document)", 10),
-    op_write("pdf.generate", "Generate a PDF from structured content: flowing paragraphs, headings, lists, tables, images, page headers and footers, page numbers, page breaks, explicit positioning, shapes and charts", 30),
+    op_meta(
+        "capabilities",
+        "The page sizes, fonts, fonts that cover a character, and the content model the generator supports (takes no document)",
+        10,
+    ),
+    op_create(
+        "pdf.generate",
+        "Generate a PDF from structured content: flowing paragraphs, headings, lists, tables, images, page headers and footers, page numbers, page breaks, explicit positioning, shapes and charts",
+        30,
+    ),
 ];
 
 const MIB: usize = 1024 * 1024;
@@ -1163,6 +1291,10 @@ impl CallError {
                     "encrypted_document" => {
                         (StatusCode::UNPROCESSABLE_ENTITY, "encrypted_document")
                     }
+                    // D101: an edit that would silently drop content on a round trip.
+                    "unsupported_content" => {
+                        (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_content")
+                    }
                     "page_out_of_range" => (StatusCode::UNPROCESSABLE_ENTITY, "page_out_of_range"),
                     "section_out_of_range" => {
                         (StatusCode::UNPROCESSABLE_ENTITY, "section_out_of_range")
@@ -1392,7 +1524,11 @@ mod tests {
             let e = find(id).unwrap_or_else(|| panic!("{id} is registered"));
             assert!(e.experimental, "{id}");
             assert_eq!(e.formats.len(), 1, "{id}");
-            assert_eq!((e.formats[0].name, e.formats[0].mime), (format, mime), "{id}");
+            assert_eq!(
+                (e.formats[0].name, e.formats[0].mime),
+                (format, mime),
+                "{id}"
+            );
             assert_eq!(e.licence, licence, "{id}");
             assert_eq!(e.dir, "python", "{id}");
             assert_eq!(e.worker, "document-worker", "{id}");
@@ -1414,7 +1550,10 @@ mod tests {
             }
             // No path or executable is exposed.
             let text = e.describe().to_string();
-            assert!(!text.contains("libexec") && !text.contains("document-worker"), "{id}");
+            assert!(
+                !text.contains("libexec") && !text.contains("document-worker"),
+                "{id}"
+            );
         }
         assert_eq!(find("openpyxl").unwrap().engine_version, "3.1.5");
         assert_eq!(find("python-docx").unwrap().engine_version, "1.2.0");
@@ -1425,17 +1564,47 @@ mod tests {
 
     #[test]
     fn the_python_engines_match_the_pinned_dependency_lock() {
-        let lock: Value = serde_json::from_str(include_str!("../../extensions/python/deps.lock")).unwrap();
-        for id in ["openpyxl", "python-docx", "python-pptx", "pypdf", "reportlab"] {
+        let lock: Value =
+            serde_json::from_str(include_str!("../../extensions/python/deps.lock")).unwrap();
+        for id in [
+            "openpyxl",
+            "python-docx",
+            "python-pptx",
+            "pypdf",
+            "reportlab",
+        ] {
             let e = find(id).unwrap();
-            assert_eq!(e.engine_version, lock["engines"][id].as_str().unwrap(), "{id}");
+            assert_eq!(
+                e.engine_version,
+                lock["engines"][id].as_str().unwrap(),
+                "{id}"
+            );
         }
-        // Every package in the lock is one of the wheels the Dockerfile installs.
-        let dockerfile = include_str!("../../Dockerfile");
+        // Every package in the lock is pinned, with hashes, in the requirements file, and the
+        // Dockerfile installs exactly that file (hashes verified, wheels only).
+        let requirements = include_str!("../../extensions/python/requirements.txt");
         for (name, version) in lock["packages"].as_object().unwrap() {
             let pin = format!("{name}=={}", version.as_str().unwrap());
-            assert!(dockerfile.contains(&pin), "{pin} is not pinned in the Dockerfile");
+            let line = requirements
+                .lines()
+                .position(|l| l.trim_end_matches(" \\").trim() == pin)
+                .unwrap_or_else(|| {
+                    panic!("{pin} is not pinned in extensions/python/requirements.txt")
+                });
+            let hashed = requirements
+                .lines()
+                .skip(line + 1)
+                .any(|l| l.contains("--hash=sha256:"));
+            assert!(hashed, "{pin} has no hash");
         }
+        let dockerfile = include_str!("../../Dockerfile");
+        assert!(dockerfile.contains("--require-hashes --only-binary=:all:"));
+        assert!(dockerfile.contains("extensions/python/requirements.txt"));
+        // The lock's own record of the requirements file is current.
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(requirements.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(lock["requirements_sha256"].as_str().unwrap(), hex);
     }
 
     #[test]
@@ -1829,15 +1998,74 @@ mod tests {
     #[test]
     fn descriptions_say_which_invocation_modes_each_operation_supports() {
         for ext in CATALOGUE {
-            for o in ext.describe()["operations"].as_array().unwrap() {
+            for (i, o) in ext.describe()["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
                 assert_eq!(o["invocation"], json!(["inline", "workspace"]));
+                let op = &ext.operations[i];
+                let caps = op.workspace.unwrap();
+                if caps.inputs.contains(&InputKind::None) && caps.process == Process::Each {
+                    // An inspection that takes no document (`reportlab capabilities`): the result
+                    // comes back in the response and nothing is written.
+                    assert_eq!(
+                        o["workspace"]["access"],
+                        json!(["read"]),
+                        "{} {}",
+                        ext.id,
+                        op.name
+                    );
+                    assert_eq!(
+                        o["workspace"]["inputs"],
+                        json!(["none"]),
+                        "{} {}",
+                        ext.id,
+                        op.name
+                    );
+                    assert_eq!(
+                        o["workspace"]["outputs"],
+                        json!(["api"]),
+                        "{} {}",
+                        ext.id,
+                        op.name
+                    );
+                    continue;
+                }
                 assert!(
                     o["workspace"]["access"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("read_output"))
                 );
-                assert_eq!(o["workspace"]["process"], "each");
+                if op.output == Output::Document {
+                    // D101: a document-writing operation takes its inputs together (several may be
+                    // combined into one document) and may also change them in place.
+                    assert_eq!(
+                        o["workspace"]["process"], "together",
+                        "{} {}",
+                        ext.id, op.name
+                    );
+                    let access = o["workspace"]["access"].as_array().unwrap();
+                    assert!(
+                        access.contains(&json!("read_write")),
+                        "{} {}",
+                        ext.id,
+                        op.name
+                    );
+                } else {
+                    assert_eq!(o["workspace"]["process"], "each", "{} {}", ext.id, op.name);
+                    assert!(
+                        !o["workspace"]["access"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("read_write")),
+                        "{} {}",
+                        ext.id,
+                        op.name
+                    );
+                }
             }
         }
     }
@@ -1857,6 +2085,14 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(status("limit_exceeded"), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status("unsupported_content"),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status("encrypted_document"),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(status("invalid_options"), StatusCode::BAD_REQUEST);
         assert_eq!(status("internal"), StatusCode::BAD_GATEWAY);
         assert_eq!(

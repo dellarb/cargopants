@@ -356,7 +356,7 @@ class Grants(unittest.TestCase):
                 self.assertEqual((s, code(b)), (403, "extension_not_granted"))
                 # Runtime discovery reports per-extension standing.
                 cat = {c["id"]: c for c in gw.host(host_of("eml"), path="/api/test/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
+                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "openpyxl", "pdfium", "pypdf", "python-docx", "python-pptx", "reportlab", "rxing"])
                 self.assertEqual((cat["mail-parser"]["declared"], cat["mail-parser"]["granted"],
                                   cat["mail-parser"]["enabled"], cat["mail-parser"]["available"],
                                   cat["mail-parser"]["effective"]),
@@ -369,7 +369,7 @@ class Grants(unittest.TestCase):
                 self.assertEqual((cat["msg-parser"]["declared"], cat["msg-parser"]["effective"]), (None, False))
                 # The host catalogue lists all five, with actual metadata.
                 host = {e["id"]: e for e in gw.api("GET", "/api/v1/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
+                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "openpyxl", "pdfium", "pypdf", "python-docx", "python-pptx", "reportlab", "rxing"])
                 m = host["mail-parser"]
                 self.assertEqual((m["name"], m["engine"]["version"], m["licence"], m["experimental"]),
                                  ("Mail Parser", "0.11.9", "Apache-2.0 OR MIT", False))

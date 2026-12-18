@@ -36,6 +36,7 @@ class Ctx:
         self.max_text = int(lim.get("max_text_chars", 4 * 1024 * 1024))
         self.max_points = int(lim.get("max_series_points", 50_000))
         self.text_chars = self.images = self.tables = self.shapes = 0
+        self.removed_parts = set()
 
     def count(self, key, n=1):
         self.summary[key] = self.summary.get(key, 0) + n
@@ -76,7 +77,7 @@ def save(ctx):
     out = buf.getvalue()
     common.check_output_size(out, ctx.req.limits)
     if ctx.original is not None:
-        ooxml.enforce_fidelity(ctx.original, out, ctx.req.options, ctx.warnings, what="presentation", ignore=("digital signatures", "chart style parts"))
+        ooxml.enforce_fidelity(ctx.original, out, ctx.req.options, ctx.warnings, what="presentation", ignore=("digital signatures", "chart style parts"), ignore_parts=ctx.removed_parts)
         if ooxml.signatures(ctx.original):
             if not ctx.req.options.get("allow_loss", False):
                 raise common.lossy("the presentation is digitally signed and any edit invalidates the signature; pass `allow_loss: true` to produce a copy whose signature is no longer valid")
@@ -453,9 +454,56 @@ def e_delete_slide(ctx, e):
     lst = ctx.prs.slides._sldIdLst
     idx = ctx.prs.slides.index(s)
     sld = list(lst)[idx]
+    # Parts only this slide used (its chart and the chart's embedded workbook) leave the package
+    # with it; the fidelity guard is told so, the loss is the caller's own instruction.
+    for rel in s.part.rels.values():
+        if rel.is_external:
+            continue
+        target = rel.target_part
+        if rel.reltype.endswith("/image"):
+            continue
+        ctx.removed_parts.add(str(target.partname).lstrip("/"))
+        for inner in getattr(target, "rels", {}).values():
+            if not inner.is_external:
+                ctx.removed_parts.add(str(inner.target_part.partname).lstrip("/"))
     ctx.prs.part.drop_rel(sld.rId)
     lst.remove(sld)
     ctx.count("slides_deleted")
+
+
+def clone_chart_part(ctx, source):
+    """A fresh copy of a chart part, with its own embedded workbook, for a duplicated slide.
+    Sharing one chart part between two slides would make editing one edit the other."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.parts.chart import ChartPart
+    from pptx.parts.embeddedpackage import EmbeddedXlsxPart
+
+    package = ctx.prs.part.package
+    clone = ChartPart.load(package.next_partname(ChartPart.partname_template), source.content_type, package, source.blob)
+    # The chart's relationships (in practice its embedded workbook) are copied too; the clone
+    # gets its own workbook part, and its XML refers to the relationships by the same ids
+    # because the relationships were added in the same order.
+    for rId, rel in source.rels.items():
+        if rel.is_external:
+            new_id = clone.relate_to(rel.target_ref, rel.reltype, is_external=True)
+        elif rel.reltype == RT.PACKAGE:
+            fresh = EmbeddedXlsxPart.load(package.next_partname(EmbeddedXlsxPart.partname_template), EmbeddedXlsxPart.content_type, package, rel.target_part.blob)
+            new_id = clone.relate_to(fresh, rel.reltype)
+        elif rel.reltype == RT.IMAGE:
+            new_id = clone.relate_to(rel.target_part, rel.reltype)
+        else:
+            raise common.lossy("this slide's chart relates to content that cannot be duplicated")
+        if new_id != rId:
+            _rewrite_rId(clone, rId, new_id)
+    return clone
+
+
+def _rewrite_rId(part, old, new):
+    """Point the clone's XML at `new` wherever it named the source relationship `old`."""
+    key = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    for node in part._element.iter():
+        if node.attrib.get(key) == old:
+            node.attrib[key] = new
 
 
 def duplicate(ctx, src):
@@ -472,8 +520,10 @@ def duplicate(ctx, src):
             rid_map[rel.rId] = new.part.relate_to(rel.target_part, RT.IMAGE)
         elif rel.is_external:
             rid_map[rel.rId] = new.part.relate_to(rel.target_ref, rel.reltype, is_external=True)
-        elif rel.reltype == RT.CHART or rel.reltype in (RT.OLE_OBJECT, RT.MEDIA, RT.VIDEO):
-            raise common.lossy("this slide holds a chart, media or embedded object, which cannot be duplicated without sharing or losing it")
+        elif rel.reltype == RT.CHART:
+            rid_map[rel.rId] = new.part.relate_to(clone_chart_part(ctx, rel.target_part), RT.CHART)
+        elif rel.reltype in (RT.OLE_OBJECT, RT.MEDIA, RT.VIDEO):
+            raise common.lossy("this slide holds an embedded media or OLE object, which cannot be duplicated without sharing or losing it")
         else:
             rid_map[rel.rId] = new.part.relate_to(rel.target_part, rel.reltype)
     for el in src.shapes._spTree.iterchildren():
@@ -922,6 +972,8 @@ def create(req):
             if fn is None:
                 raise invalid(f"slides[{i}].elements[{j}].type must be one of: textbox, shape, image, table, chart")
             body = {k: v for k, v in el.items() if k != "type"}
+            if kind == "chart" and "chart_type" in body:
+                body["type"] = body.pop("chart_type")
             if kind == "shape":
                 body["type"] = el.get("shape", el.get("kind", "rectangle"))
                 body.pop("shape", None)
