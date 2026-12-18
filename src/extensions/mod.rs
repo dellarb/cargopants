@@ -507,6 +507,15 @@ const EMAIL_OPERATIONS: &[Operation] = &[
     ),
 ];
 
+/// rxing's single operation: QR code and barcode recognition from one image. JSON results
+/// can come back inline or in the API, and over a workspace file, several files or a directory.
+const RXING_OPERATIONS: &[Operation] = &[op(
+    "decode",
+    "QR codes and barcodes in one image: format, decoded text and raw payload bytes, result points, orientation and barcode metadata",
+    Output::Json,
+    10,
+)];
+
 const MIB: usize = 1024 * 1024;
 
 /// The production catalogue. Only extensions whose worker the image really bundles belong here.
@@ -703,6 +712,67 @@ pub static CATALOGUE: &[Extension] = &[
             ],
         },
         operations: EMAIL_OPERATIONS,
+    },
+    Extension {
+        id: "rxing",
+        name: "rxing",
+        description: "QR code and barcode recognition from images.",
+        version: "1.0.0",
+        engine: "rxing",
+        // Kept equal to `rxing.lock` by a unit test.
+        engine_version: "0.9.4",
+        upstream_url: "https://github.com/rxing-core/rxing",
+        licence: "Apache-2.0",
+        formats: &[
+            Format {
+                name: "PNG",
+                mime: "image/png",
+            },
+            Format {
+                name: "JPEG",
+                mime: "image/jpeg",
+            },
+            Format {
+                name: "WEBP",
+                mime: "image/webp",
+            },
+            Format {
+                name: "BMP",
+                mime: "image/bmp",
+            },
+            Format {
+                name: "TIFF",
+                mime: "image/tiff",
+            },
+        ],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "rxing",
+        worker: "rxing-worker",
+        // A self-contained native executable: nothing beside it is loaded at run time.
+        files: &[],
+        limits: Limits {
+            // The decoded image is the large allocation: a 20-megapixel RGBA buffer is 80 MiB
+            // and the luma copy rxing reads is 20 MiB, so 256 MiB holds the worst allowed
+            // image with room for rxing's binarizer and detector working sets.
+            max_input_bytes: 20 * MIB,
+            max_output_bytes: MIB,
+            memory_bytes: 256 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_dimension", 10_000),
+                ("max_pixels", 20_000_000),
+                ("max_decoded_bytes", 80 * MIB as u64),
+                ("max_payload_bytes", 64 * 1024),
+                ("max_text_chars", 16 * 1024),
+                ("max_raw_bytes", 32 * 1024),
+                ("max_metadata_value_bytes", 4_096),
+                ("max_barcodes", 100),
+                ("max_results", 400),
+                ("max_working_dimension", 4_096),
+            ],
+        },
+        operations: RXING_OPERATIONS,
     },
 ];
 
@@ -935,7 +1005,13 @@ mod tests {
         let ids: Vec<&str> = CATALOGUE.iter().map(|e| e.id).collect();
         assert_eq!(
             ids,
-            ["pdfium", "office-oxide", "mail-parser", "msg-parser"],
+            [
+                "pdfium",
+                "office-oxide",
+                "mail-parser",
+                "msg-parser",
+                "rxing"
+            ],
             "only bundled workers are registered"
         );
     }
@@ -986,6 +1062,104 @@ mod tests {
     fn the_mail_parser_release_matches_the_lock() {
         let lock: Value = serde_json::from_str(include_str!("../../mail-parser.lock")).unwrap();
         assert_eq!(find("mail-parser").unwrap().engine_version, lock["version"]);
+    }
+
+    #[test]
+    fn the_rxing_release_matches_the_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../rxing.lock")).unwrap();
+        assert_eq!(find("rxing").unwrap().engine_version, lock["version"]);
+    }
+
+    #[test]
+    fn rxing_is_experimental_and_declares_its_formats_and_operation() {
+        let r = find("rxing").unwrap();
+        assert_eq!(r.name, "rxing");
+        assert_eq!(
+            r.description,
+            "QR code and barcode recognition from images."
+        );
+        assert!(r.experimental);
+        assert_eq!(r.licence, "Apache-2.0");
+        assert_eq!(r.upstream_url, "https://github.com/rxing-core/rxing");
+        assert_eq!(
+            r.formats
+                .iter()
+                .map(|f| (f.name, f.mime))
+                .collect::<Vec<_>>(),
+            [
+                ("PNG", "image/png"),
+                ("JPEG", "image/jpeg"),
+                ("WEBP", "image/webp"),
+                ("BMP", "image/bmp"),
+                ("TIFF", "image/tiff"),
+            ]
+        );
+        assert_eq!(
+            r.operations.iter().map(|o| o.name).collect::<Vec<_>>(),
+            ["decode"]
+        );
+        assert_eq!(r.limits.max_input_bytes, 20 * MIB);
+        assert_eq!(r.limits.max_output_bytes, MIB);
+        assert_eq!(r.limits.memory_bytes, 256 * MIB as u64);
+        assert_eq!(r.limits.max_concurrency, 2);
+        assert_eq!(r.architectures, ["amd64", "arm64"]);
+    }
+
+    #[test]
+    fn rxing_worker_receives_the_limits_it_was_built_for() {
+        let v = find("rxing").unwrap().limits.to_worker();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let src = include_str!("../../extensions/rxing/src/lib.rs");
+        for key in &keys {
+            assert!(
+                src.contains(&format!("pub {key}:")),
+                "the worker's Limits has no field {key}"
+            );
+        }
+        // Every typed limit the worker declares is registered (no field left out).
+        let mut declared: Vec<&str> = src
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("pub "))
+            .filter_map(|l| l.strip_suffix(':'))
+            .filter(|name| name.starts_with("max_") && !name.contains(' '))
+            .collect();
+        declared.sort_unstable();
+        for name in &declared {
+            assert!(keys.contains(name), "worker limit {name} is not registered");
+        }
+        assert_eq!(
+            keys,
+            [
+                "max_barcodes",
+                "max_decoded_bytes",
+                "max_dimension",
+                "max_input_bytes",
+                "max_metadata_value_bytes",
+                "max_output_bytes",
+                "max_payload_bytes",
+                "max_pixels",
+                "max_raw_bytes",
+                "max_results",
+                "max_text_chars",
+                "max_working_dimension",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rxing_lock_matches_the_worker_cargo_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../rxing.lock")).unwrap();
+        let cargo_lock = include_str!("../../extensions/rxing/Cargo.lock");
+        let name = lock["crate"].as_str().unwrap();
+        let version = lock["version"].as_str().unwrap();
+        let digest = lock["sha256"].as_str().unwrap();
+        let block = cargo_lock
+            .split("[[package]]")
+            .find(|b| b.contains(&format!("name = \"{name}\"")))
+            .unwrap_or_else(|| panic!("{name} is not pinned in the worker's Cargo.lock"));
+        assert!(block.contains(&format!("version = \"{version}\"")));
+        assert!(block.contains(&format!("checksum = \"{digest}\"")));
     }
 
     #[test]
@@ -1203,7 +1377,7 @@ mod tests {
         assert!(!text.contains("libpdfium"));
         let text = find("office-oxide").unwrap().describe().to_string();
         assert!(!text.contains("libexec") && !text.contains("office-oxide-worker"));
-        for id in ["mail-parser", "msg-parser"] {
+        for id in ["mail-parser", "msg-parser", "rxing"] {
             let text = find(id).unwrap().describe().to_string();
             assert!(!text.contains("libexec"), "{id}");
             assert!(!text.contains(&format!("{id}-worker")), "{id}");

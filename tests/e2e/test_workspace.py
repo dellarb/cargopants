@@ -16,7 +16,7 @@ from test_extensions import dark_pixels, deploy, grant, host_of, jcall, leftover
 from test_mail import eml
 from test_office_oxide import doc as office
 
-ALL = {"pdfium": "required", "office-oxide": "required", "mail-parser": "required", "msg-parser": "required"}
+ALL = {"pdfium": "required", "office-oxide": "required", "mail-parser": "required", "msg-parser": "required", "rxing": "required"}
 
 
 def put(gw, app, path, data):

@@ -1,0 +1,43 @@
+[package]
+name = "rxing-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+build = "build.rs"
+description = "Trusted extension worker: QR code and barcode recognition from images on rxing, one image per process"
+
+[lib]
+name = "rxing_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rxing-worker"
+path = "src/main.rs"
+
+[dependencies]
+# The reviewed upstream release is pinned in this worker's Cargo.lock, which pins every
+# transitive crate. rxing 0.9.4 (Apache-2.0, Rust 1.85 minimum — builds unchanged on the
+# platform's Rust 1.90 toolchain, no build script) is built with its default features off and
+# only the decoders the extension advertises:
+#   decoders (decoder core), qrcode, datamatrix, aztec, pdf417, oned (the 1D family),
+#   multi_barcode_readers (several codes per image), encoding_rs (character sets, via
+#   `encoding_rs` which pulls codepage-437 — a QR byte segment in a legacy 8-bit charset).
+# Left out: encoders, image (the image decoding crates are taken directly below), svg_read /
+# svg_write (resvg, svg), client_support (chrono-tz, fancy-regex, uriparse, urlencoding, chrono
+# clock), maxicode (no encoder and no validated fixture), experimental_features, wasm_support,
+# rayon (not needed; the call is already bounded and CPU-limited by the launcher).
+rxing = { version = "=0.9.4", default-features = false, features = ["decoders", "qrcode", "datamatrix", "aztec", "pdf417", "oned", "multi_barcode_readers", "encoding_rs"] }
+# Image decoding only: PNG, JPEG, WebP, BMP and TIFF, exactly what the catalogue advertises.
+# The same image 0.25.8 rxing pins in its own lock; the default feature set is off so no
+# other decoder (GIF, PNM, TGA, HDR, DDS, QOI, AVIF, EXR, Farbfeld) is compiled in.
+image = { version = "=0.25.8", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 2
+strip = true
+panic = "unwind"

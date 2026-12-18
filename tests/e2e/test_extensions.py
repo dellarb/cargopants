@@ -442,7 +442,8 @@ class Grants(unittest.TestCase):
                 cat = gw.host(host_of("gamma"), path="/api/test/extensions")[2]["extensions"]
                 self.assertEqual([(c["id"], c["declared"], c["effective"]) for c in cat],
                                  [("pdfium", "optional", False), ("office-oxide", "optional", False),
-                                  ("mail-parser", None, False), ("msg-parser", None, False)])
+                                  ("mail-parser", None, False), ("msg-parser", None, False),
+                                  ("rxing", None, False)])
                 # Office Oxide is registered, experimental and available next to PDFium; its own
                 # grants are independent.
                 oxide = cat[1]

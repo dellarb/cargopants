@@ -356,7 +356,7 @@ class Grants(unittest.TestCase):
                 self.assertEqual((s, code(b)), (403, "extension_not_granted"))
                 # Runtime discovery reports per-extension standing.
                 cat = {c["id"]: c for c in gw.host(host_of("eml"), path="/api/test/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "pdfium"])
+                self.assertEqual(sorted(cat), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
                 self.assertEqual((cat["mail-parser"]["declared"], cat["mail-parser"]["granted"],
                                   cat["mail-parser"]["enabled"], cat["mail-parser"]["available"],
                                   cat["mail-parser"]["effective"]),
@@ -367,9 +367,9 @@ class Grants(unittest.TestCase):
                 self.assertEqual(cat["mail-parser"]["engine"]["version"], "0.11.9")
                 self.assertEqual(cat["mail-parser"]["licence"], "Apache-2.0 OR MIT")
                 self.assertEqual((cat["msg-parser"]["declared"], cat["msg-parser"]["effective"]), (None, False))
-                # The host catalogue lists all four, with actual metadata.
+                # The host catalogue lists all five, with actual metadata.
                 host = {e["id"]: e for e in gw.api("GET", "/api/v1/extensions")[2]["extensions"]}
-                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "pdfium"])
+                self.assertEqual(sorted(host), ["mail-parser", "msg-parser", "office-oxide", "pdfium", "rxing"])
                 m = host["mail-parser"]
                 self.assertEqual((m["name"], m["engine"]["version"], m["licence"], m["experimental"]),
                                  ("Mail Parser", "0.11.9", "Apache-2.0 OR MIT", False))
@@ -392,6 +392,7 @@ class Grants(unittest.TestCase):
                 self.assertNotIn("libexec", text)
                 self.assertNotIn("mail-parser-worker", text)
                 self.assertNotIn("msg-parser-worker", text)
+                self.assertNotIn("rxing-worker", text)
 
                 # Declaring without a grant is refused; granting without declaring too.
                 gw.create_app("declared", hostname=host_of("declared"))

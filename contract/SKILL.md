@@ -543,7 +543,14 @@ operation on the same app is running: wait and re-read state.
   `attachments.extract` (required `id` from the listing; returns inert
   `application/octet-stream` bytes with the descriptor in `Extension-Meta`);
   identifiers are deterministic for the same message, HTML is untrusted text and
-  nothing is fetched or executed. No egress or key required. Keep this channel
+  nothing is fetched or executed. A barcode extension (D100), `rxing` (experimental),
+  reads QR codes and barcodes from PNG, JPEG, WebP, BMP and TIFF images:
+  `POST /v1/extensions/rxing/decode` with `document` and optional `options`
+  (`formats`, `multiple`, `try_harder`, `inverted`, `max_results`, `max_dimension`)
+  returns `{"image": {...}, "codes": [{"format", "text", "encoding", "raw",
+  "points", "orientation", "inverted", "metadata", ...}], "warnings", "truncated"}`;
+  no code found is `codes: []`, and decoded payloads are untrusted data (never
+  opened, fetched or executed). No egress or key required. Keep this channel
   private. Grants stay local on restore. A host can also decline an optional
   declaration (`PUT /api/v1/apps/$APP/extensions/pdfium/decline`, D98): an
   acknowledgement that silences the dashboard prompt for that release

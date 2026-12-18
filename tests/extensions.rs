@@ -96,7 +96,7 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let list = b["extensions"].as_array().unwrap();
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
     let e = &list[0];
     assert_eq!(e["id"], "pdfium");
     assert_eq!(e["name"], "PDFium");
@@ -138,10 +138,50 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
     assert_eq!(g["licence"], "MIT");
     assert_eq!(g["operations"].as_array().unwrap().len(), 4);
     assert_eq!(g["available"], false);
+    // rxing (D100): QR codes and barcodes from images, experimental, one operation.
+    let r = &list[4];
+    assert_eq!(r["id"], "rxing");
+    assert_eq!(r["name"], "rxing");
+    assert_eq!(
+        r["description"],
+        "QR code and barcode recognition from images."
+    );
+    assert_eq!(r["experimental"], true);
+    assert_eq!(
+        r["formats"],
+        serde_json::json!([
+            {"name": "PNG", "mime": "image/png"},
+            {"name": "JPEG", "mime": "image/jpeg"},
+            {"name": "WEBP", "mime": "image/webp"},
+            {"name": "BMP", "mime": "image/bmp"},
+            {"name": "TIFF", "mime": "image/tiff"}
+        ])
+    );
+    assert_eq!(
+        r["engine"],
+        serde_json::json!({"name": "rxing", "version": "0.9.4"})
+    );
+    assert_eq!(r["licence"], "Apache-2.0");
+    assert_eq!(r["upstream_url"], "https://github.com/rxing-core/rxing");
+    assert_eq!(r["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(r["operations"][0]["name"], "decode");
+    assert_eq!(r["operations"][0]["output"], "application/json");
+    assert_eq!(
+        r["operations"][0]["invocation"],
+        serde_json::json!(["inline", "workspace"])
+    );
+    assert_eq!(r["limits"]["max_input_bytes"], 20 << 20);
+    assert_eq!(r["limits"]["max_output_bytes"], 1 << 20);
+    assert_eq!(r["limits"]["memory_bytes"], 256 << 20);
+    assert_eq!(r["limits"]["max_concurrency"], 2);
+    assert_eq!(r["limits"]["max_barcodes"], 100);
+    assert_eq!(r["limits"]["max_pixels"], 20_000_000);
+    assert_eq!(r["available"], false);
     let text = b.to_string();
     assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
     assert!(!text.contains("office-oxide-worker"));
     assert!(!text.contains("mail-parser-worker") && !text.contains("msg-parser-worker"));
+    assert!(!text.contains("rxing-worker") && !text.contains("libexec"));
     let key = admin_key(&h, "alpha").await;
     let (s, b) = h
         .get("/api/v1/extensions", "/api/v1/extensions", Some(&key))

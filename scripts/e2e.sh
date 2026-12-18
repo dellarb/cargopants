@@ -4,7 +4,7 @@
 # Compose capability set (D49: the root entry bootstraps, then the gateway keeps only its
 # supervisor capabilities and every worker runs as its app's own uid). The resolver config
 # points at a loopback mock the phase4 group serves (D35 DNS tests).
-# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups runtimes extensions officeoxide mail workspace;
+# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups runtimes extensions officeoxide mail workspace rxing;
 #                       plus the fan-out shards that scripts/test.sh runs in separate containers:
 #                       the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
 #                       phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log

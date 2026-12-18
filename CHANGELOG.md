@@ -3,7 +3,15 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D99)
+## V1 candidate (decisions D1–D100)
+
+- **rxing extension (D100).** A fifth trusted extension, `rxing` (experimental), reads QR codes
+  and barcodes from PNG, JPEG, WebP, BMP and TIFF images through the existing catalogue, grants,
+  declarations, private channel and workspace invocation: one operation, `decode`, returns the
+  image's dimensions and each code's format, decoded text, raw payload bytes, result points,
+  orientation and metadata, with bounded payloads and results. Thirteen barcode formats are
+  advertised, each validated by a generated fixture. The native Rust worker is built from the
+  pinned rxing 0.9.4 crates.io release (Apache-2.0) with its default features off.
 
 - **Extension workspace access (D99).** Every app has a persistent workspace
   (`pb_data/workspace`, published as `PLATFORM_APP_WORKSPACE_DIR`) that persists with the app and is

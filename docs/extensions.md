@@ -6,7 +6,7 @@ worker process: no network, no app data, no secrets, no persistent worker. The
 host decides which apps may use which extension, and each release declares
 which extensions it needs.
 
-Four extensions are bundled (D95, D96, D97):
+Five extensions are bundled (D95, D96, D97, D100):
 
 - **`pdfium`** — PDF inspection, extraction and rendering. The image includes its
   worker and a pinned PDFium build without V8 or XFA. Licences ship under
@@ -25,15 +25,20 @@ Four extensions are bundled (D95, D96, D97):
   (MSG), experimental. The image includes its native Rust worker built from the
   pinned `msg_parser` crates.io release (`msg-parser.lock`), MIT. Licences ship
   under `/usr/local/share/licenses/msg-parser`.
+- **`rxing`** — QR code and barcode recognition from images (PNG, JPEG, WebP, BMP,
+  TIFF), experimental. The image includes its native Rust worker built from the
+  pinned `rxing` crates.io release (`rxing.lock`), Apache-2.0. Licences ship
+  under `/usr/local/share/licenses/rxing`.
 
 Nothing is downloaded at run time. For a source build, run
 `scripts/fetch-pdfium.sh` and `scripts/fetch-office-oxide.sh` alongside
-`scripts/fetch-pocketbase.sh` before building the image. The email workers are
-fetched from crates.io by Cargo during the image build: their exact releases
-and every transitive crate are pinned, with the upstream crate checksum, in
-`extensions/mail-parser/Cargo.lock` and `extensions/msg-parser/Cargo.lock`, and
-`mail-parser.lock` / `msg-parser.lock` record the reviewed version and
-checksum that a unit test keeps equal to the worker lock.
+`scripts/fetch-pocketbase.sh` before building the image. The email workers and
+the rxing worker are fetched from crates.io by Cargo during the image build:
+their exact releases and every transitive crate are pinned, with the upstream
+crate checksum, in `extensions/mail-parser/Cargo.lock`,
+`extensions/msg-parser/Cargo.lock` and `extensions/rxing/Cargo.lock`, and
+`mail-parser.lock` / `msg-parser.lock` / `rxing.lock` record the reviewed version
+and checksum that a unit test keeps equal to the worker lock.
 
 ## How access works
 
@@ -434,6 +439,93 @@ RTF-extracted text, 256 KiB transport header block, 1,000 transport header field
 per transport header value, 4 levels of embedded MSG messages. A compressed-RTF body whose
 declared expanded size exceeds the limit is never decompressed (`rtf_truncated`).
 
+## rxing operation (D100)
+
+`rxing` recognises QR codes and barcodes in one image; its operation is `decode`
+(JSON, 10 s). The image format is identified from the bytes, never a file name or
+MIME type: PNG, JPEG, WebP, BMP and TIFF are decoded, and only the first frame of a
+multi-frame file. The filename is never sent. Advertised barcode formats, each
+validated by a generated fixture: `QR_CODE`, `DATA_MATRIX`, `AZTEC`, `PDF_417`,
+`CODE_128`, `CODE_39`, `CODE_93`, `EAN_13`, `EAN_8`, `UPC_A`, `UPC_E`, `ITF`,
+`CODABAR`.
+
+Options (all optional, unknown fields refused): `formats` (a list of advertised
+format names; omitted means all), `multiple` (default true: several codes per
+image), `try_harder` (rxing's accuracy hint), `inverted` (also try the inverted
+image), `max_results` (1–100, default 100) and `max_dimension` (16–4096: decode a
+copy at most that many pixels on its longer side and map result points back to the
+original pixels).
+
+The result is `image` (`format`, the original `width` and `height`, `frames` 1,
+`decoded`; when downscaled also `decoded_width` and `decoded_height`), `codes`,
+`warnings` and `truncated`:
+
+```json
+{
+  "image": {"format": "PNG", "width": 264, "height": 264, "frames": 1, "decoded": true},
+  "codes": [{
+    "format": "QR_CODE",
+    "text": "https://example.com/hello",
+    "encoding": "latin-1",
+    "raw": {"base64": "aHR0cHM6Ly9leGFtcGxlLmNvbS9oZWxsbw==", "bytes": 25, "bits": 200, "encoding": "latin-1", "truncated": false},
+    "points": [{"x": 32.5, "y": 32.5}, {"x": 232.5, "y": 32.5}, {"x": 32.5, "y": 232.5}, {"x": 232.5, "y": 232.5}],
+    "orientation": null,
+    "inverted": false,
+    "metadata": {"error_correction_level": "M", "symbology_identifier": "]Q1"},
+    "text_truncated": false,
+    "payload_truncated": false
+  }],
+  "warnings": [],
+  "truncated": false
+}
+```
+
+- **Payloads are untrusted data.** `text` is what rxing decoded as text; `raw.base64`
+  (RFC 4648 §4) is the raw payload bytes exactly as rxing reported them, for binary
+  payloads that text conversion does not preserve. `raw.encoding` is `latin-1` when
+  the text is a 1:1 mapping of the raw bytes (rxing's ISO-8859-1 interpretation of a
+  QR byte segment) and `utf-8` otherwise; `encoding` is the same label for `text`.
+  Nothing in a payload is opened, followed, executed or logged. A QR code's
+  `raw.base64` is its byte segment; 1D numeric codes and QR numeric or alphanumeric
+  modes have no raw bytes (`raw` is `null`).
+- **Result points** are rxing's own `resultPoints`, in pixels of the image the
+  decoder saw, x from the left and y from the top; with `max_dimension` they are
+  mapped back to the original image's pixels. Their meaning is the format's: four
+  points for a QR code (the three finder-pattern centres and one alignment point),
+  two (start and end) for linear codes, eight for PDF 417, detector-dependent for
+  Aztec and Data Matrix. `orientation` is rxing's clockwise degrees from upright
+  when the detector reports it (`null` otherwise); `inverted` is true when rxing
+  recognised the code in the inverted image. Nothing rxing did not report is added:
+  there are no confidence scores or bounding boxes.
+- **Metadata** carries what rxing attached, when present: `error_correction_level`,
+  `symbology_identifier`, `possible_country`, `suggested_price`,
+  `upc_ean_extension`, `issue_number`, `structured_append_sequence`,
+  `structured_append_parity`, `mirrored`, `content_type`, `byte_segments_base64`
+  (with `byte_segments_bytes`) and `other`. A value over the metadata bound is cut
+  with `metadata_truncated`; a metadata type not listed is dropped with
+  `metadata_truncated`.
+- **No code found** is a successful result with `codes: []`. Warnings (with
+  `warnings[].code` and a message): `payload_too_large` (a payload over 64 KiB:
+  its text and raw bytes are withheld and `payload_truncated` is true),
+  `results_truncated` (more results than `max_results` or the examined-results
+  limit; `truncated` is true), `unsupported_format` (rxing reported a format the
+  extension does not advertise), `text_truncated` (decoded text cut at the registered 16,384
+  characters), `raw_truncated` (raw bytes cut at the registered 32 KiB),
+  `metadata_truncated`, `downscaled` (the image was decoded downscaled).
+- **Limits.** 20 MiB input, 1 MiB output, 256 MiB address space, two calls at once
+  across the host, 10 s. Its own registered bounds: 10,000 pixels per side,
+  20,000,000 pixels, an 80 MiB decoded RGBA buffer (checked from the header before
+  any pixel is decoded), 64 KiB per payload, 16,384 characters of decoded text,
+  32 KiB of raw bytes, 4 KiB per metadata value, 100 returned barcodes, 400
+  examined results and 4,096 for `max_dimension`. A file beyond a limit answers
+  `limit_exceeded` (HTTP 422); an image that is not one of the five formats, is
+  truncated or is corrupt answers `malformed_document`.
+- **Preprocessing** is rxing's own: its binarizer, detector and hints. There is no
+  pipeline of ours and no retry beyond rxing's hints (`inverted` runs rxing once more
+  over the inverted image). Rotated, inverted (with `inverted: true`), low-contrast
+  and photographed barcodes are recognised to the extent rxing does; there is no
+  OCR, no machine-learning model and no PDF input.
+
 ## Limits and failures
 
 The private channel allows four connections per worker and 64 overall. Excess
@@ -442,6 +534,9 @@ including uploads. There is no queue. Uploads have 30 seconds, 16 KiB for
 options and 64 KiB extra for multipart framing. The operator can lower execution
 deadlines with `<ENV>_EXTENSION_TIMEOUT_SECONDS`. Allow for upload time and the
 calling hook's own timeout.
+
+rxing: 20 MiB input, 1 MiB output, 256 MiB address space, 10 seconds, two calls at
+once, and the registered bounds listed under "rxing operation".
 
 PDFium: 32 MiB input, 16 MiB output, 1,536 MiB address space, and its own limits
 of 5,000 document pages, 100 selected pages, 8,192 pixels per side, 16,777,216
@@ -469,7 +564,7 @@ Read `error.code` and `error.message` on a refused operation.
 | 403 | `extension_disabled`, `extension_not_granted`, `extension_not_declared` |
 | 404 | `unknown_extension`, `unsupported_operation`, `not_found` |
 | 408, 413 | `request_timeout`, `input_too_large` respectively |
-| 422 | `malformed_document`, `encrypted_document`, `page_out_of_range`, `section_out_of_range`, `limit_exceeded` |
+| 422 | `malformed_document`, `encrypted_document`, `page_out_of_range`, `section_out_of_range`, `limit_exceeded` (rxing: `malformed_document` for an unsupported, corrupt or truncated image, `limit_exceeded` for dimensions, memory, payload or result bounds) |
 | 429 | `busy`. Retry after the indicated delay |
 | 502, 503, 504 | `worker_failed`, `extension_unavailable`, `timeout` respectively |
 
@@ -477,7 +572,7 @@ Read `error.code` and `error.message` on a refused operation.
 
 Each call runs in a fresh process with its own identity (outside the app
 range), its own scratch directory, an address-space limit (1,536 MiB for PDFium,
-768 MiB for Office Oxide, 256 MiB for each email worker), a CPU limit, no sockets of any family, no file data
+768 MiB for Office Oxide, 256 MiB for each email worker and for rxing), a CPU limit, no sockets of any family, no file data
 written (`RLIMIT_FSIZE` 0), no inherited environment and seccomp restrictions. Landlock is added when the
 host supports it and is not required. If the worker cannot be isolated, the
 call fails closed and nothing runs. The worker receives bytes over pipes and
@@ -488,8 +583,8 @@ checked to be root-owned and not writable by any other identity before every
 call.
 
 Memory is bounded per worker, not as a total for the container: two PDFium
-calls can use up to about 3 GiB of address space together, and two Office Oxide
-calls up to about 1.5 GiB, beside the apps. Size the container accordingly. See
+calls can use up to about 3 GiB of address space together, two Office Oxide
+calls up to about 1.5 GiB, and two rxing calls up to 512 MiB, beside the apps. Size the container accordingly. See
 the [isolation limits](threat-model.md#trusted-extensions-d95), including
 world-readable image files when Landlock is unavailable.
 
@@ -507,6 +602,13 @@ attachments are never auto-unpacked and no other extension is invoked on a resul
 nothing is written to disk and no socket is opened. Each email call is bounded by
 its typed limits (nesting depths, part/attachment/header counts and sizes, decoded
 output, RTF decompression) and fails closed if its isolation preflight fails.
+
+The rxing worker is passive too (D100): the image arrives as bytes and is decoded from
+memory; decoded barcode payloads are untrusted data returned to the caller — no URL is
+opened, nothing is fetched, no command is run, no payment or network action is taken and
+payload contents are never logged; the first frame of a multi-frame image only is decoded;
+dimensions and the decoded buffer are bounded from the header before any pixel is decoded;
+nothing is written to disk and no socket is opened.
 
 A workspace invocation changes none of this for the worker (D99). The gateway, not the
 worker, reads the named files and writes the results: it resolves every path one
@@ -544,7 +646,8 @@ without granting anything.
 
 A further extension plugs into the same catalogue, grants, declarations,
 promotion, UI and private API without changing them; Office Oxide (`office-oxide`,
-D96) and the two email engines (`mail-parser`, `msg-parser`, D97) were added this way.
+D96), the two email engines (`mail-parser`, `msg-parser`, D97) and `rxing` (D100)
+were added this way.
 
 1. **Dependency.** Pin a reviewed upstream revision with a lock file and a
    checksum-verifying fetch or vendored build, as `pdfium.lock` and

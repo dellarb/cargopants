@@ -4038,3 +4038,58 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   capability fields, key scope or permission is introduced; the private channel is not
   part of the OpenAPI document.
 
+
+### D100 — rxing: QR code and barcode recognition (amends D95)
+
+- **Registration.** `rxing` (display name "rxing", "QR code and barcode recognition from
+  images.", experimental) is the fifth entry in the production catalogue beside `pdfium`,
+  `office-oxide`, `mail-parser` and `msg-parser`; the catalogue, grants, declarations,
+  promotion approval, private channel, workspace invocation and dashboard are unchanged.
+  Upstream is `rxing-core/rxing`, pinned to crates.io release `0.9.4` (`rxing.lock`; Apache-2.0,
+  a Rust reimplementation of ZXing, also Apache-2.0), built on the platform's Rust 1.90
+  toolchain (rxing 0.9.4 declares 1.85). `extensions/rxing/Cargo.lock` pins every transitive
+  crate; its 95 packages exclude rxing's default encoders, SVG reader/writer, client support,
+  MaxiCode, experimental features and rayon, and pin `image` 0.25.8 with only the PNG, JPEG,
+  WebP, BMP and TIFF decoders. Nothing is downloaded at run time. The worker is a native Rust
+  executable (`rxing-worker`) built into the image and its licence ships under
+  `/usr/local/share/licenses/rxing`.
+- **Operation.** One operation, `decode`, JSON output, 10 s: the image in, `image` (format,
+  width, height, `decoded`, and `decoded_width`/`decoded_height` when downscaled), `codes`
+  (each: `format`, `text`, `encoding`, `raw` with `base64` RFC 4648 §4, `bytes`, `bits` and
+  `encoding`, `points` as `{x, y}` in the original image's pixels, `orientation` — rxing's
+  clockwise degrees from upright, `null` when the detector reported none —, `inverted`,
+  `metadata` (error correction level, symbology identifier, possible country, suggested price,
+  UPC/EAN extension, issue number, structured-append sequence and parity, mirrored, content
+  type, raw byte segments), `text_truncated`, `payload_truncated`), `warnings`
+  (`payload_too_large`, `results_truncated`, `unsupported_format`, `text_truncated`,
+  `raw_truncated`, `metadata_truncated`, `downscaled`), `truncated`, and the engine name and
+  pinned version. Nothing is invented: no confidence scores, no bounding boxes, no corners
+  or metadata rxing did not report. A valid image with no recognisable code is a success with
+  `codes: []`. Options: `formats` (subset of the advertised barcode formats), `multiple`
+  (default true), `try_harder`, `inverted`, `max_results` (1–100, default 100), `max_dimension`
+  (16–4096, default none: downscale before recognition and map result points back to the
+  original pixels).
+- **Formats.** Image formats actually decoded, identified from the bytes: PNG, JPEG, WebP,
+  BMP, TIFF; the first frame of a multi-frame file only. Barcode formats advertised and each
+  validated by a generated fixture: `QR_CODE`, `DATA_MATRIX`, `AZTEC`, `PDF_417`, `CODE_128`,
+  `CODE_39`, `CODE_93`, `EAN_13`, `EAN_8`, `UPC_A`, `UPC_E`, `ITF`, `CODABAR`. Formats rxing
+  can also report without a validated fixture are not advertised and are dropped with
+  `unsupported_format`.
+- **Limits.** 20 MiB input, 1 MiB output, 256 MiB address space, two calls at once across the
+  host, 10 s. The worker's registered typed limits bound image dimensions (10,000 px per
+  side), pixels (20,000,000), decoded buffer (80 MiB: an RGBA copy), one payload (64 KiB),
+  decoded text (16 KiB chars), raw bytes (32 KiB), one metadata value (4 KiB), returned
+  barcodes (100), examined results (400) and `max_dimension` (4,096). Header dimensions and
+  the decoded buffer are checked before any pixel is decoded; a file over a limit answers
+  `limit_exceeded`.
+- **Passive by construction.** The image arrives as bytes and is decoded from memory; every
+  decoded payload is untrusted data returned to the caller: no URL is opened, nothing is
+  fetched, no command is run, no Wi-Fi or payment action is taken and payload contents are
+  never logged. Nothing is written to disk and no socket is opened; the existing extension
+  isolation (separate identity, seccomp, `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE` 0, no
+  inherited environment, optional Landlock) applies unchanged and the worker fails closed if
+  its isolation preflight fails.
+- **No new API surface.** No contract endpoint, schema or error code is added: the engine
+  uses the D95 catalogue and channel with the codes the channel already maps, and the D99
+  workspace invocation over files, several files or a directory. Grants are per extension and
+  `rxing` is granted to no existing application.
