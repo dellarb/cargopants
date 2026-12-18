@@ -668,3 +668,19 @@ test("promotion approval plan never pre-approves and separates blockers (D95)", 
   assert.deepEqual(api.extensionApprovals({}), {});
   assert.deepEqual(api.extensionApprovals({ pdfium: true, ocr: false }), { pdfium: true });
 });
+
+test("extension operations report their invocation modes and workspace access (D99)", () => {
+  assert.deepEqual(api.extensionInvocation({ invocation: ["inline"], workspace: null }), {
+    modes: "Inline", access: "none", detail: "Inline only.",
+  });
+  assert.deepEqual(api.extensionInvocation({
+    invocation: ["inline", "workspace"],
+    workspace: { access: ["read", "read_output"], inputs: ["file", "directory"], outputs: ["api", "file"], process: "each" },
+  }), {
+    modes: "Inline + Workspace",
+    access: "read-only, read + separate outputs",
+    detail: "Inputs: file, directory. Results: api, file. One call per file.",
+  });
+  assert.equal(api.extensionInvocation({ invocation: ["workspace"], workspace: { access: ["read_write"], inputs: [], outputs: [], process: "together" } }).access, "read-write in place");
+  assert.equal(api.extensionInvocation({}).modes, "Inline");
+});

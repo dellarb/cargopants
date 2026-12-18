@@ -177,7 +177,7 @@ impl Runner {
         op: &'static Operation,
         options: Value,
         document: Vec<u8>,
-        permit: OwnedSemaphorePermit,
+        permit: Option<OwnedSemaphorePermit>,
         deadline: Duration,
     ) -> Result<Reply, CallError> {
         let worker = self.check(extension).map_err(CallError::Unavailable)?;
@@ -197,7 +197,7 @@ impl Runner {
             uid,
             slot,
             slots: self.slots.clone(),
-            _permit: Some(permit),
+            _permit: permit,
         };
         let name = {
             let mut raw = [0u8; 16];

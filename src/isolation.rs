@@ -555,6 +555,7 @@ pub fn prepare_app_tree(app_dir: &Path, id: u32) -> io::Result<()> {
     let data = app_dir.join("pb_data");
     ensure_dir(&data)?;
     own_tree(&data, id)?;
+    workspace_dir(app_dir, id)?;
     worker_tmp(app_dir, id)?;
     // Force the composed worker root (D47) to be rebuilt with readable modes on the next
     // start; older layouts made it gateway-only.
@@ -564,6 +565,19 @@ pub fn prepare_app_tree(app_dir: &Path, id: u32) -> io::Result<()> {
             .join(format!("{}.stamp", crate::cron::ROOT_DIR)),
     );
     Ok(())
+}
+
+/// D99: the app's persistent workspace, `pb_data/workspace`. It lives inside pb_data so backup,
+/// restore, export, import and deletion carry it; this creates it for an app that predates it (or
+/// whose archive had none) and keeps it the app's own and private. Existing contents are never
+/// touched.
+pub fn workspace_dir(app_dir: &Path, id: u32) -> io::Result<std::path::PathBuf> {
+    let dir = app_dir
+        .join("pb_data")
+        .join(crate::extensions::workspace::WORKSPACE_DIR);
+    ensure_dir(&dir)?;
+    set_dir_path(&dir, id, id, 0o700)?;
+    Ok(dir)
 }
 
 /// The worker's private tmp (`tmp/worker`): created and handed to the app identity.

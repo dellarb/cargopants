@@ -3,7 +3,20 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D97)
+## V1 candidate (decisions D1–D99)
+
+- **Extension workspace access (D99).** Every app has a persistent workspace
+  (`pb_data/workspace`, published as `PLATFORM_APP_WORKSPACE_DIR`) that persists with the app and is
+  carried by backup, export, import, restore and deletion. Trusted extensions can now be invoked
+  over workspace files and directories by naming application-relative paths in a JSON request,
+  beside the unchanged inline mode: one file, several files or a directory, results in the response
+  or written to explicit workspace outputs, never overwriting without `overwrite`, published all
+  at once or not at all. Operations declare their invocation modes and access patterns
+  (`read`, `read_output`, `read_write`) in the existing discovery and the Extensions page. Workers
+  still receive bytes over pipes and have no filesystem reach: the gateway confines every path
+  (no links, special files, hard links or foreign files; no escape), stages outputs privately and
+  publishes them atomically, with limits on files, bytes, depth and time. No new grant or
+  permission. See [Trusted extensions](docs/extensions.md).
 
 - **Email extensions: Mail Parser and MSG Parser (D97).** Two more bundled trusted
   extensions join `pdfium` and `office-oxide`, using the same catalogue, grants,

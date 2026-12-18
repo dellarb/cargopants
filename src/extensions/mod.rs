@@ -22,8 +22,10 @@
 
 pub mod admin;
 mod channel;
+pub mod invoke;
 pub mod requirements;
 mod runner;
+pub mod workspace;
 
 pub use channel::{Peer, opener};
 pub use requirements::Requirement;
@@ -79,6 +81,121 @@ impl Output {
     }
 }
 
+/// How much of the workspace an invocation may touch (D99).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Read the selected files or directories; the result comes back through the API.
+    Read,
+    /// Read the selected inputs and write results to separate, explicitly named outputs.
+    ReadOutput,
+    /// Read and modify the selected files or directories in place.
+    ReadWrite,
+}
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::ReadOutput => "read_output",
+            Access::ReadWrite => "read_write",
+        }
+    }
+}
+
+/// What an operation takes from the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    /// Nothing: the operation generates files.
+    None,
+    /// One file.
+    File,
+    /// Several files.
+    Files,
+    /// A directory (every regular file below it).
+    Directory,
+}
+impl InputKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputKind::None => "none",
+            InputKind::File => "file",
+            InputKind::Files => "files",
+            InputKind::Directory => "directory",
+        }
+    }
+}
+
+/// Where an operation's results can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputKind {
+    /// In the API response.
+    Api,
+    /// One workspace file.
+    File,
+    /// A workspace directory (one or more files).
+    Directory,
+}
+impl OutputKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputKind::Api => "api",
+            OutputKind::File => "file",
+            OutputKind::Directory => "directory",
+        }
+    }
+}
+
+/// How the inputs reach the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Process {
+    /// One worker call per input file, each with that file alone (every bundled extension).
+    Each,
+    /// One worker call with every input file, which may answer with several files.
+    Together,
+}
+impl Process {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Process::Each => "each",
+            Process::Together => "together",
+        }
+    }
+}
+
+/// The workspace invocation an operation supports (D99). An operation without one is inline only.
+#[derive(Debug)]
+pub struct WorkspaceCaps {
+    pub access: &'static [Access],
+    pub inputs: &'static [InputKind],
+    pub outputs: &'static [OutputKind],
+    pub process: Process,
+}
+impl WorkspaceCaps {
+    pub fn describe(&self) -> Value {
+        json!({
+            "access": self.access.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+            "inputs": self.inputs.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+            "outputs": self.outputs.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+            "process": self.process.as_str(),
+        })
+    }
+}
+
+/// Every bundled operation reads one document at a time and answers with one result, so any of
+/// them can run over one file, several files or a directory. JSON results can also come back in
+/// the API; binary results (an image, an attachment) always need a workspace output.
+const READ_JSON: WorkspaceCaps = WorkspaceCaps {
+    access: &[Access::Read, Access::ReadOutput],
+    inputs: &[InputKind::File, InputKind::Files, InputKind::Directory],
+    outputs: &[OutputKind::Api, OutputKind::File, OutputKind::Directory],
+    process: Process::Each,
+};
+const READ_BINARY: WorkspaceCaps = WorkspaceCaps {
+    access: &[Access::ReadOutput],
+    inputs: &[InputKind::File, InputKind::Files, InputKind::Directory],
+    outputs: &[OutputKind::File, OutputKind::Directory],
+    process: Process::Each,
+};
+
 pub struct Operation {
     pub name: &'static str,
     pub summary: &'static str,
@@ -86,6 +203,8 @@ pub struct Operation {
     pub output: Output,
     /// Wall-clock budget for the worker (an operator may only lower it, see [`Extensions::operation_timeout`]).
     pub timeout_secs: u64,
+    /// The workspace invocation it supports; `None` means inline only (D99).
+    pub workspace: Option<&'static WorkspaceCaps>,
 }
 
 /// A document format an extension reads.
@@ -173,6 +292,8 @@ impl Extension {
                 "summary": o.summary,
                 "output": o.output.describe(),
                 "timeout_seconds": o.timeout_secs,
+                "invocation": if o.workspace.is_some() { json!(["inline", "workspace"]) } else { json!(["inline"]) },
+                "workspace": o.workspace.map(WorkspaceCaps::describe),
             })).collect::<Vec<_>>(),
         })
     }
@@ -201,6 +322,10 @@ const fn op(
         summary,
         output,
         timeout_secs,
+        workspace: Some(match output {
+            Output::Json => &READ_JSON,
+            Output::Png | Output::Bytes => &READ_BINARY,
+        }),
     }
 }
 
@@ -611,6 +736,13 @@ pub enum CallError {
     /// The worker died or produced an invalid answer.
     Failed(String),
     UploadTimeout,
+    /// A workspace refusal (D99): path, object type, conflict or limit.
+    Workspace(workspace::WsError),
+    /// A failure of one workspace input; names the input.
+    Input {
+        path: String,
+        error: Box<CallError>,
+    },
 }
 
 impl CallError {
@@ -688,6 +820,15 @@ impl CallError {
                 "request_timeout",
                 "the request body was not received in time".into(),
             ),
+            Workspace(w) => w.into_api(),
+            Input { path, error } => {
+                let inner = error.into_api();
+                let message = format!("{path}: {}", inner.message);
+                let mut out = ApiError::new(inner.status, inner.code, message)
+                    .details(json!({"input": path}));
+                out.headers = inner.headers;
+                out
+            }
         }
     }
 }
@@ -701,6 +842,10 @@ pub struct Extensions {
     /// Each call is recorded as a lifecycle entry in the calling app's log (D95).
     pub logs: Arc<crate::logs::LogStore>,
     channel: channel::Channel,
+    /// `<data>/apps`: where each app's directory (and so its workspace) lives (D99).
+    apps: PathBuf,
+    /// Workspace scopes of invocations in flight (D99).
+    pub scopes: Arc<workspace::Scopes>,
 }
 
 impl Extensions {
@@ -718,10 +863,12 @@ impl Extensions {
         (
             Arc::new(Extensions {
                 db,
+                apps: data.join("apps"),
                 runner: Runner::new(data, bundle, launcher, isolation),
                 timeout_cap,
                 logs,
                 channel,
+                scopes: Arc::default(),
             }),
             rx,
         )
@@ -755,6 +902,17 @@ impl Extensions {
             return Err(CallError::NotDeclared);
         }
         Ok(())
+    }
+
+    /// The app's directory, and its identity when the host assigns them (D99).
+    pub fn app_location(&self, app: &str) -> Result<(PathBuf, Option<u32>), CallError> {
+        let row = self
+            .db
+            .with(|c| crate::db::get_app(c, app))
+            .map_err(|_| CallError::Unavailable("the platform could not look up the app".into()))?
+            .ok_or_else(|| CallError::Unavailable("the app no longer exists".into()))?;
+        let owner = row.uid.filter(|u| crate::isolation::is_app_id(*u));
+        Ok((self.apps.join(app), owner))
     }
 
     pub fn operation_timeout(&self, op: &Operation) -> Duration {
@@ -1060,6 +1218,32 @@ mod tests {
         let addr = crate::egress::EXTENSION_CHANNEL;
         assert_eq!(CHANNEL_URL, format!("http://{}", addr.ip()));
         assert_eq!(addr.port(), 80);
+    }
+
+    #[test]
+    fn the_launcher_publishes_the_workspace_variable_inside_the_data_directory() {
+        let src = include_str!("../../launcher/launcher.c");
+        assert!(src.contains(&format!("\"{}\"", workspace::WORKSPACE_ENV)));
+        assert!(src.contains(&format!("\"%s/{}\"", workspace::WORKSPACE_DIR)));
+        assert!(crate::validate::is_reserved_prefix(
+            workspace::WORKSPACE_ENV
+        ));
+    }
+
+    #[test]
+    fn descriptions_say_which_invocation_modes_each_operation_supports() {
+        for ext in CATALOGUE {
+            for o in ext.describe()["operations"].as_array().unwrap() {
+                assert_eq!(o["invocation"], json!(["inline", "workspace"]));
+                assert!(
+                    o["workspace"]["access"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("read_output"))
+                );
+                assert_eq!(o["workspace"]["process"], "each");
+            }
+        }
     }
 
     #[test]

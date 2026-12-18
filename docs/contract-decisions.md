@@ -3929,3 +3929,112 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   host only, returning `ExtensionGrantChange`. No lifecycle, runtime or notification
   change: `Extension declined` and `Extension decline cleared` are lifecycle log
   entries (D95 audit rule); no D34 event or D56 notification kind is added.
+
+### D99 — Extension workspace access (amends D95)
+
+- **The workspace.** Every app has one persistent workspace, `pb_data/workspace`, owned
+  by its identity (`0700`), published to the app as `PLATFORM_APP_WORKSPACE_DIR` (a
+  launcher-set `PLATFORM_` name, like the other D44 directories; no variable can set
+  it). Because it lives inside `pb_data` it persists across restarts, sleep, wake,
+  release promotion and rollback, and backup, export, import, restore and deletion
+  carry it unchanged (a restore re-creates a missing one; deleting the app deletes
+  it). The app creates, reads, changes and organises files there with ordinary file
+  calls and owns whatever its own users or agents may do with them; the platform
+  grants nothing inside it. The gateway keeps no state in it.
+- **Two invocation modes, one grant.** *Inline* (D95) is unchanged: multipart
+  `document` and `options`, bytes in, result out. *Workspace* is the same
+  `POST /v1/extensions/{extension}/{operation}` with `Content-Type: application/json`
+  and a body of at most 64 KiB naming workspace-relative paths: `inputs` (files and
+  directories), `recursive`, `suffixes`, `output` (`{"path"}` one file or
+  `{"directory"}`, with `overwrite`), `options`, `access` and `on_error`. Nothing about
+  authorization changes: host enablement, the app's grant and the active release's
+  declaration decide both modes, in the D95 order, before the request is read and again
+  before anything is published. No new key scope, grant or permission exists; an
+  extension grant covers both modes.
+- **Declared capabilities.** Each operation declares whether it supports workspace
+  invocation and, if so, its access patterns (`read`: selected files read, results in
+  the response; `read_output`: read-only inputs and separate, explicitly named outputs;
+  `read_write`: explicit in-place access to selected files or directories), input shapes
+  (`none`, `file`, `files`, `directory`), result destinations (`api`, `file`,
+  `directory`) and whether inputs are processed `each` separately or `together`. The
+  existing discovery (`GET /v1/extensions` on the channel, `GET /api/v1/extensions` for
+  hosts and the dashboard) reports `invocation` and `workspace` per operation. A request
+  is refused (`422 workspace_unsupported`) when it asks for more than the operation
+  declares; `read_write` is never a default. Every bundled operation supports `read` (JSON
+  results) and `read_output`, taking a file, several files or a directory, one isolated
+  worker call per file; binary results (`render.page`, `images.extract`,
+  `attachments.extract`) need a workspace output. None of the four bundled engines
+  modifies documents, so none declares `read_write`, `none` inputs or `together`; the
+  engine supports them and they are exercised with test fixtures. A further extension
+  declares them in its registration.
+- **The worker never touches the workspace.** The gateway reads the named files and hands
+  their bytes to a fresh worker over its pipes exactly as for an inline call, then writes
+  what the worker answers. Workers stay stateless, per-call, without network, without
+  paths and without any access to other apps, databases, secrets, release code or
+  platform configuration; the launcher, seccomp filter, resource limits and optional
+  Landlock layer are unchanged (D49, D95). Nothing the invocation selected remains
+  reachable after it ends. The extension identity cannot open or list any workspace.
+- **Confinement.** A path is plain names only: relative, no `.`, `..`, empty, control or
+  backslash components, at most 1,024 bytes, 255 per name and 32 deep (`400
+  workspace_path_invalid`). The gateway resolves it one component at a time from the
+  workspace's own directory handle with `O_NOFOLLOW` and a same-device check, so a link
+  put anywhere on a path at any moment is refused, never followed, and no path can leave
+  the root. Only regular files and directories are used; a link, FIFO, socket, device, a
+  hard-linked file, a file not owned by the app, or a file whose size or modification
+  time changed while it was read is refused by name (`422 workspace_unsupported_entry`,
+  `409 workspace_modified`). A symlinked or foreign-owned workspace root makes
+  invocation unavailable. Missing paths are `404 workspace_not_found`. A directory input
+  is refused as a whole if anything inside it is refused: nothing is skipped silently.
+- **Outputs.** Outputs are written only to the destinations the request names, never
+  inside or around a read-only input (`422 workspace_output_invalid`). Existing files are
+  never replaced unless `overwrite` is true (`409 workspace_exists`, checked before any
+  work where the name is known and again at publication). Every output is staged first in
+  a gateway-owned directory beside `pb_data` that the app cannot enter and that backups
+  do not carry, then published together with `renameat2`: `RENAME_NOREPLACE` for a new
+  file, `RENAME_EXCHANGE` to replace one. Either all outputs appear or none does: a failed
+  worker call, a refused output, a revoked grant, a timeout or a file that changed
+  meanwhile leaves the workspace as it was and the staging area removed (leftovers of a
+  crashed gateway are swept at the next invocation of that app). Missing parent
+  directories are created, owned by the app, and removed again on failure. Output files
+  are `0600` and owned by the app. The response lists each output's path, size, SHA-256,
+  content type and whether it was created, so the app can find and use it.
+- **In place.** `read_write` selects files or directories; the selected files are read,
+  the operation answers with the files it changes, creates or deletes, each inside the
+  selection (a file selection allows exactly that file), and the result is published like
+  any output, with these additional rules: every changed or deleted file must still be
+  exactly the file that was read (identity, size, modification time, change time) when
+  publication starts and again when the replaced file is examined after its atomic swap;
+  anything else fails the whole operation with `409 workspace_modified` and everything
+  already swapped is swapped back. A file the app changes while an in-place operation
+  runs is therefore never silently overwritten; the app must not rely on writes in that
+  window being kept after a failure of its own invocation, and must retry.
+- **Concurrency.** Per app, the scopes of the invocations in flight (inputs read, outputs
+  and in-place scopes written) may not overlap when either side writes: `409
+  workspace_conflict`, no queue. The existing concurrency permit of the extension is held
+  for the whole invocation, so a batch cannot exceed the extension's concurrency; files
+  of one invocation run one after another.
+- **Limits.** The extension's input limit applies to each file, and to the inputs of one
+  worker call together for `together` operations; its output limit applies to each result
+  and to results returned in the response together (a larger result is written to a
+  workspace output instead). An invocation takes at most 64 input paths, 128 files, 10,000
+  directory entries, 512 MiB of input, depth 32, produces at most 512 files and 256 MiB
+  of staged output (`422 workspace_limit_exceeded`), and runs at most 300 seconds in
+  total, each file within its operation's own time budget (`timeout`; the operator's
+  `<ENV>_EXTENSION_TIMEOUT_SECONDS` cap still applies). One file is read into memory at a
+  time. The extension's address-space, CPU, descriptor and process limits are those of D95.
+- **Failure.** By default the first failing file fails the invocation (`on_error: "fail"`)
+  with that worker's code, the input named in the message and in `details.input`, and
+  nothing published. `on_error: "continue"` (processing each file separately only)
+  publishes the successful files' results and reports each failure by input in the
+  response; it never hides a failure. Refusals use the existing channel error shape.
+- **Logging.** Each invocation is the same lifecycle entry as an inline call with `mode`
+  `workspace`, input and output counts, status and duration; paths and contents are never
+  logged.
+- **Known limits.** Replacing a file atomically needs a filesystem with `renameat2`
+  exchange (any local Linux filesystem the data directory is realistically on; otherwise
+  `503 workspace_unavailable`). A backup or export of an app is made while it is stopped:
+  an invocation still publishing at that instant may be in or out of the archive as a
+  whole. No new endpoint, schema property of a management response other than the operation
+  capability fields, key scope or permission is introduced; the private channel is not
+  part of the OpenAPI document.
+

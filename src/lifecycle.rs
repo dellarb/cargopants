@@ -840,12 +840,18 @@ impl Platform {
             let app_dir = checked_dir(&self.app_dir(id))?;
             let release = self.release_path(id, version)?;
             let tmp = if self.isolation.identities {
+                crate::isolation::workspace_dir(&app_dir, uid)?;
                 crate::isolation::worker_tmp(&app_dir, uid)?
             } else {
                 let tmp = app_dir.join("tmp").join("worker");
                 let mut b = std::fs::DirBuilder::new();
                 b.mode(0o700).recursive(true);
                 b.create(&tmp)?;
+                b.create(
+                    app_dir
+                        .join("pb_data")
+                        .join(crate::extensions::workspace::WORKSPACE_DIR),
+                )?;
                 tmp
             };
             checked_dir(&tmp)?;

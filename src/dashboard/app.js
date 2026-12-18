@@ -5320,12 +5320,14 @@
     wrap.appendChild(about);
 
     var ops = el("div", { class: "card" }, el("h2", null, "Operations"));
+    ops.appendChild(el("p", { class: "muted small" }, "Inline sends the document in the call; workspace reads the app's own workspace files, never more than an operation declares here."));
     var opsWrap = el("div", { class: "table-wrap" });
     var opsTable = el("table", { class: "extension-ops", "aria-label": "Operations" });
-    opsTable.appendChild(el("thead", null, el("tr", null, el("th", null, "Operation"), el("th", null, "Summary"), el("th", null, "Result"), el("th", null, "Time limit"))));
+    opsTable.appendChild(el("thead", null, el("tr", null, el("th", null, "Operation"), el("th", null, "Summary"), el("th", null, "Result"), el("th", null, "Invocation"), el("th", null, "Workspace access"), el("th", null, "Time limit"))));
     var opsBody = el("tbody");
     (ext.operations || []).forEach(function (op) {
-      opsBody.appendChild(el("tr", null, el("td", { class: "mono" }, op.name), el("td", null, op.summary), el("td", { class: "mono small" }, op.output), el("td", { "data-sort": String(op.timeout_seconds) }, op.timeout_seconds + " s")));
+      var inv = api.extensionInvocation(op);
+      opsBody.appendChild(el("tr", null, el("td", { class: "mono" }, op.name), el("td", null, op.summary), el("td", { class: "mono small" }, op.output), el("td", { class: "small" }, inv.modes), el("td", { class: "small", title: inv.detail }, inv.access), el("td", { "data-sort": String(op.timeout_seconds) }, op.timeout_seconds + " s")));
     });
     opsTable.appendChild(opsBody);
     opsWrap.appendChild(opsTable);

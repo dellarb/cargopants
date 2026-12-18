@@ -1298,6 +1298,16 @@ paths:
         extension_not_granted`, `403 extension_not_declared`, `404
         unsupported_operation`, then `503 extension_unavailable` when the worker
         cannot be isolated.
+
+        A call may name files of the app's own workspace instead of carrying a
+        document (D99): the same path with a JSON body. Its refusals: `400
+        workspace_path_invalid`, `404 workspace_not_found`, `422
+        workspace_unsupported_entry`, `422 workspace_output_invalid`, `422
+        workspace_limit_exceeded`, `422 workspace_unsupported`, `409
+        workspace_exists`, `409 workspace_modified`, `409 workspace_conflict` and
+        `503 workspace_unavailable`, besides every refusal above and each worker
+        refusal. Each operation reports the invocation modes and workspace
+        access it supports in `GET /api/v1/extensions` and on the channel.
       x-status: implemented
       x-phase: 11
       x-scopes: [host, app]
@@ -1456,7 +1466,8 @@ paths:
         worker environment (I8), beside the launcher's own: among them the
         app's directories `PLATFORM_APP_PUBLIC_DIR`,
         `PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and
-        `PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,
+        `PLATFORM_APP_HOOKS_DIR` (D44) and the persistent workspace
+        `PLATFORM_APP_WORKSPACE_DIR` (D99), which, like every `PLATFORM_` name,
         no variable can set. The worker is also told its primary public
         URL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),
         read at each start (a primary change restarts nothing); that name is
@@ -3070,6 +3081,35 @@ components:
         summary: {type: string}
         output: {type: string, enum: [application/json, image/png, application/octet-stream]}
         timeout_seconds: {type: integer, minimum: 1}
+        invocation:
+          type: array
+          description: "D99: `inline` (the document is sent in the request) and, when supported, `workspace` (files of the app's own workspace are named in a JSON request)."
+          items: {type: string, enum: [inline, workspace]}
+        workspace:
+          description: "D99: what a workspace invocation of this operation supports; `null` when it is inline only."
+          oneOf:
+            - $ref: "#/components/schemas/ExtensionWorkspaceCapabilities"
+            - type: "null"
+    ExtensionWorkspaceCapabilities:
+      type: object
+      additionalProperties: false
+      required: [access, inputs, outputs, process]
+      description: "D99: the workspace access patterns, input shapes and result destinations an operation declares. An invocation never receives more than the operation declares."
+      properties:
+        access:
+          type: array
+          items: {type: string, enum: [read, read_output, read_write]}
+          description: "`read`: read selected files, results in the response. `read_output`: read selected files, write results to explicit outputs. `read_write`: read and modify selected files or directories in place."
+        inputs:
+          type: array
+          items: {type: string, enum: [none, file, files, directory]}
+        outputs:
+          type: array
+          items: {type: string, enum: [api, file, directory]}
+        process:
+          type: string
+          enum: [each, together]
+          description: "`each`: one isolated worker call per input file. `together`: one call with every input."
     ExtensionLimits:
       type: object
       required: [max_input_bytes, max_output_bytes, memory_bytes, max_concurrency]

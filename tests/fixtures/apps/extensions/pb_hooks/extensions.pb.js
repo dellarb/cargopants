@@ -81,3 +81,80 @@ routerAdd("GET", "/api/test/env", (e) => {
 
 // A normal PocketBase route, to show the app is otherwise untouched.
 routerAdd("GET", "/api/test/ping", (e) => e.json(200, { pong: true }));
+
+// ------------------------------------------------------------------ workspace (D99)
+// The app manages its own workspace files exactly as real app code would: through the directory
+// the launcher publishes, with ordinary file calls. Invocations then name files by relative path.
+// (Each handler keeps its helpers inside, as PocketBase runs every handler in its own scope.)
+
+// GET /api/test/workspace/env: where the workspace is.
+routerAdd("GET", "/api/test/workspace/env", (e) => {
+    return e.json(200, { dir: $os.getenv("PLATFORM_APP_WORKSPACE_DIR"), data: $os.getenv("PLATFORM_APP_DATA_DIR") });
+});
+
+// PUT /api/test/workspace/file?path=rel: write the request body (hex text, so binary survives) to a workspace file.
+routerAdd("PUT", "/api/test/workspace/file", (e) => {
+    try {
+        const full = $os.getenv("PLATFORM_APP_WORKSPACE_DIR") + "/" + e.request.url.query().get("path");
+        const slash = full.lastIndexOf("/");
+        $os.mkdirAll(full.substring(0, slash), 0o700);
+        const hex = readerToString(e.request.body, 16 * 1024 * 1024).trim();
+        const bytes = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+        $os.writeFile(full, bytes, 0o600);
+        return e.json(200, { ok: true });
+    } catch (err) {
+        return e.json(598, { js_error: String(err) });
+    }
+}, $apis.bodyLimit(200 * 1024 * 1024));
+
+// GET /api/test/workspace/file?path=rel: read a workspace file.
+routerAdd("GET", "/api/test/workspace/file", (e) => {
+    try {
+        const bytes = $os.readFile($os.getenv("PLATFORM_APP_WORKSPACE_DIR") + "/" + e.request.url.query().get("path"));
+        return e.blob(200, "application/octet-stream", bytes);
+    } catch (err) {
+        return e.json(404, { js_error: String(err) });
+    }
+});
+
+// DELETE /api/test/workspace/file?path=rel: remove a file or a whole directory.
+routerAdd("DELETE", "/api/test/workspace/file", (e) => {
+    try {
+        $os.removeAll($os.getenv("PLATFORM_APP_WORKSPACE_DIR") + "/" + e.request.url.query().get("path"));
+        return e.json(200, { ok: true });
+    } catch (err) {
+        return e.json(598, { js_error: String(err) });
+    }
+});
+
+// GET /api/test/workspace/list: every file below the workspace, relative, sorted.
+routerAdd("GET", "/api/test/workspace/list", (e) => {
+    try {
+        const out = [];
+        const walk = (dir, rel) => {
+            const entries = $os.readDir(dir);
+            for (let i = 0; i < entries.length; i++) {
+                const name = entries[i].name();
+                const path = rel ? rel + "/" + name : name;
+                if (entries[i].isDir()) { walk(dir + "/" + name, path); } else { out.push(path); }
+            }
+        };
+        walk($os.getenv("PLATFORM_APP_WORKSPACE_DIR"), "");
+        out.sort();
+        return e.json(200, { files: out });
+    } catch (err) {
+        return e.json(598, { js_error: String(err) });
+    }
+});
+
+// POST /api/test/workspace/invoke/{extension}/{op}: a workspace request (JSON body), answered as is.
+routerAdd("POST", "/api/test/workspace/invoke/{extension}/{op}", (e) => {
+    try {
+        const url = $os.getenv("PLATFORM_EXTENSION_URL") + "/v1/extensions/" + e.request.pathValue("extension") + "/" + e.request.pathValue("op");
+        const res = $http.send({ url: url, method: "POST", body: toString(e.request.body), headers: { "content-type": "application/json" }, timeout: 120 });
+        return e.json(res.statusCode, res.json);
+    } catch (err) {
+        return e.json(599, { client_error: String(err) });
+    }
+}, $apis.bodyLimit(1024 * 1024));

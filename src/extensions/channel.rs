@@ -212,10 +212,32 @@ async fn catalogue(
             v
         })
         .collect();
-    let mut resp = axum::Json(json!({"extensions": list})).into_response();
+    let mut resp =
+        axum::Json(json!({"extensions": list, "workspace": workspace_info()})).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
+}
+
+/// What every app is told about workspace invocation (D99): where its workspace is and what one
+/// invocation may cover. Per-operation support is in each operation's `workspace` entry.
+fn workspace_info() -> Value {
+    use super::workspace::*;
+    json!({
+        "directory_env": WORKSPACE_ENV,
+        "access": ["read", "read_output", "read_write"],
+        "limits": {
+            "max_request_bytes": super::invoke::MAX_REQUEST_BYTES,
+            "max_input_paths": MAX_INPUT_PATHS,
+            "max_input_files": MAX_FILES,
+            "max_total_input_bytes": MAX_TOTAL_INPUT_BYTES,
+            "max_output_files": MAX_OUTPUT_FILES,
+            "max_output_bytes": MAX_STAGED_BYTES,
+            "max_path_bytes": MAX_PATH_BYTES,
+            "max_depth": MAX_DEPTH,
+            "max_seconds": super::invoke::MAX_INVOCATION.as_secs(),
+        },
+    })
 }
 
 /// Non-ASCII escaped, so the metadata is a legal header value.
@@ -274,8 +296,11 @@ async fn call(
         "duration_ms": started.elapsed().as_millis() as u64,
     });
     match outcome {
-        Ok(r) => {
+        Ok((r, extra)) => {
             fields["status"] = json!(200);
+            for (k, v) in extra {
+                fields[k.as_str()] = v;
+            }
             if let Some(n) = axum::body::HttpBody::size_hint(r.body()).exact() {
                 fields["output_bytes"] = json!(n);
             }
@@ -326,7 +351,7 @@ async fn handle(
     headers: &axum::http::HeaderMap,
     stream: &mut futures_util::stream::Fuse<axum::body::BodyDataStream>,
     deadline: tokio::time::Instant,
-) -> Result<Response, CallError> {
+) -> Result<(Response, serde_json::Map<String, Value>), CallError> {
     let extension = find(extension_id).ok_or(CallError::UnknownExtension)?;
     // Read on every call: a disablement, revocation or activation applies to the next call on
     // any connection. Availability (the isolation preflight) is checked when the worker starts.
@@ -340,9 +365,17 @@ async fn handle(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| {
             CallError::Malformed(
-                "send multipart/form-data with a `document` part and optional `options`".into(),
+                "send multipart/form-data with a `document` part and optional `options`, or a JSON workspace request".into(),
             )
         })?;
+    // D99: a JSON body names workspace files instead of carrying a document.
+    if content_type
+        .split(';')
+        .next()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return handle_workspace(extensions, peer, extension, op, headers, stream, deadline).await;
+    }
     let boundary = multer::parse_boundary(content_type)
         .map_err(|_| CallError::Malformed("send multipart/form-data with a boundary".into()))?;
     let max_stream = limits.max_input_bytes as u64 + OPTIONS_BYTES + MULTIPART_OVERHEAD;
@@ -413,7 +446,7 @@ async fn handle(
             op,
             options,
             document,
-            permit,
+            Some(permit),
             extensions.operation_timeout(op),
         )
         .await?;
@@ -440,7 +473,69 @@ async fn handle(
     {
         h.insert(HeaderName::from_static("extension-meta"), v);
     }
-    Ok(resp)
+    Ok((resp, serde_json::Map::new()))
+}
+
+/// A workspace invocation (D99): a small JSON request, results in the response and/or as files
+/// in the app's own workspace. Authorization is the same as for an inline call.
+async fn handle_workspace(
+    extensions: &Arc<Extensions>,
+    peer: &Peer,
+    extension: &'static super::Extension,
+    op: &'static super::Operation,
+    headers: &axum::http::HeaderMap,
+    stream: &mut futures_util::stream::Fuse<axum::body::BodyDataStream>,
+    deadline: tokio::time::Instant,
+) -> Result<(Response, serde_json::Map<String, Value>), CallError> {
+    let max = super::invoke::MAX_REQUEST_BYTES;
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|n| n > max)
+    {
+        return Err(CallError::TooLarge("workspace request"));
+    }
+    let permit = extensions.runner.permit(extension)?;
+    let body = tokio::time::timeout_at(deadline, async {
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|_| CallError::Malformed("the request body could not be read".into()))?;
+            body.extend_from_slice(&chunk);
+            if body.len() > max {
+                return Err(CallError::TooLarge("workspace request"));
+            }
+        }
+        Ok::<_, CallError>(body)
+    })
+    .await
+    .map_err(|_| CallError::UploadTimeout)??;
+    extensions.authorize(&peer.app, extension)?;
+    let (app_dir, owner) = extensions.app_location(&peer.app)?;
+    let done = super::invoke::run(
+        super::invoke::Invocation {
+            app: &peer.app,
+            app_dir,
+            owner,
+            scopes: &extensions.scopes,
+            exec: extensions.as_ref(),
+            extension,
+            op,
+            op_timeout: extensions.operation_timeout(op),
+        },
+        &body,
+        Some(permit),
+    )
+    .await?;
+    let mut resp = axum::Json(done.response).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut fields = serde_json::Map::new();
+    fields.insert("mode".into(), json!("workspace"));
+    fields.insert("inputs".into(), json!(done.inputs));
+    fields.insert("outputs".into(), json!(done.outputs));
+    Ok((resp, fields))
 }
 
 #[cfg(test)]

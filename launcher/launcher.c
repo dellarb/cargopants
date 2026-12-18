@@ -50,6 +50,8 @@
  * https://<lowercase host>, no port, path or userinfo, or the launcher exits 125. The name is refused
  * from the variable block (allowed_name), so it can only come from that argument.
  *
+ * D99: serve also publishes PLATFORM_APP_WORKSPACE_DIR, the app's persistent workspace inside its data directory.
+ *
  * D44: serve publishes PLATFORM_APP_PUBLIC_DIR, PLATFORM_APP_RELEASE_DIR, PLATFORM_APP_DATA_DIR and
  * PLATFORM_APP_HOOKS_DIR (the --publicDir, release, --dir and --hooksDir values). Provision runs
  * only the image-owned hook, never app hooks, and publishes none.
@@ -441,6 +443,9 @@ int main(int argc, char **argv) {
          * are PLATFORM_*, which allowed_name() refuses, so no app variable can set or override them. */
         if (setenv("PLATFORM_APP_PUBLIC_DIR", pub, 1) || setenv("PLATFORM_APP_RELEASE_DIR", release, 1) ||
             setenv("PLATFORM_APP_DATA_DIR", data, 1) || setenv("PLATFORM_APP_HOOKS_DIR", hooks_dir, 1)) die("environment");
+        /* D99: the app's persistent workspace, inside its data directory (PLATFORM_*: never settable by the app). */
+        char workspace[MAX_ARG];
+        if (fmt(workspace, sizeof workspace, "%s/workspace", data) || setenv("PLATFORM_APP_WORKSPACE_DIR", workspace, 1)) die("environment");
         /* D72: the primary public URL, after app variables and from argv only: the name is refused in
          * the variable block, so nothing stored or inherited can have set it; empty publishes nothing. */
         if (*public_url && setenv(PUBLIC_URL_ENV, public_url, 1)) die("environment");

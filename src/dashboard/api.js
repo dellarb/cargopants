@@ -607,6 +607,20 @@
 
   /* D98: a declined optional declaration is still `optional_not_granted` to the API (the
      decline changes no access); the row label says so. */
+  /* D99: how an operation can be invoked and with what workspace access, as one row's cells. */
+  var WORKSPACE_ACCESS_LABELS = { read: "read-only", read_output: "read + separate outputs", read_write: "read-write in place" };
+  function extensionInvocation(op) {
+    var modes = (op && op.invocation) || ["inline"];
+    var ws = op && op.workspace;
+    return {
+      modes: modes.map(function (m) { return m === "workspace" ? "Workspace" : "Inline"; }).join(" + "),
+      access: ws ? (ws.access || []).map(function (a) { return WORKSPACE_ACCESS_LABELS[a] || a; }).join(", ") : "none",
+      detail: ws
+        ? "Inputs: " + (ws.inputs || []).join(", ") + ". Results: " + (ws.outputs || []).join(", ") + ". " + (ws.process === "together" ? "One call for all inputs." : "One call per file.")
+        : "Inline only.",
+    };
+  }
+
   function extensionRowLabel(item) {
     if (item && item.declined && item.state === "optional_not_granted") {
       return { text: "Optional · declined", tone: "" };
@@ -912,6 +926,7 @@
     parseRoute: parseRoute,
     extensionStateLabel: extensionStateLabel,
     extensionRowLabel: extensionRowLabel,
+    extensionInvocation: extensionInvocation,
     pendingExtensions: pendingExtensions,
     releaseExtensionStatus: releaseExtensionStatus,
     extensionApprovalPlan: extensionApprovalPlan,

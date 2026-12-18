@@ -193,6 +193,101 @@ channel directly as above.
   carry JSON in the `Extension-Meta` header. Treat extracted data as untrusted.
   Never execute embedded files or follow links automatically.
 
+## Workspace invocation (D99)
+
+Every app has a persistent **workspace**: the directory in
+`PLATFORM_APP_WORKSPACE_DIR` (`pb_data/workspace`, private to the app). Create, read,
+change and organise files there as you like. The workspace persists across restarts,
+sleep, wake, release promotion and rollback, is included in backups and exports, comes
+back with an import or restore, and is deleted with the app. What your own users or
+agents may do with its files is your app's business; the platform grants no access to
+anyone through it.
+
+An extension call can name workspace files instead of carrying them. Same URL, same
+grant, same checks; the body is JSON, not multipart:
+
+```js
+const base = $os.getenv("PLATFORM_EXTENSION_URL") + "/v1/extensions";
+const reply = $http.send({
+    method: "POST", url: base + "/pdfium/render.page", timeout: 60,
+    headers: {"content-type": "application/json"},
+    body: JSON.stringify({
+        inputs: ["inbox/invoice.pdf"],
+        options: {page: 1, scale: 1},
+        output: {path: "previews/invoice-1.png"}
+    })
+});
+// reply.json.outputs[0] = {path, size, sha256, content_type, created}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `inputs` | Workspace-relative files and directories (at most 64). A directory means every regular file below it. Omit only for an operation that needs no input. |
+| `recursive`, `suffixes` | Directory expansion: subdirectories (default true); keep only names ending in one of these, e.g. `[".pdf"]`. |
+| `options` | The operation's own options, as in an inline call. |
+| `access` | `read` (results in the response; the default without `output`), `read_output` (the default with `output`) or `read_write` (explicit in-place modification; never a default). |
+| `output` | `{"path": "dir/file"}` for one input's one file, or `{"directory": "dir"}`: one file per input at `<dir>/<input's path>` plus `.json`, `.png`, `.jpg` or `.bin`. `overwrite: true` allows replacing existing regular files. |
+| `on_error` | `fail` (default) or `continue`. |
+
+The reply is JSON: `access`, `results` (one entry per input with `status`, `result` or
+`output`, `meta`), `outputs` (every file written: path, size, SHA-256, content type,
+`created`) and a `summary` (`inputs`, `succeeded`, `failed`, `outputs`). With `read`, each
+JSON result is in the response; an operation whose result is binary (`render.page`,
+`render.thumbnail`, `images.extract`, `attachments.extract`) must write it to an
+`output`. Several inputs and directories run one after another, each in its own fresh
+worker, under one concurrency slot. Extract email attachments by listing them
+(`attachments.list` with `access: "read"`) and extracting each id to the path you choose
+(`attachments.extract` with `output.path`).
+
+**Behaviour.**
+
+- **Read-only inputs stay unchanged.** Outputs go only where `output` says and never
+  inside or around an input path.
+- **No overwrite by default.** An existing output is `409 workspace_exists`, refused
+  before any work where the name is known. With `overwrite: true` only regular files are
+  replaced, atomically.
+- **All or nothing.** Outputs are staged privately, then published together. A failed
+  worker call, a timeout, a revoked grant or a changed input publishes nothing and leaves
+  no staging behind. With `on_error: "continue"` the successful files are published and
+  each failure is listed in `results`; the call still returns 200.
+- **Concurrent writes.** Two invocations of one app may not overlap if either writes
+  (`409 workspace_conflict`, retry). A file that changes while it is being read or between
+  the read and the publication is `409 workspace_modified`.
+- **In place.** `read_write` is for operations that modify documents: the selected files
+  are read, the operation answers with the files it changes, creates or deletes inside the
+  selection, and they are swapped in atomically together. Every file it replaces must still
+  be exactly the file that was read; otherwise everything is swapped back and the call is
+  `409 workspace_modified`. Do not write the selected files while it runs. None of the
+  bundled extensions modifies documents yet, so none declares `read_write`.
+- **Only the app's own files.** Paths are plain relative names: no `..`, empty or `.`
+  parts, control characters or backslashes. A symbolic link, FIFO, socket, device,
+  hard-linked file, file owned by another identity or a path through any of them is refused
+  by name (`422 workspace_unsupported_entry`) and never followed; a path cannot leave the
+  workspace or reach another app.
+
+**Discovery.** `GET /v1/extensions` reports for each operation `invocation`
+(`["inline"]` or `["inline", "workspace"]`) and `workspace`: `access` (`read`,
+`read_output`, `read_write`), `inputs` (`none`, `file`, `files`, `directory`), `outputs`
+(`api`, `file`, `directory`) and `process` (`each`: one worker call per file; `together`: one
+call with every input). A top-level `workspace` object gives the directory variable and the
+limits. An invocation never gets more than the operation declares (`422
+workspace_unsupported`). The host's Extensions page lists the same per operation.
+
+**Limits.** At most 64 input paths, 128 files, 10,000 directory entries, depth 32 and 512 MiB
+of input per invocation; each file within the extension's own input limit (`422
+workspace_limit_exceeded` beyond them); at most 512 output files and 256 MiB of staged
+output; results returned in the response at most the extension's output limit; at most 300
+seconds, each file within its operation's time limit; a 64 KiB request. One file is held in
+memory at a time and the extension's concurrency, memory, CPU and output limits are
+unchanged, so a workspace call cannot exceed what the same files sent inline could.
+
+Workspace codes: `workspace_path_invalid` (400), `workspace_not_found` (404),
+`workspace_unsupported_entry`, `workspace_output_invalid`, `workspace_limit_exceeded` and
+`workspace_unsupported` (422), `workspace_exists`, `workspace_modified` and
+`workspace_conflict` (409), `workspace_unavailable` (503). A failure of one worker call
+keeps its usual code (`malformed_document`, `limit_exceeded`, …) with the input named in
+`error.message` and `error.details.input`.
+
 ## PDFium operations
 
 Page numbers start at 1. Optional `pages` defaults to all pages and accepts a
@@ -413,8 +508,18 @@ nothing is written to disk and no socket is opened. Each email call is bounded b
 its typed limits (nesting depths, part/attachment/header counts and sizes, decoded
 output, RTF decompression) and fails closed if its isolation preflight fails.
 
+A workspace invocation changes none of this for the worker (D99). The gateway, not the
+worker, reads the named files and writes the results: it resolves every path one
+component at a time from the workspace's own directory handle without following links,
+stages outputs in a directory the app cannot enter, and publishes them with atomic
+renames, so the worker still receives bytes over pipes and answers over pipes, has no
+filesystem access beyond its empty job directory, and keeps nothing after the call. The
+identity, seccomp, resource and optional Landlock settings are the same with and without
+a workspace.
+
 Each call, including a refused one, adds one lifecycle entry to the app's log
-with the extension, operation, status, code, output size and duration. Grant
+with the extension, operation, status, code, output size and duration (and, for a
+workspace call, the mode and input and output counts, never a path). Grant
 changes, promotion approvals and host enablement changes are logged to each
 affected app.
 
@@ -458,5 +563,11 @@ D96) and the two email engines (`mail-parser`, `msg-parser`, D97) were added thi
    Choose memory, CPU, concurrency and size limits from measurements.
 5. **Packaging.** Build and install the worker in the Dockerfile next to
    `extensions/pdfium`, root-owned and read-only.
-6. **Tests.** Functional tests through the e2e fixture app, the hostile-input
+6. **Workspace.** Every operation built with `op()` supports workspace invocation over one
+   file at a time with no further work. An operation that produces several files, takes no
+   input, or modifies files declares its own `WorkspaceCaps` (`process: Together`,
+   `Access::ReadWrite`, …) and its worker protocol answers with the files; the engine in
+   `src/extensions/invoke.rs` already handles those shapes and the unit tests exercise
+   them with fixtures.
+7. **Tests.** Functional tests through the e2e fixture app, the hostile-input
    and isolation probes, and the catalogue unit tests.

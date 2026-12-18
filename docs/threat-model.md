@@ -335,3 +335,24 @@ text and RTF-decompression bounds limit the work. Every call and refusal, every 
 host enablement change is a lifecycle entry in the app's log (no content or
 options), so a hook's use is reviewable. The log is bounded and clearable by
 the host, so it is a record of use, not tamper-proof evidence.
+
+**Workspace (D99).** An app's workspace is ordinary app data: `pb_data/workspace`, owned
+by the app and carried by every backup. A workspace invocation lets the *gateway*, which
+holds file-ownership capabilities, read and write files for the app, so the confusion
+risk is the app steering the gateway at something that is not its own. That is closed
+by construction: the extension worker never receives a path or a descriptor; the gateway
+resolves each path one component at a time from the workspace's directory handle with
+`O_NOFOLLOW` and a same-device check (so a link, a swapped directory or a mount cannot
+redirect it, whenever the app plants it); it reads only regular files that are owned by
+the app and not hard-linked, rechecks them after reading, and refuses everything else by
+name; it writes only to requested destinations inside the workspace, through a private
+staging directory the app cannot enter, with `RENAME_NOREPLACE` and `RENAME_EXCHANGE`
+and a full rollback, so a concurrent app write is detected rather than overwritten. The
+confinement tests plant links, FIFOs, hard links and foreign-owned files, traversal and
+absolute paths, and check that another app's workspace and `pb_data` are never read or
+written. Residual: a file the app rewrites between the gateway's final check and the
+atomic swap is detected after the swap and rolled back, but the app's own write is then
+in the displaced file; two invocations over one scope are refused rather than ordered;
+the app's own workspace permissions (who may put what there) are the app's to enforce,
+and extracted text, attachments and file names are as untrusted in a file as in a
+response. A workspace holds data an extension may read only if the app names it.

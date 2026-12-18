@@ -424,6 +424,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   | `PLATFORM_APP_RELEASE_DIR` | the active release's root (read-only) |
   | `PLATFORM_APP_DATA_DIR` | the `--dir` (your `pb_data`) |
   | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
+  | `PLATFORM_APP_WORKSPACE_DIR` | your persistent workspace, `<pb_data>/workspace` (D99) |
 
   You cannot set them (`PLATFORM_` names are refused as reserved).
 - Your public URL (D72): every start sets `<ENV>_PUBLIC_URL_PRIMARY` to
@@ -549,6 +550,29 @@ operation on the same app is running: wait and re-read state.
   version only and changes no access; `DELETE` on the same path clears it.
   `GET /api/v1/apps/$APP/extensions` lists undecided declarations in
   `attention` (and the app object in `pending_extensions`).
+- **Extension workspace (D99).** Your persistent workspace is the directory in
+  `$os.getenv("PLATFORM_APP_WORKSPACE_DIR")`: create, read, change and organise
+  files there freely; it survives restarts, sleep, wake, promotion and rollback and
+  is in every backup and export. To use an extension on workspace files without
+  sending their bytes, `POST /v1/extensions/{extension}/{operation}` with
+  `Content-Type: application/json` and workspace-relative paths:
+  `{"inputs": ["inbox/a.pdf", "scans"], "options": {...}}` returns
+  `{"results": [{"input", "status", "result"}], "summary"}` (`access: "read"`);
+  add `"output": {"path": "out/a.png"}` (one input) or `{"directory": "out"}`
+  (per-input files, structure kept) to write results as files and read their
+  paths, sizes and SHA-256 from `outputs` (`access: "read_output"`, implied by
+  `output`). Existing outputs are never replaced without `"overwrite": true`;
+  outputs appear all together or not at all. `"suffixes": [".pdf"]` filters a
+  directory, `"on_error": "continue"` reports bad files instead of failing the
+  batch. `GET /v1/extensions` shows per operation `invocation` and `workspace`
+  (access patterns, inputs, outputs); an operation never gets more than it
+  declares. Paths are plain relative names: no `..`, no links or special files
+  (refused by name). Binary results (`render.page`, `images.extract`,
+  `attachments.extract`) need an `output`. The inline multipart form still works.
+  Refusals: `workspace_path_invalid`, `workspace_not_found`,
+  `workspace_unsupported_entry`, `workspace_exists`, `workspace_modified`,
+  `workspace_conflict`, `workspace_output_invalid`, `workspace_limit_exceeded`,
+  `workspace_unsupported`, `workspace_unavailable`.
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS
