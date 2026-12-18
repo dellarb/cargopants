@@ -9,7 +9,7 @@
  *                      < NAME=VALUE\0...   (I8; D35-D37, D49)
  *   launcher provision BINARY DATA_DIR TMP_DIR HOOKS_DIR MIGRATIONS_DIR LANDLOCK  (D6: no TCP)
  *   launcher native-log GATEWAY DATA_DIR LANDLOCK QUERY   (D82: execs `GATEWAY native-log-read DATA_DIR QUERY`)
- *   launcher addon     WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK   (D94: one add-on call; stdin/stdout/stderr only)
+ *   launcher extension     WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK   (D95: one extension call; stdin/stdout/stderr only)
  *
  * D49: the gateway starts this program already switched to the app's own uid/gid (one
  * persistent pair per app, no supplementary groups). The launcher refuses to run unless that
@@ -20,7 +20,7 @@
  * does not use it). Network isolation never depends on Landlock: in serve mode bind(2) and
  * connect(2) are seccomp user notifications decided by the gateway's broker
  * over fd 3, which binds or connects its own socket to a checked address; with EGRESS `off`
- * only the private add-on channel is available. Provision mode refuses bind, listen and connect.
+ * only the private extension channel is available. Provision mode refuses bind, listen and connect.
  *
  * D43: the gateway forwards the resolved client address of each request in the Remote-Address
  * header. Stock PocketBase is told to read exactly that header by the image-owned provisioning
@@ -34,7 +34,7 @@
  * gateway's (which also holds DAC_OVERRIDE). It has the worker's hardening and Landlock policy
  * (pb_data plus the loader's libraries only) and no TCP.
  *
- * D94: addon mode runs one bundled add-on worker for one call as an add-on identity (a separate
+ * D95: extension mode runs one bundled extension worker for one call as an extension identity (a separate
  * range from every app, never an app's uid or gid): no capabilities, no network of any kind
  * (socket(2) itself is refused), no file data written (RLIMIT_FSIZE 0), a bounded address space,
  * CPU time, descriptors and processes, an empty environment, and only the three inherited
@@ -114,7 +114,7 @@ static void deny(scmp_filter_ctx ctx, const char *name, uint32_t action) {
     if (nr != __NR_SCMP_ERROR)
         check(seccomp_rule_add(ctx,action,nr,0),name);
 }
-/* mode: 0 provision (no TCP at all), 1 serve egress off, 2 serve egress on, 3 add-on (no sockets). */
+/* mode: 0 provision (no TCP at all), 1 serve egress off, 2 serve egress on, 3 extension (no sockets). */
 static void filter(int mode) {
     int egress = mode == 2;
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
@@ -163,11 +163,11 @@ static void filter(int mode) {
         check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_EQ,p)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(socket),1,SCMP_A2(SCMP_CMP_GT,IPPROTO_TCP)),"socket protocol");
     check(seccomp_rule_add(ctx,no,SCMP_SYS(prlimit64),1,SCMP_A0(SCMP_CMP_NE,0)),"other process rlimits");
-    /* D49/D94: the broker decides serve-mode bind and connect (see broker_setup).
-     * Provision and add-on workers cannot connect. */
+    /* D49/D95: the broker decides serve-mode bind and connect (see broker_setup).
+     * Provision and extension workers cannot connect. */
     if (mode != 2 && mode != 1) deny(ctx,"connect",refused);
     if (mode == 0 || mode == 3) { deny(ctx,"bind",refused); deny(ctx,"listen",refused); }
-    /* D94: an add-on worker needs no socket of any family: it reads stdin and writes stdout. */
+    /* D95: an extension worker needs no socket of any family: it reads stdin and writes stdout. */
     if (mode == 3) {
         const char *net[] = {"socket","accept","accept4","sendto","recvfrom","recvmsg","recvmmsg","shutdown","getsockname","getpeername"};
         for (size_t i=0;i<sizeof(net)/sizeof(net[0]);i++) deny(ctx,net[i],refused);
@@ -175,8 +175,8 @@ static void filter(int mode) {
     check(seccomp_load(ctx),"seccomp_load");
     seccomp_release(ctx);
 }
-/* D94: the private add-on channel's address; src/addons/mod.rs holds the same value (checked there). */
-#define ADDON_CHANNEL_URL "http://127.255.255.254"
+/* D95: the private extension channel's address; src/extensions/mod.rs holds the same value (checked there). */
+#define EXTENSION_CHANNEL_URL "http://127.255.255.254"
 #ifndef REQUIRED_ABI
 #define REQUIRED_ABI 6
 #endif
@@ -274,9 +274,9 @@ static void oom_preference(void) {
  * test there). uid = gid for every app; the gateway is CONTAINER_UID, never in this range. */
 #define APP_ID_MIN 30000U
 #define APP_ID_MAX 59999U
-/* D94: the add-on worker identities, a range of their own (also checked against src/isolation.rs). */
-#define ADDON_ID_MIN 60000U
-#define ADDON_ID_MAX 60999U
+/* D95: the extension worker identities, a range of their own (also checked against src/isolation.rs). */
+#define EXTENSION_ID_MIN 60000U
+#define EXTENSION_ID_MAX 60999U
 /* Fail closed unless this process is exactly one app identity with no privilege left: real,
  * effective and saved ids equal, uid = gid inside the app range, no supplementary groups and
  * every capability set (effective, permitted, inheritable, ambient) empty. */
@@ -360,7 +360,7 @@ static void optional_rule(int fd, const char *path) {
     struct stat st;
     if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) rule(fd, path, READ);
 }
-/* D35/D49/D94: the socket broker. bind(2) and connect(2) always wait for the
+/* D35/D49/D95: the socket broker. bind(2) and connect(2) always wait for the
  * gateway, which answers with its own socket (bound to this worker's one port, or connected to
  * a checked destination) or an error; the worker's own call never runs. If the gateway is gone,
  * the kernel fails the call: there is no unbrokered fallback. */
@@ -371,8 +371,8 @@ static void broker_setup(void) {
     if (!ctx) die("seccomp_init");
     check(seccomp_attr_set(ctx, SCMP_FLTATR_CTL_WAITKILL, 1), "seccomp wait-killable");
     check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(bind), 0), "notify bind");
-    /* D94: connect is always brokered. With egress off the broker still answers one destination,
-     * the private add-on channel, and refuses every other connect (EACCES, as the filter did). */
+    /* D95: connect is always brokered. With egress off the broker still answers one destination,
+     * the private extension channel, and refuses every other connect (EACCES, as the filter did). */
     check(seccomp_rule_add(ctx, SCMP_ACT_NOTIFY, SCMP_SYS(connect), 0), "notify connect");
     check(seccomp_load(ctx), "seccomp_load notify");
     int listener = seccomp_notify_fd(ctx);
@@ -444,9 +444,9 @@ int main(int argc, char **argv) {
         /* D72: the primary public URL, after app variables and from argv only: the name is refused in
          * the variable block, so nothing stored or inherited can have set it; empty publishes nothing. */
         if (*public_url && setenv(PUBLIC_URL_ENV, public_url, 1)) die("environment");
-        /* D94: where the private add-on channel is. Always the same value, from the launcher alone
+        /* D95: where the private extension channel is. Always the same value, from the launcher alone
          * (PLATFORM_* is refused in the variable block), so a call needs no configuration. */
-        if (setenv("PLATFORM_ADDON_URL", ADDON_CHANNEL_URL, 1)) die("environment");
+        if (setenv("PLATFORM_EXTENSION_URL", EXTENSION_CHANNEL_URL, 1)) die("environment");
         if (memory) {
             /* D37: a kernel backstop on writable private memory (not RSS): measured Go/PocketBase
              * overhead is ~57 MiB above RSS at idle and more under load, so the backstop sits 256 MiB above the limit; the
@@ -480,8 +480,8 @@ int main(int argc, char **argv) {
         execv(binary, args);
         die("exec PocketBase");
     }
-    if (argc == 7 && !strcmp(argv[1], "addon")) {
-        /* D94: argv = addon WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK. The request arrives on stdin,
+    if (argc == 7 && !strcmp(argv[1], "extension")) {
+        /* D95: argv = extension WORKER JOB_DIR MEMORY CPU_SECONDS LANDLOCK. The request arrives on stdin,
          * the result leaves on stdout; both are the gateway's pipes. Nothing app-controlled reaches
          * argv: the gateway passes a fixed worker path, its own job directory and registered limits. */
         char *worker = argv[2], *job = argv[3], *end;
@@ -494,11 +494,11 @@ int main(int argc, char **argv) {
         if (landlock) require_landlock();
         pid_t parent = getppid();
         if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) < 0 || getppid() != parent) die("parent death signal");
-        verify_identity_in(ADDON_ID_MIN, ADDON_ID_MAX);
+        verify_identity_in(EXTENSION_ID_MIN, EXTENSION_ID_MAX);
         if (setsid() < 0) die("worker session");
         umask(077);
         if (chdir(job) < 0) die("chdir");
-        /* Add-on workers have a fixed environment independent of PocketBase's
+        /* Extension workers have a fixed environment independent of PocketBase's
          * variable policy. absolute() leaves room for both prefixes. */
         char home[MAX_ARG], tmpdir[MAX_ARG];
         snprintf(home, sizeof home, "HOME=%s", job);
@@ -530,7 +530,7 @@ int main(int argc, char **argv) {
         filter(3);
         char *args[] = {worker, NULL};
         execve(worker, args, env);
-        die("exec add-on worker");
+        die("exec extension worker");
     }
     if (argc == 6 && !strcmp(argv[1], "native-log")) {
         /* D82: argv = native-log GATEWAY DATA_DIR LANDLOCK QUERY (a short JSON
@@ -591,6 +591,6 @@ int main(int argc, char **argv) {
         dprintf(diagnostic, "exec PocketBase: %s\n", strerror(errno));
         return 125;
     }
-    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log GATEWAY DATA LANDLOCK QUERY | addon WORKER JOB MEMORY CPU LANDLOCK\n");
+    fprintf(stderr, "usage: launcher --abi | serve BINARY RELEASE DATA TMP PORT HOOKS EGRESS MEMORY LANDLOCK PUBLIC_URL | provision BINARY DATA TMP HOOKS MIGRATIONS LANDLOCK | native-log GATEWAY DATA LANDLOCK QUERY | extension WORKER JOB MEMORY CPU LANDLOCK\n");
     return 125;
 }

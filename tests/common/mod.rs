@@ -130,7 +130,7 @@ pub fn paths(dir: &Path) -> Paths {
         provision_hooks: PathBuf::from("/nonexistent/hooks"),
         provision_migrations: PathBuf::from("/nonexistent/migrations"),
         cron_hooks: PathBuf::from("/nonexistent/cron"),
-        addons: PathBuf::from("/nonexistent/addons"),
+        extensions: PathBuf::from("/nonexistent/extensions"),
     }
 }
 

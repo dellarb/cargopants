@@ -1,5 +1,5 @@
-/* Test helper only (built in the test image target). Runs in place of an add-on worker under the
- * exact `launcher addon` policy (D94) and answers fixed probes read from stdin, one per line:
+/* Test helper only (built in the test image target). Runs in place of an extension worker under the
+ * exact `launcher extension` policy (D95) and answers fixed probes read from stdin, one per line:
  *   id | caps | env | cwd | fds | rlimits | fork | net | open PATH | list PATH | write PATH |
  *   fill PATH | proc PID | sleep SECONDS | alloc MIB | spin
  * Every answer is one `name=value` line on stdout. It reports facts and never decides anything:

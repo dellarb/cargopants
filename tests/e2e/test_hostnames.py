@@ -283,8 +283,13 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE IF EXISTS key_app_management")
             c.execute("DROP TABLE IF EXISTS key_app_scopes")
             c.execute("DROP TABLE IF EXISTS admin_grants")
+            c.execute("DROP TABLE IF EXISTS legacy_release_extensions")  # D95, migration 20
+            c.execute("DROP TABLE IF EXISTS extension_grants")
+            c.execute("DROP TABLE IF EXISTS extension_settings")
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
+            # D94's grant setting, as a pre-extension database held it.
+            c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_ADDON_PDF_READER','on',0,'t')")
         gw.start()
         s, _, app = gw.api("GET", "/api/v1/apps/notes")
         self.assertEqual((app["hostname"], [(h["hostname"], h["kind"]) for h in app["hostnames"]]),
@@ -293,6 +298,12 @@ class Hostnames(unittest.TestCase):
             self.assertEqual(http(gw.port, "POST", AUTH, host, CREDENTIALS)[0], 200, host)
         s, _, b = gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {"PLATFORM_HOSTNAME": {"value": "x.example.org"}}})
         self.assertEqual((s, code(b)), (422, "unsupported_setting"))
+        # D95: the old PDF grant became a grant row, the active release declares PDFium as
+        # optional, and the setting is gone.
+        ext = gw.api("GET", "/api/v1/apps/notes/extensions")[2]["extensions"][0]
+        self.assertEqual((ext["id"], ext["granted"], ext["declared"]), ("pdfium", True, "optional"), ext)
+        names = [v["name"] for v in gw.api("GET", "/api/v1/apps/notes/variables")[2]["variables"]]
+        self.assertNotIn("PLATFORM_ADDON_PDF_READER", names)
 
     def test_stock_caddy_https_generated_and_custom_names(self):
         """Two HTTPS sites to one app; the generated URL signs in while the custom name is

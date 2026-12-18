@@ -389,8 +389,8 @@ pub struct Paths {
     pub provision_migrations: PathBuf,
     /// D36: the image-owned scheduled-job reporting hook.
     pub cron_hooks: PathBuf,
-    /// D94: the bundled add-ons, `<addon dir>/<worker>`; read-only to every identity but root.
-    pub addons: PathBuf,
+    /// D95: the bundled extensions, `<extension dir>/<worker>`; read-only to every identity but root.
+    pub extensions: PathBuf,
 }
 
 pub struct ProvisionRequest<'a> {
@@ -488,8 +488,8 @@ pub struct Platform {
     /// D35/D66: the container's DNS resolvers and its own interface addresses, the network
     /// context every worker's socket broker decides on.
     pub net: Arc<crate::egress::Net>,
-    /// D94: the trusted add-ons, their grants and their isolated workers.
-    pub addons: Arc<crate::addons::Addons>,
+    /// D95: the trusted extensions, their grants and their isolated workers.
+    pub extensions: Arc<crate::extensions::Extensions>,
     pub openapi: String,
     pub skill: String,
     pub _lock: File,
@@ -688,6 +688,7 @@ impl Platform {
         row: &db::AppRow,
         settings: Option<&HashMap<String, String>>,
         staged_releases: i64,
+        unsatisfied_extensions: Vec<String>,
     ) -> Value {
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
@@ -708,6 +709,8 @@ impl Platform {
             "state": self.state_json(row, &mode),
             // D86: staged (never-activated) releases awaiting promotion.
             "staged_releases": staged_releases,
+            // D95: required extensions the active release cannot use (degraded, still running).
+            "unsatisfied_extensions": unsatisfied_extensions,
             "resources": self.resources_json(row, allowance),
         })
     }
@@ -715,20 +718,25 @@ impl Platform {
     /// App JSON from the DB, or `None` if the app does not exist.
     pub async fn load_app_json(&self, id: &str) -> Result<Option<Value>, ApiError> {
         let id = id.to_string();
-        let (row, mut all, staged) = self
+        let (row, mut all, staged, mut snap) = self
             .db
             .run(move |c| {
                 Ok::<_, rusqlite::Error>((
                     db::get_app(c, &id)?,
                     db::all_platform_settings(c)?,
                     db::staged_release_counts(c)?,
+                    crate::extensions::admin::Snapshot::load_app(c, &id)?,
                 ))
             })
             .await?;
+        for ext in crate::extensions::CATALOGUE {
+            snap.available
+                .insert(ext.id, self.extensions.available(ext));
+        }
         Ok(row.map(|r| {
             let s = all.remove(&r.id);
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            self.app_json(&r, s.as_ref(), n)
+            self.app_json(&r, s.as_ref(), n, snap.unsatisfied(&r.id))
         }))
     }
 }

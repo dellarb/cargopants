@@ -1116,9 +1116,9 @@ impl Platform {
                         },
                         self.net.clone(),
                         self.egress_logger(rt, opts.egress && opts.lan),
-                        // D94: this worker's private channel to the add-ons; the app it
+                        // D95: this worker's private channel to the extensions; the app it
                         // belongs to is this broker's, never anything the worker sends.
-                        Some(crate::addons::opener(&self.addons, id)),
+                        Some(crate::extensions::opener(&self.extensions, id)),
                     ) {
                         Ok(handle) => broker = Some(handle),
                         Err(e) => {

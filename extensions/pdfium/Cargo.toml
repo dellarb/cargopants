@@ -1,13 +1,13 @@
 [package]
-name = "pdf-reader-worker"
+name = "pdfium-worker"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 publish = false
-description = "Trusted add-on worker: passive PDF reading on PDFium, one document per process"
+description = "Trusted extension worker: passive PDF reading on PDFium, one document per process"
 
 [[bin]]
-name = "pdf-reader-worker"
+name = "pdfium-worker"
 path = "src/main.rs"
 
 [dependencies]

@@ -5,7 +5,7 @@
 !src/
 !contract/
 !launcher/
-!addons/
+!extensions/
 !build/
 !tests/e2e/
 !tests/fixtures/

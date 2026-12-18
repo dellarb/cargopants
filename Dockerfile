@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook + the
-# bundled trusted add-ons (D94; build/<arch>/pdfium holds the checksum-verified PDFium library,
+# bundled trusted extensions (D95; build/<arch>/pdfium holds the checksum-verified PDFium library,
 # scripts/fetch-pdfium.sh). Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
 # own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain
@@ -29,7 +29,7 @@ COPY contract ./contract
 # `docker builder prune` if a cache is ever suspected poisoned; cargo's
 # own fingerprints re-verify everything.
 COPY launcher ./launcher
-COPY addons ./addons
+COPY extensions ./extensions
 # One RUN: cache-mount contents are not committed to the image layer, so the
 # binary must be consumed (named, installed) in the same step that builds it.
 # Binary names come from the single naming module (`gateway names`), never from this file.
@@ -38,15 +38,15 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     set -eu; \
     cargo build --release --locked; \
     eval "$(target/release/gateway names | sed 's/^/export /')"; \
-    mkdir -p /out/bin /out/libexec /out/test /out/libexec/addons/pdf-reader; \
-    cargo build --release --locked --manifest-path addons/pdf-reader/Cargo.toml --target-dir /src/target/addons; \
-    install -m 0755 target/addons/release/pdf-reader-worker /out/libexec/addons/pdf-reader/pdf-reader-worker; \
+    mkdir -p /out/bin /out/libexec /out/test /out/libexec/extensions/pdfium; \
+    cargo build --release --locked --manifest-path extensions/pdfium/Cargo.toml --target-dir /src/target/extensions; \
+    install -m 0755 target/extensions/release/pdfium-worker /out/libexec/extensions/pdfium/pdfium-worker; \
     gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
     cp -r launcher/cron /out/libexec/cron; \
     gcc -static -O2 -Wall -Wextra -Werror launcher/native-check.c -o /out/test/native-check; \
-    gcc -static -O2 -Wall -Wextra -Werror launcher/addon-probe.c -o /out/test/addon-probe; \
+    gcc -static -O2 -Wall -Wextra -Werror launcher/extension-probe.c -o /out/test/extension-probe; \
     gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
@@ -58,9 +58,9 @@ COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
 # Public CA roots for workers with egress on (D35): the single bundle file only.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# D94: the bundled add-on runtime library and its third-party notices, root-owned and read-only
+# D95: the bundled extension runtime library and its third-party notices, root-owned and read-only
 # next to the worker the build stage installed; the gateway checks both before every call.
-COPY --chmod=0755 build/${TARGETARCH}/pdfium/libpdfium.so /usr/local/libexec/addons/pdf-reader/libpdfium.so
+COPY --chmod=0755 build/${TARGETARCH}/pdfium/libpdfium.so /usr/local/libexec/extensions/pdfium/libpdfium.so
 COPY --chmod=0644 build/${TARGETARCH}/pdfium/LICENSE /usr/local/share/licenses/pdfium/LICENSE
 COPY build/${TARGETARCH}/pdfium/licenses/ /usr/local/share/licenses/pdfium/third-party/
 # D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway

@@ -1,4 +1,4 @@
-//! PDF Reader worker: one document, one operation, one process.
+//! PDFium worker: one document, one operation, one process.
 //!
 //! Protocol (stdin -> stdout, nothing else is read or written; stderr carries no document
 //! content): the request is a big-endian `u32` header length, a JSON header

@@ -65,6 +65,9 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(code(gw.api("POST", "/api/v1/keys", {"name": "n", "scope": {"type": "host"}}, key=key)[2]), "forbidden_scope")
             self.assertEqual(code(gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {"PLATFORM_MODE": {"value": "disabled"}}}, key=key)[2]), "reserved_variable")
             self.assertEqual(code(gw.api("PATCH", "/api/v1/apps/notes/variables", {"variables": {"PLATFORM_ADDON_PDF_READER": {"value": "on"}}}, key=key)[2]), "reserved_variable")
+            # D95: an app key can never grant an extension or change host enablement.
+            self.assertEqual(code(gw.api("PUT", "/api/v1/apps/notes/extensions/pdfium", key=key)[2]), "forbidden_scope")
+            self.assertEqual(code(gw.api("PATCH", "/api/v1/extensions/pdfium", {"enabled": False}, key=key)[2]), "forbidden_scope")
             # D11: every launcher-owned name is refused, including the two a pen test found
             # missing from the classifier (2026-12-12).
             for name in ("PB_TRUSTED_PROXY_HEADERS", "PB_CLIENT_ADDRESS"):

@@ -170,8 +170,6 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "Allows this application to connect to private network services. Enable only for trusted applications.",
         "Increases this application's trust level.",
         "warn: \"Increases this application's trust level.\"",
-        "PLATFORM_ADDON_PDF_READER",
-        "PDF Reader",
         "PLATFORM_LAN_EGRESS",
         "dependsOn: \"PLATFORM_EGRESS\"",
         "ed.control.disabled = !enabled",

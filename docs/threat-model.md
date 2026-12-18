@@ -52,7 +52,7 @@ Each must be backed by a test.
 | I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
-| I18 | Default-off egress denies network connects. The private add-on socketpair is broker-local (D94). With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
+| I18 | Default-off egress denies network connects. The private extension socketpair is broker-local (D95). With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
 | I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
@@ -298,15 +298,19 @@ these controls.
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |
 
-## Trusted add-ons (D94)
+## Trusted extensions (D95)
 
-Any code running in the app can use its grants. Hosts should review hooks
-before enabling them and again when changing releases. Hooks must authenticate
-their own callers and treat text, embedded files, names and links as untrusted.
-An app cannot choose another caller identity, worker executable or filesystem
-path. The broker supplies the identity and the gateway checks the current
-grant before upload and again before dispatch. Import and restore cannot
-confer a grant.
+Any code running in the app can use its effective extensions. Hosts should
+review hooks before granting and when approving a release that declares a new
+extension. Hooks must authenticate their own callers and treat text, embedded
+files, names and links as untrusted. An app cannot choose another caller
+identity, worker executable, argument, environment, isolation setting or
+filesystem path, and cannot grant itself access: grants, approvals and host
+enablement need a host key, never an app key (including Administer App). The
+broker supplies the identity and the gateway checks host enablement, the grant
+and the active release's declaration before upload and again before dispatch.
+Staging, import and restore cannot confer a grant; an approved grant is written
+only in the transaction that activates the release it was approved for.
 
 PDFium processes hostile bytes outside the gateway and PocketBase. Each
 call gets a separate UID/GID, cleared environment, no capabilities, no
@@ -315,6 +319,9 @@ applies with the same optional Landlock layer. Without it, world-readable
 image files are visible. Keep secrets out of them. Workers share the host
 kernel and container memory budget. Concurrent calls may compete for RAM
 and the two global slots. The limits bound work but do not ensure fairness.
-Every call and refusal is a lifecycle entry in the app's log (no content or
+Memory is bounded per worker with `RLIMIT_AS`, not across the container: no
+cgroup is used, so the container's memory budget must allow the PDFium
+concurrency (two workers). Every call and refusal, every grant change and every
+host enablement change is a lifecycle entry in the app's log (no content or
 options), so a hook's use is reviewable. The log is bounded and clearable by
 the host, so it is a record of use, not tamper-proof evidence.

@@ -75,9 +75,14 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | stores a release without running it (D85); app keys are revalidated before either existing-version or create responses | upload_releases |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only; Deploy, not Upload Releases (D85) | deploy |
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy or upload_releases |
-| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | Promote and Activate (D85); implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |
+| PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | Promote and Activate (D85); implicit restart allowed for app keys; either caller can poll GET /active after a timeout; only a host key may approve extension grants (`extension_approvals`), an app key promotes within existing grants and may decline optional ones (D95) | deploy |
+| GET | /api/v1/extensions | – | ✓ | – | 11 | the trusted extension catalogue with host status; host only (D95) | |
+| PATCH | /api/v1/extensions/{extension} | – | ✓ | – | 11 | enable or disable an extension for the host; host only (D95) | |
+| GET | /api/v1/apps/{id}/extensions | – | ✓ | ✓ | 11 | the app's grants, declarations and effective access; read-only (D95) | deploy or upload_releases |
+| PUT | /api/v1/apps/{id}/extensions/{extension} | – | ✓ | – | 11 | grant; host only, never an app key (D95) | |
+| DELETE | /api/v1/apps/{id}/extensions/{extension} | – | ✓ | – | 11 | revoke; host only (D95) | |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone | deploy |
-| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403), including add-on grants (D94) | deploy |
+| PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403); extension grants are not variables (D95) | deploy |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
 | DELETE | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | leaves a `logs_cleared` entry (D24) | deploy |
 | GET | /api/v1/apps/{id}/pocketbase-logs | – | ✓ | – | 3 | PocketBase's own `_logs`, read-only (D74), host only | |
@@ -134,6 +139,9 @@ required key switch. App-key discovery is independent of switches.
 | Read host status, change the free-space floor and log bounds | host |
 | Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host — the created app's external custom names are managed afterwards through the hostname operations with Deploy (D92) |
 | Write ordinary variables and secrets | host, app with Deploy |
+| Grant or revoke an extension, approve an extension grant during promotion, enable or disable an extension for the host (D95) | host only; no app key, including Administer App; DB Read and DB Edit never imply it |
+| Promote a release whose extension requirements are already granted, or decline optional extensions | host, app with Deploy (D95) |
+| Stage a release that declares extensions | host, app with Upload Releases; staging never grants (D95) |
 | Read secret values | nobody (write-only) |
 | Add, remove or make primary an app's external custom hostname (D51) | host; app with Deploy on that app, external names only — never the generated name or any name in the effective app base domain (D92) |
 | Add, remove or make primary a hostname in the app base domain; change the app base (D51) | host |

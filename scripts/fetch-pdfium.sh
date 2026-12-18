@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download the PDFium library bundled with the PDF Reader add-on (pdfium.lock) for this
+# Download the PDFium library bundled with the PDFium extension (pdfium.lock) for this
 # architecture into build/<arch>/pdfium/{libpdfium.so,LICENSE,licenses/}, verifying the SHA-256
 # from the lock. Fails on any mismatch. Nothing else is ever fetched.
 # Usage: scripts/fetch-pdfium.sh [amd64|arm64]   (default: host arch)

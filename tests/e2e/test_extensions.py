@@ -1,7 +1,8 @@
-"""Trusted add-ons (D94) through the real gateway, launcher, socket broker and pinned PocketBase,
-under the ordinary Docker restrictions and `--network none`: an app enables the bundled PDF
-Reader and calls it through the private channel from its own PocketBase hooks. Every document is
-a synthetic fixture (tests/fixtures/pdf, tests/fixtures/pdf/generate.py)."""
+"""Trusted extensions (D95) through the real gateway, launcher, socket broker and pinned PocketBase,
+under the ordinary Docker restrictions and `--network none`: releases declare the bundled PDFium
+extension, a host approves the grant at promotion, and the app calls it through the private
+channel from its own PocketBase hooks. Every document is a synthetic fixture (tests/fixtures/pdf,
+tests/fixtures/pdf/generate.py)."""
 import hashlib
 import io
 import json
@@ -17,8 +18,8 @@ from harness import *
 
 BASE = "apps.example.test"
 PDFS = Path("/opt/tests/fixtures/pdf")
-SETTING = "PLATFORM_ADDON_PDF_READER"
 BOUNDARY = "----synthetic-boundary-7d2c"
+REQUIRED = {"pdfium": "required"}
 
 
 def host_of(app):
@@ -49,25 +50,48 @@ def multipart(document=None, options=None, extra=()):
     return out.getvalue(), {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"}
 
 
-def deploy(gw, app, version="1"):
-    gw.create_app(app, hostname=host_of(app))
-    release = zip_release("addons", {"manifest.json": json.dumps({"version": version, "pocketbase": "0.43.1"})})
-    s, _, b = gw.upload(app, release)
+def stage(gw, app, version, extensions=None, key=BOOTSTRAP):
+    """Upload a release of the fixture app declaring `extensions`; returns the stored release."""
+    manifest = {"version": version, "pocketbase": "0.43.1"}
+    if extensions is not None:
+        manifest["extensions"] = extensions
+    s, _, b = gw.upload(app, zip_release("extensions", {"manifest.json": json.dumps(manifest)}), key=key)
     assert s == 201, (s, b)
-    s, _, b = gw.activate(app, version)
+    return b["release"]
+
+
+def promote(gw, app, version, approvals=None, key=BOOTSTRAP, content_hash=None):
+    body = {"version": version}
+    if approvals is not None:
+        body["extension_approvals"] = approvals
+    if content_hash:
+        body["content_hash"] = content_hash
+    return http(gw.mgmt_port or gw.port, "PUT", f"/api/v1/apps/{app}/active", gw.mgmt_host, body, key, timeout=70)
+
+
+def deploy(gw, app, version="1", extensions=REQUIRED, approve=True):
+    """Create the app and promote one release; a host approves every declared grant."""
+    gw.create_app(app, hostname=host_of(app))
+    stage(gw, app, version, extensions)
+    approvals = {k: True for k in (extensions or {})} if approve else None
+    s, _, b = promote(gw, app, version, approvals)
     assert s == 200, (s, b)
 
 
-def grant(gw, app, value="on"):
-    s, _, b = gw.set_vars(app, {SETTING: {"value": value}})
+def grant(gw, app, on=True, key=BOOTSTRAP):
+    s, _, b = gw.api("PUT" if on else "DELETE", f"/api/v1/apps/{app}/extensions/pdfium", key=key)
     assert s == 200, (s, b)
     return b
 
 
-def call(gw, app, op, document=None, options=None, addon="pdf-reader", timeout=120, extra=(), path_query=""):
-    """One add-on call made by the app's own PocketBase route. Returns (status, headers, body bytes)."""
+def code(b):
+    return b.get("error", {}).get("code") if isinstance(b, dict) else None
+
+
+def call(gw, app, op, document=None, options=None, extension="pdfium", timeout=120, extra=(), path_query=""):
+    """One extension call made by the app's own PocketBase route. Returns (status, headers, body bytes)."""
     body, headers = multipart(document, options, extra)
-    return http(gw.port, "POST", f"/api/test/addons/{addon}/{op}{path_query}", host_of(app), body, headers=headers,
+    return http(gw.port, "POST", f"/api/test/extensions/{extension}/{op}{path_query}", host_of(app), body, headers=headers,
                 timeout=timeout, raw=True)
 
 
@@ -132,11 +156,11 @@ def dark_pixels(png):
     return dark
 
 
-PROBE = BIN / "addon-probe"
+PROBE = BIN / "extension-probe"
 TIMINGS = []
 
 
-def addon_procs():
+def extension_procs():
     out = []
     for p in Path("/proc").iterdir():
         if p.name.isdigit():
@@ -150,8 +174,8 @@ def addon_procs():
 
 def leftovers(gw):
     """Everything a finished call must not leave: job dirs, processes, files in shared tmp dirs."""
-    found = [str(p) for p in (gw.data / "addons" / "jobs").iterdir()]
-    found += [f"proc {pid}" for pid in addon_procs()]
+    found = [str(p) for p in (gw.data / "extensions" / "jobs").iterdir()]
+    found += [f"proc {pid}" for pid in extension_procs()]
     for d in ("/tmp", "/dev/shm"):
         for p in Path(d).iterdir():
             if 60000 <= p.lstat().st_uid <= 60999:
@@ -160,7 +184,7 @@ def leftovers(gw):
 
 
 def settled(gw, seconds=8):
-    wait_for(lambda: not leftovers(gw), seconds, "add-on scratch to be cleaned")
+    wait_for(lambda: not leftovers(gw), seconds, "extension scratch to be cleaned")
 
 
 class Reader(unittest.TestCase):
@@ -172,7 +196,6 @@ class Reader(unittest.TestCase):
         d = cls.wd.__enter__()
         cls.gw = Gateway(d / "data").start()
         deploy(cls.gw, "reader")
-        grant(cls.gw, "reader")
 
     @classmethod
     def tearDownClass(cls):
@@ -228,7 +251,7 @@ class Reader(unittest.TestCase):
     def test_rendering_thumbnails_images(self):
         png, h = self.ok("render.page", "invoice.pdf", {"page": 1, "region": {"left": 70, "top": 60, "right": 250, "bottom": 100}, "scale": 3})
         self.assertEqual(png_info(png)[:2], (540, 120))
-        self.assertEqual(json.loads(h["addon-meta"])["region"], [70.0, 60.0, 250.0, 100.0])
+        self.assertEqual(json.loads(h["extension-meta"])["region"], [70.0, 60.0, 250.0, 100.0])
         blank, _ = self.ok("render.page", "invoice.pdf", {"page": 1, "region": {"left": 20, "top": 700, "right": 200, "bottom": 780}})
         self.assertEqual(dark_pixels(blank), 0)
         self.assertEqual(png_info(self.ok("render.page", "invoice.pdf", {"page": 2, "dpi": 72})[0])[:2], (792, 612))
@@ -283,7 +306,7 @@ class Reader(unittest.TestCase):
         self.fails(400, "invalid_options", "text.extract", pdf("invoice.pdf"), {"bogus": 1})
         self.fails(400, "invalid_options", "render.page", pdf("invoice.pdf"), {"page": "x"})
         self.fails(404, "unsupported_operation", "pdf.write", pdf("invoice.pdf"))
-        self.fails(404, "unknown_addon", "document.info", pdf("invoice.pdf"), addon="nope")
+        self.fails(404, "unknown_extension", "document.info", pdf("invoice.pdf"), extension="nope")
         self.fails(422, "page_out_of_range", "render.page", pdf("invoice.pdf"), {"page": 3})
         self.fails(422, "page_out_of_range", "render.page", pdf("invoice.pdf"), {"page": 4294967295})
         self.fails(422, "page_out_of_range", "text.extract", pdf("invoice.pdf"), {"pages": 2147483648})
@@ -303,70 +326,146 @@ class Reader(unittest.TestCase):
 
 
 class Grants(unittest.TestCase):
-    def test_one_grant_per_app_off_by_default_and_revocable(self):
+    """Catalogue, grants, declarations, promotion approval, revocation, rollback and host
+    enablement, decided by the gateway on every call (D95)."""
+
+    def call_code(self, gw, app, doc):
+        s, _, b = jcall(gw, app, "document.info", doc)
+        return s if s == 200 else (s, code(b))
+
+    def test_promotion_approval_declarations_and_revocation(self):
         with Workdir() as d:
             gw = Gateway(d / "data").start()
             try:
-                for app in ("alpha", "beta"):
-                    deploy(gw, app)
                 doc = pdf("invoice.pdf")
-                for app in ("alpha", "beta"):
+                deploy_key = None
+                # alpha requires PDFium. Staging grants nothing, and promotion needs a host approval.
+                gw.create_app("alpha", hostname=host_of("alpha"))
+                r1 = stage(gw, "alpha", "1", REQUIRED)
+                self.assertEqual(r1["extensions"]["status"], "approval_required", r1["extensions"])
+                self.assertEqual(gw.api("GET", "/api/v1/apps/alpha/extensions")[2]["extensions"][0]["granted"], False)
+                s, _, b = promote(gw, "alpha", "1")
+                self.assertEqual((s, code(b)), (409, "extension_approval_required"), b)
+                self.assertEqual(b["error"]["details"]["required"], ["pdfium"])
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "ci", "scope": {"type": "app", "app": "alpha"}})
+                self.assertEqual(s, 201, k)
+                deploy_key = k["token"]
+                s, _, b = promote(gw, "alpha", "1", {"pdfium": True}, key=deploy_key)
+                self.assertEqual((s, code(b)), (403, "forbidden_scope"), "an app key never approves")
+                stale = "sha256:" + "0" * 64
+                s, _, b = promote(gw, "alpha", "1", {"pdfium": True}, content_hash=stale)
+                self.assertEqual((s, code(b)), (409, "release_mismatch"))
+                s, _, b = promote(gw, "alpha", "1", {"pdfium": True}, content_hash=r1["content_hash"])
+                self.assertEqual(s, 200, b)
+                self.assertEqual(self.call_code(gw, "alpha", doc), 200)
+                rows = gw.api("GET", "/api/v1/apps/alpha/logs?source=lifecycle&limit=500")[2]["entries"]
+                self.assertTrue([r for r in rows if r["message"] == "Extension granted" and r["fields"].get("approved_with") == "1"], rows)
+
+                # beta declares nothing: an ungranted call is refused, and so is a granted but undeclared one.
+                deploy(gw, "beta", extensions=None)
+                for upload in (doc, doc.ljust(1024 * 1024, b" ")):
                     # A refusal must reach the hook even while it is still writing
                     # a multipart upload larger than the channel's socket buffer.
-                    for upload in (doc, doc.ljust(1024 * 1024, b" ")):
-                        s, _, b = jcall(gw, app, "document.info", upload)
-                        self.assertEqual(s, 403, (app, str(b)[:200]))
-                        self.assertEqual(b["error"]["code"], "addon_not_granted", "off by default")
-                row = [v for v in gw.api("GET", "/api/v1/apps/alpha/variables")[2]["variables"] if v["name"] == SETTING][0]
-                self.assertEqual((row["value"], row["reserved"]), ("off", True))
-                s, _, b = gw.set_vars("alpha", {SETTING: {"value": "yes"}})
-                self.assertEqual(s, 422, b)
-                grant(gw, "alpha")
-                self.assertEqual(jcall(gw, "alpha", "document.info", doc)[0], 200)
-                s, _, b = jcall(gw, "beta", "document.info", doc)
-                self.assertEqual((s, b["error"]["code"]), (403, "addon_not_granted"), "a second app stays refused")
-                cat = gw.host(host_of("alpha"), path="/api/test/addons")[2]["addons"][0]
-                self.assertEqual((cat["id"], cat["api_version"], cat["granted"], cat["available"]), ("pdf-reader", 1, True, True))
+                    self.assertEqual(self.call_code(gw, "beta", upload), (403, "extension_not_granted"))
+                grant(gw, "beta")
+                self.assertEqual(self.call_code(gw, "beta", doc), (403, "extension_not_declared"))
+                grant(gw, "beta", on=False)
+
+                # Runtime discovery reports effective access only when every condition holds.
+                cat = gw.host(host_of("alpha"), path="/api/test/extensions")[2]["extensions"][0]
+                self.assertEqual((cat["id"], cat["declared"], cat["granted"], cat["enabled"], cat["available"], cat["effective"]),
+                                 ("pdfium", "required", True, True, True, True))
                 self.assertEqual(len(cat["operations"]), 16)
-                self.assertFalse(gw.host(host_of("beta"), path="/api/test/addons")[2]["addons"][0]["granted"])
-                # D94: granted and refused calls are lifecycle entries, without content.
+                self.assertEqual(cat["formats"], [{"name": "PDF", "mime": "application/pdf"}])
+                self.assertNotIn("setting", cat)
+                beta = gw.host(host_of("beta"), path="/api/test/extensions")[2]["extensions"][0]
+                self.assertEqual((beta["effective"], beta["declared"]), (False, None))
+
+                # Calls are lifecycle entries, without content.
                 rows = gw.api("GET", "/api/v1/apps/alpha/logs?source=lifecycle&limit=500")[2]["entries"]
-                calls = [r["fields"] for r in rows if r["message"].startswith("Add-on call")]
-                self.assertEqual(sorted(c["status"] for c in calls), [200, 403, 403])
-                self.assertTrue(all(c["addon"] == "pdf-reader" and c["operation"] == "document.info" for c in calls), calls)
-                self.assertTrue(all(c.get("code") == "addon_not_granted" for c in calls if c["status"] == 403))
+                calls = [r["fields"] for r in rows if r["message"].startswith("Extension call")]
+                self.assertTrue(all(c["extension"] == "pdfium" and c["operation"] == "document.info" for c in calls), calls)
                 self.assertTrue(all("duration_ms" in c for c in calls))
                 self.assertEqual([c["output_bytes"] > 0 for c in calls if c["status"] == 200], [True])
-                beta = gw.api("GET", "/api/v1/apps/beta/logs?source=lifecycle&limit=500")[2]["entries"]
-                self.assertEqual([r["fields"]["status"] for r in beta if r["message"].startswith("Add-on call")], [403] * 3)
+                beta_rows = gw.api("GET", "/api/v1/apps/beta/logs?source=lifecycle&limit=500")[2]["entries"]
+                self.assertEqual(sorted(r["fields"].get("code") for r in beta_rows if r["message"].startswith("Extension call")),
+                                 ["extension_not_declared", "extension_not_granted", "extension_not_granted"])
                 self.assertNotIn("INV-2026-0042", json.dumps(rows))
-                grant(gw, "alpha", "off")
-                s, _, b = jcall(gw, "alpha", "document.info", doc)
-                self.assertEqual((s, b["error"]["code"]), (403, "addon_not_granted"), "revocation blocks the next call")
+
+                # Revocation blocks the next call; the app keeps running and reports it.
+                before = worker_pid(gw.app_port("alpha"))
+                grant(gw, "alpha", on=False)
+                self.assertEqual(self.call_code(gw, "alpha", doc), (403, "extension_not_granted"))
+                app = gw.api("GET", "/api/v1/apps/alpha")[2]
+                self.assertEqual(app["unsatisfied_extensions"], ["pdfium"])
+                self.assertEqual(worker_pid(gw.app_port("alpha")), before, "not restarted")
                 grant(gw, "alpha")
-                self.assertEqual(jcall(gw, "alpha", "document.info", doc)[0], 200)
-                s, _, _ = gw.set_vars("alpha", {SETTING: None})  # deleting the setting revokes
-                self.assertEqual(s, 200)
-                self.assertEqual(jcall(gw, "alpha", "document.info", doc)[0], 403)
+                self.assertEqual(self.call_code(gw, "alpha", doc), 200)
+
+                # Host disablement needs confirmation while a release requires it, and wins over the grant.
+                s, _, b = gw.api("PATCH", "/api/v1/extensions/pdfium", {"enabled": False})
+                self.assertEqual((s, code(b)), (409, "extension_in_use"))
+                self.assertEqual(gw.api("PATCH", "/api/v1/extensions/pdfium", {"enabled": False, "confirm": True})[0], 200)
+                self.assertEqual(self.call_code(gw, "alpha", doc), (403, "extension_disabled"))
+                cat = gw.host(host_of("alpha"), path="/api/test/extensions")[2]["extensions"][0]
+                self.assertEqual((cat["enabled"], cat["effective"]), (False, False))
+                self.assertEqual(gw.api("PATCH", "/api/v1/extensions/pdfium", {"enabled": True})[0], 200)
+                self.assertEqual(self.call_code(gw, "alpha", doc), 200)
+
+                # Release 2 removes the declaration: an app key promotes it, access goes, the grant stays.
+                stage(gw, "alpha", "2", None)
+                s, _, b = promote(gw, "alpha", "2", key=deploy_key)
+                self.assertEqual(s, 200, b)
+                self.assertEqual(self.call_code(gw, "alpha", doc), (403, "extension_not_declared"))
+                ext = gw.api("GET", "/api/v1/apps/alpha/extensions")[2]["extensions"][0]
+                self.assertEqual(ext["state"], "granted_not_declared")
+                # Release 3 reintroduces it: the existing grant is reused without approval.
+                r3 = stage(gw, "alpha", "3", {"pdfium": "optional"})
+                self.assertEqual(r3["extensions"]["items"][0]["change"], "new")
+                self.assertEqual(promote(gw, "alpha", "3", key=deploy_key)[0], 200)
+                self.assertEqual(self.call_code(gw, "alpha", doc), 200)
+                # Rollback to release 1 after a revocation: the grant is not restored automatically.
+                grant(gw, "alpha", on=False)
+                s, _, b = promote(gw, "alpha", "1", key=deploy_key)
+                self.assertEqual((s, code(b)), (409, "extension_approval_required"), b)
+                self.assertEqual(gw.api("GET", "/api/v1/apps/alpha/active")[2]["active_version"], "3")
+                self.assertEqual(promote(gw, "alpha", "1", {"pdfium": True})[0], 200)
+                self.assertEqual(self.call_code(gw, "alpha", doc), 200)
+
+                # An optional extension declined by an automated deploy: promoted, not granted.
+                gw.create_app("gamma", hostname=host_of("gamma"))
+                stage(gw, "gamma", "1", {"pdfium": "optional", "office-oxide": "optional"})
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "ci", "scope": {"type": "app", "app": "gamma"}})
+                s, _, b = promote(gw, "gamma", "1", {"pdfium": False}, key=k["token"])
+                self.assertEqual(s, 200, b)
+                self.assertEqual(self.call_code(gw, "gamma", doc), (403, "extension_not_granted"))
+                cat = gw.host(host_of("gamma"), path="/api/test/extensions")[2]["extensions"]
+                self.assertEqual([(c["id"], c["declared"], c["effective"]) for c in cat], [("pdfium", "optional", False)])
+
+                # The host catalogue sees all of it.
+                host = gw.api("GET", "/api/v1/extensions")[2]["extensions"][0]
+                self.assertEqual((host["available"], host["enabled"], host["granted_apps"]), (True, True, ["alpha"]))
+                self.assertEqual({a["app"]: a["requirement"] for a in host["declaring_apps"]}, {"alpha": "required", "gamma": "optional"})
+
                 # The channel is the only new destination: every other connect stays refused.
-                grant(gw, "alpha")
-                for url in ("http://127.255.255.254:8080/v1/addons", "http://127.0.0.1:1/", "http://127.255.255.253/"):
+                for url in ("http://127.255.255.254:8080/v1/extensions", "http://127.0.0.1:1/", "http://127.255.255.253/"):
                     err = gw.host(host_of("alpha"), path="/api/test/channel?url=" + url)[2]
                     self.assertIn("permission denied", err.get("error", ""), url)
                 self.assertEqual(gw.host(host_of("alpha"), path="/api/test/env")[2]["url"], "http://127.255.255.254")
+                self.assertNotIn("INV-2026-0042", gw.log_tail(10**6))
             finally:
                 gw.stop()
 
 
 class Isolation(unittest.TestCase):
-    """The launcher's `addon` mode under an add-on identity, probed from inside (D94)."""
+    """The launcher's `extension` mode under an extension identity, probed from inside (D95)."""
 
     def run_probe(self, commands, uid=60005, memory=512 << 20, cpu=20, landlock=None, job=None, expect=0):
         with Workdir() as d:
             job = job or d / "job"
             job.mkdir(exist_ok=True)
             os.chown(job, uid, uid)
-            p = subprocess.run([str(LAUNCHER), "addon", str(PROBE), str(job), str(memory), str(cpu), landlock or LANDLOCK],
+            p = subprocess.run([str(LAUNCHER), "extension", str(PROBE), str(job), str(memory), str(cpu), landlock or LANDLOCK],
                                input="\n".join(commands) + "\n", capture_output=True, text=True, timeout=60, preexec_fn=as_app(uid))
             if expect is not None:
                 self.assertEqual(p.returncode, expect, p.stderr)
@@ -439,27 +538,26 @@ class Isolation(unittest.TestCase):
             with Workdir() as d:
                 (d / "job").mkdir()
                 os.chown(d / "job", uid, uid)
-                p = subprocess.run([str(LAUNCHER), "addon", str(PROBE), str(d / "job"), *args], input="id\n", capture_output=True,
+                p = subprocess.run([str(LAUNCHER), "extension", str(PROBE), str(d / "job"), *args], input="id\n", capture_output=True,
                                    text=True, timeout=30, preexec_fn=as_app(uid))
                 self.assertEqual((p.returncode, p.stdout), (125, ""), p.stderr)
-        refused(["536870912", "20", "off"], uid=APP_ID_MIN + 3)  # an app identity is not an add-on identity
+        refused(["536870912", "20", "off"], uid=APP_ID_MIN + 3)  # an app identity is not an extension identity
         refused(["536870912", "20", "off"], uid=59999)
         refused(["1000", "20", "off"])
         refused(["536870912", "0", "off"])
         refused(["536870912", "20", "maybe"])
         if LANDLOCK_ABI == 0:
             refused(["536870912", "20", "on"])  # asked for Landlock, none available: no fallback
-        p = subprocess.run([str(LAUNCHER), "addon", "relative", "/tmp", "536870912", "20", "off"], capture_output=True, text=True, preexec_fn=as_app(60005))
+        p = subprocess.run([str(LAUNCHER), "extension", "relative", "/tmp", "536870912", "20", "off"], capture_output=True, text=True, preexec_fn=as_app(60005))
         self.assertEqual(p.returncode, 125)
 
 
 class Lifecycle(unittest.TestCase):
     def test_timeout_cancellation_concurrency_and_cleanup(self):
         with Workdir() as d:
-            gw = Gateway(d / "data", env={env_name("ADDON_TIMEOUT_SECONDS"): "3"}).start()
+            gw = Gateway(d / "data", env={env_name("EXTENSION_TIMEOUT_SECONDS"): "3"}).start()
             try:
                 deploy(gw, "life")
-                grant(gw, "life")
                 self.assertEqual(jcall(gw, "life", "document.info", pdf("invoice.pdf"))[0], 200)
                 before = worker_pid(gw.app_port("life"))
                 slow = pdf("slow.pdf")
@@ -472,7 +570,7 @@ class Lifecycle(unittest.TestCase):
                 s, _, b = jcall(gw, "life", "render.page", slow, {"page": 1, "scale": 1}, path_query="?timeout=1")
                 self.assertEqual(s, 599, b)
                 settled(gw)
-                # Two calls fill the add-on's concurrency; a third is refused at once, never queued.
+                # Two calls fill the extension's concurrency; a third is refused at once, never queued.
                 from concurrent.futures import ThreadPoolExecutor
                 with ThreadPoolExecutor(3) as ex:
                     futures = []
@@ -487,7 +585,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(worker_pid(gw.app_port("life")), before)
                 # A job directory left by a dead gateway is swept at start.
                 gw.stop()
-                stale = gw.data / "addons" / "jobs" / "stale"
+                stale = gw.data / "extensions" / "jobs" / "stale"
                 stale.mkdir()
                 (stale / "x").write_text("synthetic")
                 gw.start()

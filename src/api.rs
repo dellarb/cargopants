@@ -484,6 +484,39 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         put(activate).with_state(p.clone()),
     );
+    // D95: trusted extensions. The catalogue, host enablement and grants are host-only; an app
+    // key with a release view permission reads its own app's extension status.
+    r.add(
+        "GET",
+        "/api/v1/extensions",
+        &[Host],
+        get(crate::extensions::admin::list).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/extensions/{extension}",
+        &[Host],
+        patch(crate::extensions::admin::set_enabled).with_state(p.clone()),
+    );
+    r.add_release(
+        "GET",
+        "/api/v1/apps/{id}/extensions",
+        AppPermission::Deploy,
+        Some(AppPermission::UploadReleases),
+        get(crate::extensions::admin::app_view).with_state(p.clone()),
+    );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/extensions/{extension}",
+        &[Host],
+        put(crate::extensions::admin::grant).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/extensions/{extension}",
+        &[Host],
+        delete(crate::extensions::admin::revoke).with_state(p.clone()),
+    );
     // D83: backup policy is host-only; an app's own backups need Administer on that app.
     r.add(
         "GET",
@@ -2667,6 +2700,7 @@ async fn list_apps(
             ))
         })
         .await?;
+    let snap = p.extension_snapshot().await?;
     let apps: Vec<Value> = rows
         .iter()
         .filter(|r| match &caller {
@@ -2678,7 +2712,12 @@ async fn list_apps(
         })
         .map(|r| {
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            p.app_json(r, settings.remove(&r.id).as_ref(), n)
+            p.app_json(
+                r,
+                settings.remove(&r.id).as_ref(),
+                n,
+                snap.unsatisfied(&r.id),
+            )
         })
         .collect();
     Ok(ok(json!({"apps": apps})))
@@ -3447,15 +3486,7 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
     let _ = p;
     let by_name: HashMap<&str, &db::VarRow> = rows.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut out = Vec::new();
-    let grants: Vec<String> = crate::addons::CATALOGUE
-        .iter()
-        .map(|a| a.setting())
-        .collect();
-    for name in SETTINGS_NOW
-        .iter()
-        .copied()
-        .chain(grants.iter().map(String::as_str))
-    {
+    for name in SETTINGS_NOW.iter().copied() {
         let (value, at) = match by_name.get(name) {
             Some(r) => (r.value.clone().unwrap_or_default(), r.updated_at.clone()),
             None => (
@@ -3466,7 +3497,6 @@ fn variables_json(p: &Platform, app: &db::AppRow, rows: &[db::VarRow]) -> Vec<Va
                     "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".into(),
                     "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => "off".into(),
                     "PLATFORM_NOTIFY" => "on".into(),
-                    _ if crate::addons::grant_for(name).is_some() => "off".into(),
                     _ => DEFAULT_IDLE_SECONDS.to_string(),
                 },
                 app.created_at.clone(),
@@ -3531,8 +3561,7 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "PLATFORM_HOSTNAME no longer exists: hostnames are managed with POST/DELETE /api/v1/apps/{id}/hostnames and PUT /api/v1/apps/{id}/primary-hostname (D51)",
         ));
     }
-    let addon_grant = crate::addons::grant_for(name);
-    if !SETTINGS_NOW.contains(&name) && addon_grant.is_none() {
+    if !SETTINGS_NOW.contains(&name) {
         return Err(reserved_err(
             name,
             unprocessable,
@@ -3555,8 +3584,6 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "PLATFORM_MODE" => set("on-demand".into()),
             "PLATFORM_ADMIN_UI" | "PLATFORM_EGRESS" | "PLATFORM_LAN_EGRESS" => set("off".into()),
             "PLATFORM_NOTIFY" => set("on".into()),
-            // D94: deleting a grant revokes it (the default is off).
-            _ if addon_grant.is_some() => set("off".into()),
             _ => db::VarChange {
                 name: name.into(),
                 op: db::VarOp::Delete,
@@ -3631,15 +3658,6 @@ pub(crate) fn reserved_change(name: &str, entry: &Value) -> Result<db::VarChange
             "validation_failed",
             "PLATFORM_LAN_EGRESS must be off or on",
         )),
-        // D94: one grant per app per add-on, nothing finer: `on` or `off`.
-        _ if addon_grant.is_some() && !matches!(w.value.as_str(), "off" | "on") => {
-            Err(reserved_err(
-                name,
-                unprocessable,
-                "validation_failed",
-                &format!("{name} must be off or on"),
-            ))
-        }
         "PLATFORM_NOTIFY" if !matches!(w.value.as_str(), "off" | "on") => Err(reserved_err(
             name,
             unprocessable,
@@ -3882,7 +3900,6 @@ async fn apply_app_variables(
                 "PLATFORM_STORAGE_ALLOWANCE" | "PLATFORM_MEMORY_LIMIT" => "unlimited".to_string(),
                 "PLATFORM_NOTIFY" => "on".to_string(),
                 "PLATFORM_IDLE_TIMEOUT" => DEFAULT_IDLE_SECONDS.to_string(),
-                _ if crate::addons::grant_for(name).is_some() => "off".to_string(),
                 _ => return None,
             })
         };
@@ -4112,7 +4129,14 @@ async fn upload_release(
     // Detached: a dropped connection never leaves a half-published release.
     let (created, v) = tokio::spawn(async move {
         let _permit = permit;
-        p.upload_release(app, key, body, note, format).await
+        let app_id = app.id.clone();
+        let (created, mut v) = p.upload_release(app, key, body, note, format).await?;
+        // D95: the stored release's extension requirements, as the release list shows them.
+        if let Some(version) = v["release"]["version"].as_str().map(str::to_string) {
+            let views = p.release_extension_views(&app_id, vec![version]).await?;
+            v["release"]["extensions"] = views.into_iter().next().unwrap_or_default();
+        }
+        Ok::<_, ApiError>((created, v))
     })
     .await
     .map_err(|e| ApiError::internal("upload task", e))??;
@@ -4147,6 +4171,12 @@ async fn get_active(
 #[serde(deny_unknown_fields)]
 struct ActivateReq {
     version: String,
+    /// D95: binds the request to the exact immutable release the caller inspected.
+    #[serde(default)]
+    content_hash: Option<String>,
+    /// D95: per extension, grant (`true`, host keys only) or decline (`false`) with this promotion.
+    #[serde(default)]
+    extension_approvals: std::collections::BTreeMap<String, bool>,
 }
 
 async fn activate(
@@ -4160,7 +4190,22 @@ async fn activate(
             "version must match ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ without `..`",
         ));
     }
+    if req.extension_approvals.len() > crate::extensions::requirements::MAX_DECLARATIONS {
+        return Err(ApiError::bad_request(
+            "extension_approvals holds at most one entry per declared extension",
+        ));
+    }
     let key = app_key_of(&caller);
-    let v = p.activate(id, req.version, key).await?;
+    let v = p
+        .activate(
+            id,
+            req.version,
+            key,
+            crate::activation::Approval {
+                content_hash: req.content_hash,
+                extensions: req.extension_approvals,
+            },
+        )
+        .await?;
     Ok(ok(v))
 }

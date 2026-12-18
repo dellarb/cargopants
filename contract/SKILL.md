@@ -518,14 +518,19 @@ operation on the same app is running: wait and re-read state.
 
 - Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked, ≤ 10,000 entries, ≤ 128 MiB per
   file (defaults). Validation and extraction must finish within 30 s.
-- **PDF Reader (D94)** is off by default. Only a host can PATCH
-  `/api/v1/apps/$APP/variables` with
-  `{"variables":{"PLATFORM_ADDON_PDF_READER":{"value":"on"}}}`.
-  In a serving hook, use `$os.getenv("PLATFORM_ADDON_URL")` as the base for
-  `GET /v1/addons` (check `granted`, `available`, operations and limits) and
-  `POST /v1/addons/pdf-reader/render.page` (multipart file `document` and
-  text `options` such as `{"page":1,"scale":1}`, returns PNG). No egress
-  or key required. Keep this channel private. Grants stay local on restore.
+- **Trusted extensions (D95).** Declare what a release uses in `manifest.json`:
+  `"extensions": {"pdfium": "required"}` (or `"optional"`). Only a host can
+  grant one (`PUT /api/v1/apps/$APP/extensions/pdfium`); an app key cannot.
+  Promoting a release with a new required extension answers `409
+  extension_approval_required` until a host promotes it with
+  `"extension_approvals": {"pdfium": true}`; an app key may send `false` to
+  decline optional ones. `409 extension_unavailable` cannot be approved away.
+  `GET /api/v1/apps/$APP/extensions` shows grants, declarations and effective
+  access. In a serving hook, use `$os.getenv("PLATFORM_EXTENSION_URL")` as the
+  base for `GET /v1/extensions` (use a feature only when `effective` is true)
+  and `POST /v1/extensions/pdfium/render.page` (multipart file `document` and
+  text `options` such as `{"page":1,"scale":1}`, returns PNG). No egress or key
+  required. Keep this channel private. Grants stay local on restore.
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS

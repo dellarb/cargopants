@@ -114,11 +114,12 @@ class Portability(unittest.TestCase):
                                        "PLATFORM_IDLE_TIMEOUT": {"value": "2"},
                                        "PLATFORM_MEMORY_LIMIT": {"value": "268435456"},
                                        "PLATFORM_STORAGE_ALLOWANCE": {"value": allow},
-                                       "PLATFORM_ADDON_PDF_READER": {"value": "on"},
                                        # D66: carried unless overridden.
                                        "PLATFORM_LAN_EGRESS": {"value": "on"},
                                        "PLATFORM_ADMIN_UI": {"value": "on"}})
         self.assertEqual(s, 200, b)
+        # D95: a host grant, which no archive carries.
+        self.assertEqual(gw.api("PUT", "/api/v1/apps/notes/extensions/pdfium")[0], 200)
         s, _, b = gw.activate("notes", "1.0.0")
         self.assertEqual(s, 200, b)
         self.assertEqual(gw.host(HOST)[0], 200)
@@ -272,7 +273,7 @@ class Portability(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 meta = json.loads(z.read("backup.json"))
                 self.assertEqual((meta["release"], meta["variables"], meta["data"]), ("1.0.0", True, True))
-                self.assertNotIn("PLATFORM_ADDON_PDF_READER", meta["platform_settings"])
+                self.assertFalse([k for k in meta["platform_settings"] if "EXTENSION" in k or "ADDON" in k], meta["platform_settings"])
                 self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
                 self.assertEqual(meta["platform_settings"]["PLATFORM_LAN_EGRESS"], "on")
                 self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
@@ -294,7 +295,8 @@ class Portability(unittest.TestCase):
             self.assertNotEqual((src.data / "platform.key").read_bytes(), (dst.data / "platform.key").read_bytes())
             sibling = self.setup_sibling(dst)
             started = time.monotonic()
-            # An archive supplied by another host cannot grant an add-on.
+            # An archive supplied by another host cannot grant an extension, even with the
+            # pre-D95 grant setting written into it by hand.
             forged = rebuild_zip(blob, meta_patch={"platform_settings": {
                 **meta["platform_settings"], "PLATFORM_ADDON_PDF_READER": "on"}})
             s, _, imported = import_app(dst, forged)
@@ -313,10 +315,13 @@ class Portability(unittest.TestCase):
             self.assertNotIn(SECRET, json.dumps(variables))
             vars_by_name = {v["name"]: v for v in variables["variables"]}
             for k, v in {"PLATFORM_ADMIN_UI": "on", "PLATFORM_EGRESS": "off",
-                         "PLATFORM_LAN_EGRESS": "on", "PLATFORM_ADDON_PDF_READER": "off",
+                         "PLATFORM_LAN_EGRESS": "on",
                          "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
                          "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():
                 self.assertEqual(vars_by_name[k]["value"], v)
+            self.assertNotIn("PLATFORM_ADDON_PDF_READER", vars_by_name)
+            ext = dst.api("GET", "/api/v1/apps/notes/extensions", key=DEST_KEY)[2]["extensions"]
+            self.assertFalse(next(e["granted"] for e in ext if e["id"] == "pdfium"), "an import never grants")
             releases = dst.api("GET", "/api/v1/apps/notes/releases", key=DEST_KEY)[2]["releases"]
             self.assertEqual([(r["version"], r["active"], r["content_hash"]) for r in releases],
                              [("1.0.0", False, tree_hash(vanilla / "release"))])

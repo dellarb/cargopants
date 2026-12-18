@@ -73,7 +73,7 @@ async fn route_table_equals_the_implemented_part_of_the_contract() {
         served, implemented,
         "routes served != operations marked implemented (method, path, scopes)"
     );
-    // The add-on operation blocks below are served alongside the core operations.
+    // The extension operation blocks below are served alongside the core operations.
     for (path, item) in h.spec["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             if let Some(phase) = op.get("x-phase") {
@@ -2112,7 +2112,6 @@ async fn variables_secrets_and_reserved_settings() {
         "PLATFORM_EGRESS",
         "PLATFORM_EXEC_TIMEOUT",
         "PLATFORM_IDLE_TIMEOUT",
-        "PLATFORM_ADDON_PDF_READER",
         "PLATFORM_LAN_EGRESS",
         "PLATFORM_MEMORY_LIMIT",
         "PLATFORM_MODE",
@@ -2373,7 +2372,8 @@ async fn variables_secrets_and_reserved_settings() {
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "reserved_variable"));
     for (name, want) in [
         ("PLATFORM_EGRESS", "validation_failed"),
-        ("PLATFORM_ADDON_PDF_READER", "validation_failed"),
+        // D95: the pre-extension grant setting no longer exists; grants have their own API.
+        ("PLATFORM_ADDON_PDF_READER", "reserved_variable"),
         ("PLATFORM_LAN_EGRESS", "validation_failed"),
         ("PLATFORM_MEMORY_LIMIT", "validation_failed"),
         ("PLATFORM_NOTIFY", "validation_failed"),

@@ -7,7 +7,7 @@
 //! connecting to that exact destination — injected over the worker's file descriptor
 //! (`SECCOMP_ADDFD_FLAG_SETFD`), or with `EACCES`. The worker's own call is never executed, so
 //! an address it changes after the check is never used. With egress off only the private
-//! add-on socketpair is available (D94). No namespace or host Docker privilege is involved; the broker
+//! extension socketpair is available (D95). No namespace or host Docker privilege is involved; the broker
 //! thread takes the worker's file-system identity (`setfsuid`, D49) to read the call's
 //! arguments through `/proc/<pid>`, which the kernel grants only to the same uid.
 //!
@@ -40,10 +40,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// D94: the private add-on channel. A `connect(2)` to exactly this destination is answered
-/// with a socketpair whose far end the gateway serves (src/addons); it is reserved loopback
+/// D95: the private extension channel. A `connect(2)` to exactly this destination is answered
+/// with a socketpair whose far end the gateway serves (src/extensions); it is reserved loopback
 /// space no other service uses, and the broker answers it before any egress decision.
-pub const ADDON_CHANNEL: SocketAddr =
+pub const EXTENSION_CHANNEL: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 255, 255, 254)), 80);
 /// What the broker calls with the gateway's end of a new channel connection.
 pub type ChannelOpener = Arc<dyn Fn(UnixStream) + Send + Sync>;
@@ -471,7 +471,7 @@ pub fn spawn_broker(
     spawn_broker_with(app, listener, policy, net, on_block, None)
 }
 
-/// [`spawn_broker`] with the private add-on channel (D94): a connect to [`ADDON_CHANNEL`] is
+/// [`spawn_broker`] with the private extension channel (D95): a connect to [`EXTENSION_CHANNEL`] is
 /// served through `channel`, or refused when there is none.
 pub fn spawn_broker_with(
     app: String,
@@ -675,9 +675,9 @@ fn handle(
         }
         return;
     }
-    // D94: the one destination that is not the outside world. Decided on the address the
+    // D95: the one destination that is not the outside world. Decided on the address the
     // worker asked for, before any egress decision, and only for a TCP stream socket.
-    if caller.dest == Some(ADDON_CHANNEL) && caller.proto == Some(Proto::Tcp) {
+    if caller.dest == Some(EXTENSION_CHANNEL) && caller.proto == Some(Proto::Tcp) {
         match channel {
             Some(open) => open_channel(listener, req, caller.flags, open),
             None => respond(listener, req.id, libc::ECONNREFUSED),
@@ -708,7 +708,7 @@ fn handle(
     }
 }
 
-/// D94: connect the worker's socket to a fresh socketpair, one end its own descriptor and the
+/// D95: connect the worker's socket to a fresh socketpair, one end its own descriptor and the
 /// other served by the gateway. The connect completes at once; there is no address to change.
 fn open_channel(listener: RawFd, req: &Notif, flags: i32, open: &ChannelOpener) {
     let Ok((theirs, ours)) = UnixStream::pair() else {

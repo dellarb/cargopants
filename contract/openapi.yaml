@@ -94,6 +94,7 @@ tags:
   - name: portability
   - name: notifications
   - name: backups
+  - name: extensions
 security:
   - bearerKey: []
   - sessionCookie: []
@@ -1127,6 +1128,22 @@ paths:
         keeps the app lock until it finishes. Poll `GET .../active` and match
         the attempt ID in `intent` or `last`. Expired preflight can leave no
         record for that ID.
+
+        Extension requirements (D95) are part of the preflight, evaluated
+        under the app lock: `409 release_mismatch` when `content_hash` is sent
+        and differs from the stored release; `422 extension_approval_invalid`
+        when `extension_approvals` names an extension the release does not
+        declare or the host does not have; `403 forbidden_scope` when an app
+        key approves (`true`) anything (app keys may decline with `false` and
+        promote within existing grants); `409 extension_unavailable` when a
+        required extension is unknown, unavailable or disabled on this host
+        (approval cannot override it); `409 extension_approval_required` when
+        a required extension is not granted and not approved. Both 409s carry
+        `details.required`, `optional`, `unavailable`, `disabled` and
+        `unknown` (extension IDs). Optional extensions never block. Grants a
+        host approves are written in the same transaction that makes the
+        release active, so a failed or reverted activation leaves none. The
+        unchanged-version answer evaluates nothing.
       x-status: implemented
       x-phase: 2
       x-scopes: [host, app]
@@ -1143,6 +1160,18 @@ paths:
               required: [version]
               properties:
                 version: {$ref: "#/components/schemas/Version"}
+                content_hash:
+                  type: string
+                  pattern: "^sha256:[0-9a-f]{64}$"
+                  description: D95. Binds the request to the exact release the caller inspected.
+                extension_approvals:
+                  type: object
+                  maxProperties: 32
+                  description: |
+                    D95. Per declared extension ID, `true` grants it to the
+                    app when this activation commits (host keys only) and
+                    `false` declines it.
+                  additionalProperties: {type: boolean}
       responses:
         "200":
           description: Activated, or `unchanged` for the same healthy version.
@@ -1160,6 +1189,178 @@ paths:
           description: "`activation_timeout`. Poll GET /active for the matching attempt."
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/extensions:
+    get:
+      tags: [extensions]
+      operationId: listExtensions
+      summary: The trusted extension catalogue with host status (D95). Host only.
+      description: |
+        Every extension bundled in this image, with its metadata, formats,
+        operations and limits, whether its worker passes the isolation
+        preflight on this host (`available`), whether the host enabled it
+        (`enabled`, default true), the apps granted it and the apps whose
+        active release declares it. No path, executable or isolation detail
+        is exposed.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: The catalogue.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [extensions]
+                properties:
+                  extensions:
+                    type: array
+                    items: {$ref: "#/components/schemas/HostExtension"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/v1/extensions/{extension}:
+    parameters:
+      - $ref: "#/components/parameters/ExtensionIdPath"
+    patch:
+      tags: [extensions]
+      operationId: setExtensionEnabled
+      summary: Enable or disable an extension for the whole host (D95). Host only.
+      description: |
+        Disabling refuses the next call of every app (`403
+        extension_disabled`) without stopping any app; a call already running
+        finishes. When active releases require the extension, the request
+        needs `confirm: true`, otherwise it is `409 extension_in_use` with
+        `details.apps`. Those apps keep running and report the extension in
+        `unsatisfied_extensions`. Unknown IDs are `404 extension_not_found`.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+                confirm: {type: boolean, description: Acknowledge that running apps that require it will be degraded.}
+      responses:
+        "200":
+          description: The stored setting.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, enabled, affected_apps]
+                properties:
+                  id: {$ref: "#/components/schemas/ExtensionId"}
+                  enabled: {type: boolean}
+                  affected_apps: {type: array, items: {$ref: "#/components/schemas/AppId"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+  /api/v1/apps/{id}/extensions:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    get:
+      tags: [extensions]
+      operationId: getAppExtensions
+      summary: This app's extension grants, declarations and effective access (D95).
+      description: |
+        One entry per registered extension, plus any extension the active
+        release declares that this host does not have. `state` is one of
+        `required_granted`, `required_not_granted`, `required_unavailable`,
+        `optional_granted`, `optional_not_granted`, `optional_unavailable`,
+        `granted_not_declared`, `not_declared`, `disabled` or `unknown`.
+        `effective` is true only when the extension is available, enabled,
+        granted and declared by the active release. `unsatisfied` lists
+        required extensions the active release cannot use (the app keeps
+        running). Read-only for app keys.
+
+        The app calls extensions on its private channel (`PLATFORM_EXTENSION_URL`,
+        `GET /v1/extensions` and `POST /v1/extensions/{extension}/{operation}`,
+        not part of this API). Its refusals, checked in this order on every call:
+        `404 unknown_extension`, `403 extension_disabled`, `403
+        extension_not_granted`, `403 extension_not_declared`, `404
+        unsupported_operation`, then `503 extension_unavailable` when the worker
+        cannot be isolated.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host, app]
+      x-app-permission: deploy
+      x-app-permission-also: upload_releases
+      responses:
+        "200":
+          description: The app's extension status.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppExtensions"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/apps/{id}/extensions/{extension}:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - $ref: "#/components/parameters/ExtensionIdPath"
+    put:
+      tags: [extensions]
+      operationId: grantExtension
+      summary: Grant an extension to this app (D95). Host only.
+      description: |
+        Idempotent (`changed: false` when already granted). A grant persists
+        independently of releases; it gives access only while the active
+        release declares the extension and the host has it enabled. Holds the
+        app lock (`409 operation_in_progress` during an activation). Unknown
+        IDs are `404 extension_not_found`.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's status for this extension after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExtensionGrantChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+    delete:
+      tags: [extensions]
+      operationId: revokeExtension
+      summary: Revoke an extension from this app (D95). Host only.
+      description: |
+        The next call is refused (`403 extension_not_granted`); a call already
+        running finishes. The app keeps running; a release that requires the
+        extension is reported in `unsatisfied_extensions`. A later promotion
+        never restores a revoked grant without a new host approval.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's status for this extension after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExtensionGrantChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
   /api/v1/apps/{id}/variables:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -1210,12 +1411,7 @@ paths:
         start_failed`. Deleting a variable the active release lists in
         `required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names
         (`403 reserved_variable`). Host keys may write the supported
-        settings `PLATFORM_ADDON_PDF_READER` (D94, off by default,
-        `on` grants this app all PDF Reader operations through its private
-        channel without enabling network access. Deletion resets to `off`.
-        Changes apply on the next call without restarting PocketBase.
-        Grants stay local on restore and are never imported),
-        `PLATFORM_MODE`,
+        settings `PLATFORM_MODE`,
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
         `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
         `PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated
@@ -1295,10 +1491,13 @@ paths:
         entries (`app.worker_started`, `app.worker_stopped`,
         `app.start_failed`, `app.crashed`) carry `fields.reason`, a short
         stable token naming the initiator of the transition (D55); the
-        same token appears in the message. Trusted add-on calls (D94) are
-        lifecycle entries `Add-on call` / `Add-on call refused` with
-        `fields.addon`, `operation`, `status`, `code`, `output_bytes` and
-        `duration_ms`; no document content or options.
+        same token appears in the message. Trusted extension calls (D95) are
+        lifecycle entries `Extension call` / `Extension call refused` with
+        `fields.extension`, `operation`, `status`, `code`, `output_bytes` and
+        `duration_ms`; no document content or options. Grant changes
+        (`Extension granted` / `Extension revoked`, with `approved_with` for a
+        promotion approval) and host enablement changes (`Extension enabled|disabled
+        on this host`) are lifecycle entries in each affected app's log.
       x-status: implemented
       x-phase: 3
       x-scopes: [host, app]
@@ -1887,7 +2086,7 @@ paths:
         choose which of the archive's optional parts are restored (default: all
         it holds; asking for a part it lacks is 400). Configuration
         is always restored, subject to explicit security overrides.
-        Local add-on grants are outside the archive and stay unchanged (D94).
+        Extension grants are outside the archive and stay unchanged (D95).
         Omitting Data retains the current database and managed identity.
         Omitting Variables retains existing ordinary variables and secrets.
         The original tree and saved database state allow rollback of every
@@ -2667,6 +2866,11 @@ components:
       in: path
       required: true
       schema: {$ref: "#/components/schemas/AppId"}
+    ExtensionIdPath:
+      name: extension
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/ExtensionId"}
     BackupIdPath:
       name: backup
       in: path
@@ -2717,10 +2921,10 @@ components:
       description: "`forbidden_scope`, `reserved_variable`, `csrf_failed`."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     NotFound:
-      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint)."
+      description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `extension_not_found` (D95: not in this host's catalogue), `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime), `extension_in_use` (D95: disabling an extension active releases require, without `confirm`), `extension_unavailable` and `extension_approval_required` (D95: promotion blocked by extension requirements), `release_mismatch` (D95: `content_hash` differs from the stored release)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -2739,6 +2943,7 @@ components:
         complete; the previous runtime, release, data and variables were put
         back), `superuser_invalid`,
         `confirmation_mismatch`, `activation_failed`,
+        `extension_approval_invalid` (D95),
         `restart_failed`, `integrity_failed`,
         `undeployed`, `restore_failed` (the archive did not validate or the
         restored pair did not start; the previous pair was put back, D59).
@@ -2779,6 +2984,146 @@ components:
       minLength: 3
       maxLength: 32
       pattern: "^[a-z][a-z0-9-]{1,30}[a-z0-9]$"
+    ExtensionId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: "^[a-z](?:-?[a-z0-9])*$"
+      description: "D95: the engine's own name, e.g. `pdfium`. Lowercase letters, digits and single hyphens."
+    ExtensionFormat:
+      type: object
+      additionalProperties: false
+      required: [name, mime]
+      properties:
+        name: {type: string}
+        mime: {type: string}
+    ExtensionOperation:
+      type: object
+      additionalProperties: false
+      required: [name, summary, output, timeout_seconds]
+      properties:
+        name: {type: string}
+        summary: {type: string}
+        output: {type: string, enum: [application/json, image/png, application/octet-stream]}
+        timeout_seconds: {type: integer, minimum: 1}
+    ExtensionLimits:
+      type: object
+      required: [max_input_bytes, max_output_bytes, memory_bytes, max_concurrency]
+      description: Shared limits plus the extension's own typed limits (integers).
+      properties:
+        max_input_bytes: {type: integer}
+        max_output_bytes: {type: integer}
+        memory_bytes: {type: integer, description: Address-space limit of one worker.}
+        max_concurrency: {type: integer, description: Calls running at once across the host.}
+      additionalProperties: {type: integer}
+    HostExtension:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, version, protocol_version, engine, upstream_url, licence, formats, architectures, experimental, limits, operations, available, enabled, granted_apps, declaring_apps]
+      properties:
+        id: {$ref: "#/components/schemas/ExtensionId"}
+        name: {type: string}
+        description: {type: string}
+        version: {type: string, description: This integration's version.}
+        protocol_version: {type: integer, description: The gateway–worker protocol version.}
+        engine:
+          type: object
+          additionalProperties: false
+          required: [name, version]
+          properties:
+            name: {type: string}
+            version: {type: string, description: The pinned upstream revision.}
+        upstream_url: {type: string}
+        licence: {type: string}
+        formats: {type: array, items: {$ref: "#/components/schemas/ExtensionFormat"}}
+        architectures: {type: array, items: {type: string, enum: [amd64, arm64]}}
+        experimental: {type: boolean}
+        limits: {$ref: "#/components/schemas/ExtensionLimits"}
+        operations: {type: array, items: {$ref: "#/components/schemas/ExtensionOperation"}}
+        available: {type: boolean, description: The worker passes the isolation preflight on this host.}
+        enabled: {type: boolean, description: Host enablement (default true).}
+        granted_apps: {type: array, items: {$ref: "#/components/schemas/AppId"}}
+        declaring_apps:
+          type: array
+          description: Apps whose active release declares the extension.
+          items:
+            type: object
+            additionalProperties: false
+            required: [app, requirement, granted]
+            properties:
+              app: {$ref: "#/components/schemas/AppId"}
+              requirement: {type: string, enum: [required, optional]}
+              granted: {type: boolean}
+    AppExtension:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, formats, experimental, available, enabled, granted, granted_at, declared, effective, state]
+      properties:
+        id: {$ref: "#/components/schemas/ExtensionId"}
+        name: {type: [string, "null"], description: Null for an ID this host does not have.}
+        description: {type: [string, "null"]}
+        formats: {type: array, items: {$ref: "#/components/schemas/ExtensionFormat"}}
+        experimental: {type: boolean}
+        available: {type: boolean}
+        enabled: {type: boolean}
+        granted: {type: boolean}
+        granted_at: {type: [string, "null"], format: date-time}
+        declared:
+          type: [string, "null"]
+          enum: [required, optional, null]
+          description: The active release's classification.
+        effective: {type: boolean}
+        state:
+          type: string
+          enum: [required_granted, required_not_granted, required_unavailable, optional_granted, optional_not_granted, optional_unavailable, granted_not_declared, not_declared, disabled, unknown]
+    AppExtensions:
+      type: object
+      additionalProperties: false
+      required: [extensions, unsatisfied]
+      properties:
+        extensions: {type: array, items: {$ref: "#/components/schemas/AppExtension"}}
+        unsatisfied: {type: array, items: {$ref: "#/components/schemas/ExtensionId"}}
+    ExtensionGrantChange:
+      type: object
+      additionalProperties: false
+      required: [changed, extension, unsatisfied]
+      properties:
+        changed: {type: boolean}
+        extension: {$ref: "#/components/schemas/AppExtension"}
+        unsatisfied: {type: array, items: {$ref: "#/components/schemas/ExtensionId"}}
+    ReleaseExtensions:
+      type: object
+      additionalProperties: false
+      required: [status, items]
+      description: |
+        D95. This release's declarations compared with the active release
+        and the host's current state. `status`: `none` (no declarations),
+        `blocked` (a required extension is unknown, unavailable or disabled),
+        `approval_required` (a required extension is not granted),
+        `optional_not_granted`, or `satisfied`. Recomputed on every read.
+      properties:
+        status: {type: string, enum: [none, blocked, approval_required, optional_not_granted, satisfied]}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, description, requirement, previous, change, known, available, enabled, granted, effective, approval_required, blocker, warning]
+            properties:
+              id: {$ref: "#/components/schemas/ExtensionId"}
+              name: {type: [string, "null"]}
+              description: {type: [string, "null"]}
+              requirement: {type: [string, "null"], enum: [required, optional, null], description: Null when this release removes a declaration of the active release.}
+              previous: {type: [string, "null"], enum: [required, optional, null], description: The active release's declaration.}
+              change: {type: string, enum: [new, unchanged, now_required, now_optional, removed]}
+              known: {type: boolean}
+              available: {type: boolean}
+              enabled: {type: boolean}
+              granted: {type: boolean}
+              effective: {type: boolean}
+              approval_required: {type: boolean}
+              blocker: {type: [string, "null"], enum: [unknown, unavailable, disabled, null]}
+              warning: {type: [string, "null"]}
     Version:
       type: string
       minLength: 1
@@ -2870,8 +3215,13 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases]
+      required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases, unsatisfied_extensions]
       properties:
+        unsatisfied_extensions:
+          type: array
+          items: {$ref: "#/components/schemas/ExtensionId"}
+          description: "D95: required extensions the active release cannot use (unknown, unavailable, disabled or not granted). The app keeps running; its calls are refused."
+
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
@@ -2978,12 +3328,24 @@ components:
         name: {type: string, maxLength: 64}
         description: {type: string, maxLength: 512}
         icon: {type: string, maxLength: 1024, description: Path under `pb_public/` to a PNG/JPEG/WebP ≤ 256 KiB.}
+        extensions:
+          type: object
+          maxProperties: 32
+          description: |
+            D95. Trusted extensions this release uses, by ID: `required` (the
+            release cannot be promoted unless the extension is known,
+            available, enabled and granted) or `optional` (never blocks; use
+            runtime discovery). IDs are checked for syntax only at upload, so an
+            unknown ID can be staged. A declaration never grants access.
+          propertyNames: {$ref: "#/components/schemas/ExtensionId"}
+          additionalProperties: {type: string, enum: [required, optional]}
     Release:
       type: object
       additionalProperties: false
-      required: [version, content_hash, size_bytes, uploaded_at, active, staged, release_notes, manifest, runnable]
+      required: [version, content_hash, size_bytes, uploaded_at, active, staged, release_notes, manifest, runnable, extensions]
       properties:
         version: {$ref: "#/components/schemas/Version"}
+        extensions: {$ref: "#/components/schemas/ReleaseExtensions"}
         staged: {type: boolean, description: "D85: never activated and not active now. The dashboard offers Promote for it; activation is the same `PUT /active`. A release that existed before D85 counts as activated."}
         runnable: {type: boolean, description: "D84: the manifest's `pocketbase` equals the app's pinned runtime, so the release can be activated. False for a release staged for a runtime upgrade."}
         content_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$", description: D8.}

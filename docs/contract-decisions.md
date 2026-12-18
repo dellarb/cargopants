@@ -973,7 +973,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
   own console output and app-hook `console.log`), and the platform's
   lifecycle entries for the app (starts, readiness, failures, stops with
   reason, restarts, evictions, cooldowns, activation outcomes,
-  `logs_cleared`, output drops, trusted add-on calls (D94)). **Not retained and never read or modified:**
+  `logs_cleared`, output drops, trusted extension calls (D95)). **Not retained and never read or modified:**
   PocketBase's native request-log database (`_logs` in `pb_data`); it stays
   under `storage_bytes.data` and is managed by PocketBase.
 - **Storage:** `apps/<id>/logs/seg-<n>.jsonl`, one JSON object per line
@@ -3704,7 +3704,11 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   the same file twice records two entries. A scheduled or deploy-type archive rotates with its
   type (D83). No migration.
 
-### D94 — Trusted add-ons and the private PDF Reader channel
+### D94 — Trusted add-ons and the private PDF Reader channel (superseded by D95)
+
+> **Superseded by D95.** Add-ons are now trusted extensions: the `pdf-reader` ID,
+> the `PLATFORM_ADDON_PDF_READER` grant setting, the `/v1/addons` private API and
+> the `addon_*` codes are gone. The record below is kept for history only.
 
 - Only the image supplies add-ons. The compiled catalogue selects the worker,
   operations and limits. PDF Reader is the first entry. There is no installation,
@@ -3715,7 +3719,7 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
 - The D49 broker handles serving workers' connects even with egress off. One
   fixed address selects an internal socketpair. It creates no network listener.
   The broker supplies the app identity. Every other destination retains D35/D66.
-  Discovery and calls belong to the [private API](addons.md) only.
+  Discovery and calls belong to the private API only.
 - Each accepted invocation gets a separate identity and process with hard
   limits. Isolation failure denies the call. No new platform database schema,
   worker restart or public management route.
@@ -3727,3 +3731,75 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   logged: document bytes, file names, option names or values, results, worker
   stderr. The entries follow D31's size and age bounds and are cleared with the
   log. No separate store, event kind or notification.
+
+### D95 — Trusted extensions: catalogue, host enablement, grants and release declarations (supersedes D94)
+
+- **Catalogue.** Only the image supplies extensions. One compiled registration per
+  extension selects its ID (the engine's own name: `pdfium`), metadata (name,
+  description, integration version, pinned engine revision, upstream URL, licence,
+  formats with MIME types, architectures, experimental flag), its worker and every
+  bundled file it loads, its operations and output types, and its limits: shared
+  input, output, memory and concurrency bounds plus the extension's own typed limits.
+  The production catalogue holds only extensions whose worker the image bundles;
+  PDFium is the only one. No installation, executable upload, manifest-driven command,
+  shell, arbitrary path, environment or isolation setting reaches any API. The
+  catalogue never exposes a path, executable or isolation detail.
+- **Effective access** for one call needs, in this order: the extension is registered
+  (`404 unknown_extension`), the host has not disabled it (`403
+  extension_disabled`), the host granted it to the app (`403
+  extension_not_granted`), the app's active release declares it (`403
+  extension_not_declared`), the operation exists (`404 unsupported_operation`), and
+  its worker passes the isolation preflight when it starts (`503
+  extension_unavailable`, fail closed, nothing ran). The gateway reads all of it on
+  every call and again after the upload, so a change applies to the next call. A call
+  already running finishes. The broker supplies the app identity; nothing the app
+  sends names it.
+- **Host enablement.** `PATCH /api/v1/extensions/{extension}`, host only, default
+  enabled. Disabling an extension active releases require needs `confirm: true`
+  (else `409 extension_in_use`). Apps keep running.
+- **Grants.** One grant per app per extension, no finer. Host keys only: no app key,
+  including Administer App, can grant, approve or enable, so an app can never grant
+  itself access. Grants live in the platform DB (`extension_grants`), persist
+  independently of releases, are never carried by archives (an older archive's
+  `PLATFORM_ADDON_PDF_READER` setting is dropped on import and restore) and are not
+  touched by restore. Revocation deletes the grant; nothing restores it automatically.
+  Grant and revoke hold the app operation lock.
+- **Declarations.** A release manifest may carry `"extensions": {"<id>":
+  "required" | "optional"}` (at most 32, syntax-checked at upload, unknown IDs
+  accepted). Declarations are part of the immutable release. An undeclared extension
+  cannot be called even when granted. No version constraints or dependency
+  resolution.
+- **Promotion.** `PUT /apps/{id}/active` evaluates the target release under the app
+  lock after the variable preflight. A required extension that is unknown,
+  unavailable or disabled blocks it (`409 extension_unavailable`) and no approval
+  overrides that; a required extension without a grant blocks it unless a host key
+  approves it in `extension_approvals` (`409 extension_approval_required`). Optional
+  extensions never block; a host may grant them in the same request and anyone may
+  decline them. An app key approving anything is `403 forbidden_scope`; approving an
+  extension the release does not declare is `422 extension_approval_invalid`.
+  `content_hash` binds the request to the inspected release (`409
+  release_mismatch`). Approved grants are written in the same transaction as the new
+  active release, so a failed, reverted or interrupted activation leaves none.
+  Staging never grants. The same rules apply to rollback (activating an older
+  release). Restore and import never grant: a release whose required extension is
+  missing still runs and is reported degraded.
+- **Degraded state.** `unsatisfied_extensions` on every app lists required extensions
+  its active release cannot use; the app is never stopped for it.
+- **Migration (schema 20).** Every app whose `PLATFORM_ADDON_PDF_READER` was exactly
+  `on` gets a `pdfium` grant; every release that app already had is recorded as
+  declaring `pdfium` as optional (`legacy_release_extensions`, removed with the
+  release); the setting is deleted. Nothing else is granted or declared, and new
+  uploads need an explicit declaration. Apps must change their calls to
+  `PLATFORM_EXTENSION_URL` and `/v1/extensions/pdfium/{operation}`.
+- **Isolation** is unchanged from D94: a separate identity and process per call, no
+  sockets, bounded pipes, `RLIMIT_AS` per worker (1,536 MiB for PDFium) with at most
+  two PDFium calls at once, a CPU backstop, seccomp, and Landlock when selected.
+  Memory is bounded per worker, not as an aggregate across the container; no cgroup is
+  used.
+- **Audit.** Each call reaching the channel writes one lifecycle entry (D31) to the
+  calling app's log: `Extension call` or `Extension call refused` with `extension`,
+  `operation` (catalogue names, else `unknown`), `status`, `code`, `output_bytes` and
+  `duration_ms`. Grant changes (`Extension granted|revoked`, `approved_with` for a
+  promotion approval) and host enablement changes are lifecycle entries in each
+  affected app's log. Never logged: document bytes, file names, option names or
+  values, results, worker stderr. No separate store, event kind or notification.

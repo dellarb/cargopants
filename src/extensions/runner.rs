@@ -1,15 +1,15 @@
-//! One isolated worker per call (D94).
+//! One isolated worker per call (D95).
 //!
-//! A call takes a slot (an add-on identity, [`crate::isolation::ADDON_ID_MIN`] + slot), makes
-//! an empty job directory owned by that identity, and starts the launcher in `addon` mode as
+//! A call takes a slot (an extension identity, [`crate::isolation::EXTENSION_ID_MIN`] + slot), makes
+//! an empty job directory owned by that identity, and starts the launcher in `extension` mode as
 //! that identity. The document and options go to the worker on stdin and the result comes
 //! back on stdout; nothing else is shared. The job directory, the slot and the concurrency
 //! permit are released only once the worker has been reaped, on success, failure, timeout and
 //! when the caller disappears mid-call (the guard's `Drop`). Nothing about the document is
 //! logged or kept.
 
-use super::{Addon, CallError, Operation, Output};
-use crate::isolation::{self, ADDON_ID_MIN};
+use super::{CallError, Extension, Operation};
+use crate::isolation::{self, EXTENSION_ID_MIN};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -29,11 +29,11 @@ use tokio::{
     time::timeout,
 };
 
-/// Identity slots; every add-on's concurrency limit is at most this.
+/// Identity slots; every extension's concurrency limit is at most this.
 pub const MAX_SLOTS: usize = 16;
 /// The worker's response header is JSON of at most this many bytes.
 const MAX_HEADER: usize = 64 * 1024;
-const JOBS_DIR: &str = "addons/jobs";
+const JOBS_DIR: &str = "extensions/jobs";
 
 pub struct Reply {
     pub content_type: String,
@@ -82,7 +82,7 @@ impl Runner {
         if runner.identities {
             match runner.prepare() {
                 Ok(()) => runner.prepared = true,
-                Err(e) => eprintln!("add-ons: cannot prepare job directories: {e}"),
+                Err(e) => eprintln!("extensions: cannot prepare job directories: {e}"),
             }
         }
         runner
@@ -96,7 +96,7 @@ impl Runner {
     /// A job directory is never legitimately older than the gateway that made it.
     fn prepare(&self) -> std::io::Result<()> {
         let jobs = self.jobs();
-        for dir in [self.data.join("addons"), jobs.clone()] {
+        for dir in [self.data.join("extensions"), jobs.clone()] {
             match std::fs::create_dir(&dir) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -104,7 +104,7 @@ impl Runner {
             }
             let meta = std::fs::symlink_metadata(&dir)?;
             if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
-                return Err(std::io::Error::other("unsafe add-on directory"));
+                return Err(std::io::Error::other("unsafe extension directory"));
             }
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o711))?;
         }
@@ -117,48 +117,55 @@ impl Runner {
 
     /// The worker path, after checking that this host can run it isolated and that nothing but
     /// the image can rewrite it. Fails closed with a reason an operator can act on.
-    pub fn check(&self, addon: &Addon) -> Result<PathBuf, String> {
+    pub fn check(&self, extension: &Extension) -> Result<PathBuf, String> {
         if !self.identities {
-            return Err("add-ons need the per-app identity isolation of this host (the supervisor capabilities are missing)".into());
+            return Err("extensions need the per-app identity isolation of this host (the supervisor capabilities are missing)".into());
         }
         if !self.prepared {
-            return Err("add-on job directories are unavailable".into());
+            return Err("extension job directories are unavailable".into());
         }
         if !self.launcher.is_file() {
             return Err("the sandbox launcher is missing".into());
         }
-        let dir = self.bundle.join(addon.dir);
-        let worker = dir.join(addon.worker);
-        for path in [
+        let dir = self.bundle.join(extension.dir);
+        let worker = dir.join(extension.worker);
+        let mut paths = vec![
             self.bundle.clone(),
             dir.clone(),
             self.launcher.clone(),
             worker.clone(),
-            dir.join("libpdfium.so"),
-        ] {
+        ];
+        paths.extend(extension.files.iter().map(|f| dir.join(f)));
+        for path in paths {
             let meta = std::fs::symlink_metadata(&path)
-                .map_err(|_| format!("{} is not bundled in this image", addon.name))?;
+                .map_err(|_| format!("{} is not bundled in this image", extension.name))?;
             let mode = meta.permissions().mode();
             if mode & 0o022 != 0 || (meta.uid() != 0 && meta.uid() != unsafe { libc::geteuid() }) {
                 return Err(format!(
                     "{} is writable by another identity; refusing to run it",
-                    addon.name
+                    extension.name
                 ));
             }
             let directory = path == dir || path == self.bundle;
             if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
-                return Err(format!("{} has an unexpected layout", addon.name));
+                return Err(format!("{} has an unexpected layout", extension.name));
             }
             if (directory || path == worker || path == self.launcher) && mode & 0o001 == 0 {
-                return Err(format!("{} is inaccessible to its identity", addon.name));
+                return Err(format!(
+                    "{} is inaccessible to its identity",
+                    extension.name
+                ));
             }
         }
         Ok(worker)
     }
 
     /// A concurrency permit, or `Busy`: calls never queue.
-    pub fn permit(&self, addon: &Addon) -> Result<OwnedSemaphorePermit, CallError> {
-        let gate = self.gates.get(addon.id).ok_or(CallError::UnknownAddon)?;
+    pub fn permit(&self, extension: &Extension) -> Result<OwnedSemaphorePermit, CallError> {
+        let gate = self
+            .gates
+            .get(extension.id)
+            .ok_or(CallError::UnknownExtension)?;
         gate.clone()
             .try_acquire_owned()
             .map_err(|_| CallError::Busy)
@@ -166,15 +173,15 @@ impl Runner {
 
     pub async fn run(
         &self,
-        addon: &'static Addon,
+        extension: &'static Extension,
         op: &'static Operation,
         options: Value,
         document: Vec<u8>,
         permit: OwnedSemaphorePermit,
         deadline: Duration,
     ) -> Result<Reply, CallError> {
-        let worker = self.check(addon).map_err(CallError::Unavailable)?;
-        let limits = &addon.limits;
+        let worker = self.check(extension).map_err(CallError::Unavailable)?;
+        let limits = &extension.limits;
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
             let Some(i) = slots.iter().position(|used| !used) else {
@@ -183,7 +190,7 @@ impl Runner {
             slots[i] = true;
             i
         };
-        let uid = ADDON_ID_MIN + slot as u32;
+        let uid = EXTENSION_ID_MIN + slot as u32;
         let mut job = Job {
             child: None,
             dir: None,
@@ -200,7 +207,7 @@ impl Runner {
         };
         let dir = self.jobs().join(name);
         make_job_dir(&dir, uid).map_err(|e| {
-            eprintln!("add-on {}: job directory: {e}", addon.id);
+            eprintln!("extension {}: job directory: {e}", extension.id);
             CallError::Unavailable("a job directory could not be prepared; nothing ran".into())
         })?;
         job.dir = Some(dir.clone());
@@ -208,7 +215,7 @@ impl Runner {
         let mut command = Command::new(&self.launcher);
         command
             .env_clear()
-            .arg("addon")
+            .arg("extension")
             .arg(&worker)
             .arg(&dir)
             .arg(limits.memory_bytes.to_string())
@@ -222,7 +229,7 @@ impl Runner {
         let parent = std::process::id() as libc::pid_t;
         unsafe {
             command.pre_exec(move || {
-                isolation::become_addon(uid)?;
+                isolation::become_extension(uid)?;
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -234,10 +241,10 @@ impl Runner {
         }
         let mut child = command.spawn().map_err(|e| {
             eprintln!(
-                "add-on {}: cannot start the sandbox launcher as identity {uid}: {e}",
-                addon.id
+                "extension {}: cannot start the sandbox launcher as identity {uid}: {e}",
+                extension.id
             );
-            CallError::Unavailable("the add-on sandbox could not be started; nothing ran".into())
+            CallError::Unavailable("the extension sandbox could not be started; nothing ran".into())
         })?;
         let mut stdin = child.stdin.take();
         let mut stdout = child.stdout.take();
@@ -295,12 +302,12 @@ impl Runner {
                 "the worker produced more output than allowed".into(),
             ));
         }
-        interpret(addon, op, &out, status)
+        interpret(extension, op, &out, status)
     }
 }
 
 fn interpret(
-    addon: &Addon,
+    extension: &Extension,
     op: &Operation,
     out: &[u8],
     status: Option<std::process::ExitStatus>,
@@ -318,20 +325,20 @@ fn interpret(
         // Landlock when selected, limits): fail closed and say nothing ran.
         return Err(match status.and_then(|s| s.code()) {
             Some(125) => CallError::Unavailable(
-                "the add-on could not be isolated on this host; nothing ran".into(),
+                "the extension could not be isolated on this host; nothing ran".into(),
             ),
             Some(code) => {
                 eprintln!(
-                    "add-on {} {}: worker exited with status {code}",
-                    addon.id, op.name
+                    "extension {} {}: worker exited with status {code}",
+                    extension.id, op.name
                 );
                 CallError::Failed("the worker stopped without an answer".into())
             }
             None => {
                 let signal = status.and_then(|s| s.signal()).unwrap_or(0);
                 eprintln!(
-                    "add-on {} {}: worker ended by signal {signal}",
-                    addon.id, op.name
+                    "extension {} {}: worker ended by signal {signal}",
+                    extension.id, op.name
                 );
                 CallError::Failed(format!(
                     "the worker was stopped by the system (signal {signal}); the document may be beyond what one call can process"
@@ -339,7 +346,7 @@ fn interpret(
             }
         });
     };
-    if !status.is_some_and(|s| s.success()) || body.len() > addon.limits.max_output_bytes {
+    if !status.is_some_and(|s| s.success()) || body.len() > extension.limits.max_output_bytes {
         return Err(CallError::Failed("invalid worker result".into()));
     }
     if header["ok"] != Value::Bool(true) {
@@ -359,16 +366,7 @@ fn interpret(
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let allowed: &[&str] = match op.output {
-        Output::Json => &["application/json"],
-        Output::Png => &["image/png"],
-        Output::Bytes => &[
-            "application/octet-stream",
-            "image/png",
-            "image/jpeg",
-            "image/jp2",
-        ],
-    };
+    let allowed = op.output.allowed();
     if !allowed.contains(&content_type.as_str()) {
         return Err(CallError::Failed(
             "the worker answered with an unexpected type".into(),
@@ -448,7 +446,7 @@ impl Drop for Job {
     }
 }
 
-/// Remove anything the add-on identity left in the shared temporary directories.
+/// Remove anything the extension identity left in the shared temporary directories.
 fn sweep_owned(uid: u32) {
     for dir in ["/tmp", "/dev/shm", "/var/tmp"] {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -473,10 +471,10 @@ mod tests {
     fn check_requires_identities_and_a_protected_bundle() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let addon = &crate::addons::CATALOGUE[0];
+        let extension = &crate::extensions::CATALOGUE[0];
         let bundle = root.join("bundle");
-        let dir = bundle.join(addon.dir);
-        let worker = dir.join(addon.worker);
+        let dir = bundle.join(extension.dir);
+        let worker = dir.join(extension.worker);
         let library = dir.join("libpdfium.so");
         let launcher = root.join("launcher");
         fs::create_dir_all(&dir).unwrap();
@@ -493,20 +491,20 @@ mod tests {
             launcher.clone(),
             Isolation::decide(Mode::Standard, Landlock::TooOld(4), false).unwrap(),
         );
-        assert!(runner.check(addon).is_err());
+        assert!(runner.check(extension).is_err());
         runner.identities = true;
-        assert!(runner.check(addon).is_err());
+        assert!(runner.check(extension).is_err());
         runner.prepare().unwrap();
         runner.prepared = true;
-        assert_eq!(runner.check(addon).unwrap(), worker);
+        assert_eq!(runner.check(extension).unwrap(), worker);
         for path in paths {
             fs::set_permissions(path, fs::Permissions::from_mode(0o775)).unwrap();
-            assert!(runner.check(addon).is_err(), "{}", path.display());
+            assert!(runner.check(extension).is_err(), "{}", path.display());
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         fs::remove_file(&library).unwrap();
-        assert!(runner.check(addon).is_err());
+        assert!(runner.check(extension).is_err());
         std::os::unix::fs::symlink(worker, library).unwrap();
-        assert!(runner.check(addon).is_err());
+        assert!(runner.check(extension).is_err());
     }
 }

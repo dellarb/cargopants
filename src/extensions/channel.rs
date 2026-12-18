@@ -1,13 +1,13 @@
-//! The private channel and the invocation interface (D94).
+//! The private channel and the invocation interface (D95).
 //!
-//! The channel is not a network listener. When an app's worker `connect(2)`s to the add-on
+//! The channel is not a network listener. When an app's worker `connect(2)`s to the extension
 //! address, its socket broker (src/egress.rs) answers with one end of a socketpair and hands
 //! the other end here together with the *app the broker belongs to*. The HTTP service below
-//! reads that app from the connection, never from the request, and checks the app's grant on
-//! every call. Nothing else can open a channel: the address is unroutable and every other
+//! reads that app from the connection, never from the request, and checks host enablement, the
+//! app's grant and its active release's declaration on every call. Nothing else can open a channel: the address is unroutable and every other
 //! `connect(2)` of a worker is refused or brokered to a public destination.
 
-use super::{API_PREFIX, Addons, CATALOGUE, CallError, Output, find};
+use super::{API_PREFIX, CATALOGUE, CallError, Extensions, Output, find};
 use crate::error::ApiError;
 use crate::logs::Level;
 use axum::{
@@ -107,10 +107,10 @@ impl AsyncWrite for ChannelIo {
 pub type Receiver = mpsc::Receiver<(ChannelIo, Peer)>;
 
 /// What the broker of one app worker calls with the gateway's end of a new channel.
-pub fn opener(addons: &Arc<Addons>, app: &str) -> crate::egress::ChannelOpener {
+pub fn opener(extensions: &Arc<Extensions>, app: &str) -> crate::egress::ChannelOpener {
     let handle = tokio::runtime::Handle::current();
-    let tx = addons.channel.tx.clone();
-    let total = addons.channel.total.clone();
+    let tx = extensions.channel.tx.clone();
+    let total = extensions.channel.total.clone();
     let peer = Peer { app: app.into() };
     let open = Arc::new(AtomicUsize::new(0));
     Arc::new(move |stream: std::os::unix::net::UnixStream| {
@@ -160,21 +160,21 @@ impl Connected<IncomingStream<'_, ChannelListener>> for Peer {
 }
 
 /// Start serving channel connections. Runs for the life of the process.
-pub fn serve(addons: Arc<Addons>, rx: mpsc::Receiver<(ChannelIo, Peer)>) {
+pub fn serve(extensions: Arc<Extensions>, rx: mpsc::Receiver<(ChannelIo, Peer)>) {
     let app = Router::new()
-        .route(&format!("{API_PREFIX}/addons"), get(catalogue))
+        .route(&format!("{API_PREFIX}/extensions"), get(catalogue))
         .route(
-            &format!("{API_PREFIX}/addons/{{addon}}/{{operation}}"),
+            &format!("{API_PREFIX}/extensions/{{extension}}/{{operation}}"),
             post(call),
         )
         .fallback(|| async {
             ApiError::new(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "no such path on the add-on channel",
+                "no such path on the extension channel",
             )
         })
-        .with_state(addons)
+        .with_state(extensions)
         .into_make_service_with_connect_info::<Peer>();
     tokio::spawn(async move {
         let _ = axum::serve(ChannelListener { rx }, app).await;
@@ -182,20 +182,37 @@ pub fn serve(addons: Arc<Addons>, rx: mpsc::Receiver<(ChannelIo, Peer)>) {
 }
 
 async fn catalogue(
-    State(addons): State<Arc<Addons>>,
+    State(extensions): State<Arc<Extensions>>,
     ConnectInfo(peer): ConnectInfo<Peer>,
 ) -> Response {
-    let list: Vec<Value> = CATALOGUE
+    // One read of this app's standing; a DB error reports nothing as usable.
+    let states: Vec<_> = CATALOGUE
         .iter()
         .map(|a| {
-            let granted = addons.granted(&peer.app, a);
-            let ready = addons.runner.check(a).is_ok();
-            let mut v = a.describe(Some(granted));
-            v["available"] = json!(ready);
+            extensions
+                .db
+                .with(|c| crate::db::extension_call_state(c, &peer.app, a.id))
+                .ok()
+        })
+        .collect();
+    let list: Vec<Value> = CATALOGUE
+        .iter()
+        .zip(states)
+        .map(|(a, state)| {
+            let available = extensions.available(a);
+            let (enabled, granted, declared) = state
+                .map(|s| (s.enabled, s.granted, s.declared))
+                .unwrap_or((false, false, None));
+            let mut v = a.describe();
+            v["available"] = json!(available);
+            v["enabled"] = json!(enabled);
+            v["granted"] = json!(granted);
+            v["declared"] = json!(declared.map(super::Requirement::as_str));
+            v["effective"] = json!(available && enabled && granted && declared.is_some());
             v
         })
         .collect();
-    let mut resp = axum::Json(json!({"addons": list})).into_response();
+    let mut resp = axum::Json(json!({"extensions": list})).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
@@ -228,24 +245,24 @@ fn multipart_error(e: multer::Error) -> CallError {
 }
 
 async fn call(
-    State(addons): State<Arc<Addons>>,
+    State(extensions): State<Arc<Extensions>>,
     ConnectInfo(peer): ConnectInfo<Peer>,
-    Path((addon_id, op_name)): Path<(String, String)>,
+    Path((extension_id, op_name)): Path<(String, String)>,
     req: Request,
 ) -> Response {
     let (parts, body) = req.into_parts();
     let mut stream = body.into_data_stream().fuse();
     let started = tokio::time::Instant::now();
     let deadline = started + UPLOAD_TIMEOUT;
-    // D94: names are logged only when they match the catalogue, never as the caller wrote them.
-    let addon_label = find(&addon_id).map_or("unknown", |a| a.id);
-    let op_label = find(&addon_id)
+    // D95: names are logged only when they match the catalogue, never as the caller wrote them.
+    let extension_label = find(&extension_id).map_or("unknown", |a| a.id);
+    let op_label = find(&extension_id)
         .and_then(|a| a.operation(&op_name))
         .map_or("unknown", |o| o.name);
     let outcome = handle(
-        &addons,
+        &extensions,
         &peer,
-        &addon_id,
+        &extension_id,
         &op_name,
         &parts.headers,
         &mut stream,
@@ -253,7 +270,7 @@ async fn call(
     )
     .await;
     let mut fields = json!({
-        "addon": addon_label, "operation": op_label,
+        "extension": extension_label, "operation": op_label,
         "duration_ms": started.elapsed().as_millis() as u64,
     });
     match outcome {
@@ -262,9 +279,9 @@ async fn call(
             if let Some(n) = axum::body::HttpBody::size_hint(r.body()).exact() {
                 fields["output_bytes"] = json!(n);
             }
-            addons
+            extensions
                 .logs
-                .lifecycle(&peer.app, Level::Info, "Add-on call".into(), fields);
+                .lifecycle(&peer.app, Level::Info, "Extension call".into(), fields);
             r
         }
         Err(e) => {
@@ -293,32 +310,31 @@ async fn call(
                 500.. => Level::Error,
                 _ => Level::Warn,
             };
-            addons
+            extensions
                 .logs
-                .lifecycle(&peer.app, level, "Add-on call refused".into(), fields);
+                .lifecycle(&peer.app, level, "Extension call refused".into(), fields);
             api.into_response()
         }
     }
 }
 
 async fn handle(
-    addons: &Arc<Addons>,
+    extensions: &Arc<Extensions>,
     peer: &Peer,
-    addon_id: &str,
+    extension_id: &str,
     op_name: &str,
     headers: &axum::http::HeaderMap,
     stream: &mut futures_util::stream::Fuse<axum::body::BodyDataStream>,
     deadline: tokio::time::Instant,
 ) -> Result<Response, CallError> {
-    let addon = find(addon_id).ok_or(CallError::UnknownAddon)?;
-    // The grant is read on every call: revoking it blocks the next call on any connection.
-    if !addons.granted(&peer.app, addon) {
-        return Err(CallError::Denied);
-    }
-    let op = addon
+    let extension = find(extension_id).ok_or(CallError::UnknownExtension)?;
+    // Read on every call: a disablement, revocation or activation applies to the next call on
+    // any connection. Availability (the isolation preflight) is checked when the worker starts.
+    extensions.authorize(&peer.app, extension)?;
+    let op = extension
         .operation(op_name)
         .ok_or(CallError::UnsupportedOperation)?;
-    let limits = &addon.limits;
+    let limits = &extension.limits;
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -339,7 +355,7 @@ async fn handle(
         return Err(CallError::TooLarge("request"));
     }
     // One permit for the whole call, taken before the body is read: calls never queue.
-    let permit = addons.runner.permit(addon)?;
+    let permit = extensions.runner.permit(extension)?;
     let constraints = Constraints::new()
         .allowed_fields(vec!["document", "options"])
         .size_limit(
@@ -388,19 +404,17 @@ async fn handle(
             "`options` must be a JSON object".into(),
         ));
     }
-    // The grant may have been revoked while the body arrived.
-    if !addons.granted(&peer.app, addon) {
-        return Err(CallError::Denied);
-    }
-    let reply = addons
+    // Access may have changed while the body arrived.
+    extensions.authorize(&peer.app, extension)?;
+    let reply = extensions
         .runner
         .run(
-            addon,
+            extension,
             op,
             options,
             document,
             permit,
-            addons.operation_timeout(op),
+            extensions.operation_timeout(op),
         )
         .await?;
     let mut resp = Response::new(axum::body::Body::from(reply.body));
@@ -424,7 +438,7 @@ async fn handle(
     if !reply.meta.is_null()
         && let Ok(v) = HeaderValue::from_str(&ascii_json(&reply.meta))
     {
-        h.insert(HeaderName::from_static("addon-meta"), v);
+        h.insert(HeaderName::from_static("extension-meta"), v);
     }
     Ok(resp)
 }

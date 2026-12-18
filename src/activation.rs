@@ -119,6 +119,15 @@ pub fn archive_error(e: ArchiveError) -> ApiError {
     }
 }
 
+/// D95: what a promotion request carries besides the version.
+#[derive(Debug, Default, Clone)]
+pub struct Approval {
+    /// When set, the release must have exactly this content hash.
+    pub content_hash: Option<String>,
+    /// Per declared extension: grant (`true`) or decline (`false`).
+    pub extensions: std::collections::BTreeMap<String, bool>,
+}
+
 /// Fields of an operation intent (D13); `kind` and `prior_lifecycle` are internal additions.
 pub(crate) struct Attempt {
     pub(crate) intent: Value,
@@ -321,14 +330,20 @@ impl Platform {
         let app = self.app_row(id).await?;
         let idc = id.to_string();
         let rows = self.db.run(move |c| db::list_releases(c, &idc)).await?;
+        let views = self
+            .release_extension_views(id, rows.iter().map(|r| r.version.clone()).collect())
+            .await?;
         let releases: Vec<Value> = rows
             .iter()
-            .map(|r| {
-                release_json(
+            .zip(views)
+            .map(|(r, ext)| {
+                let mut v = release_json(
                     r,
                     app.active_version.as_deref() == Some(r.version.as_str()),
                     &app.pocketbase,
-                )
+                );
+                v["extensions"] = ext;
+                v
             })
             .collect();
         Ok(json!({ "releases": releases }))
@@ -590,13 +605,14 @@ impl Platform {
         id: String,
         version: String,
         app_key: Option<String>,
+        approval: Approval,
     ) -> Result<Value, ApiError> {
         let deadline = TokioInstant::now() + ACTIVATION_RESPONSE_TIMEOUT;
         let attempt_id = format!("a_{}", crate::crypto::random_hex::<8>());
         let timeout = activation_timeout(&attempt_id, &version);
         let p = self.clone();
         let task = tokio::spawn(async move {
-            p.run_activation(&id, &version, app_key, &attempt_id, deadline)
+            p.run_activation(&id, &version, app_key, approval, &attempt_id, deadline)
                 .await
         });
         timeout_at(deadline, task)
@@ -610,6 +626,7 @@ impl Platform {
         id: &str,
         version: &str,
         app_key: Option<String>,
+        approval: Approval,
         attempt_id: &str,
         deadline: TokioInstant,
     ) -> Result<Value, ApiError> {
@@ -638,6 +655,17 @@ impl Platform {
         let Some(release_row) = release_row else {
             return Err(release_not_found(version));
         };
+        // D95: an approval is bound to the exact immutable release the caller inspected.
+        if let Some(hash) = &approval.content_hash
+            && *hash != release_row.content_hash
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "release_mismatch",
+                "this version's content is not the release the request was prepared for; inspect it again",
+            )
+            .details(json!({"version": version, "content_hash": release_row.content_hash})));
+        }
         let manifest: release::Manifest = serde_json::from_str(&release_row.manifest)
             .map_err(|e| ApiError::internal("stored manifest", e))?;
         // The same D9 policy the upload and every start use: a stored release whose manifest
@@ -684,6 +712,19 @@ impl Platform {
             )
             .details(json!({ "missing": missing, "version": version })));
         }
+        // D95: extension requirements, revalidated under the operation lock (grant changes take
+        // the same lock). Approved grants are recorded only when the activation commits.
+        let grants = {
+            let snap = self.extension_snapshot().await?;
+            let (idc, v) = (id.to_string(), version.to_string());
+            let target = self
+                .db
+                .run(move |c| db::release_declarations(c, &idc, &v))
+                .await?
+                .unwrap_or_default();
+            snap.evaluate(id, &target)
+                .plan(&approval.extensions, app_key.is_none())?
+        };
         self.check_space(0)?;
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
@@ -769,7 +810,14 @@ impl Platform {
                 let w = self.keep_or_stop(&rt, w, keep(mode), "activation").await;
                 let record = attempt.record("activated", Some("not_needed"), true, &[]);
                 if let Err(e) = self
-                    .finish(id, Some(version), Some("ok"), Some(&record), None)
+                    .finish_with_grants(
+                        id,
+                        Some(version),
+                        Some("ok"),
+                        Some(&record),
+                        None,
+                        grants.clone(),
+                    )
                     .await
                 {
                     if let Some(w) = w {
@@ -787,6 +835,14 @@ impl Platform {
                     format!("release {version} activated"),
                     json!({"version": version, "attempt_id": attempt_id}),
                 );
+                for ext in &grants {
+                    self.extensions.logs.lifecycle(
+                        id,
+                        Level::Info,
+                        "Extension granted".into(),
+                        json!({"extension": ext, "approved_with": version}),
+                    );
+                }
                 return Ok(json!({
                     "outcome": "activated",
                     "attempted_version": version,
@@ -1206,6 +1262,21 @@ impl Platform {
         record: Option<&Value>,
         mode: Option<&str>,
     ) -> Result<(), ApiError> {
+        self.finish_with_grants(id, active, health, record, mode, Vec::new())
+            .await
+    }
+
+    /// [`Self::finish`], also recording extension grants approved with this activation in the
+    /// same transaction (D95): they exist only once the new active release has committed.
+    pub(crate) async fn finish_with_grants(
+        &self,
+        id: &str,
+        active: Option<&str>,
+        health: Option<&str>,
+        record: Option<&Value>,
+        mode: Option<&str>,
+        grants: Vec<String>,
+    ) -> Result<(), ApiError> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1228,6 +1299,7 @@ impl Platform {
                         health: health.as_deref(),
                         last: last.as_deref(),
                         mode: mode.as_deref(),
+                        grants: &grants,
                     },
                 )
             })

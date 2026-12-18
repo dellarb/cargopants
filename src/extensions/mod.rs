@@ -1,0 +1,627 @@
+//! Trusted extensions (D95): first-party engines bundled with the image, each run as a fresh
+//! isolated worker per call.
+//!
+//! Every extension is one compiled registration in [`CATALOGUE`]: its ID (the engine's own name),
+//! descriptive metadata, supported formats, named operations with their output types, and
+//! limits. There is no upload, installer or manifest-driven command: an app can only name a
+//! registered extension and operation, send document bytes and typed options, and receive typed
+//! data or bounded binary output. The executable, its files, arguments, isolation and resource
+//! ceilings come from the registration alone.
+//!
+//! Effective access needs all of: the extension is registered, its worker passes the isolation
+//! preflight on this host, the host has not disabled it, the host granted it to the app, the
+//! app's active release declares it, and the operation exists ([`channel`] checks these on every
+//! call). Grants and host enablement live in the platform DB; declarations come from the
+//! release manifest's `extensions` object ([`requirements`]).
+//!
+//! An app reaches the platform through the *private channel*: a `connect(2)` to a fixed,
+//! otherwise unroutable address ([`crate::egress::EXTENSION_CHANNEL`], published to the app as
+//! `PLATFORM_EXTENSION_URL`) which the app's own socket broker answers with a socketpair whose
+//! other end is served here. The caller's identity is the broker that accepted the call, never
+//! anything the app sends.
+
+pub mod admin;
+mod channel;
+pub mod requirements;
+mod runner;
+
+pub use channel::{Peer, opener};
+pub use requirements::Requirement;
+pub use runner::Runner;
+
+use crate::{db::Db, error::ApiError, platform::Paths};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+/// The private channel's address as the launcher publishes it (`EXTENSION_CHANNEL_URL` in
+/// `launcher/launcher.c`); a unit test keeps the two in step.
+pub const CHANNEL_URL: &str = "http://127.255.255.254";
+/// The app-visible name of that URL.
+pub const URL_ENV: &str = "PLATFORM_EXTENSION_URL";
+/// The private API's version prefix.
+pub const API_PREFIX: &str = "/v1";
+/// Directory of the bundled extensions, relative to `libexec` (`/usr/local/libexec/extensions`).
+pub const BUNDLE_DIR: &str = "extensions";
+/// The gateway–worker protocol (stdin header + bytes, stdout header + bytes) every worker speaks.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// `application/json`.
+    Json,
+    /// `image/png`.
+    Png,
+    /// Bytes of the document's own data, always served inert (`application/octet-stream`, or the
+    /// image's stored encoding for `images.extract` with `format: "original"`).
+    Bytes,
+}
+impl Output {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Output::Json => "application/json",
+            Output::Png => "image/png",
+            Output::Bytes => "application/octet-stream",
+        }
+    }
+    /// The content types a worker may answer with for this kind of result.
+    pub fn allowed(self) -> &'static [&'static str] {
+        match self {
+            Output::Json => &["application/json"],
+            Output::Png => &["image/png"],
+            Output::Bytes => &[
+                "application/octet-stream",
+                "image/png",
+                "image/jpeg",
+                "image/jp2",
+            ],
+        }
+    }
+}
+
+pub struct Operation {
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// The kind of result; a worker may answer a `Bytes` operation with a more specific inert type.
+    pub output: Output,
+    /// Wall-clock budget for the worker (an operator may only lower it, see [`Extensions::operation_timeout`]).
+    pub timeout_secs: u64,
+}
+
+/// A document format an extension reads.
+pub struct Format {
+    pub name: &'static str,
+    pub mime: &'static str,
+}
+
+/// What one call may cost. The shared fields are enforced by the gateway (input, output, memory,
+/// concurrency); `engine` holds the extension's own typed limits, sent to its worker with the
+/// input and output bounds, and enforced there.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    pub max_input_bytes: usize,
+    pub max_output_bytes: usize,
+    /// Address-space bound for the worker process (`RLIMIT_AS`).
+    pub memory_bytes: u64,
+    /// Calls running at once, across every app.
+    pub max_concurrency: usize,
+    pub engine: &'static [(&'static str, u64)],
+}
+impl Limits {
+    pub fn to_worker(&self) -> Value {
+        let mut v = json!({
+            "max_input_bytes": self.max_input_bytes,
+            "max_output_bytes": self.max_output_bytes,
+        });
+        for (name, value) in self.engine {
+            v[*name] = json!(value);
+        }
+        v
+    }
+    pub fn describe(&self) -> Value {
+        let mut v = self.to_worker();
+        v["memory_bytes"] = json!(self.memory_bytes);
+        v["max_concurrency"] = json!(self.max_concurrency);
+        v
+    }
+}
+
+pub struct Extension {
+    /// The engine's own name, as used in manifests, grants and the private API.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    /// This integration's version (the worker and its operation set).
+    pub version: &'static str,
+    /// The upstream engine and its pinned revision.
+    pub engine: &'static str,
+    pub engine_version: &'static str,
+    pub upstream_url: &'static str,
+    pub licence: &'static str,
+    pub formats: &'static [Format],
+    pub architectures: &'static [&'static str],
+    pub experimental: bool,
+    /// Subdirectory of the bundle, the worker executable inside it, and every other bundled
+    /// file the worker loads (each integrity-checked before a call).
+    pub dir: &'static str,
+    pub worker: &'static str,
+    pub files: &'static [&'static str],
+    pub limits: Limits,
+    pub operations: &'static [Operation],
+}
+impl Extension {
+    pub fn operation(&self, name: &str) -> Option<&'static Operation> {
+        self.operations.iter().find(|o| o.name == name)
+    }
+    /// The catalogue entry as callers see it: never a path, executable or isolation detail.
+    pub fn describe(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "version": self.version,
+            "protocol_version": PROTOCOL_VERSION,
+            "engine": {"name": self.engine, "version": self.engine_version},
+            "upstream_url": self.upstream_url,
+            "licence": self.licence,
+            "formats": self.formats.iter().map(|f| json!({"name": f.name, "mime": f.mime})).collect::<Vec<_>>(),
+            "architectures": self.architectures,
+            "experimental": self.experimental,
+            "limits": self.limits.describe(),
+            "operations": self.operations.iter().map(|o| json!({
+                "name": o.name,
+                "summary": o.summary,
+                "output": o.output.describe(),
+                "timeout_seconds": o.timeout_secs,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// A manifest extension ID: the syntax every catalogue ID follows, whether or not it is
+/// registered here (an unknown ID is accepted at upload, see [`requirements`]).
+pub fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=64).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b[b.len() - 1] != b'-'
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && !id.contains("--")
+}
+
+const fn op(
+    name: &'static str,
+    summary: &'static str,
+    output: Output,
+    timeout_secs: u64,
+) -> Operation {
+    Operation {
+        name,
+        summary,
+        output,
+        timeout_secs,
+    }
+}
+
+const PDF_OPERATIONS: &[Operation] = &[
+    op(
+        "document.info",
+        "Page count, version, metadata, permissions and feature flags",
+        Output::Json,
+        10,
+    ),
+    op(
+        "pages.info",
+        "Per-page size, rotation, label, boxes and counts",
+        Output::Json,
+        10,
+    ),
+    op(
+        "text.extract",
+        "Text by page, range or region, optionally with word or character boxes",
+        Output::Json,
+        20,
+    ),
+    op(
+        "text.search",
+        "Search text, with match positions",
+        Output::Json,
+        20,
+    ),
+    op("render.page", "A page or region as a PNG", Output::Png, 30),
+    op("render.thumbnail", "A small page PNG", Output::Png, 20),
+    op("images.list", "Embedded images per page", Output::Json, 20),
+    op(
+        "images.extract",
+        "One embedded image as a PNG or its stored bytes",
+        Output::Bytes,
+        30,
+    ),
+    op(
+        "outline.list",
+        "Bookmarks and their destinations",
+        Output::Json,
+        10,
+    ),
+    op(
+        "links.list",
+        "Link annotations and URLs found in text (described, never followed)",
+        Output::Json,
+        20,
+    ),
+    op(
+        "structure.get",
+        "The tagged structure tree",
+        Output::Json,
+        20,
+    ),
+    op(
+        "annotations.list",
+        "Annotations and their text",
+        Output::Json,
+        20,
+    ),
+    op(
+        "forms.get",
+        "Form fields and their current values",
+        Output::Json,
+        20,
+    ),
+    op("attachments.list", "Embedded files", Output::Json, 20),
+    op(
+        "attachments.extract",
+        "One embedded file as inert bytes",
+        Output::Bytes,
+        30,
+    ),
+    op(
+        "signatures.list",
+        "Signature details (never verified)",
+        Output::Json,
+        10,
+    ),
+];
+
+const MIB: usize = 1024 * 1024;
+
+/// The production catalogue. Only extensions whose worker the image really bundles belong here.
+pub static CATALOGUE: &[Extension] = &[Extension {
+    id: "pdfium",
+    name: "PDFium",
+    description: "PDF document inspection, extraction and rendering.",
+    version: "1.0.0",
+    engine: "PDFium",
+    // Kept equal to `pdfium.lock` by a unit test.
+    engine_version: "chromium/8206",
+    upstream_url: "https://pdfium.googlesource.com/pdfium/",
+    licence: "BSD-3-Clause",
+    formats: &[Format {
+        name: "PDF",
+        mime: "application/pdf",
+    }],
+    architectures: &["amd64", "arm64"],
+    experimental: false,
+    dir: "pdfium",
+    worker: "pdfium-worker",
+    files: &["libpdfium.so"],
+    limits: Limits {
+        max_input_bytes: 32 * MIB,
+        max_output_bytes: 16 * MIB,
+        memory_bytes: 1536 * MIB as u64,
+        max_concurrency: 2,
+        engine: &[
+            ("max_document_pages", 5000),
+            ("max_pages_per_call", 100),
+            ("max_pixels", 16 * 1024 * 1024),
+            ("max_dimension", 8192),
+            ("max_nodes", 20_000),
+            ("max_coordinate_chars", 50_000),
+        ],
+    },
+    operations: PDF_OPERATIONS,
+}];
+
+pub fn find(id: &str) -> Option<&'static Extension> {
+    CATALOGUE.iter().find(|a| a.id == id)
+}
+
+/// Everything a call can come back with other than its result.
+#[derive(Debug)]
+pub enum CallError {
+    UnknownExtension,
+    /// The host switched the extension off.
+    Disabled,
+    /// The host has not granted it to this app.
+    NotGranted,
+    /// The app's active release does not declare it.
+    NotDeclared,
+    UnsupportedOperation,
+    /// The request is malformed (multipart shape, options).
+    Malformed(String),
+    TooLarge(&'static str),
+    /// A refusal from the worker, with its stable code.
+    Worker {
+        code: String,
+        message: String,
+    },
+    Timeout,
+    Busy,
+    /// The worker could not be started in isolation: fails closed, nothing ran.
+    Unavailable(String),
+    /// The worker died or produced an invalid answer.
+    Failed(String),
+    UploadTimeout,
+}
+
+impl CallError {
+    pub fn into_api(self) -> ApiError {
+        use CallError::*;
+        let e = |s: StatusCode, c: &'static str, m: String| ApiError::new(s, c, m);
+        match self {
+            UnknownExtension => e(
+                StatusCode::NOT_FOUND,
+                "unknown_extension",
+                "no such extension".into(),
+            ),
+            Disabled => e(
+                StatusCode::FORBIDDEN,
+                "extension_disabled",
+                "the host operator has disabled this extension".into(),
+            ),
+            NotGranted => e(
+                StatusCode::FORBIDDEN,
+                "extension_not_granted",
+                "this extension is not granted to this app; the host operator grants it".into(),
+            ),
+            NotDeclared => e(
+                StatusCode::FORBIDDEN,
+                "extension_not_declared",
+                "the active release does not declare this extension in its manifest".into(),
+            ),
+            UnsupportedOperation => e(
+                StatusCode::NOT_FOUND,
+                "unsupported_operation",
+                "this extension has no such operation".into(),
+            ),
+            Malformed(m) => e(StatusCode::BAD_REQUEST, "malformed_input", m),
+            TooLarge(what) => e(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "input_too_large",
+                format!("the {what} exceeds its limit"),
+            ),
+            Worker { code, message } => {
+                let (status, code) = match code.as_str() {
+                    "invalid_options" => (StatusCode::BAD_REQUEST, "invalid_options"),
+                    "unsupported_operation" => (StatusCode::NOT_FOUND, "unsupported_operation"),
+                    "malformed_document" => {
+                        (StatusCode::UNPROCESSABLE_ENTITY, "malformed_document")
+                    }
+                    "encrypted_document" => {
+                        (StatusCode::UNPROCESSABLE_ENTITY, "encrypted_document")
+                    }
+                    "page_out_of_range" => (StatusCode::UNPROCESSABLE_ENTITY, "page_out_of_range"),
+                    "not_found" => (StatusCode::NOT_FOUND, "not_found"),
+                    "limit_exceeded" => (StatusCode::UNPROCESSABLE_ENTITY, "limit_exceeded"),
+                    "malformed_request" => (StatusCode::BAD_REQUEST, "malformed_input"),
+                    _ => (StatusCode::BAD_GATEWAY, "worker_failed"),
+                };
+                e(status, code, message)
+            }
+            Timeout => e(
+                StatusCode::GATEWAY_TIMEOUT,
+                "timeout",
+                "the operation did not finish within its time limit and was stopped".into(),
+            ),
+            Busy => e(
+                StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                "extension calls are at their concurrency limit; retry shortly".into(),
+            )
+            .header("retry-after", "1"),
+            Unavailable(m) => e(StatusCode::SERVICE_UNAVAILABLE, "extension_unavailable", m),
+            Failed(m) => e(StatusCode::BAD_GATEWAY, "worker_failed", m),
+            UploadTimeout => e(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "the request body was not received in time".into(),
+            ),
+        }
+    }
+}
+
+/// The extension service: authorization, concurrency and the runner. One per gateway.
+pub struct Extensions {
+    pub db: Db,
+    pub runner: Runner,
+    /// Operator-lowered wall-clock cap for every operation.
+    pub timeout_cap: Option<Duration>,
+    /// Each call is recorded as a lifecycle entry in the calling app's log (D95).
+    pub logs: Arc<crate::logs::LogStore>,
+    channel: channel::Channel,
+}
+
+impl Extensions {
+    /// The service and the receiving end of its private channel; [`Extensions::serve`] starts it.
+    pub fn new(
+        db: Db,
+        data: PathBuf,
+        bundle: PathBuf,
+        launcher: PathBuf,
+        isolation: crate::isolation::Isolation,
+        timeout_cap: Option<Duration>,
+        logs: Arc<crate::logs::LogStore>,
+    ) -> (Arc<Extensions>, channel::Receiver) {
+        let (channel, rx) = channel::Channel::new();
+        (
+            Arc::new(Extensions {
+                db,
+                runner: Runner::new(data, bundle, launcher, isolation),
+                timeout_cap,
+                logs,
+                channel,
+            }),
+            rx,
+        )
+    }
+
+    /// Serve the private channel on the running runtime.
+    pub fn serve(self: &Arc<Self>, rx: channel::Receiver) {
+        channel::serve(self.clone(), rx);
+    }
+
+    /// Whether this host can run the extension isolated right now (the worker preflight).
+    pub fn available(&self, ext: &Extension) -> bool {
+        self.runner.check(ext).is_ok()
+    }
+
+    /// The authorization checks in their documented order, read fresh from the DB on every
+    /// call so a revocation, a host disablement or an activation applies to the next call.
+    /// A DB error denies.
+    pub fn authorize(&self, app: &str, ext: &Extension) -> Result<(), CallError> {
+        let state = self
+            .db
+            .with(|c| crate::db::extension_call_state(c, app, ext.id))
+            .map_err(|_| CallError::Unavailable("the platform could not check access".into()))?;
+        if !state.enabled {
+            return Err(CallError::Disabled);
+        }
+        if !state.granted {
+            return Err(CallError::NotGranted);
+        }
+        if state.declared.is_none() {
+            return Err(CallError::NotDeclared);
+        }
+        Ok(())
+    }
+
+    pub fn operation_timeout(&self, op: &Operation) -> Duration {
+        let own = Duration::from_secs(op.timeout_secs);
+        self.timeout_cap.map_or(own, |cap| cap.min(own))
+    }
+}
+
+/// The paths the service needs from the platform's own layout.
+pub fn bundle_dir(paths: &Paths) -> PathBuf {
+    paths.extensions.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_production_catalogue_holds_only_bundled_extensions() {
+        let ids: Vec<&str> = CATALOGUE.iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["pdfium"], "only bundled workers are registered");
+    }
+
+    #[test]
+    fn the_engine_revision_matches_the_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../pdfium.lock")).unwrap();
+        assert_eq!(find("pdfium").unwrap().engine_version, lock["version"]);
+    }
+
+    #[test]
+    fn registrations_are_consistent() {
+        let mut ids = std::collections::HashSet::new();
+        for a in CATALOGUE {
+            assert!(ids.insert(a.id), "duplicate extension id");
+            assert!(valid_id(a.id));
+            assert!(!a.formats.is_empty() && !a.architectures.is_empty());
+            let mut names = std::collections::HashSet::new();
+            for o in a.operations {
+                assert!(names.insert(o.name), "duplicate operation");
+                assert!(o.timeout_secs >= 1);
+            }
+            assert!(a.limits.max_concurrency >= 1);
+            assert!(a.limits.max_concurrency <= runner::MAX_SLOTS);
+            for (name, _) in a.limits.engine {
+                assert!(!["max_input_bytes", "max_output_bytes"].contains(name));
+            }
+        }
+    }
+
+    #[test]
+    fn the_worker_receives_the_limits_it_was_built_for() {
+        let v = find("pdfium").unwrap().limits.to_worker();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "max_coordinate_chars",
+                "max_dimension",
+                "max_document_pages",
+                "max_input_bytes",
+                "max_nodes",
+                "max_output_bytes",
+                "max_pages_per_call",
+                "max_pixels"
+            ]
+        );
+    }
+
+    #[test]
+    fn ids_follow_the_engine_name_syntax() {
+        for ok in ["pdfium", "office-oxide", "tesseract", "a", "x2"] {
+            assert!(valid_id(ok), "{ok}");
+        }
+        for bad in [
+            "", "PDFium", "-x", "x-", "a--b", "1x", "a_b", "a.b", "a/b", "é",
+        ] {
+            assert!(!valid_id(bad), "{bad}");
+        }
+        assert!(!valid_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn descriptions_expose_no_paths() {
+        let v = find("pdfium").unwrap().describe();
+        let text = v.to_string();
+        assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
+        assert!(!text.contains("libpdfium"));
+    }
+
+    #[test]
+    fn the_launcher_publishes_the_same_channel_url() {
+        let src = include_str!("../../launcher/launcher.c");
+        assert!(src.contains(&format!("#define EXTENSION_CHANNEL_URL \"{CHANNEL_URL}\"")));
+        assert!(src.contains(&format!("\"{URL_ENV}\"")));
+        let addr = crate::egress::EXTENSION_CHANNEL;
+        assert_eq!(CHANNEL_URL, format!("http://{}", addr.ip()));
+        assert_eq!(addr.port(), 80);
+    }
+
+    #[test]
+    fn refusals_map_to_stable_statuses() {
+        let status = |code: &str| {
+            CallError::Worker {
+                code: code.into(),
+                message: "m".into(),
+            }
+            .into_api()
+            .status
+        };
+        assert_eq!(
+            status("malformed_document"),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(status("limit_exceeded"), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(status("invalid_options"), StatusCode::BAD_REQUEST);
+        assert_eq!(status("internal"), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            CallError::Timeout.into_api().status,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        for (e, code) in [
+            (CallError::Disabled, "extension_disabled"),
+            (CallError::NotGranted, "extension_not_granted"),
+            (CallError::NotDeclared, "extension_not_declared"),
+        ] {
+            let api = e.into_api();
+            assert_eq!(api.status, StatusCode::FORBIDDEN);
+            assert_eq!(api.code, code);
+        }
+    }
+}

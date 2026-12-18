@@ -86,6 +86,10 @@ pub struct Manifest {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// D95: trusted extensions this release uses, each `required` or `optional`. Part of the
+    /// immutable release; a declaration never grants access by itself.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::extensions::requirements::Declarations,
 }
 
 /// D9: strict JSON, ≤ 64 KiB, unknown keys refused, and (D84) a runtime that is exactly one
@@ -138,6 +142,7 @@ pub fn parse_manifest(bytes: &[u8], accepted: &[&str]) -> Result<Manifest, Archi
             return Err(bad("required_variables must be unique"));
         }
     }
+    crate::extensions::requirements::validate(&m.extensions).map_err(|e| bad(&e))?;
     if m.name.as_ref().is_some_and(|n| n.chars().count() > 64) {
         return Err(bad("name exceeds 64 characters"));
     }

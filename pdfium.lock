@@ -1,5 +1,5 @@
 {
-  "comment": "PDFium binaries for the PDF Reader add-on: the non-V8, non-XFA Linux builds of bblanchon/pdfium-binaries (BSD-3-Clause PDFium, third-party notices bundled). Verified by SHA-256 when fetched; nothing else is downloaded.",
+  "comment": "PDFium binaries for the PDFium extension: the non-V8, non-XFA Linux builds of bblanchon/pdfium-binaries (BSD-3-Clause PDFium, third-party notices bundled). Verified by SHA-256 when fetched; nothing else is downloaded.",
   "version": "chromium/8206",
   "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/{version}/pdfium-linux-{asset}.tgz",
   "archs": {

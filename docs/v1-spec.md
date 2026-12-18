@@ -17,7 +17,7 @@ platform. Not an abbreviated public MVP.
 ## 0. Baseline and limitations
 
 V1 delivery and release gates target native Linux AMD64. Native ARM64
-support is an optional add-on: packaging is code-ready, but ARM64 support
+support is an optional extension: packaging is code-ready, but ARM64 support
 is not claimed until the native suites pass on a real ARM64 host.
 
 The gateway and launcher designs were proven in read-only spikes before
@@ -293,7 +293,7 @@ GET    /api/v1/apps/{id}/logs
     ([`state-machine.md`](state-machine.md), D14).
   - No migration rollback, automatic database rollback or recovery engine.
     (Host-scheduled local backups and the manual same-app restore are the D59
-    add-on below; an activation failure still never rolls data back.)
+    extension below; an activation failure still never rolls data back.)
     Applied migrations are never undone, and code rollback is never reported
     as data rollback.
   - Recoverable failures still return non-success, with the attempted
@@ -328,11 +328,14 @@ GET    /api/v1/apps/{id}/logs
     forwarded headers.
   - Ordinary users' native auth must keep working.
   - No platform management routes on app domains.
-- **Trusted add-ons (D94):** the host may grant an app access to a bundled
-  read-only PDF Reader. Stock hooks call named operations over a private
-  broker channel, independent of network egress. Each call uses a fresh,
-  bounded worker with a separate identity. No app-supplied executables.
-  Grants default off and stay local across import and restore.
+- **Trusted extensions (D95):** a compiled catalogue of bundled engines
+  (PDFium only). A release declares each extension it uses as `required` or
+  `optional`; the host enables extensions and grants them per app, and
+  approves new required grants at promotion. Stock hooks call named
+  operations over a private broker channel, independent of network egress.
+  Each call uses a fresh, bounded worker with a separate identity. No
+  app-supplied executables. Grants default off, are host-only and stay local
+  across import and restore.
 - **Egress (D35):** outbound stays off by default. The per-app, admin-only
   opt-in allows TCP to addresses classified as public and DNS to the
   configured resolvers (TCP/UDP port 53, the only UDP allowance). Ordinary
@@ -480,9 +483,9 @@ GET    /api/v1/apps/{id}/logs
       are reported visibly.
     - A soft disable is never treated as a delete.
 
-## 7. Local backups and same-app restore (D59 add-on, D83 policy)
+## 7. Local backups and same-app restore (D59 extension, D83 policy)
 
-This add-on extends V1 with platform-owned local backups. It adds no second
+This extension extends V1 with platform-owned local backups. It adds no second
 service, mount, package, daemon or remote backend, and it does not become a
 recovery engine.
 

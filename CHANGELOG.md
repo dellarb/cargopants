@@ -3,10 +3,22 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D94)
+## V1 candidate (decisions D1–D95)
+
+- **Breaking:** trusted add-ons become trusted extensions (D95, supersedes D94). The PDF Reader
+  add-on is now the `pdfium` extension: apps call `PLATFORM_EXTENSION_URL` and
+  `/v1/extensions/pdfium/{operation}`, refusals use `extension_*` codes and binary replies carry
+  `Extension-Meta`. Releases declare `"extensions": {"pdfium": "required" | "optional"}` in their
+  manifest; an undeclared extension cannot be called. Hosts grant and revoke per app
+  (`PUT|DELETE /api/v1/apps/{id}/extensions/{extension}`), enable or disable an extension for the
+  host (`PATCH /api/v1/extensions/{extension}`) and approve new required grants at promotion
+  (`extension_approvals` on `PUT /active`); app keys never grant. Release views and apps report
+  extension requirements and unsatisfied (degraded) requirements. Migration 20 turns
+  `PLATFORM_ADDON_PDF_READER=on` into a grant, declares PDFium optional on that app's existing
+  releases and removes the setting. See [Trusted extensions](docs/extensions.md).
 
 - Hosts can enable PDF Reader per app in the dashboard or through the variables API.
-  It runs locally in a fresh isolated process per call. See [Trusted add-ons](docs/addons.md)
+  It runs locally in a fresh isolated process per call. See [Trusted add-ons](docs/extensions.md)
   for the private API and limits (D94). Fetch PDFium before building. No migration.
   Each add-on call, including a refused one, is logged to the app's log (D94); no content.
 

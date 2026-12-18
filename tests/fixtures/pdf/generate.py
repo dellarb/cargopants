@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic PDF fixtures for the PDF Reader add-on tests (stdlib only).
+"""Deterministic synthetic PDF fixtures for the PDFium extension tests (stdlib only).
 
 Run `python3 tests/fixtures/pdf/generate.py` to rewrite the *.pdf files next to this script.
 Everything here is invented data: no real person, company or document.

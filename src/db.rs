@@ -357,6 +357,40 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE releases ADD COLUMN activated_at TEXT;
     UPDATE releases SET activated_at = uploaded_at;
     ",
+    // 20: D95 trusted extensions. Host enablement (no row is enabled), per-app grants that
+    // persist independently of releases, and declarations migrated for releases that predate
+    // the manifest `extensions` object. The D94 grant setting becomes a grant row, every
+    // release of an app that held it declares PDFium as optional (so nothing it could do
+    // before is lost and nothing new is granted), and the old setting is deleted.
+    "
+    CREATE TABLE extension_settings (
+        extension_id TEXT PRIMARY KEY CHECK (length(extension_id) BETWEEN 1 AND 64),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+        updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE extension_grants (
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL CHECK (length(extension_id) BETWEEN 1 AND 64),
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (app_id, extension_id)
+    ) STRICT;
+    CREATE INDEX extension_grants_extension ON extension_grants(extension_id);
+    CREATE TABLE legacy_release_extensions (
+        app_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        extension_id TEXT NOT NULL,
+        requirement TEXT NOT NULL CHECK (requirement IN ('required','optional')),
+        PRIMARY KEY (app_id, version, extension_id),
+        FOREIGN KEY (app_id, version) REFERENCES releases(app_id, version) ON DELETE CASCADE
+    ) STRICT;
+    INSERT OR IGNORE INTO extension_grants(app_id, extension_id, granted_at)
+        SELECT app_id, 'pdfium', updated_at FROM app_variables
+        WHERE name = 'PLATFORM_ADDON_PDF_READER' AND secret = 0 AND value = 'on';
+    INSERT OR IGNORE INTO legacy_release_extensions(app_id, version, extension_id, requirement)
+        SELECT r.app_id, r.version, 'pdfium', 'optional' FROM releases r
+        JOIN extension_grants g ON g.app_id = r.app_id AND g.extension_id = 'pdfium';
+    DELETE FROM app_variables WHERE name = 'PLATFORM_ADDON_PDF_READER';
+    ",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -3223,6 +3257,9 @@ pub struct Finish<'a> {
     pub last: Option<&'a str>,
     /// `Some("disabled")` after a failed revert.
     pub mode: Option<&'a str>,
+    /// D95: extension grants a host approved with this activation. Written in the same
+    /// transaction as the new active release, so they exist only if it committed.
+    pub grants: &'a [String],
 }
 
 pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlite::Result<()> {
@@ -3255,7 +3292,186 @@ pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlit
             &now_string(),
         )?;
     }
+    for ext in f.grants {
+        tx.execute(
+            "INSERT OR IGNORE INTO extension_grants(app_id, extension_id, granted_at) VALUES(?1, ?2, ?3)",
+            params![app_id, ext, now_string()],
+        )?;
+    }
     tx.commit()
+}
+
+// ---------------------------------------------------------------- extensions (D95)
+
+/// What the channel needs to decide one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtensionCallState {
+    pub enabled: bool,
+    pub granted: bool,
+    /// The active release's declaration, if any.
+    pub declared: Option<crate::extensions::Requirement>,
+}
+
+/// Host enablement; an extension without a row is enabled.
+pub fn extension_enabled(c: &Connection, ext: &str) -> rusqlite::Result<bool> {
+    Ok(c.query_row(
+        "SELECT enabled FROM extension_settings WHERE extension_id = ?1",
+        [ext],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .is_none_or(|v| v == 1))
+}
+
+/// Every explicit host enablement setting (an absent extension is enabled).
+pub fn extension_settings(
+    c: &Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, bool>> {
+    let mut stmt = c.prepare("SELECT extension_id, enabled FROM extension_settings")?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1)))?
+        .collect()
+}
+
+pub fn set_extension_enabled(c: &Connection, ext: &str, enabled: bool) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO extension_settings(extension_id, enabled, updated_at) VALUES(?1, ?2, ?3)
+         ON CONFLICT(extension_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+        params![ext, enabled as i64, now_string()],
+    )?;
+    Ok(())
+}
+
+pub fn extension_granted(c: &Connection, app_id: &str, ext: &str) -> rusqlite::Result<bool> {
+    Ok(c.query_row(
+        "SELECT 1 FROM extension_grants WHERE app_id = ?1 AND extension_id = ?2",
+        params![app_id, ext],
+        |_| Ok(()),
+    )
+    .optional()?
+    .is_some())
+}
+
+/// Every grant one app holds, by extension ID, with when it was granted.
+pub fn extension_grants(
+    c: &Connection,
+    app_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    let mut stmt = c.prepare(
+        "SELECT extension_id, granted_at FROM extension_grants WHERE app_id = ?1 ORDER BY extension_id",
+    )?;
+    stmt.query_map([app_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// Every (app, extension) grant on the host.
+pub fn all_extension_grants(c: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT app_id, extension_id FROM extension_grants ORDER BY app_id, extension_id",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// Returns `true` when this created the grant.
+pub fn grant_extension(c: &Connection, app_id: &str, ext: &str) -> rusqlite::Result<bool> {
+    Ok(c.execute(
+        "INSERT OR IGNORE INTO extension_grants(app_id, extension_id, granted_at) VALUES(?1, ?2, ?3)",
+        params![app_id, ext, now_string()],
+    )? == 1)
+}
+
+/// Returns `true` when a grant existed.
+pub fn revoke_extension(c: &Connection, app_id: &str, ext: &str) -> rusqlite::Result<bool> {
+    Ok(c.execute(
+        "DELETE FROM extension_grants WHERE app_id = ?1 AND extension_id = ?2",
+        params![app_id, ext],
+    )? == 1)
+}
+
+/// A release's declarations: its manifest's `extensions`, plus any declaration migrated for a
+/// release that predates them (the manifest wins). `None` when there is no such release.
+pub fn release_declarations(
+    c: &Connection,
+    app_id: &str,
+    version: &str,
+) -> rusqlite::Result<Option<crate::extensions::requirements::Declarations>> {
+    let Some(manifest) = c
+        .query_row(
+            "SELECT manifest FROM releases WHERE app_id = ?1 AND version = ?2",
+            params![app_id, version],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut declared = crate::extensions::requirements::from_manifest(&manifest);
+    let mut stmt = c.prepare(
+        "SELECT extension_id, requirement FROM legacy_release_extensions WHERE app_id = ?1 AND version = ?2",
+    )?;
+    let legacy = stmt.query_map(params![app_id, version], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in legacy {
+        let (ext, req) = row?;
+        let req = if req == "required" {
+            crate::extensions::Requirement::Required
+        } else {
+            crate::extensions::Requirement::Optional
+        };
+        declared.entry(ext).or_insert(req);
+    }
+    Ok(Some(declared))
+}
+
+/// The active release's declarations; empty for an app without one.
+pub fn active_declarations(
+    c: &Connection,
+    app_id: &str,
+) -> rusqlite::Result<crate::extensions::requirements::Declarations> {
+    let active: Option<String> = c
+        .query_row(
+            "SELECT active_version FROM apps WHERE id = ?1 AND lifecycle <> 'deleting'",
+            [app_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(match active {
+        Some(v) => release_declarations(c, app_id, &v)?.unwrap_or_default(),
+        None => Default::default(),
+    })
+}
+
+/// Every app with an active release and what that release declares.
+pub fn all_active_declarations(
+    c: &Connection,
+) -> rusqlite::Result<Vec<(String, crate::extensions::requirements::Declarations)>> {
+    let apps: Vec<(String, String)> = {
+        let mut stmt = c.prepare(
+            "SELECT id, active_version FROM apps WHERE active_version IS NOT NULL AND lifecycle <> 'deleting' ORDER BY id",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut out = Vec::new();
+    for (app, version) in apps {
+        let d = release_declarations(c, &app, &version)?.unwrap_or_default();
+        out.push((app, d));
+    }
+    Ok(out)
+}
+
+pub fn extension_call_state(
+    c: &Connection,
+    app_id: &str,
+    ext: &str,
+) -> rusqlite::Result<ExtensionCallState> {
+    Ok(ExtensionCallState {
+        enabled: extension_enabled(c, ext)?,
+        granted: extension_granted(c, app_id, ext)?,
+        declared: active_declarations(c, app_id)?.remove(ext),
+    })
 }
 
 /// Startup recovery (state machine): every persisted intent becomes `interrupted`.
@@ -3763,6 +3979,121 @@ mod tests {
     }
 
     #[test]
+    fn extension_migration_carries_only_existing_pdf_grants_and_declares_them_optional() {
+        // D95: a schema-19 database. The D94 setting becomes a grant row for exactly the apps
+        // that held `on`, their existing releases declare PDFium as optional, nothing else is
+        // granted or declared, and the setting is gone.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..19].iter().enumerate() {
+            let rebuild = is_rebuild(i);
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            migrate_step(&mut old, i, sql).unwrap();
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+        for (n, (id, grant)) in [
+            ("alpha", Some("on")),
+            ("bravo", Some("off")),
+            ("charlie", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            old.execute(
+                "INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid,active_version) VALUES(?1,?1||'.example.test',?2,'deployed','ok','t',?3,'1')",
+                params![id, 20001 + n as i64, 30001 + n as i64],
+            )
+            .unwrap();
+            for v in ["1", "2"] {
+                old.execute(
+                    "INSERT INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at,activated_at) VALUES(?1,?2,'sha256:aa',1,'{}','u','u')",
+                    params![id, v],
+                )
+                .unwrap();
+            }
+            if let Some(value) = grant {
+                old.execute(
+                    "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,'PLATFORM_ADDON_PDF_READER',?2,0,'g')",
+                    params![id, value],
+                )
+                .unwrap();
+            }
+        }
+        migrate(&mut old).unwrap();
+        // Idempotent: a second pass changes nothing.
+        migrate(&mut old).unwrap();
+        assert_eq!(
+            all_extension_grants(&old).unwrap(),
+            [("alpha".to_string(), "pdfium".to_string())]
+        );
+        let optional = std::collections::BTreeMap::from([(
+            "pdfium".to_string(),
+            crate::extensions::Requirement::Optional,
+        )]);
+        for v in ["1", "2"] {
+            assert_eq!(
+                release_declarations(&old, "alpha", v).unwrap().unwrap(),
+                optional
+            );
+            assert!(
+                release_declarations(&old, "bravo", v)
+                    .unwrap()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let state = extension_call_state(&old, "alpha", "pdfium").unwrap();
+        assert!(state.enabled && state.granted && state.declared.is_some());
+        let state = extension_call_state(&old, "bravo", "pdfium").unwrap();
+        assert!(!state.granted && state.declared.is_none());
+        let leftover: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM app_variables WHERE name = 'PLATFORM_ADDON_PDF_READER'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover, 0);
+        // A manifest declaration wins over a migrated one; deleting a release drops its row.
+        old.execute(
+            "UPDATE releases SET manifest = '{\"extensions\":{\"pdfium\":\"required\"}}' WHERE app_id = 'alpha' AND version = '2'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            release_declarations(&old, "alpha", "2").unwrap().unwrap()["pdfium"],
+            crate::extensions::Requirement::Required
+        );
+        assert!(matches!(
+            delete_release(&mut old, "alpha", "2", None).unwrap(),
+            DeleteRelease::Deleted
+        ));
+        let rows: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM legacy_release_extensions WHERE version = '2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        // Grants and host enablement behave as documented.
+        assert!(!revoke_extension(&old, "bravo", "pdfium").unwrap());
+        assert!(grant_extension(&old, "bravo", "pdfium").unwrap());
+        assert!(!grant_extension(&old, "bravo", "pdfium").unwrap());
+        assert!(extension_enabled(&old, "pdfium").unwrap());
+        set_extension_enabled(&old, "pdfium", false).unwrap();
+        assert!(
+            !extension_call_state(&old, "alpha", "pdfium")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
     fn upload_releases_migration_keeps_every_deploy_grant_and_stages_only_new_releases() {
         // D85: a schema-18 database. Every key or scope entry holding Deploy gains Upload
         // Releases (64) and nothing else changes; existing releases count as activated.
@@ -3886,6 +4217,7 @@ mod tests {
                     health: None,
                     last: None,
                     mode: None,
+                    grants: &[],
                 },
             )
             .unwrap();

@@ -49,7 +49,7 @@ symbolic names below, never the literal values.
 | `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
 | `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | D10 |
 | `NOTES_HEADER` | `X-Release-Notes` | Optional plain-text release note on release upload (D58) | D58 |
-| `PLATFORM_ADDON_URL` | private channel | Launcher-set environment variable for serving workers (D94) | D94 |
+| `PLATFORM_EXTENSION_URL` | private channel | Launcher-set environment variable for serving workers (D95) | D95 |
 | `PUBLIC_URL_PRIMARY` (`<ENV>_PUBLIC_URL_PRIMARY`) | — | Worker env var told the app's primary public URL at each start (D72) | D72 |
 | `CONTAINER_UID` | `10001` | Non-root runtime UID/GID (the gateway's early bootstrap drops to this pair and verifies it before serving) | Contract set (spike baseline) |
 | `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | D10 |
@@ -62,7 +62,7 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `<ENV>_ADDON_TIMEOUT_SECONDS` | unset | Lower the per-operation deadline to at most this many seconds (integer 1–3600, D94). |
+| `<ENV>_EXTENSION_TIMEOUT_SECONDS` | unset | Lower the per-operation deadline to at most this many seconds (integer 1–3600, D95). |
 | `<ENV>_ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
 | `<ENV>_DATA_DIR` | `/data` | The single bind mount. |
 | `<ENV>_LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |

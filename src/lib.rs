@@ -3,7 +3,6 @@
 
 pub mod access;
 pub mod activation;
-pub mod addons;
 pub mod api;
 pub mod backup;
 pub mod bootstrap;
@@ -17,6 +16,7 @@ pub mod docs;
 pub mod egress;
 pub mod error;
 pub mod events;
+pub mod extensions;
 pub mod fdtree;
 pub mod healthcheck;
 pub mod isolation;
