@@ -24,11 +24,9 @@ built binary, exactly like the local bootstrap in the top-level README.
   port range disjoint from 20000–29999. The launcher and gateway enforce
   these requirements at runtime. Test worker startup before taking traffic.
 - Docker with Compose v2, reachable daemon, and the pinned PocketBase
-  runtimes, the PDFium library and the Office Oxide source already fetched
-  (`scripts/fetch-pocketbase.sh`, `scripts/fetch-pdfium.sh` and
-  `scripts/fetch-office-oxide.sh`). The email extension workers (`mail-parser`,
-  `msg-parser`) are built from their pinned crates.io releases during the image
-  build; Cargo needs registry access then, and nothing is downloaded at run time.
+  runtimes already fetched (`scripts/fetch-pocketbase.sh`). The image builds
+  from Cargo's registry cache (or registry access) at build time; nothing is
+  downloaded at run time.
 - AMD64 is the supported target; native ARM64 packaging is code-ready
   but ARM64 support is not claimed (see the top-level README).
 - A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`
@@ -107,8 +105,6 @@ establish compatibility with all container profiles.
 
 ```sh
 scripts/fetch-pocketbase.sh
-scripts/fetch-pdfium.sh
-scripts/fetch-office-oxide.sh
 MANAGEMENT_HOST=manage.example.com scripts/quickstart-production.sh
 ```
 

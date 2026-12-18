@@ -844,18 +844,12 @@ impl Platform {
             let app_dir = checked_dir(&self.app_dir(id))?;
             let release = self.release_path(id, version)?;
             let tmp = if self.isolation.identities {
-                crate::isolation::workspace_dir(&app_dir, uid)?;
                 crate::isolation::worker_tmp(&app_dir, uid)?
             } else {
                 let tmp = app_dir.join("tmp").join("worker");
                 let mut b = std::fs::DirBuilder::new();
                 b.mode(0o700).recursive(true);
                 b.create(&tmp)?;
-                b.create(
-                    app_dir
-                        .join("pb_data")
-                        .join(crate::extensions::workspace::WORKSPACE_DIR),
-                )?;
                 tmp
             };
             checked_dir(&tmp)?;
@@ -1125,7 +1119,7 @@ impl Platform {
             .and_then(|r| r);
             match received {
                 Ok(listener) => {
-                    match crate::egress::spawn_broker_with(
+                    match crate::egress::spawn_broker(
                         id.to_string(),
                         listener,
                         crate::egress::Policy {
@@ -1136,9 +1130,6 @@ impl Platform {
                         },
                         self.net.clone(),
                         self.egress_logger(rt, opts.egress && opts.lan),
-                        // D95: this worker's private channel to the extensions; the app it
-                        // belongs to is this broker's, never anything the worker sends.
-                        Some(crate::extensions::opener(&self.extensions, id)),
                     ) {
                         Ok(handle) => broker = Some(handle),
                         Err(e) => {

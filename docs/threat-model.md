@@ -52,7 +52,7 @@ Each must be backed by a test.
 | I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
-| I18 | Default-off egress denies network connects. The private extension socketpair is broker-local (D95). With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
+| I18 | Default-off egress denies network connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
 | I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
@@ -298,61 +298,3 @@ these controls.
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |
 
-## Trusted extensions (D95)
-
-Any code running in the app can use its effective extensions. Hosts should
-review hooks before granting and when approving a release that declares a new
-extension. Hooks must authenticate their own callers and treat text, embedded
-files, names and links as untrusted. An app cannot choose another caller
-identity, worker executable, argument, environment, isolation setting or
-filesystem path, and cannot grant itself access: grants, approvals and host
-enablement need a host key, never an app key (including Administer App). The
-broker supplies the identity and the gateway checks host enablement, the grant
-and the active release's declaration before upload and again before dispatch.
-Staging, import and restore cannot confer a grant; an approved grant is written
-only in the transaction that activates the release it was approved for.
-
-PDFium (D95), Office Oxide (D96) and the email workers Mail Parser and MSG Parser
-(D97) process hostile bytes outside the gateway
-and PocketBase. Each call gets a separate UID/GID, cleared environment, no
-capabilities, no network sockets, limited resources and a private scratch
-directory. D49 applies with the same optional Landlock layer. Without it,
-world-readable image files are visible. Keep secrets out of them. Workers share
-the host kernel and container memory budget. Concurrent calls may compete for
-RAM and the global slots. The limits bound work but do not ensure fairness.
-Memory is bounded per worker with `RLIMIT_AS`, not across the container: no
-cgroup is used, so the container's memory budget must allow the concurrency
-(two PDFium workers of up to 1,536 MiB, two Office Oxide workers of up to
-768 MiB each, two email workers of up to 256 MiB each). Office Oxide opens the
-document from memory only: macros are
-flagged (`has_macros`) and never executed or extracted, links, external
-references, linked images and XML external entities are never fetched or
-resolved, formulas are never calculated, and nothing is written to disk. The email
-workers parse the message from memory only: HTML and scripts are inert text,
-filenames are never paths, external resources are never fetched, attachments are
-never auto-unpacked, and MIME/embedded-message nesting, part, header, attachment,
-text and RTF-decompression bounds limit the work. Every call and refusal, every grant change and every
-host enablement change is a lifecycle entry in the app's log (no content or
-options), so a hook's use is reviewable. The log is bounded and clearable by
-the host, so it is a record of use, not tamper-proof evidence.
-
-**Workspace (D99).** An app's workspace is ordinary app data: `pb_data/workspace`, owned
-by the app and carried by every backup. A workspace invocation lets the *gateway*, which
-holds file-ownership capabilities, read and write files for the app, so the confusion
-risk is the app steering the gateway at something that is not its own. That is closed
-by construction: the extension worker never receives a path or a descriptor; the gateway
-resolves each path one component at a time from the workspace's directory handle with
-`O_NOFOLLOW` and a same-device check (so a link, a swapped directory or a mount cannot
-redirect it, whenever the app plants it); it reads only regular files that are owned by
-the app and not hard-linked, rechecks them after reading, and refuses everything else by
-name; it writes only to requested destinations inside the workspace, through a private
-staging directory the app cannot enter, with `RENAME_NOREPLACE` and `RENAME_EXCHANGE`
-and a full rollback, so a concurrent app write is detected rather than overwritten. The
-confinement tests plant links, FIFOs, hard links and foreign-owned files, traversal and
-absolute paths, and check that another app's workspace and `pb_data` are never read or
-written. Residual: a file the app rewrites between the gateway's final check and the
-atomic swap is detected after the swap and rolled back, but the app's own write is then
-in the displaced file; two invocations over one scope are refused rather than ordered;
-the app's own workspace permissions (who may put what there) are the app's to enforce,
-and extracted text, attachments and file names are as untrusted in a file as in a
-response. A workspace holds data an extension may read only if the app names it.

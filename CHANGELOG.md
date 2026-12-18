@@ -3,7 +3,7 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D102)
+## V1 candidate (decisions D1–D103)
 
 - **Admin handoff spike (opt-in, off by default; no rollout).** `<ENV>_ADMIN_HANDOFF=on` makes a
   D76 host grant land on a gateway bootstrap page that opens the stock PocketBase dashboard
@@ -13,90 +13,26 @@ product name is a working title (see `docs/naming.md`).
   delivering it needs the bundle's private storage key, so the strict one-click goal is a
   no-go (operator-held report: `docs/handoffs/admin-handoff-spike.md`).
 
-- **Extension summaries (D102).** Each catalogue entry now carries a `summary` — one short
-  phrase saying what the extension does ("Extracts links from QR codes", "Writes .docx
-  documents") — beside its full `description`. It is returned by `GET /api/v1/extensions`
-  and the app's extension view, and shown under the extension's name in the dashboard's
-  catalogue table, the app's Extensions tab and the promotion approval prompt; the
-  extension's own page keeps the full description.
-
-
-- **Document extensions (D101).** Five more bundled trusted extensions, all experimental:
-  `openpyxl` (XLSX workbooks), `python-docx` (DOCX documents), `python-pptx` (PPTX
-  presentations), `pypdf` (PDF inspection, merging, splitting, page edits, forms, bookmarks,
-  attachments and encryption) and `reportlab` (PDF generation from structured content). They
-  inspect, create and edit documents through the existing catalogue, grants, declarations,
-  private channel and workspace invocation; a writing call answers the produced document
-  (inline as its bytes and content type; over the workspace to `output.path` or
-  `output.directory`, or in place with `read_write`) and an edit that would silently drop
-  content is refused unless `allow_loss` accepts it. All five are one Python worker run by
-  the image's `python3` from the pinned, hashed `extensions/python/requirements.txt`, with
-  the same isolation as every other extension. Registered limits keep packages, pages,
-  images, edits and text bounded.
-
-- **rxing extension (D100).** A fifth trusted extension, `rxing` (experimental), reads QR codes
-  and barcodes from PNG, JPEG, WebP, BMP and TIFF images through the existing catalogue, grants,
-  declarations, private channel and workspace invocation: one operation, `decode`, returns the
-  image's dimensions and each code's format, decoded text, raw payload bytes, result points,
-  orientation and metadata, with bounded payloads and results. Thirteen barcode formats are
-  advertised, each validated by a generated fixture. The native Rust worker is built from the
-  pinned rxing 0.9.4 crates.io release (Apache-2.0) with its default features off.
-
-- **Extension workspace access (D99).** Every app has a persistent workspace
-  (`pb_data/workspace`, published as `PLATFORM_APP_WORKSPACE_DIR`) that persists with the app and is
-  carried by backup, export, import, restore and deletion. Trusted extensions can now be invoked
-  over workspace files and directories by naming application-relative paths in a JSON request,
-  beside the unchanged inline mode: one file, several files or a directory, results in the response
-  or written to explicit workspace outputs, never overwriting without `overwrite`, published all
-  at once or not at all. Operations declare their invocation modes and access patterns
-  (`read`, `read_output`, `read_write`) in the existing discovery and the Extensions page. Workers
-  still receive bytes over pipes and have no filesystem reach: the gateway confines every path
-  (no links, special files, hard links or foreign files; no escape), stages outputs privately and
-  publishes them atomically, with limits on files, bytes, depth and time. No new grant or
-  permission. See [Trusted extensions](docs/extensions.md).
-
-- **Email extensions: Mail Parser and MSG Parser (D97).** Two more bundled trusted
-  extensions join `pdfium` and `office-oxide`, using the same catalogue, grants,
-  declarations, promotion approval, private channel and dashboard. `mail-parser` (EML and
-  raw MIME, stable) is built from the pinned `mail-parser` 0.11.9 crates.io release
-  (Apache-2.0 OR MIT); `msg-parser` (Microsoft Outlook MSG, experimental) from
-  `msg_parser` 0.3.6 (MIT). Both offer `inspect`, `extract`, `attachments.list` and
-  `attachments.extract`; ids are deterministic, HTML is returned as untrusted text and
-  never rendered or fetched, attachments are extracted only by id as inert bytes, and
-  nothing is written, fetched or executed. 50 MiB input/output, 256 MiB address space,
-  two calls at once, 10–20 s per operation, with registered bounds on MIME nesting and
-  part count, headers, attachments, embedded messages, decoded text and RTF
-  decompression. See [Trusted extensions](docs/extensions.md).
-
-- **Office Oxide: the second trusted extension (D96).** `office-oxide` (experimental) is bundled
-  beside `pdfium` and reads DOC, DOCX, XLS, XLSX, PPT and PPTX through the same private channel,
-  grants, declarations, promotion approval and dashboard. Its native Rust worker
-  (`extensions/office-oxide`) is built from a pinned, SHA-256-verified Office Oxide source
-  revision (`office-oxide.lock`, `scripts/fetch-office-oxide.sh`; MIT OR Apache-2.0). Operations:
-  `document.info`, `text.extract`, `text.markdown`, `structure.get`, `paragraphs.list`,
-  `tables.list`, `sheets.list`, `spreadsheet.cells`, `slides.list`, `images.list` and
-  `images.extract`. 50 MiB input/output, 768 MiB address space, two calls at once, 30 s per
-  operation; documents over a limit are cut with warnings, never crashed. Macros are flagged and
-  never run; links, external references and entities are never fetched; formulas are not
-  calculated. `section_out_of_range` joins the `422` document codes. See
-  [Trusted extensions](docs/extensions.md).
-
-- **Breaking:** trusted add-ons become trusted extensions (D95, supersedes D94). The PDF Reader
-  add-on is now the `pdfium` extension: apps call `PLATFORM_EXTENSION_URL` and
-  `/v1/extensions/pdfium/{operation}`, refusals use `extension_*` codes and binary replies carry
-  `Extension-Meta`. Releases declare `"extensions": {"pdfium": "required" | "optional"}` in their
-  manifest; an undeclared extension cannot be called. Hosts grant and revoke per app
-  (`PUT|DELETE /api/v1/apps/{id}/extensions/{extension}`), enable or disable an extension for the
-  host (`PATCH /api/v1/extensions/{extension}`) and approve new required grants at promotion
-  (`extension_approvals` on `PUT /active`); app keys never grant. Release views and apps report
-  extension requirements and unsatisfied (degraded) requirements. Migration 20 turns
-  `PLATFORM_ADDON_PDF_READER=on` into a grant, declares PDFium optional on that app's existing
-  releases and removes the setting. See [Trusted extensions](docs/extensions.md).
-
-- Hosts can enable PDF Reader per app in the dashboard or through the variables API.
-  It runs locally in a fresh isolated process per call. See [Trusted add-ons](docs/extensions.md)
-  for the private API and limits (D94). Fetch PDFium before building. No migration.
-  Each add-on call, including a refused one, is logged to the app's log (D94); no content.
+- **Bundled extension runtime removed (D103).** The platform no longer ships or runs the bundled
+  trusted extension runtime introduced earlier (the catalogue, host enablement, per-app
+  grants and declines, the private channel, the workspace invocation, release manifest
+  `extensions` declarations and promotion approval are gone, as are the worker crates, the
+  PDFium library, the Python document worker and the extension licences in the image
+  (`/usr/local/libexec/extensions` no longer exists). The routes `GET /api/v1/extensions`,
+  `PATCH /api/v1/extensions/{extension}`, `GET /api/v1/apps/{id}/extensions`,
+  `PUT|DELETE /api/v1/apps/{id}/extensions/{extension}` and
+  `PUT|DELETE /api/v1/apps/{id}/extensions/{extension}/decline` are removed (`404 not_found`);
+  the app object loses `unsatisfied_extensions` and `pending_extensions`, a release loses
+  `extensions`, and `PUT /active` takes only `version` again. The worker variables
+  `PLATFORM_EXTENSION_URL` and `PLATFORM_APP_WORKSPACE_DIR` and the setting
+  `<ENV>_EXTENSION_TIMEOUT_SECONDS` are gone, and the dashboard's Extensions page, app tab and
+  release column are removed. Upgrade is automatic: migration 22 drops the extension tables
+  (`extension_grants`, `extension_settings`, `extension_declines`,
+  `legacy_release_extensions`) and the pre-extension `PLATFORM_ADDON_PDF_READER` setting;
+  every other table and all app data (`pb_data`) are untouched. A manifest that still
+  carries `extensions` or an archive carrying `PLATFORM_ADDON_PDF_READER` is refused like any
+  other unknown field or setting. Stock
+  PocketBase, egress, hostnames, backups, portability, notifications and keys are unchanged.
 
 - Import on an app's page is tied to that app (D93). `POST /apps/{id}/backups/import` verifies an
   uploaded archive of this app and adds it to its backups; Restore applies it. No new app ID or

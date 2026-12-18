@@ -2128,7 +2128,7 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
         "CREATE TABLE releases (app_id TEXT, version TEXT, notes TEXT, uploaded_at TEXT,
             PRIMARY KEY (app_id, version));
          CREATE TABLE apps (id TEXT PRIMARY KEY);
-         -- Present since migration 1; migration 20 (D95) reads the old extension grant from it.
+         -- Present since migration 1; migration 20 (D103) reads the old extension grant from it.
          CREATE TABLE app_variables (app_id TEXT, name TEXT, value TEXT, secret INTEGER, updated_at TEXT);
          CREATE TABLE keys (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT UNIQUE, scope_type TEXT,
             app_id TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT, last_used_at TEXT,

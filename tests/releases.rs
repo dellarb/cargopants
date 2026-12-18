@@ -1985,14 +1985,9 @@ async fn activation_and_release_deletion_recheck_deploy_in_flight() {
     for bits in [GRANULAR | UPLOAD, GRANULAR] {
         set_grant(&h, &id, "alpha", bits);
         let e =
-            h.p.activate(
-                "alpha".into(),
-                "2".into(),
-                Some(id.clone()),
-                Default::default(),
-            )
-            .await
-            .unwrap_err();
+            h.p.activate("alpha".into(), "2".into(), Some(id.clone()))
+                .await
+                .unwrap_err();
         assert_eq!(e.code, "forbidden_scope", "activate, bits {bits}");
         let e = h.p.delete_release("alpha", "2", Some(id.clone())).await;
         assert_eq!(

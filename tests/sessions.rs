@@ -787,8 +787,7 @@ async fn csrf_protection_covers_every_write_operation_in_the_contract() {
                 .replace("{backup}", &"a".repeat(64))
                 .replace("{schedule}", "bs_0000000000000000")
                 .replace("{collection}", "things")
-                .replace("{record}", "rec_x")
-                .replace("{extension}", "pdfium");
+                .replace("{record}", "rec_x");
             assert!(!path.contains('{'), "unfilled parameter in {template}");
             let m = method.to_uppercase();
             let body = || Some(json!({}));

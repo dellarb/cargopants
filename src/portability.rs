@@ -64,9 +64,6 @@ pub(crate) struct Security {
     lan_egress: Option<String>,
 }
 
-/// The reserved setting that granted PDF access before D95 (migration 20 removed it).
-pub(crate) const LEGACY_EXTENSION_GRANT: &str = "PLATFORM_ADDON_PDF_READER";
-
 /// Turn an archive's `PLATFORM_*` settings (and any destination overrides) into validated
 /// platform changes. Used by an import and by a restore.
 pub(crate) fn config_changes(
@@ -75,10 +72,6 @@ pub(crate) fn config_changes(
 ) -> Result<Vec<db::VarChange>, ApiError> {
     // D51: a hostname is never carried; hostnames are the destination's own.
     settings.remove("PLATFORM_HOSTNAME");
-    // D95: extension grants live in their own table and are never carried. The setting that
-    // granted PDF access before D95 is dropped, so an older or hand-made archive still imports
-    // and cannot grant anything.
-    settings.remove(LEGACY_EXTENSION_GRANT);
     if let Some(security) = security {
         for (name, value) in [
             ("PLATFORM_ADMIN_UI", &security.admin_ui),

@@ -42,13 +42,6 @@ use std::{
 /// gateway's [`crate::naming::CONTAINER_UID`]. The launcher holds the same numbers.
 pub const APP_ID_MIN: u32 = 30000;
 pub const APP_ID_MAX: u32 = 59999;
-/// D95: extension workers run as identities of their own, above the app range and still inside
-/// the 65 536 ids every user-namespace mapping provides. A call takes one for its duration (the
-/// slot number is added to the first); no app ever has one, so an extension worker owns nothing
-/// of any app and no app owns anything of it. The launcher holds the same numbers.
-pub const EXTENSION_ID_MIN: u32 = 60000;
-pub const EXTENSION_ID_MAX: u32 = 60999;
-const _: () = assert!(APP_ID_MAX < EXTENSION_ID_MIN && EXTENSION_ID_MAX < 65536);
 /// D91: the last identity is never given to an app. It runs the integrity check of an
 /// imported archive's database, which has no app (and so no identity) yet.
 pub const SCRATCH_ID: u32 = APP_ID_MAX;
@@ -305,14 +298,6 @@ pub fn become_app(id: u32) -> io::Result<()> {
     switch_identity(id)
 }
 
-/// D95: the same switch for an extension identity (never an app's).
-pub fn become_extension(id: u32) -> io::Result<()> {
-    if !is_extension_id(id) {
-        return Err(io::Error::from_raw_os_error(libc::EPERM));
-    }
-    switch_identity(id)
-}
-
 fn switch_identity(id: u32) -> io::Result<()> {
     unsafe {
         if libc::syscall(libc::SYS_setgroups, 0usize, std::ptr::null::<libc::gid_t>()) != 0
@@ -357,10 +342,6 @@ pub fn assume_fs_identity(id: u32) -> io::Result<()> {
 
 pub fn is_app_id(id: u32) -> bool {
     (APP_ID_MIN..=APP_ID_MAX).contains(&id)
-}
-
-pub fn is_extension_id(id: u32) -> bool {
-    (EXTENSION_ID_MIN..=EXTENSION_ID_MAX).contains(&id)
 }
 
 // ------------------------------------------------------------------ ownership (no-follow)
@@ -555,7 +536,6 @@ pub fn prepare_app_tree(app_dir: &Path, id: u32) -> io::Result<()> {
     let data = app_dir.join("pb_data");
     ensure_dir(&data)?;
     own_tree(&data, id)?;
-    workspace_dir(app_dir, id)?;
     worker_tmp(app_dir, id)?;
     // Force the composed worker root (D47) to be rebuilt with readable modes on the next
     // start; older layouts made it gateway-only.
@@ -565,19 +545,6 @@ pub fn prepare_app_tree(app_dir: &Path, id: u32) -> io::Result<()> {
             .join(format!("{}.stamp", crate::cron::ROOT_DIR)),
     );
     Ok(())
-}
-
-/// D99: the app's persistent workspace, `pb_data/workspace`. It lives inside pb_data so backup,
-/// restore, export, import and deletion carry it; this creates it for an app that predates it (or
-/// whose archive had none) and keeps it the app's own and private. Existing contents are never
-/// touched.
-pub fn workspace_dir(app_dir: &Path, id: u32) -> io::Result<std::path::PathBuf> {
-    let dir = app_dir
-        .join("pb_data")
-        .join(crate::extensions::workspace::WORKSPACE_DIR);
-    ensure_dir(&dir)?;
-    set_dir_path(&dir, id, id, 0o700)?;
-    Ok(dir)
 }
 
 /// The worker's private tmp (`tmp/worker`): created and handed to the app identity.
@@ -704,16 +671,8 @@ mod tests {
         let src = include_str!("../launcher/launcher.c");
         assert!(src.contains(&format!("#define APP_ID_MIN {APP_ID_MIN}U")));
         assert!(src.contains(&format!("#define APP_ID_MAX {APP_ID_MAX}U")));
-        assert!(src.contains(&format!("#define EXTENSION_ID_MIN {EXTENSION_ID_MIN}U")));
-        assert!(src.contains(&format!("#define EXTENSION_ID_MAX {EXTENSION_ID_MAX}U")));
         assert!(!is_app_id(crate::naming::CONTAINER_UID));
         assert!(!is_app_id(0) && !is_app_id(65534));
-        // D95: the two ranges never overlap, so an extension identity can never be an app's.
-        assert!(
-            !is_extension_id(APP_ID_MAX)
-                && is_extension_id(EXTENSION_ID_MIN)
-                && !is_extension_id(EXTENSION_ID_MAX + 1)
-        );
         const { assert!(APP_ID_MAX < 65536, "inside every user-namespace mapping") };
     }
 

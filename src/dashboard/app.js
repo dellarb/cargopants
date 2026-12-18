@@ -1065,11 +1065,6 @@
     host.appendChild(hostLink);
     var runtime = badge("", "dot");
     var status = el("span", { class: "app-status-detail" });
-    var degraded = el("span", { class: "app-degraded" });
-    var degradedShown = "";
-    /* D98: extensions the active release declares that the host has not decided on. */
-    var pending = el("span", { class: "app-pending" });
-    var pendingShown = "";
     var mode = el("span", null);
     var release = el("span", { class: "mono" });
     var staged = el("span", { class: "muted" }, "—");
@@ -1096,7 +1091,7 @@
     }
     var cellReleases = cell("Releases", staged);
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
-      cell("Status", [runtime, status, degraded, pending]), cell("Mode", mode), cell("Release", release),
+      cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
       cellReleases, cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
 
@@ -1116,20 +1111,6 @@
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
       updateText(hostLink, app.hostname);
       updateAppStatus(st, runtime, status);
-      /* D95: a required extension the app cannot use leaves it running but degraded. */
-      var missingExt = (app.unsatisfied_extensions || []).join(", ");
-      if (missingExt !== degradedShown) {
-        degradedShown = missingExt;
-        degraded.replaceChildren();
-        if (missingExt) degraded.appendChild(el("a", { href: tabHref(id, "extensions"), title: "Required extensions unavailable: " + missingExt }, badge("extension degraded", "warn")));
-      }
-      /* D98: extensions the active release declares that the host has not decided on yet. */
-      var pendingExt = api.pendingExtensions(app).join(", ");
-      if (pendingExt !== pendingShown) {
-        pendingShown = pendingExt;
-        pending.replaceChildren();
-        if (pendingExt) pending.appendChild(el("a", { href: tabHref(id, "extensions"), title: "Extensions awaiting a decision: " + pendingExt }, badge("extension pending", "info")));
-      }
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
       /* D86: flag staged releases awaiting promotion; rebuild only on change,
@@ -1600,7 +1581,6 @@
     { id: "backups", label: "Backups" },
     { id: "jobs", label: "Scheduled jobs" },
     { id: "superusers", label: "Superusers" },
-    { id: "extensions", label: "Extensions" },
     { id: "logs", label: "Logs" },
   ];
 
@@ -1712,11 +1692,6 @@
           "aria-label": a.staged_releases + " staged release" + (a.staged_releases === 1 ? "" : "s") + " pending for " + a.id },
           warningIcon(), document.createTextNode(a.staged_releases + " staged")), "Open Releases for " + a.id);
       }
-      if (a.unsatisfied_extensions && a.unsatisfied_extensions.length) {
-        fact("Extensions", el("a", { href: tabHref(a.id, "extensions"), title: "Required extensions unavailable: " + a.unsatisfied_extensions.join(", ") }, badge("extension degraded", "warn")));
-      } else if (api.pendingExtensions(a).length) {
-        fact("Extensions", el("a", { href: tabHref(a.id, "extensions"), title: "Extensions awaiting a decision: " + api.pendingExtensions(a).join(", ") }, badge("extension pending", "info")));
-      }
     }
     drawHead(app, activeView);
     async function refreshHead() {
@@ -1782,11 +1757,9 @@
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
     var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || canManageSuperusers(app.id); });
-    var pendingTabs = api.pendingExtensions(app);
     visibleTabs.forEach(function (tab) {
       var active = tab.id === requestedTab;
       var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
-      if (tab.id === "extensions" && pendingTabs.length) link.appendChild(el("span", { class: "tab-count", "aria-label": pendingTabs.length + " pending" }, String(pendingTabs.length)));
       if (active) link.setAttribute("aria-current", "page");
       tabs.appendChild(link);
     });
@@ -1798,7 +1771,6 @@
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
     else if (tab === "settings") renderSettingsTab(app, tabSlot, alertSlot);
     else if (tab === "jobs") renderJobsTab(app, tabSlot);
-    else if (tab === "extensions") renderAppExtensionsTab(app, tabSlot, alertSlot);
     else if (tab === "superusers") renderSuperusersTab(app, tabSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
@@ -2786,7 +2758,7 @@
         var table = el("table", null);
         table.appendChild(
           el("thead", null, el("tr", null, el("th", null, "Version"), el("th", null, "Name / description"), el("th", null, "PocketBase"),
-            el("th", null, "Variables"), el("th", null, "Extensions"), el("th", null, "Uploaded"),
+            el("th", null, "Variables"), el("th", null, "Uploaded"),
             el("th", null, "Size"), el("th", { class: "sort-blank" }, "Actions")))
         );
         var body = table.createTBody();
@@ -2858,11 +2830,6 @@
     var count = badge(names.length + (names.length === 1 ? " variable" : " variables"), names.length ? "info" : "");
     if (names.length) count.title = names.join("\n");
     var variables = el("td", { "data-sort": String(names.length), "data-label": "Variables" }, count);
-    var extStatus = api.releaseExtensionStatus(rel.extensions);
-    var extBadge = badge(extStatus.text, extStatus.tone);
-    var declaredExt = ((rel.extensions && rel.extensions.items) || []).filter(function (i) { return i.requirement; });
-    if (declaredExt.length) extBadge.title = declaredExt.map(function (i) { return i.id + " (" + i.requirement + (i.granted ? ", granted" : "") + (i.blocker ? ", " + i.blocker : "") + ")"; }).join("\n");
-    var extCell = el("td", { "data-sort": extStatus.status, "data-label": "Extensions", class: "release-extensions" }, extBadge);
     var uploaded = el("td", { "data-sort": rel.uploaded_at, "data-label": "Uploaded" }, api.formatDateTime(rel.uploaded_at));
     var sizeCell = el("td", { "data-sort": String(rel.size_bytes), "data-label": "Size" }, api.formatBytes(rel.size_bytes));
     var actions = el("td", { "data-label": "" });
@@ -2875,7 +2842,7 @@
         activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
       }
       activateBtn.addEventListener("click", function () {
-        activateReleaseFlow(app, rel.version, alertSlot, reload, verb, rel);
+        activateReleaseFlow(app, rel.version, alertSlot, reload, verb);
       });
       actionRow.appendChild(activateBtn);
       var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");
@@ -2898,25 +2865,19 @@
       actionRow.appendChild(badge("serving", "ok"));
     }
     actions.appendChild(actionRow);
-    return el("tr", null, versionCell, details, runtime, variables, extCell, uploaded, sizeCell, actions);
+    return el("tr", null, versionCell, details, runtime, variables, uploaded, sizeCell, actions);
   }
 
   /* D85/D86: both actions use the same activation endpoint. */
-  async function activateReleaseFlow(app, version, alertSlot, reload, verb, rel) {
+  async function activateReleaseFlow(app, version, alertSlot, reload, verb) {
     verb = verb || "Activate";
     var rollback = verb === "Rollback";
     var current = (app.state && app.state.active_version) || null;
-    /* D95: the release's extension comparison against the active release. Approval boxes
-     * start unticked; the request is pinned to the exact archive the host reviewed. */
-    var plan = api.extensionApprovalPlan(rel && rel.extensions);
-    var approvalBoxes = {};
-    var extSection = plan.needsDialog ? buildExtensionComparison(plan, approvalBoxes) : null;
     var body = rollback
       ? el("div", null,
           alertBox("error", "Rollback does not undo data migrations and may fail.", "v" + version + " will start against the current data, including migrations run by newer releases. To undo a deploy including its data, restore a deploy backup instead."),
           el("p", { class: "small" }, "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the release starts." + (current ? " If it fails to start, v" + current + " code is restarted once." : "") + " This can take up to about a minute."))
       : "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the new release starts against the existing pb_data. If it fails to start, the previous code is restarted once — data and migrations are never rolled back. This can take up to about a minute.";
-    if (extSection) body = el("div", { class: "stack" }, body && body.nodeType ? body : el("p", null, body), extSection);
     var confirmed = await confirmDialog({
       title: rollback ? "Roll back to v" + version + "?" : verb + " v" + version + "?",
       body: body,
@@ -2930,7 +2891,7 @@
     try {
       var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/active", {
         method: "PUT",
-        body: activationBody(version, rel, approvalBoxes),
+        body: { version: version },
       });
       pending.remove();
       alertSlot.appendChild(alertBox("success", "Outcome: " + (result && result.outcome), "Attempted v" + version + ", now active: " + (result && result.active_version ? "v" + result.active_version : "none") + "."));
@@ -2952,15 +2913,6 @@
         if (d.data_may_have_changed) {
           alertSlot.appendChild(alertBox("warning", null, "data_may_have_changed: migrations from the attempted release may have run. Code was reverted where possible; data was not rolled back."));
         }
-      } else if (err && (err.code === "extension_approval_required" || err.code === "extension_unavailable")) {
-        alertSlot.appendChild(errorAlert(err));
-        var ed = err.details || {};
-        var lines = [];
-        if (ed.required && ed.required.length) lines.push("Needs host approval: " + ed.required.join(", "));
-        if (ed.disabled && ed.disabled.length) lines.push("Disabled on this host: " + ed.disabled.join(", "));
-        if (ed.unavailable && ed.unavailable.length) lines.push("Unavailable on this host: " + ed.unavailable.join(", "));
-        if (ed.unknown && ed.unknown.length) lines.push("Not on this host: " + ed.unknown.join(", "));
-        if (lines.length) alertSlot.appendChild(alertBox("warning", "Extensions", el("ul", null, lines.map(function (l) { return el("li", null, l); }))));
       } else if (err && err.code === "missing_variables") {
         alertSlot.appendChild(errorAlert(err));
         var missing = err.details && Array.isArray(err.details.missing) ? err.details.missing : [];
@@ -2989,67 +2941,6 @@
     } finally {
       if (reload) reload();
     }
-  }
-
-  /* D95: PUT /active body. The content hash pins the promotion to the reviewed archive;
-   * approvals carry only the boxes the host ticked. */
-  function activationBody(version, rel, boxes) {
-    var out = { version: version };
-    if (rel && rel.content_hash) out.content_hash = rel.content_hash;
-    var checked = {};
-    Object.keys(boxes).forEach(function (id) { checked[id] = boxes[id].checked; });
-    var approvals = api.extensionApprovals(checked);
-    if (Object.keys(approvals).length) out.extension_approvals = approvals;
-    return out;
-  }
-
-  var EXTENSION_CHANGES = {
-    "new": "newly declared",
-    now_required: "now required",
-    now_optional: "now optional",
-    removed: "no longer declared",
-  };
-
-  function extensionName(item) {
-    return item.name ? item.name + " (" + item.id + ")" : item.id;
-  }
-
-  function buildExtensionComparison(plan, boxes) {
-    var wrap = el("div", { class: "extension-comparison" });
-    wrap.appendChild(el("h3", null, "Extensions"));
-    if (plan.changes.length) {
-      wrap.appendChild(el("p", { class: "small" }, "Compared with the active release:"));
-      wrap.appendChild(el("ul", { class: "small" }, plan.changes.map(function (item) {
-        return el("li", null, extensionName(item) + ": " + (EXTENSION_CHANGES[item.change] || item.change) + (item.requirement ? " · " + item.requirement : ""));
-      })));
-    }
-    if (plan.blocked.length) {
-      wrap.appendChild(alertBox("error", "This release cannot be promoted on this host", el("ul", null, plan.blocked.map(function (item) {
-        var why = item.blocker === "unknown" ? "this host has no such extension" : item.blocker === "disabled" ? "disabled on this host" : "unavailable on this host";
-        return el("li", null, extensionName(item) + " is required but " + why + ".");
-      }))));
-    }
-    function approvalList(items, title, note) {
-      if (!items.length) return;
-      wrap.appendChild(el("p", { class: "small" }, el("strong", null, title), " " + note));
-      var list = el("div", { class: "extension-approvals" });
-      items.forEach(function (item) {
-        var box = el("input", { type: "checkbox", name: "approve-" + item.id, "data-extension": item.id });
-        boxes[item.id] = box;
-        var sum = api.extensionSummary(item);
-        list.appendChild(el("label", { class: "checkbox-line" }, box, el("span", null, "Grant " + extensionName(item) + (sum ? " — " + sum : ""))));
-      });
-      wrap.appendChild(list);
-    }
-    approvalList(plan.required, "Required:", "the activation is refused unless you grant these.");
-    approvalList(plan.optional, "Optional:", "the release runs without these; grant only if you want it to use them.");
-    plan.warnings.forEach(function (item) {
-      wrap.appendChild(alertBox("warning", null, extensionName(item) + ": " + item.warning + "."));
-    });
-    if (plan.required.length || plan.optional.length) {
-      wrap.appendChild(el("p", { class: "muted small" }, "Grants are recorded only if the activation succeeds. Extensions run trusted, host-installed code on files the app sends."));
-    }
-    return wrap;
   }
 
   async function pollActivation(app, version, timeoutError, alertSlot) {
@@ -5316,319 +5207,6 @@
     }
   }
 
-  /* ---------- Extensions (D95, host only) ----------
-   * The host catalogue: trusted engines bundled with the image. A host enables or disables
-   * each one for the whole host and grants it to apps; releases declare what they need. */
-
-  function extensionAvailability(ext) {
-    if (!ext.available) return titled(badge("unavailable", "bad"), "The bundled files are missing or fail their integrity check on this host.");
-    return badge("available", "ok");
-  }
-
-  /* Enable or disable host-wide. Disabling an extension that active releases require is
-   * refused with extension_in_use until the host confirms the listed apps will degrade. */
-  async function setExtensionEnabled(ext, enabled, done) {
-    var path = "/api/v1/extensions/" + encodeURIComponent(ext.id);
-    try {
-      var result = await transport.request(path, { method: "PATCH", body: { enabled: enabled } });
-      toast("success", ext.name + (enabled ? " enabled." : " disabled."));
-      done(result);
-    } catch (err) {
-      if (!(err && err.code === "extension_in_use")) {
-        toast("error", api.messageOf(err));
-        return;
-      }
-      var apps = (err.details && err.details.apps) || [];
-      var ok = await confirmDialog({
-        title: "Disable " + ext.name + "?",
-        body: el("div", null,
-          el("p", null, "The active releases of these apps require " + ext.name + ". They keep running but are shown as degraded, and every app's calls to it are refused at once. Grants are kept, so enabling it again restores them."),
-          el("ul", null, apps.map(function (a) { return el("li", { class: "mono" }, a); }))),
-        confirmLabel: "Disable for every app",
-        danger: true,
-        action: async function () {
-          await transport.request(path, { method: "PATCH", body: { enabled: false, confirm: true } });
-        },
-      });
-      if (ok) {
-        toast("success", ext.name + " disabled.");
-        done();
-      }
-    }
-  }
-
-  async function renderExtensions() {
-    markNav("extensions");
-    var page = el("div", { class: "extensions-page" });
-    page.appendChild(pageHeader("Extensions", "Trusted document engines bundled with this host. Apps use one only when it is enabled here, granted to the app and declared by its active release."));
-    var wrap = el("div", { class: "stack" });
-    page.appendChild(wrap);
-    replaceMain(page);
-    wrap.appendChild(el("p", { class: "muted" }, "Loading extensions…"));
-    var body;
-    try {
-      body = await transport.request("/api/v1/extensions");
-    } catch (err) {
-      if (!isSignedOut()) wrap.replaceChildren(errorAlert(err));
-      return;
-    }
-    wrap.replaceChildren();
-    var list = body.extensions || [];
-    var card = el("div", { class: "card" });
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Catalogue")));
-    var tableWrap = el("div", { class: "table-wrap" });
-    var table = el("table", { class: "extensions-table", "aria-label": "Extensions" });
-    table.appendChild(el("thead", null, el("tr", null, ["Extension", "Engine", "Formats", "Availability", "Host", "Apps", ""].map(function (h) { return el("th", { class: h ? null : "sort-blank" }, h); }))));
-    var tbody = el("tbody");
-    if (!list.length) tbody.appendChild(fillerRow(7, "This host has no extensions."));
-    list.forEach(function (ext) {
-      var title = el("div", null, el("strong", null, el("a", { href: "#/extensions/" + encodeURIComponent(ext.id) }, ext.name)), " ", el("span", { class: "mono small muted" }, ext.id));
-      if (ext.experimental) title.appendChild(el("span", null, " ", badge("experimental", "warn")));
-      var name = el("td", null, title, el("div", { class: "small muted" }, api.extensionSummary(ext)));
-      var toggle = el("button", { type: "button", class: "button small" + (ext.enabled ? "" : " primary") }, ext.enabled ? "Disable" : "Enable");
-      toggle.addEventListener("click", function () {
-        setBusy(toggle, true);
-        setExtensionEnabled(ext, !ext.enabled, function () { renderExtensions(); }).then(function () {
-          if (toggle.isConnected) setBusy(toggle, false);
-        });
-      });
-      var granted = (ext.granted_apps || []).length;
-      var declaring = (ext.declaring_apps || []).length;
-      tbody.appendChild(el("tr", null,
-        name,
-        el("td", null, el("div", null, ext.engine.name), el("div", { class: "mono small muted" }, ext.engine.version)),
-        el("td", null, (ext.formats || []).map(function (f) { return f.name; }).join(", ")),
-        el("td", null, extensionAvailability(ext)),
-        el("td", { "data-sort": ext.enabled ? "1" : "0" }, ext.enabled ? badge("enabled", "ok") : badge("disabled", "")),
-        el("td", { "data-sort": String(granted) }, granted + " granted · " + declaring + " declaring"),
-        el("td", null, el("div", { class: "row" }, toggle, el("a", { class: "button small", href: "#/extensions/" + encodeURIComponent(ext.id) }, "Details")))));
-    });
-    table.appendChild(tbody);
-    tableWrap.appendChild(table);
-    card.appendChild(tableWrap);
-    card.appendChild(el("p", { class: "muted small" }, "Extensions cannot be installed from here: each one is reviewed, pinned and built into the image. Grants are made per app on its Extensions tab, or approved when a release that declares one is promoted."));
-    wrap.appendChild(card);
-    labelTables(page);
-  }
-
-  async function renderExtension(id) {
-    markNav("extensions");
-    var page = el("div", { class: "extensions-page" });
-    page.appendChild(el("a", { href: "#/extensions", class: "back-link" }, "All extensions"));
-    var wrap = el("div", { class: "stack" });
-    page.appendChild(wrap);
-    replaceMain(page);
-    wrap.appendChild(el("p", { class: "muted" }, "Loading…"));
-    var body;
-    try {
-      body = await transport.request("/api/v1/extensions");
-    } catch (err) {
-      if (!isSignedOut()) wrap.replaceChildren(errorAlert(err));
-      return;
-    }
-    var ext = (body.extensions || []).filter(function (e) { return e.id === id; })[0];
-    if (!ext) {
-      wrap.replaceChildren(alertBox("error", "No such extension", "This host's catalogue has no extension called " + id + "."));
-      return;
-    }
-    wrap.replaceChildren();
-    var toggle = el("button", { type: "button", class: "button" + (ext.enabled ? "" : " primary") }, ext.enabled ? "Disable" : "Enable");
-    toggle.addEventListener("click", function () {
-      setBusy(toggle, true);
-      setExtensionEnabled(ext, !ext.enabled, function () { renderExtension(id); }).then(function () {
-        if (toggle.isConnected) setBusy(toggle, false);
-      });
-    });
-    wrap.appendChild(pageHeader(ext.name, ext.description, [toggle]));
-    var states = el("div", { class: "badges" }, extensionAvailability(ext), " ", ext.enabled ? badge("enabled", "ok") : badge("disabled", ""));
-    if (ext.experimental) states.appendChild(badge("experimental", "warn"));
-    wrap.appendChild(states);
-
-    var about = el("div", { class: "card" }, el("h2", null, "About"));
-    about.appendChild(kvList([
-      ["ID", el("span", { class: "mono" }, ext.id)],
-      ["Version", ext.version + " (protocol " + ext.protocol_version + ")"],
-      ["Engine", ext.engine.name + " " + ext.engine.version],
-      ["Upstream", el("a", { href: ext.upstream_url, target: "_blank", rel: "noopener noreferrer" }, ext.upstream_url)],
-      ["Licence", ext.licence],
-      ["Formats", (ext.formats || []).map(function (f) { return f.name + " (" + f.mime + ")"; }).join(", ")],
-      ["Architectures", (ext.architectures || []).join(", ")],
-    ]));
-    wrap.appendChild(about);
-
-    var ops = el("div", { class: "card" }, el("h2", null, "Operations"));
-    ops.appendChild(el("p", { class: "muted small" }, "Inline sends the document in the call; workspace reads the app's own workspace files, never more than an operation declares here."));
-    var opsWrap = el("div", { class: "table-wrap" });
-    var opsTable = el("table", { class: "extension-ops", "aria-label": "Operations" });
-    opsTable.appendChild(el("thead", null, el("tr", null, el("th", null, "Operation"), el("th", null, "Summary"), el("th", null, "Result"), el("th", null, "Invocation"), el("th", null, "Workspace access"), el("th", null, "Time limit"))));
-    var opsBody = el("tbody");
-    (ext.operations || []).forEach(function (op) {
-      var inv = api.extensionInvocation(op);
-      opsBody.appendChild(el("tr", null, el("td", { class: "mono" }, op.name), el("td", null, op.summary), el("td", { class: "mono small" }, op.output), el("td", { class: "small" }, inv.modes), el("td", { class: "small", title: inv.detail }, inv.access), el("td", { "data-sort": String(op.timeout_seconds) }, op.timeout_seconds + " s")));
-    });
-    opsTable.appendChild(opsBody);
-    opsWrap.appendChild(opsTable);
-    ops.appendChild(opsWrap);
-    wrap.appendChild(ops);
-
-    var limits = ext.limits || {};
-    var limitPairs = Object.keys(limits).sort().map(function (k) {
-      var v = limits[k];
-      return [k.replace(/_/g, " "), /_bytes$/.test(k) ? api.formatBytes(v) : String(v)];
-    });
-    wrap.appendChild(el("div", { class: "card" }, el("h2", null, "Limits per call"), kvList(limitPairs)));
-
-    var appsCard = el("div", { class: "card" }, el("h2", null, "Apps"));
-    var appsWrap = el("div", { class: "table-wrap" });
-    var appsTable = el("table", { class: "extension-apps", "aria-label": "Apps using " + ext.name });
-    appsTable.appendChild(el("thead", null, el("tr", null, el("th", null, "App"), el("th", null, "Active release declares"), el("th", null, "Grant"))));
-    var appsBody = el("tbody");
-    var rows = {};
-    (ext.granted_apps || []).forEach(function (a) { rows[a] = { requirement: null, granted: true }; });
-    (ext.declaring_apps || []).forEach(function (d) { rows[d.app] = { requirement: d.requirement, granted: d.granted }; });
-    var names = Object.keys(rows).sort();
-    if (!names.length) appsBody.appendChild(fillerRow(3, "No app declares or is granted this extension."));
-    names.forEach(function (a) {
-      var r = rows[a];
-      appsBody.appendChild(el("tr", null,
-        el("td", null, el("a", { href: tabHref(a, "extensions") }, a)),
-        el("td", null, r.requirement ? badge(r.requirement, r.requirement === "required" ? "info" : "") : el("span", { class: "muted" }, "—")),
-        el("td", null, r.granted ? badge("granted", "ok") : badge("not granted", r.requirement === "required" ? "bad" : ""))));
-    });
-    appsTable.appendChild(appsBody);
-    appsWrap.appendChild(appsTable);
-    appsCard.appendChild(appsWrap);
-    wrap.appendChild(appsCard);
-    labelTables(page);
-  }
-
-  /* The app's Extensions tab: its standing for every registered extension, and for any its
-   * active release declares that this host lacks. Grant and revoke are host-only, as is the
-   * whole dashboard. */
-  async function renderAppExtensionsTab(app, slot, alertSlot) {
-    var card = el("div", { class: "card" });
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Extensions")));
-    card.appendChild(el("p", { class: "muted small" }, "An app can call an extension only when it is enabled on this host, granted here and declared by the active release's manifest. Revoking refuses new calls at once; the app keeps running."));
-    var listSlot = el("div", null, el("p", { class: "muted small" }, "Loading extensions…"));
-    card.appendChild(listSlot);
-    slot.appendChild(card);
-    var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/extensions";
-
-    async function load() {
-      var view;
-      try {
-        view = await transport.request(base);
-      } catch (err) {
-        if (!isSignedOut()) listSlot.replaceChildren(errorAlert(err));
-        return;
-      }
-      draw(view);
-    }
-
-    function draw(view) {
-      listSlot.replaceChildren();
-      var unsatisfied = view.unsatisfied || [];
-      if (unsatisfied.length) {
-        listSlot.appendChild(alertBox("warning", "Degraded", "The active release requires " + unsatisfied.join(", ") + ", which this app cannot use right now. The app keeps running; calls to it are refused."));
-      }
-      var tableWrap = el("div", { class: "table-wrap" });
-      var table = el("table", { class: "app-extensions", "aria-label": "Extensions for " + app.id });
-      table.appendChild(el("thead", null, el("tr", null, el("th", null, "Extension"), el("th", null, "State"), el("th", null, "Usable"), el("th", null, "Granted"), el("th", { class: "sort-blank" }, ""))));
-      var tbody = el("tbody");
-      var items = view.extensions || [];
-      if (!items.length) tbody.appendChild(fillerRow(5, "This host has no extensions."));
-      items.forEach(function (item) {
-        var label = api.extensionRowLabel(item);
-        var name = el("td", null, item.name ? el("a", { href: "#/extensions/" + encodeURIComponent(item.id) }, item.name) : el("span", { class: "mono" }, item.id));
-        if (item.name) name.appendChild(el("span", { class: "mono small muted" }, " " + item.id));
-        var summary = api.extensionSummary(item);
-        if (summary) name.appendChild(el("div", { class: "small muted" }, summary));
-        var actions = el("div", { class: "row" });
-        if (item.name) {
-          var btn = el("button", { type: "button", class: "button small" + (item.granted ? " danger" : "") }, item.granted ? "Revoke" : "Grant");
-          btn.setAttribute("aria-label", (item.granted ? "Revoke " : "Grant ") + item.id + " for " + app.id);
-          btn.addEventListener("click", function () { change(item, btn); });
-          actions.appendChild(btn);
-          /* D98: an optional declaration can be declined to silence the prompt, and an
-             existing decline cleared. A required one can only be granted. */
-          if (!item.granted && item.declared === "optional" && item.state !== "optional_unavailable") {
-            var dcline = el("button", { type: "button", class: "button small" }, item.declined ? "Undo decline" : "Decline");
-            dcline.setAttribute("aria-label", (item.declined ? "Undo decline " : "Decline ") + item.id + " for " + app.id);
-            dcline.addEventListener("click", function () { declineChange(item, dcline); });
-            actions.appendChild(dcline);
-          }
-        }
-        tbody.appendChild(el("tr", { "data-extension": item.id },
-          name,
-          el("td", { "data-sort": item.state }, badge(label.text, label.tone)),
-          el("td", { "data-sort": item.effective ? "1" : "0" }, item.effective ? badge("yes", "ok") : el("span", { class: "muted" }, "no")),
-          el("td", { "data-sort": item.granted_at || "" }, item.granted_at ? api.formatDateTime(item.granted_at) : "—"),
-          el("td", null, actions)));
-      });
-      table.appendChild(tbody);
-      tableWrap.appendChild(table);
-      listSlot.appendChild(tableWrap);
-      labelTables(listSlot);
-    }
-
-    async function change(item, btn) {
-      var path = base + "/" + encodeURIComponent(item.id);
-      if (item.granted) {
-        var required = item.declared === "required";
-        await confirmDialog({
-          title: "Revoke " + item.name + " for " + app.id + "?",
-          body: required
-            ? "The active release requires " + item.name + ". Its calls are refused at once and the app is shown as degraded until it is granted again."
-            : "New calls from " + app.id + " are refused at once. Calls already running finish.",
-          confirmLabel: "Revoke",
-          danger: true,
-          action: async function () {
-            await transport.request(path, { method: "DELETE" });
-            toast("success", item.name + " revoked for " + app.id + ".");
-          },
-        });
-        load();
-        return;
-      }
-      setBusy(btn, true, "Granting…");
-      try {
-        await transport.request(path, { method: "PUT", body: {} });
-        toast("success", item.name + " granted to " + app.id + ".");
-      } catch (err) {
-        alertSlot.replaceChildren(errorAlert(err));
-      }
-      load();
-    }
-
-    /* D98: decline or clear a decline for an optional declaration of the active release. */
-    async function declineChange(item, btn) {
-      var path = base + "/" + encodeURIComponent(item.id) + "/decline";
-      if (item.declined) {
-        setBusy(btn, true, "Clearing…");
-        try {
-          await transport.request(path, { method: "DELETE" });
-          toast("success", item.name + " decline cleared for " + app.id + ".");
-        } catch (err) {
-          alertSlot.replaceChildren(errorAlert(err));
-        }
-        load();
-        return;
-      }
-      await confirmDialog({
-        title: "Decline " + item.name + " for " + app.id + "?",
-        body: "The app keeps running without " + item.name + ". A new release that declares it again will ask once more.",
-        confirmLabel: "Decline",
-        action: async function () {
-          await transport.request(path, { method: "PUT", body: {} });
-          toast("success", item.name + " declined for " + app.id + ".");
-        },
-      });
-      load();
-    }
-
-    load();
-  }
-
   /* ---------- Router & boot ---------- */
 
   function renderRoute() {
@@ -5641,8 +5219,6 @@
     if (route.view === "host") renderHost();
     else if (route.view === "keys") renderKeys();
     else if (route.view === "backups") renderBackups();
-    else if (route.view === "extensions") renderExtensions();
-    else if (route.view === "extension" && route.id) renderExtension(route.id);
     else if (route.view === "app" && route.id) renderApp(route.id, route.tab || "overview", route.query && route.query.view);
     else renderApps();
   }

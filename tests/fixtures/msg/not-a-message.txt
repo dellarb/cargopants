@@ -1,3 +1,0 @@
-From: a@b
-
-This is an EML, not an MSG.

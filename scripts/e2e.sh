@@ -4,7 +4,7 @@
 # Compose capability set (D49: the root entry bootstraps, then the gateway keeps only its
 # supervisor capabilities and every worker runs as its app's own uid). The resolver config
 # points at a loopback mock the phase4 group serves (D35 DNS tests).
-# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups runtimes extensions officeoxide mail workspace rxing documents;
+# Usage: scripts/e2e.sh [--platform linux/arm64] [group ...]    (groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups runtimes;
 #                       plus the fan-out shards that scripts/test.sh runs in separate containers:
 #                       the phase4 shards phase4-egress phase4-scheduled-default phase4-scheduled-monitor
 #                       phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log
@@ -39,8 +39,6 @@ if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
   exec 9>"$PWD/build/.e2e-build.lock"
   if command -v flock >/dev/null 2>&1; then flock 9; fi
   scripts/fetch-pocketbase.sh "$arch"
-  scripts/fetch-pdfium.sh "$arch"
-  scripts/fetch-office-oxide.sh
   docker build -q "${platform[@]}" --target test -t "$tag" . >/dev/null
   exec 9>&-
 fi

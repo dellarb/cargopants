@@ -17,7 +17,6 @@ pub mod docs;
 pub mod egress;
 pub mod error;
 pub mod events;
-pub mod extensions;
 pub mod fdtree;
 pub mod healthcheck;
 pub mod isolation;

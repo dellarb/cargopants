@@ -228,17 +228,12 @@ class LocalBackups(unittest.TestCase):
                             if n.startswith("release/") and not n.endswith("/")}
             self.assertIn("manifest.json", archived)
 
-            self.assertEqual(gw.api("PUT", "/api/v1/apps/notes/extensions/pdfium")[0], 200)
-
             def restore():
                 s, _, body = gw.api("POST", "/api/v1/apps/notes/restores",
                                     {"id": row["id"], "confirm": True})
                 self.assertEqual(s, 200, body)
                 self.assertEqual((body["outcome"], body["release"], body["release_recovered"]),
                                  ("restored", "1.0.0", True), body)
-                # D95: extension grants are the host's own and survive a restore unchanged.
-                ext = gw.api("GET", "/api/v1/apps/notes/extensions")[2]["extensions"]
-                self.assertTrue(next(e["granted"] for e in ext if e["id"] == "pdfium"))
                 self.assertEqual(read_data(pb_data), ("before", "before"),
                                  "the archive's data is restored")
                 self.assertEqual(self.release_hashes(gw), recorded,

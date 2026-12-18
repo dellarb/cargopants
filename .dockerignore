@@ -5,11 +5,8 @@
 !src/
 !contract/
 !launcher/
-!extensions/
 !build/
 !tests/e2e/
 !tests/fixtures/
 build/*/.sha256
-build/office-oxide-src/.sha256
 build/*/runtimes/*/.sha256
-build/*/pdfium/.sha256

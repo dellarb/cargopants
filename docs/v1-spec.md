@@ -328,14 +328,11 @@ GET    /api/v1/apps/{id}/logs
     forwarded headers.
   - Ordinary users' native auth must keep working.
   - No platform management routes on app domains.
-- **Trusted extensions (D95):** a compiled catalogue of bundled engines
-  (PDFium only). A release declares each extension it uses as `required` or
-  `optional`; the host enables extensions and grants them per app, and
-  approves new required grants at promotion. Stock hooks call named
-  operations over a private broker channel, independent of network egress.
-  Each call uses a fresh, bounded worker with a separate identity. No
-  app-supplied executables. Grants default off, are host-only and stay local
-  across import and restore.
+- **No bundled extension runtime (D103).** The platform does not run or ship
+  first-party worker engines: there is no extension catalogue, grant, private
+  channel or worker packaging in the image. An app that needs such processing
+  runs it in its own PocketBase hooks with its own dependencies. A release
+  manifest field `extensions` is refused like any unknown field.
 - **Egress (D35):** outbound stays off by default. The per-app, admin-only
   opt-in allows TCP to addresses classified as public and DNS to the
   configured resolvers (TCP/UDP port 53, the only UDP allowance). Ordinary

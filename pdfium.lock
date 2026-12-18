@@ -1,9 +1,0 @@
-{
-  "comment": "PDFium binaries for the PDFium extension: the non-V8, non-XFA Linux builds of bblanchon/pdfium-binaries (BSD-3-Clause PDFium, third-party notices bundled). Verified by SHA-256 when fetched; nothing else is downloaded.",
-  "version": "chromium/8206",
-  "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/{version}/pdfium-linux-{asset}.tgz",
-  "archs": {
-    "amd64": {"asset": "x64", "sha256": "d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89"},
-    "arm64": {"asset": "arm64", "sha256": "f45c3e58b3d1a478533ac19fd8a508e19c6bb847a98de6b320c0e51b14628971"}
-  }
-}

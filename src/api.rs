@@ -484,52 +484,6 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         put(activate).with_state(p.clone()),
     );
-    // D95: trusted extensions. The catalogue, host enablement and grants are host-only; an app
-    // key with a release view permission reads its own app's extension status.
-    r.add(
-        "GET",
-        "/api/v1/extensions",
-        &[Host],
-        get(crate::extensions::admin::list).with_state(p.clone()),
-    );
-    r.add(
-        "PATCH",
-        "/api/v1/extensions/{extension}",
-        &[Host],
-        patch(crate::extensions::admin::set_enabled).with_state(p.clone()),
-    );
-    r.add_release(
-        "GET",
-        "/api/v1/apps/{id}/extensions",
-        AppPermission::Deploy,
-        Some(AppPermission::UploadReleases),
-        get(crate::extensions::admin::app_view).with_state(p.clone()),
-    );
-    r.add(
-        "PUT",
-        "/api/v1/apps/{id}/extensions/{extension}",
-        &[Host],
-        put(crate::extensions::admin::grant).with_state(p.clone()),
-    );
-    r.add(
-        "DELETE",
-        "/api/v1/apps/{id}/extensions/{extension}",
-        &[Host],
-        delete(crate::extensions::admin::revoke).with_state(p.clone()),
-    );
-    // D98: declining an optional declaration (a dashboard acknowledgement, no access change).
-    r.add(
-        "PUT",
-        "/api/v1/apps/{id}/extensions/{extension}/decline",
-        &[Host],
-        put(crate::extensions::admin::decline).with_state(p.clone()),
-    );
-    r.add(
-        "DELETE",
-        "/api/v1/apps/{id}/extensions/{extension}/decline",
-        &[Host],
-        delete(crate::extensions::admin::clear_decline).with_state(p.clone()),
-    );
     // D83: backup policy is host-only; an app's own backups need Administer on that app.
     r.add(
         "GET",
@@ -2713,7 +2667,6 @@ async fn list_apps(
             ))
         })
         .await?;
-    let snap = p.extension_snapshot().await?;
     let apps: Vec<Value> = rows
         .iter()
         .filter(|r| match &caller {
@@ -2725,13 +2678,7 @@ async fn list_apps(
         })
         .map(|r| {
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            p.app_json(
-                r,
-                settings.remove(&r.id).as_ref(),
-                n,
-                snap.unsatisfied(&r.id),
-                snap.attention(&r.id),
-            )
+            p.app_json(r, settings.remove(&r.id).as_ref(), n)
         })
         .collect();
     Ok(ok(json!({"apps": apps})))
@@ -4143,14 +4090,7 @@ async fn upload_release(
     // Detached: a dropped connection never leaves a half-published release.
     let (created, v) = tokio::spawn(async move {
         let _permit = permit;
-        let app_id = app.id.clone();
-        let (created, mut v) = p.upload_release(app, key, body, note, format).await?;
-        // D95: the stored release's extension requirements, as the release list shows them.
-        if let Some(version) = v["release"]["version"].as_str().map(str::to_string) {
-            let views = p.release_extension_views(&app_id, vec![version]).await?;
-            v["release"]["extensions"] = views.into_iter().next().unwrap_or_default();
-        }
-        Ok::<_, ApiError>((created, v))
+        p.upload_release(app, key, body, note, format).await
     })
     .await
     .map_err(|e| ApiError::internal("upload task", e))??;
@@ -4185,12 +4125,6 @@ async fn get_active(
 #[serde(deny_unknown_fields)]
 struct ActivateReq {
     version: String,
-    /// D95: binds the request to the exact immutable release the caller inspected.
-    #[serde(default)]
-    content_hash: Option<String>,
-    /// D95: per extension, grant (`true`, host keys only) or decline (`false`) with this promotion.
-    #[serde(default)]
-    extension_approvals: std::collections::BTreeMap<String, bool>,
 }
 
 async fn activate(
@@ -4204,22 +4138,7 @@ async fn activate(
             "version must match ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ without `..`",
         ));
     }
-    if req.extension_approvals.len() > crate::extensions::requirements::MAX_DECLARATIONS {
-        return Err(ApiError::bad_request(
-            "extension_approvals holds at most one entry per declared extension",
-        ));
-    }
     let key = app_key_of(&caller);
-    let v = p
-        .activate(
-            id,
-            req.version,
-            key,
-            crate::activation::Approval {
-                content_hash: req.content_hash,
-                extensions: req.extension_approvals,
-            },
-        )
-        .await?;
+    let v = p.activate(id, req.version, key).await?;
     Ok(ok(v))
 }

@@ -150,19 +150,6 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "write-only",
         "activation_timeout",
         "load older",
-        // D95: the host catalogue, per-app grants and promotion approval.
-        "/api/v1/extensions",
-        "/extensions",
-        "extension_in_use",
-        "extension_approvals",
-        "content_hash",
-        "extension_approval_required",
-        "unsatisfied_extensions",
-        // D98: declining an optional declaration and the pending prompt.
-        "pending_extensions",
-        "/decline",
-        "extension pending",
-        "undo decline",
     ] {
         assert!(
             lower.contains(needle),

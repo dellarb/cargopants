@@ -1,1 +1,0 @@
-This text has no header fields and is not an RFC 5322 message at all.

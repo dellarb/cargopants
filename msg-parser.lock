@@ -1,8 +1,0 @@
-{
-  "comment": "msg_parser (the MSG Parser extension, msg-parser-worker). One reviewed crates.io release, pinned exactly in extensions/msg-parser/Cargo.lock, which pins every transitive crate (sha256: the crates.io checksum of the crate archive). Built from the crates.io registry at image build time; nothing is downloaded at run time. Licensed MIT.",
-  "version": "0.3.6",
-  "crate": "msg_parser",
-  "sha256": "5a0453ec98f292962f9972032a09211daaf7482dfbcaed7f9dfa12f0f6a750fb",
-  "url": "https://crates.io/api/v1/crates/msg_parser/0.3.6/download",
-  "rust_version": "1.90 (edition 2024, no build script)"
-}

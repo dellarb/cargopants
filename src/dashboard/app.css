@@ -676,7 +676,7 @@ details.card > div > p:first-child { margin-top: 0; }
 
 /* --- App header & tabs ---
    One compressed line: the app's name (a link back to Apps), its live status
-   pill, then a pill for each fact (release, runtime, staged, extensions),
+   pill, then a pill for each fact (release, runtime, staged),
    with the run controls opposite. The header is the same on every
    tab. */
 .app-head { margin-bottom: 0.25rem; }
@@ -764,11 +764,6 @@ details.card > div > p:first-child { margin-top: 0; }
 .button-group .button:hover:not([disabled]) { position: relative; z-index: 1; }
 .button-group .button[disabled] { opacity: 1; color: color-mix(in srgb, var(--muted) 70%, var(--panel)); background: var(--sunken); }
 
-.tab-count {
-  display: inline-grid; place-items: center; min-width: 1.15rem; height: 1.15rem; margin-left: 0.4rem;
-  padding: 0 0.3rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
-  font-size: 0.6875rem; font-weight: 700; vertical-align: 0.1em;
-}
 .tabs {
   display: flex; gap: 0.25rem; margin: 1.25rem 0 1.25rem;
   border-bottom: 1px solid var(--line);
@@ -1128,15 +1123,10 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
     left: 0; right: auto; top: 0.55rem; bottom: 0.55rem; width: 3px; height: auto;
     border-radius: 3px; margin-left: 0.2rem;
   }
-  .app-body > .tabs .tab-count { margin-left: auto; }
   .app-section > .tabs.subtabs { margin-top: 0; }
 }
 /* Without an allowance the bar shows the split, not fullness: segments sit apart. */
 .meter.split .meter-track { fill: transparent; }
-
-.extensions-table td { vertical-align: middle; }
-.extensions-table td:nth-child(6), .extensions-table td:last-child { white-space: nowrap; }
-.extensions-table td:last-child .row { flex-wrap: nowrap; justify-content: flex-end; }
 
 .hostnames-table td { vertical-align: middle; padding-block: 0.55rem; }
 .hostnames-url { margin: -0.5rem 0 0.75rem; }

@@ -120,19 +120,6 @@ absent ── POST /imports (validate + publish) ──► undeployed (inactive 
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
 
-Extension grants and host enablement (D95) change no lifecycle or runtime
-state: a revocation, a disablement or a release that no longer declares an
-extension refuses the next call and never stops or restarts the app; a running
-call finishes within its deadline. The gateway checks access again after
-upload. Grants approved with `PUT /active` are written in the same transaction
-as the new `active_version` (the `finish` step), so `reverted`, `failed`,
-`revert_failed` and `interrupted` outcomes leave none. Grant changes take the
-app's operation lock (`409 operation_in_progress` during an activation).
-A decline (D98) is a dashboard acknowledgement only: it also changes no
-lifecycle or runtime state, and a declined optional extension stays unusable
-without a grant.
-Restore and import never change grants.
-
 `mode` transitions are independent writes of `PLATFORM_MODE` (host only),
 allowed in `undeployed` and `deployed`, refused in `maintenance`/`deleting`
 with `409 operation_in_progress`:

@@ -582,102 +582,7 @@
     if (parts[0] === "host") return { view: "host", query: query };
     if (parts[0] === "keys") return { view: "keys", query: query };
     if (parts[0] === "backups") return { view: "backups", query: query };
-    if (parts[0] === "extensions") return parts.length >= 2 ? { view: "extension", id: dec(parts[1]), query: query } : { view: "extensions", query: query };
     return { view: "apps", query: query };
-  }
-
-  /* D95: one app's standing for one extension (the `state` the API computes), as a label
-     and a badge tone. Unknown states fall back to the raw value rather than guessing. */
-  var EXTENSION_STATES = {
-    unknown: ["Not on this host", "bad"],
-    disabled: ["Disabled on host", "bad"],
-    required_unavailable: ["Required · unavailable", "bad"],
-    required_not_granted: ["Required · not granted", "bad"],
-    required_granted: ["Required · granted", "ok"],
-    optional_unavailable: ["Optional · unavailable", "warn"],
-    optional_granted: ["Optional · granted", "ok"],
-    optional_not_granted: ["Optional · not granted", "warn"],
-    granted_not_declared: ["Granted · not declared", "info"],
-    not_declared: ["Not declared", ""],
-  };
-  function extensionStateLabel(state) {
-    var entry = EXTENSION_STATES[state];
-    return entry ? { text: entry[0], tone: entry[1] } : { text: String(state || "—"), tone: "" };
-  }
-
-  /* D98: a declined optional declaration is still `optional_not_granted` to the API (the
-     decline changes no access); the row label says so. */
-  /* D99: how an operation can be invoked and with what workspace access, as one row's cells. */
-  var WORKSPACE_ACCESS_LABELS = { read: "read-only", read_output: "read + separate outputs", read_write: "read-write in place" };
-  function extensionInvocation(op) {
-    var modes = (op && op.invocation) || ["inline"];
-    var ws = op && op.workspace;
-    return {
-      modes: modes.map(function (m) { return m === "workspace" ? "Workspace" : "Inline"; }).join(" + "),
-      access: ws ? (ws.access || []).map(function (a) { return WORKSPACE_ACCESS_LABELS[a] || a; }).join(", ") : "none",
-      detail: ws
-        ? "Inputs: " + (ws.inputs || []).join(", ") + ". Results: " + (ws.outputs || []).join(", ") + ". " + (ws.process === "together" ? "One call for all inputs." : "One call per file.")
-        : "Inline only.",
-    };
-  }
-
-  /* D102: what an extension does, in one short phrase for lists; the full description is
-     the extension page's own text. An item from an older host has only the description. */
-  function extensionSummary(item) {
-    if (!item) return "";
-    return item.summary || item.description || "";
-  }
-
-  function extensionRowLabel(item) {
-    if (item && item.declined && item.state === "optional_not_granted") {
-      return { text: "Optional · declined", tone: "" };
-    }
-    return extensionStateLabel(item && item.state);
-  }
-
-  /* D98: the extensions a prompt is shown for, from the app's `pending_extensions`. */
-  function pendingExtensions(app) {
-    return (app && Array.isArray(app.pending_extensions)) ? app.pending_extensions : [];
-  }
-
-  /* D95: the releases-table summary of a release's extension evaluation. */
-  var RELEASE_EXTENSION_STATUS = {
-    none: ["None", ""],
-    satisfied: ["Satisfied", "ok"],
-    optional_not_granted: ["Optional not granted", "warn"],
-    approval_required: ["Approval required", "warn"],
-    blocked: ["Blocked", "bad"],
-  };
-  function releaseExtensionStatus(evaluation) {
-    var status = (evaluation && evaluation.status) || "none";
-    var entry = RELEASE_EXTENSION_STATUS[status] || [status, ""];
-    return { status: status, text: entry[0], tone: entry[1] };
-  }
-
-  /* D95: what a promotion needs from the host. `blocked` lists required extensions the host
-     cannot provide (the activation will be refused whatever is approved); `required` and
-     `optional` list the declared, known, available, enabled but ungranted extensions the host
-     may approve (required ones must be, or the activation is refused). Approvals are never
-     pre-selected: `approvals(checked)` builds the request field from the boxes the host ticked. */
-  function extensionApprovalPlan(evaluation) {
-    var items = (evaluation && evaluation.items) || [];
-    var plan = { blocked: [], required: [], optional: [], warnings: [], changes: [] };
-    items.forEach(function (item) {
-      if (item.warning) plan.warnings.push(item);
-      if (item.change && item.change !== "unchanged") plan.changes.push(item);
-      if (!item.requirement) return;
-      if (item.requirement === "required" && item.blocker) plan.blocked.push(item);
-      else if (item.known && item.available && item.enabled && !item.granted) plan[item.requirement].push(item);
-    });
-    plan.needsDialog = plan.blocked.length + plan.required.length + plan.optional.length + plan.changes.length > 0;
-    return plan;
-  }
-  function extensionApprovals(checked) {
-    var out = {};
-    Object.keys(checked || {}).forEach(function (id) {
-      if (checked[id]) out[id] = true;
-    });
-    return out;
   }
 
   /* D83: the backup schedule calendar. The editor only writes a cron expression the server's
@@ -1044,14 +949,6 @@
     formatAgo: formatAgo,
     utf8ByteLength: utf8ByteLength,
     parseRoute: parseRoute,
-    extensionStateLabel: extensionStateLabel,
-    extensionRowLabel: extensionRowLabel,
-    extensionInvocation: extensionInvocation,
-    extensionSummary: extensionSummary,
-    pendingExtensions: pendingExtensions,
-    releaseExtensionStatus: releaseExtensionStatus,
-    extensionApprovalPlan: extensionApprovalPlan,
-    extensionApprovals: extensionApprovals,
     cronFromCalendar: cronFromCalendar,
     calendarFromCron: calendarFromCron,
     describeCron: describeCron,
