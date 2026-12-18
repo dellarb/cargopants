@@ -676,8 +676,8 @@ details.card > div > p:first-child { margin-top: 0; }
 
 /* --- App header & tabs ---
    One compressed line: the app's name (a link back to Apps), its live status
-   pill, then a pill for each fact (release, runtime, health, last deploy,
-   created), with the run controls opposite. The header is the same on every
+   pill, then a pill for each fact (release, runtime, staged, extensions),
+   with the run controls opposite. The header is the same on every
    tab. */
 .app-head { margin-bottom: 0.25rem; }
 .app-head .title-line { display: flex; align-items: center; gap: 0.5rem 1.25rem; flex-wrap: wrap; }
@@ -706,6 +706,9 @@ details.card > div > p:first-child { margin-top: 0; }
 }
 .fact-pill .fact-label { color: var(--muted); font-weight: 550; }
 .fact-pill .badge { min-height: 1.25rem; padding: 0 0.45rem; }
+/* A badge in the app header stays on the pill's own line: one row of pills, never a stacked one. */
+.fact-pill, .fact-pill .fact-value { flex-wrap: nowrap; }
+.fact-pill .badge { white-space: nowrap; }
 .fact-pill .muted { font-weight: 450; }
 .fact-value { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .fact-link { color: var(--ink); text-decoration: none; font-weight: 650; }
@@ -732,6 +735,9 @@ details.card > div > p:first-child { margin-top: 0; }
 .status-pill.bad { border-color: color-mix(in srgb, var(--bad-dot) 40%, var(--line)); background: var(--bad-bg); color: var(--bad); }
 .status-pill.bad .status-dot { background: var(--bad-dot); }
 .status-pill.bad :is(.status-detail, .status-mode) { color: color-mix(in srgb, var(--bad) 72%, var(--panel)); }
+.status-pill.warn { border-color: color-mix(in srgb, var(--warn-dot) 45%, var(--line)); background: var(--warn-bg); color: var(--warn); }
+.status-pill.warn .status-dot { background: var(--warn-dot); }
+.status-pill.warn :is(.status-detail, .status-mode) { color: color-mix(in srgb, var(--warn) 72%, var(--panel)); }
 /* The one moving thing on the page: a running, healthy app breathes. */
 .status-pill.live .status-dot::after {
   content: ""; position: absolute; inset: 0; border-radius: 50%;

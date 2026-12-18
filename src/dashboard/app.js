@@ -88,13 +88,6 @@
     return el("span", { class: "badge" + (kind ? " " + kind : "") }, text);
   }
 
-  function healthKind(health) {
-    if (health === "ok") return "ok";
-    if (health === "start_failed") return "bad";
-    if (health === "degraded") return "warn";
-    return "warn";
-  }
-
   function titled(node, title) {
     node.title = title;
     return node;
@@ -1600,14 +1593,14 @@
   // section (hostnames, variables, settings, scheduled jobs) is a tab of its own.
   var DEFAULT_APP_TAB = "releases";
   var APP_TABS = [
-    { id: "extensions", label: "Extensions" },
-    { id: "superusers", label: "Superusers" },
-    { id: "backups", label: "Backups" },
     { id: "releases", label: "Releases" },
     { id: "hostnames", label: "Hostnames" },
-    { id: "variables", label: "Variables" },
     { id: "settings", label: "Settings" },
+    { id: "variables", label: "Variables" },
+    { id: "backups", label: "Backups" },
     { id: "jobs", label: "Scheduled jobs" },
+    { id: "superusers", label: "Superusers" },
+    { id: "extensions", label: "Extensions" },
     { id: "logs", label: "Logs" },
   ];
 
@@ -1642,7 +1635,7 @@
     var currentTab = requestedTab;
     var page = el("div", { class: "app-page" });
     // One line: the app's name (a link back to Apps) and its status, then a pill
-    // for each fact — release, runtime, health, last deploy, created.
+    // for each fact — release, runtime — with the run controls opposite.
     var head = el("header", { class: "app-head" });
     var titleBlock = el("div", { class: "app-title" }, el("a", { href: "#/apps", class: "app-name-link" }, id));
     var statusPill = el("span", { class: "status-pill" });
@@ -1715,18 +1708,6 @@
         pb.appendChild(upgradeBtn);
       }
       fact("PocketBase", pb);
-      fact("Health", badge(st.health || "unknown", st.health === "ok" ? "ok" : healthKind(st.health)), "Health of the last start: " + (st.health || "unknown"));
-      if (view && view.in_progress && view.intent) {
-        fact("Deployed", badge("in progress · " + view.intent.attempted_version, "warn"), "Deploy started " + api.formatDateTime(view.intent.started_at));
-      } else if (view && view.last) {
-        var last = view.last;
-        var good = last.outcome === "activated" || last.outcome === "unchanged";
-        var lastText = el("span", { class: "fact-value" }, badge(last.outcome || "—", good ? "ok" : "warn"),
-          el("span", { class: "muted" }, api.formatAgo(last.finished_at || last.started_at)));
-        fact("Deployed", lastText, "Attempted " + last.attempted_version + " · started " + api.formatDateTime(last.started_at) +
-          (last.finished_at ? " · finished " + api.formatDateTime(last.finished_at) : "") + (last.recovery ? " · recovery: " + last.recovery : ""));
-      }
-      fact("Created", el("span", { class: "fact-value" }, el("span", null, api.formatDate(a.created_at))), "Created " + api.formatDateTime(a.created_at));
       if (st.active_version && a.staged_releases) {
         fact("Staged", el("a", { href: tabHref(a.id, "releases"), class: "badge warn releases-pending",
           "aria-label": a.staged_releases + " staged release" + (a.staged_releases === 1 ? "" : "s") + " pending for " + a.id },

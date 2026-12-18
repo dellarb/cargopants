@@ -838,15 +838,20 @@
 
   /* The one reading of an app's runtime, shared by the Apps table and the app header:
      the word, its colour, and the qualifier shown beside it ("undeployed", "Start failed"). */
+  /* Health folds into the runtime word: a stopped or disabled app shows no health
+     (the stored reading is the last start attempt's), `start_failed` and `degraded` ride
+     in the detail, and a running worker whose egress broker died is `unhealthy`. */
   function runtimeStatus(st) {
     var s = st || {};
     var off = s.mode === "disabled";
-    var kind = off ? "bad" : s.runtime === "running" && s.health === "ok" ? "ok" : "";
+    var running = !off && s.runtime === "running";
+    var kind = off ? "bad" : running && s.health === "degraded" ? "warn" : running && s.health === "ok" ? "ok" : "";
+    var text = off ? "disabled" : running ? (s.health === "degraded" ? "unhealthy" : "running") : s.runtime || "unknown";
     var detail = s.lifecycle === "deployed" ? "" : s.lifecycle || "";
     if (s.health === "start_failed" || s.health === "degraded") {
       detail = [detail, s.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
     }
-    return { text: off ? "disabled" : s.runtime || "unknown", kind: kind, detail: detail };
+    return { text: text, kind: kind, detail: detail };
   }
 
   /* Schedule and history times shown on the host's clock (the one cron expressions are read
