@@ -492,6 +492,8 @@ pub struct Platform {
     pub extensions: Arc<crate::extensions::Extensions>,
     pub openapi: String,
     pub skill: String,
+    /// Spike only (opt-in `ADMIN_HANDOFF`): per-start hook nonces and minted native sessions.
+    pub handoff: crate::admin_handoff::Handoff,
     pub _lock: File,
 }
 

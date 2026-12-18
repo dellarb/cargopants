@@ -39,6 +39,9 @@ pub struct Config {
     /// D95: `<ENV>_EXTENSION_TIMEOUT_SECONDS` lowers every extension operation's wall-clock limit
     /// (never raises it). `None` keeps each operation's registered limit.
     pub extension_timeout: Option<std::time::Duration>,
+    /// Spike only: `<ENV>_ADMIN_HANDOFF=on` opens the stock dashboard for a host's D76 grant
+    /// with a short-lived non-refreshable native superuser token. Off by default; no rollout.
+    pub admin_handoff: bool,
 }
 
 const KNOWN: &[&str] = &[
@@ -53,6 +56,7 @@ const KNOWN: &[&str] = &[
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
+    "ADMIN_HANDOFF",
 ];
 
 impl Config {
@@ -187,7 +191,13 @@ impl Config {
                     })?,
             )),
         };
+        let admin_handoff = match get("ADMIN_HANDOFF").as_deref() {
+            None | Some("off") => false,
+            Some("on") => true,
+            Some(_) => bail!("{} must be `on` or `off`", env_name("ADMIN_HANDOFF")),
+        };
         Ok(Config {
+            admin_handoff,
             extension_timeout,
             data_dir,
             listen,

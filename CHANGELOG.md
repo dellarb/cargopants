@@ -5,6 +5,14 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D102)
 
+- **Admin handoff spike (opt-in, off by default; no rollout).** `<ENV>_ADMIN_HANDOFF=on` makes a
+  D76 host grant land on a gateway bootstrap page that opens the stock PocketBase dashboard
+  signed in with a short-lived, non-refreshable native superuser token (minted by a host-owned
+  PocketBase hook for the app's managed identity). Off, D76 is unchanged; the named-superuser
+  password sign-in remains the fallback. Feasibility verdict: the token mechanism works, but
+  delivering it needs the bundle's private storage key, so the strict one-click goal is a
+  no-go (operator-held report: `docs/handoffs/admin-handoff-spike.md`).
+
 - **Extension summaries (D102).** Each catalogue entry now carries a `summary` — one short
   phrase saying what the extension does ("Extracts links from QR codes", "Writes .docx
   documents") — beside its full `description`. It is returned by `GET /api/v1/extensions`

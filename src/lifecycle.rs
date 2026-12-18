@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{
+    fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -593,6 +594,9 @@ impl Platform {
             // (D72's published URL name is launcher-controlled in any spelling.)
             if crate::validate::is_reserved_prefix(&r.name)
                 || crate::validate::is_launcher_controlled(&r.name)
+                // Spike only: the handoff nonce and subject are the gateway's, never an app's.
+                || r.name.eq_ignore_ascii_case(crate::naming::ADMIN_HANDOFF_KEY_ENV)
+                || r.name.eq_ignore_ascii_case(crate::naming::ADMIN_HANDOFF_SUBJECT_ENV)
             {
                 continue;
             }
@@ -864,7 +868,17 @@ impl Platform {
             // D43: the client-address channel is configured at every start (wake, restart,
             // revert, recovery, provisioning), not stored as an ordinary variable, so it
             // cannot be dropped, renamed or forged through the variables API.
-            let env = worker_address_env(env);
+            let mut env = worker_address_env(env);
+            // Spike only (opt-in ADMIN_HANDOFF): the per-start hook nonce and the managed
+            // identity's record id. Never stored, never app input, replaced on every start.
+            if self.cfg.admin_handoff {
+                match crate::delegated::managed_subject(self, id).await {
+                    Some(subject) => env.extend(self.handoff.note_start(id, &subject)),
+                    None => {
+                        self.handoff.forget(id);
+                    }
+                }
+            }
             let opts = self.worker_options(id, &app_dir, &release, version).await?;
             crate::cron::reset(&tmp);
             Ok::<_, anyhow::Error>((binary, uid, app_dir, release, tmp, env, secrets, opts))
@@ -1676,11 +1690,26 @@ impl Platform {
             self.paths.cron_hooks.clone(),
         );
         let stamp = format!("{version}\n{}", hook_stamp(&platform));
+        let handoff = self.cfg.admin_handoff;
+        let platform_dir = platform.clone();
+        let composed = hooks.clone();
         let discovery = tokio::task::spawn_blocking(move || {
             // The pre-D47 composed copy (`tmp/hooks`) is no longer used by any worker.
             let _ = crate::release::remove_tree(&tmp.join("hooks"));
             let _ = std::fs::remove_file(tmp.join("hooks.stamp"));
-            crate::cron::compose_root(&release, &data, &platform, &root, &stamp)
+            let ok = crate::cron::compose_root(&release, &data, &platform, &root, &stamp)?;
+            // Spike only (opt-in ADMIN_HANDOFF): the host-owned token-mint hook sits next to
+            // the cron hooks, and only when the feature is on. A release that already uses
+            // the file name gets no handoff hook (fallback: the ordinary sign-in).
+            if handoff
+                && fs::symlink_metadata(composed.join(crate::naming::ADMIN_HANDOFF_HOOK)).is_err()
+            {
+                let _ = std::fs::copy(
+                    platform_dir.join(crate::naming::ADMIN_HANDOFF_HOOK),
+                    composed.join(crate::naming::ADMIN_HANDOFF_HOOK),
+                );
+            }
+            Ok::<_, std::io::Error>(ok)
         })
         .await
         .context("composing the worker root")?

@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod activation;
+pub mod admin_handoff;
 pub mod api;
 pub mod backup;
 pub mod bootstrap;

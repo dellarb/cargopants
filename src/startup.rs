@@ -299,6 +299,7 @@ pub async fn build(
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
         skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
+        handoff: crate::admin_handoff::Handoff::default(),
         cfg,
         db,
         crypto,
