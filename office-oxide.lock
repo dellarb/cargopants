@@ -1,0 +1,7 @@
+{
+  "comment": "Office Oxide source for the Office Oxide extension (office-oxide-worker). One reviewed upstream revision, fetched as GitHub's source archive and verified by SHA-256; nothing else is downloaded at build time and nothing at run time. The worker builds against the unpacked source with its own Cargo.lock (extensions/office-oxide/Cargo.lock), which pins every transitive crate. Licensed MIT OR Apache-2.0.",
+  "revision": "5f4ce46a4e66ea5159b0728d06936de287d507c6",
+  "version": "0.1.17",
+  "url": "https://github.com/yfedoseev/office_oxide/archive/{revision}.tar.gz",
+  "sha256": "cf403179a9c70aba4f72367a0e3abecc2f7bda9c0d88d1f535ec5b0320fcf532"
+}

@@ -54,6 +54,7 @@ docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not availabl
 [ -f "$ROOT/build/$pb_arch/pocketbase" ] \
   || die "pinned PocketBase binary not found at build/$pb_arch/pocketbase; run scripts/fetch-pocketbase.sh first"
 [ -f "$ROOT/build/$pb_arch/pdfium/libpdfium.so" ] || die "run scripts/fetch-pdfium.sh first"
+[ -f "$ROOT/build/office-oxide-src/Cargo.toml" ] || die "run scripts/fetch-office-oxide.sh first"
 
 # --- Management hostname (the container env var is derived after build) --
 : "${MANAGEMENT_HOST:?set MANAGEMENT_HOST to the dedicated management hostname, e.g. MANAGEMENT_HOST=manage.example.com}"
