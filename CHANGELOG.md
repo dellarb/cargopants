@@ -5,6 +5,16 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Agent onboarding: the first five minutes from a management URL and a scoped key.** `/SKILL.md`
+  now opens with two short first-run paths (Deploy to an existing app; Create an app, then deploy
+  when the key holds the Create apps duty), starting at `GET /api/v1/info` to read the key's
+  effective scope and app IDs, then packaging a minimal release, uploading, activating only when
+  `deploy` is held (an upload-only key stops at staging), and verifying the live app; host-admin
+  examples stay below in the operator appendix. The sign-in page carries a quiet footnote naming
+  the guide URL, the management URL and the two paths, and the key-creation wizard's "shown once"
+  box adds a **Copy agent instructions** action with the exact management URL, guide URL and
+  intended scope, never the token. No API or MCP change.
+
 - **Admin handoff spike (opt-in, off by default; no rollout).** `<ENV>_ADMIN_HANDOFF=on` makes a
   D76 host grant land on a gateway bootstrap page that opens the stock PocketBase dashboard
   signed in with a short-lived, non-refreshable native superuser token (minted by a host-owned

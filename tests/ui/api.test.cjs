@@ -352,6 +352,37 @@ test("app-set wizard duties: both default off, a blank maximum is Unlimited and 
   assert.deepEqual(api.appSetDuties({ createApps: false, max: "9" }), { ok: true, management: null });
 });
 
+test("copy agent instructions: the management URL and scope, never a token", () => {
+  const single = api.agentInstructions("https://manage.example.test", {
+    type: "apps", apps: [{ app: "notes", permissions: { upload_releases: true, deploy: true } }],
+  });
+  assert.match(single, /Management URL: https:\/\/manage\.example\.test\n/, "the URL is given without a trailing slash");
+  assert.match(single, /Guide: https:\/\/manage\.example\.test\/SKILL\.md\n/, "the guide URL is exact");
+  assert.match(single, /GET https:\/\/manage\.example\.test\/api\/v1\/info/, "/info first");
+  assert.match(single, /This key's scope: notes\./);
+  assert.match(single, /Deploy to an existing app/);
+  assert.match(single, /upload-only stops at staging/);
+  assert.equal(/Create an app, then deploy/.test(single), false, "no create path for a key that cannot create apps");
+  // A creating key gets the create-then-deploy path, from /info and the Create apps duty.
+  const creating = api.agentInstructions("https://manage.example.test/", {
+    type: "apps", apps: [{ app: "notes" }], app_management: { create_apps: true, unlimited: true },
+  });
+  assert.match(creating, /Management URL: https:\/\/manage\.example\.test\n/, "a trailing slash is dropped");
+  assert.match(creating, /This key's scope: existing apps notes, plus apps it creates\./);
+  assert.match(creating, /Create an app, then deploy/);
+  assert.equal(/Deploy to an existing app/.test(creating), false, "a creating key is told the create path");
+  const creatingEmpty = api.agentInstructions("https://m.test", { type: "apps", apps: [], app_management: { create_apps: true } });
+  assert.match(creatingEmpty, /This key's scope: any app it creates\./);
+  // Several apps are named; a one-app key names its app; a host key names everything.
+  const multiple = api.agentInstructions("http://127.0.0.1:8080", { type: "apps", apps: [{ app: "notes" }, { app: "blog" }] });
+  assert.match(multiple, /This key's scope: notes, blog\./);
+  assert.match(api.agentInstructions("https://m.test", { type: "app", app: "notes" }), /This key's scope: notes\./);
+  assert.match(api.agentInstructions("https://m.test", { type: "host" }), /This key's scope: every app \(host key\)\./);
+  assert.ok(api.agentInstructions("", { type: "app", app: "notes" }).includes("Guide: <management URL>/SKILL.md"));
+  // No key material can appear: the builder never takes a token.
+  assert.equal(api.agentInstructions.length, 2, "(origin, scope) only");
+});
+
 test("app-set wizard scope: zero apps only for a creating key; the cap counts the initial apps; no 32 ceiling", () => {
   const entry = (n) => ({ app: `app${n}`, permissions: { deploy: true } });
   assert.equal(api.appSetScope({}, []).ok, false);

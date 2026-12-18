@@ -821,6 +821,33 @@
     return { ok: true, scope: scope };
   }
 
+  /* First-run agent instructions, built from what the operator entered in the key wizard
+     and the dashboard's own origin. They carry the management URL and the intended scope
+     and NEVER the token: the text is safe to paste into an agent's prompt. A host key has
+     no first-run path (the served guide keeps host-admin examples in its appendix). */
+  function agentInstructions(origin, scope) {
+    var base = String(origin === undefined || origin === null ? "" : origin).replace(/\/+$/, "");
+    scope = scope || {};
+    var where = base || "<management URL>";
+    var creating = !!(scope.type === "apps" && scope.app_management && scope.app_management.create_apps);
+    var ids = (scope.apps || []).map(function (entry) { return entry && entry.app; }).filter(Boolean);
+    var set = scope.type === "host" ? "every app (host key)"
+      : creating ? (ids.length ? "existing apps " + ids.join(", ") + ", plus apps it creates" : "any app it creates")
+      : scope.type === "apps" ? (ids.length ? ids.join(", ") : "none yet")
+      : scope.app ? String(scope.app) : "unknown";
+    var lines = [
+      "You are deploying a stock PocketBase app on a hosted platform through its API. Put the key I give you in an $KEY environment variable or an Authorization header; never in a URL, a log or a committed file.",
+      "Management URL: " + where,
+      "Guide: " + where + "/SKILL.md",
+      "Read the guide first, then start at GET " + where + "/api/v1/info with the key as a Bearer token and read `caller` (your scope and the apps it names).",
+      "This key's scope: " + set + ".",
+      creating
+        ? "Your path is the guide's \"Create an app, then deploy\": POST /api/v1/apps, package a release, upload it, activate it and verify the live app."
+        : "Your path is the guide's \"Deploy to an existing app\": package a release, upload it, activate it only if `caller` shows deploy permission (upload-only stops at staging), then verify the live app.",
+    ];
+    return lines.join("\n");
+  }
+
   /* The size a formatted value was made from (formatBytes: B, KiB, MiB, …), so a column
      of sizes sorts by size rather than by the text it is shown as. */
   var SIZE_UNITS = { B: 1, KiB: 1024, MiB: 1048576, GiB: 1073741824, TiB: 1099511627776 };
@@ -929,6 +956,7 @@
     releasesFor: releasesFor,
     appSetDuties: appSetDuties,
     appSetScope: appSetScope,
+    agentInstructions: agentInstructions,
     ApiError: ApiError,
     hasIdentity: hasIdentity,
     BearerTransport: BearerTransport,

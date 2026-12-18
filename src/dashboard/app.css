@@ -927,6 +927,26 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 .token-box strong { color: var(--warn); }
 .token-box p { margin: 0; }
 .token-box input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem; }
+/* Copy agent instructions: a one-line note, then the text beside its Copy button in a
+   fixed-height scrollable block, so the token box keeps its height whatever the length. */
+.token-box .agent-instructions-box { display: block; }
+/* The agent text and its Copy button in one row: the text wraps and scrolls in place. */
+.agent-copy-row { display: flex; gap: 0.5rem; flex-wrap: nowrap; align-items: flex-start; }
+.agent-copy-row pre.agent-instructions {
+  /* A <pre> is sized by its content (its longest line); inside the row it takes the
+     slack and wraps its text, scrolling in place beside the Copy button. */
+  flex: 1 1 0; min-width: 0; margin: 0; max-width: none; max-height: 12rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font-size: 0.75rem; line-height: 1.35;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--sunken); padding: 0.6rem 0.75rem; border-radius: 6px;
+}
+.agent-copy-row .button { flex: none; }
+.login-wrap .agent-link { margin: 1.25rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.agent-url { color: var(--ink); word-break: break-all; }
+.login-wrap .agent-link p { margin: 0; font-size: 0.875rem; }
+.login-wrap .agent-link .agent-link-ref { margin-top: 0.3rem; font-size: 0.75rem; }
+.login-wrap .agent-link a { color: var(--ink); }
 
 /* --- Scrollbars --- */
 * { scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; }

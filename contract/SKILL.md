@@ -11,9 +11,132 @@ You need the **management URL** (e.g. `https://manage.example.com`) and a
 a key in a URL. The full contract is at `/openapi.json`; this guide is the
 workflow.
 
-## Start here
+## First five minutes: deploy with a scoped key
 
-An agent deploys with three calls. Everything else in this guide is detail.
+You have two things: a **management URL** and a **key** scoped to one app
+(an app key) or to a set of apps (an app-set key). Send the key as
+`Authorization: Bearer $KEY` on every request and never put it in a URL. Pick
+the path your key allows:
+
+- **Deploy to an existing app**: your key names the app and holds `deploy`
+  (or `administer_app`). Follow this path.
+- **Create an app, then deploy**: your key holds the Create apps duty
+  (`scope.app_management.create_apps` on an app-set key, D64). Start with this
+  path: `POST /api/v1/apps` makes your own app (it gets the Deploy bundle) and
+  you then deploy to it like any other.
+
+### Step 1 — Ask the platform who you are
+
+```sh
+API=https://manage.example.com            # your management URL, no trailing slash
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
+```
+
+Read `caller`:
+
+- `caller.scope.type` is `app` (one app: `caller.scope.app`) or `apps` (a set:
+  each `{app, permissions}` in `caller.scope.apps`). Those app IDs are the only
+  apps your key reaches; any other ID answers `404 app_not_found`. A host
+  key (`caller.scope.type: host`) is the operator's and skips this path.
+- The switches you hold per app: `caller.effective_permissions` for an
+  app key, or `caller.effective_apps` for an app-set key (D61, D69). Read
+  `deploy` (activate, replace or delete releases, start/stop/restart, hostnames),
+  `upload_releases` (upload and list releases only) and the rest as needed.
+- `caller.scope.app_management.create_apps` (app-set keys, D64): `true` means
+  you may `POST /api/v1/apps` (up to `max_apps` if one is set). This is the
+  "Create an app, then deploy" path.
+- Also from `/info`: `pocketbase_version` is the runtime your app is pinned to
+  (your `manifest.json` must match it) and `pocketbase_versions` lists them all.
+
+### Step 2 — Package a minimal valid release
+
+A release is a ZIP (or tar.gz) of a normal PocketBase project without
+`pb_data`, plus a `manifest.json` at its root (section 2 has the rules):
+
+```text
+manifest.json     {"version":"1.0.0","pocketbase":"<pocketbase_version from /info>"}
+pb_hooks/         your *.pb.js hooks (may be empty)
+pb_migrations/    your *.js migrations (may be empty)
+pb_public/        static files or a built frontend (may be empty)
+```
+
+The smallest valid release is just `manifest.json` and one of the directories;
+an existing app with hooks and migrations needs no platform-specific change.
+
+```sh
+tar -czf release.tgz -C my-app manifest.json pb_hooks pb_migrations pb_public
+```
+
+### Step 3 — Create the app (only if your key may create apps)
+
+Skip this when your key already names the app.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"id":"notes"}' "$API/api/v1/apps"
+APP=notes
+```
+
+An app-set key with `create_apps` answers `201`; the new app is yours with the
+Deploy bundle. A key without that duty answers `403 forbidden_scope`.
+
+### Step 4 — Upload the release
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/gzip" \
+  --data-binary @release.tgz "$API/api/v1/apps/$APP/releases"
+```
+
+A ZIP works the same way with `-H "Content-Type: application/zip" --data-binary
+@release.zip` (section 3). Uploading never touches the running app. The next
+step needs `deploy` (`administer_app` includes it); a key with only
+`upload_releases` **stops here**: the release is stored as staged
+(`staged: true` in `GET /api/v1/apps/$APP/releases`) and someone with Deploy
+promotes it.
+
+### Step 5 — Activate (only if your key has `deploy`)
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
+```
+
+A key without `deploy` gets `403 forbidden_scope` and the app stays as it was
+(an upload-only key must not retry). Section 4 reads the `outcome`
+(`activated` is live); `422 missing_variables` means a `required_variables`
+entry needs a value (section 5).
+
+### Step 6 — Verify the live app
+
+```sh
+# The app's hostname and state; the active release and its health.
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP"
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/active"
+# The app answers on its hostname (the `hostname` field above): its stock health endpoint.
+curl -s "https://<hostname from the response>/api/health"    # {"code":200,"message":"API is healthy."}
+# What happened during the start, newest first:
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
+```
+
+The app's `hostname` (generated: `<id>.<app base>`, or your custom name) is
+in the GET response. A deployed, healthy app answers `/api/health`; a `503`
+with `Retry-After` means it is still starting or cooling down. The first
+activation also sets `resources` from `null` to real readings once a worker is
+running (section 0).
+
+### Updating an app you already deployed
+
+Change the files, bump `version` in `manifest.json` (a version is never
+reused: same version with new content is `409 version_conflict`), then upload
+and activate again exactly as in steps 4 and 5, and verify as in step 6. Each
+activation starts a fresh worker against the same data; a failed start
+reverts the code to the previous release (`outcome: reverted`), and migrations
+that ran are never undone.
+
+## Everything else
+
+The rest of this guide is detail beyond the first five minutes: the three-call
+deploy recap, then the full rules for each call.
 
 ```sh
 # 1. Upload a release ZIP or tar.gz (section 2 says what goes in it).

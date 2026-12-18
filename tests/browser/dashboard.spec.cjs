@@ -222,6 +222,24 @@ async function main() {
     info = await page.evaluate(() => fetch("/api/v1/info").then((r) => r.json()));
     assert.ok(info.pocketbase_version, "discovery must carry the PocketBase version");
     assert.equal(info.caller, undefined, "anonymous discovery carries no caller");
+    // First-run agent discovery, a quiet footnote like the sign-in page's own
+    // reference line: it sits after the form, above the links, and reads as one
+    // small paragraph rather than a banner.
+    const note = page.locator(".agent-entry .agent-link");
+    await note.waitFor();
+    const hintBox = await note.boundingBox();
+    const submitBox = await page.locator('.agent-entry button[type="submit"]').boundingBox();
+    assert.ok(hintBox && submitBox && hintBox.y > submitBox.y, "the agent note sits below the sign-in form");
+    // innerText stops at the link text; textContent includes the URL line beside it.
+    const hintText = await note.textContent();
+    const guideHref = await note.getByRole("link").first().getAttribute("href");
+    assert.equal(guideHref, "/SKILL.md", "the note links the served guide");
+    const guideUrl = new URL(baseUrl).origin + "/SKILL.md";
+    assert.ok(hintText.includes(guideUrl), "the guide is named by its full URL: " + hintText);
+    assert.ok(hintText.includes(new URL(baseUrl).origin), "the management URL is shown: " + hintText);
+    assert.match(hintText, /deploy to an existing app/, "the first path is named");
+    assert.match(hintText, /create an app then deploy/, "the creating-key path is named");
+    assert.match(hintText, /Copy agent instructions/, "the key wizard's copy action is named");
     await page.screenshot({ path: path.join(evidenceDir, "login.png") });
   });
 
@@ -967,11 +985,42 @@ async function main() {
     // is the one-app case, and there is no type selector to choose it with.
     assert.equal(await form.getByLabel("Scope").count(), 0);
     await form.getByLabel("Deploy on notes").check();
-    await form.getByRole("button", { name: "Create key" }).click();
+    const dialog = page.locator("dialog");
+    await dialog.getByRole("button", { name: "Create key" }).click();
     const tokenInput = page.getByLabel(/New key token/);
     await tokenInput.waitFor();
     const token = await tokenInput.inputValue();
     assert.ok(token.length > 20, "token should be shown in the create response");
+    // Copy agent instructions: the exact management URL and intended scope, never the token.
+    const agentBtn = dialog.getByRole("button", { name: "Copy agent instructions" });
+    await agentBtn.waitFor();
+    const agentPre = dialog.locator("pre.agent-instructions");
+    const agentText = await agentPre.innerText();
+    const origin = new URL(baseUrl).origin;
+    assert.ok(agentText.includes("Management URL: " + origin), "the management URL is exact: " + agentText);
+    assert.ok(agentText.includes("Guide: " + origin + "/SKILL.md"), "the guide URL is exact: " + agentText);
+    assert.ok(agentText.includes("GET " + origin + "/api/v1/info"), "the first call is the absolute /info URL");
+    assert.match(agentText, /This key's scope: notes\./, "the intended scope is named");
+    assert.match(agentText, /Deploy to an existing app/, "the existing-app path is named for a key that cannot create apps");
+    assert.equal(/Create an app, then deploy/.test(agentText), false, "no create path without Create apps");
+    assert.equal(agentText.includes(token), false, "the copied instructions must never contain the token");
+    assert.equal(await dialog.getByLabel("Create apps").isVisible().catch(() => false), false, "the form is hidden behind the token box");
+    assert.equal((await dialog.innerText()).includes(token), false, "the token stays only in its own input");
+    // A key that can create apps gets the create-then-deploy path (the pure builder; the
+    // form is hidden behind the token box, so the live text cannot be re-issued here).
+    const creatingText = await page.evaluate((o) =>
+      window.DashboardApi.agentInstructions(o, { type: "apps", apps: [], app_management: { create_apps: true } }), origin);
+    assert.match(creatingText, /Create an app, then deploy/);
+    assert.equal(creatingText.includes(token), false, "still no token for a creating key");
+    await page.screenshot({ path: path.join(evidenceDir, "key-created-agent-instructions.png") });
+    await agentBtn.click();
+    const copiedAgent = await page.evaluate(async () => {
+      let clip = "";
+      try { clip = await navigator.clipboard.readText(); } catch (err) { clip = ""; }
+      return clip || String(window.getSelection() || "");
+    });
+    assert.ok(copiedAgent.includes("/SKILL.md"), "the copy carries the guide URL: " + copiedAgent);
+    assert.equal(copiedAgent.includes(token), false, "the clipboard text must never contain the token");
     // App keys never become a browser session: the sign-in page refuses one.
     allowHttpErrors = true;
     const appCtx = await browser.newContext({ ignoreHTTPSErrors: true });

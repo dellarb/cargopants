@@ -764,7 +764,7 @@
     closeModal();
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
-    var card = el("div", { class: "card" });
+    var card = el("div", { class: "card agent-entry" });
     card.appendChild(
       el("div", { class: "brand" }, el("span", { class: "brand-mark", "aria-hidden": "true" }), el("span", null, state.productName || "Management"))
     );
@@ -823,6 +823,14 @@
     links.appendChild(document.createTextNode(" · "));
     links.appendChild(el("a", { href: "/api/v1/info" }, "Discovery"));
     card.appendChild(links);
+    // Agents do not sign in here: they get the management URL and a scoped key from an
+    // operator. A quiet footnote, the way the sign-in page already lists its references.
+    var guideLink = window.location.origin + "/SKILL.md";
+    var agentNote = el("div", { class: "agent-link" },
+      el("p", { class: "agent-link-main" }, "Agents: see ", el("a", { href: "/SKILL.md" }, "the agent guide"), " for API access instructions"),
+      el("p", { class: "small muted agent-link-ref" }, el("span", { class: "mono agent-url" }, guideLink), " \u00b7 Management URL ", window.location.origin, "."),
+      el("p", { class: "small muted agent-link-ref" }, "Give an agent that URL and a scoped key: deploy to an existing app, or create an app then deploy. A new app key offers Copy agent instructions."));
+    card.appendChild(agentNote);
     wrap.appendChild(card);
     replaceMain(wrap);
     keyInput.focus();
@@ -5044,6 +5052,22 @@
         paneBack.disabled = false;
       }
     }
+    function buildScope() {
+      if (!isAppKey) return { ok: true, scope: { type: "host" } };
+      var duties = {
+        createApps: createAppsBox.checked,
+        max: maxInput.value,
+        deleteApps: deleteAppsBox.checked,
+      };
+      var chosen = appScopeRows.filter(function (r) { return r.included(); }).map(function (r) {
+        var permissions = {};
+        KEY_PERMISSION_COLUMNS.forEach(function (col) {
+          permissions[col.key] = r.permissions[col.key].checked;
+        });
+        return { app: r.app, permissions: permissions };
+      });
+      return api.appSetScope(duties, chosen);
+    }
     function updateFields() {
       dutiesWrap.hidden = !isAppKey;
       appsWrap.hidden = !isAppKey;
@@ -5101,24 +5125,7 @@
       var scope = { type: "host" };
       if (isAppKey) {
         // D64: one dialog; nothing is issued until Create.
-        var duties = {
-          createApps: createAppsBox.checked,
-          max: maxInput.value,
-          deleteApps: deleteAppsBox.checked,
-        };
-        var checkedDuties = api.appSetDuties(duties);
-        if (!checkedDuties.ok) {
-          alertSlot.appendChild(alertBox("error", null, checkedDuties.error));
-          return;
-        }
-        var chosen = appScopeRows.filter(function (r) { return r.included(); }).map(function (r) {
-          var permissions = {};
-          KEY_PERMISSION_COLUMNS.forEach(function (col) {
-            permissions[col.key] = r.permissions[col.key].checked;
-          });
-          return { app: r.app, permissions: permissions };
-        });
-        var built = api.appSetScope(duties, chosen);
+        var built = buildScope();
         if (!built.ok) {
           alertSlot.appendChild(alertBox("error", null, built.error));
           return;
@@ -5159,7 +5166,7 @@
         var payload = { name: name, scope: scope, expires_at: expiry };
         var created = await transport.request("/api/v1/keys", { method: "POST", body: payload });
         if (!dialog.isConnected) return;
-        showTokenOnce(created.token);
+        showTokenOnce(created.token, scope);
         renderKeys();
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));
@@ -5171,7 +5178,7 @@
       }
     });
 
-    function showTokenOnce(currentToken) {
+    function showTokenOnce(currentToken, keyScope) {
       var box = el("div", { class: "token-box" });
       box.appendChild(el("strong", null, "New key token — shown once"));
       box.appendChild(el("p", { class: "small" }, "Copy it into your credential store now. It cannot be retrieved again (only its hash is stored)."));
@@ -5201,6 +5208,23 @@
       });
       box.appendChild(tokenInput);
       box.appendChild(el("div", { class: "row" }, copyBtn, dismissBtn));
+      // First-run instructions for an agent: the management URL and the scope this key
+      // was just given, never the token. Shown after Create (an edit has no token and
+      // nothing to hand over), with the text visible so it is easy to read or copy.
+      if (!editing && isAppKey) {
+        var note = el("p", { class: "small" }, "Copy agent instructions — the management URL and this key's scope, never the key itself.");
+        var pre = el("pre", { class: "agent-instructions" });
+        pre.textContent = api.agentInstructions(window.location.origin, keyScope);
+        var copyAgentBtn = el("button", { type: "button", class: "button small" }, "Copy agent instructions");
+        copyAgentBtn.addEventListener("click", async function () {
+          // A failed copy leaves the text selected so it can be copied by hand.
+          if (await copyToClipboard(pre.textContent, pre)) toast("success", "Agent instructions copied (no key in them).");
+          else toast("error", "Copy failed — the instructions are selected; copy them manually.");
+        });
+        box.appendChild(el("div", { class: "agent-instructions-box" }, note,
+          // A plain row: the generic .details-box is the JSON viewer's box.
+          el("div", { class: "row agent-copy-row" }, pre, copyAgentBtn)));
+      }
       dialog.replaceChildren(box);
       tokenInput.focus();
       tokenInput.select();
