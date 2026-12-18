@@ -543,7 +543,12 @@ operation on the same app is running: wait and re-read state.
   `application/octet-stream` bytes with the descriptor in `Extension-Meta`);
   identifiers are deterministic for the same message, HTML is untrusted text and
   nothing is fetched or executed. No egress or key required. Keep this channel
-  private. Grants stay local on restore.
+  private. Grants stay local on restore. A host can also decline an optional
+  declaration (`PUT /api/v1/apps/$APP/extensions/pdfium/decline`, D98): an
+  acknowledgement that silences the dashboard prompt for that release
+  version only and changes no access; `DELETE` on the same path clears it.
+  `GET /api/v1/apps/$APP/extensions` lists undecided declarations in
+  `attention` (and the app object in `pending_extensions`).
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS

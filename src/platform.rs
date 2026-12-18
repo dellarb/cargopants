@@ -689,6 +689,7 @@ impl Platform {
         settings: Option<&HashMap<String, String>>,
         staged_releases: i64,
         unsatisfied_extensions: Vec<String>,
+        pending_extensions: Vec<String>,
     ) -> Value {
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
@@ -711,6 +712,9 @@ impl Platform {
             "staged_releases": staged_releases,
             // D95: required extensions the active release cannot use (degraded, still running).
             "unsatisfied_extensions": unsatisfied_extensions,
+            // D98: extensions the active release declares that the host can decide on (grant
+            // or decline); the dashboard shows the prompt for these.
+            "pending_extensions": pending_extensions,
             "resources": self.resources_json(row, allowance),
         })
     }
@@ -736,7 +740,13 @@ impl Platform {
         Ok(row.map(|r| {
             let s = all.remove(&r.id);
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            self.app_json(&r, s.as_ref(), n, snap.unsatisfied(&r.id))
+            self.app_json(
+                &r,
+                s.as_ref(),
+                n,
+                snap.unsatisfied(&r.id),
+                snap.attention(&r.id),
+            )
         }))
     }
 }

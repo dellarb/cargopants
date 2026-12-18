@@ -1285,7 +1285,11 @@ paths:
         `effective` is true only when the extension is available, enabled,
         granted and declared by the active release. `unsatisfied` lists
         required extensions the active release cannot use (the app keeps
-        running). Read-only for app keys.
+        running). `attention` lists extensions the host still has to decide
+        on: declared by the active release, known and available, and neither
+        granted nor declined for the active release (D98). `declined` is true
+        only for an optional declaration of the active release that the host
+        declined; a decline changes no access. Read-only for app keys.
 
         The app calls extensions on its private channel (`PLATFORM_EXTENSION_URL`,
         `GET /v1/extensions` and `POST /v1/extensions/{extension}/{operation}`,
@@ -1321,7 +1325,8 @@ paths:
         independently of releases; it gives access only while the active
         release declares the extension and the host has it enabled. Holds the
         app lock (`409 operation_in_progress` during an activation). Unknown
-        IDs are `404 extension_not_found`.
+        IDs are `404 extension_not_found`. A grant clears any decline (D98)
+        of the same extension.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1346,6 +1351,63 @@ paths:
         running finishes. The app keeps running; a release that requires the
         extension is reported in `unsatisfied_extensions`. A later promotion
         never restores a revoked grant without a new host approval.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's status for this extension after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExtensionGrantChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/apps/{id}/extensions/{extension}/decline:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - $ref: "#/components/parameters/ExtensionIdPath"
+    put:
+      tags: [extensions]
+      operationId: declineExtension
+      summary: Decline an optional extension declaration (D98). Host only.
+      description: |
+        A host acknowledgement, not an access change: it silences the
+        dashboard prompt for this optional declaration of the app's active
+        release until a different release is active. A decline is recorded
+        against the active release version and is not carried by archives.
+        Optional declarations only; a required one must be granted
+        (`422 extension_not_optional`), as must a declaration whose
+        extension the app is already granted. Declining an ID the active
+        release does not declare is `422 extension_not_optional`; an ID not
+        a valid catalogue ID is `404 extension_not_found`. Holds the app lock
+        (`409 operation_in_progress` during an activation).
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: The app's status for this extension after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExtensionGrantChange"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+    delete:
+      tags: [extensions]
+      operationId: clearExtensionDecline
+      summary: Clear a decline of an optional extension declaration (D98). Host only.
+      description: |
+        Removes the decline recorded for the active release, so the prompt
+        returns. Idempotent (`changed: false` when there was none).
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -2943,7 +3005,9 @@ components:
         complete; the previous runtime, release, data and variables were put
         back), `superuser_invalid`,
         `confirmation_mismatch`, `activation_failed`,
-        `extension_approval_invalid` (D95),
+        `extension_approval_invalid` (D95), `extension_not_optional` (D98: a decline
+        of a required or already-granted declaration, or of an ID the active
+        release does not declare),
         `restart_failed`, `integrity_failed`,
         `undeployed`, `restore_failed` (the archive did not validate or the
         restored pair did not start; the previous pair was put back, D59).
@@ -3057,7 +3121,7 @@ components:
     AppExtension:
       type: object
       additionalProperties: false
-      required: [id, name, description, formats, experimental, available, enabled, granted, granted_at, declared, effective, state]
+      required: [id, name, description, formats, experimental, available, enabled, granted, granted_at, declared, effective, state, declined, declined_at]
       properties:
         id: {$ref: "#/components/schemas/ExtensionId"}
         name: {type: [string, "null"], description: Null for an ID this host does not have.}
@@ -3076,13 +3140,21 @@ components:
         state:
           type: string
           enum: [required_granted, required_not_granted, required_unavailable, optional_granted, optional_not_granted, optional_unavailable, granted_not_declared, not_declared, disabled, unknown]
+        declined:
+          type: boolean
+          description: "D98: the host declined this optional declaration for the active release. Changes no access: an ungranted extension is unusable either way."
+        declined_at: {type: [string, "null"], format: date-time, description: "D98: when the decline was recorded for the active release; null when not declined."}
     AppExtensions:
       type: object
       additionalProperties: false
-      required: [extensions, unsatisfied]
+      required: [extensions, unsatisfied, attention]
       properties:
         extensions: {type: array, items: {$ref: "#/components/schemas/AppExtension"}}
         unsatisfied: {type: array, items: {$ref: "#/components/schemas/ExtensionId"}}
+        attention:
+          type: array
+          items: {$ref: "#/components/schemas/ExtensionId"}
+          description: "D98: extensions the host still has to decide on — declared by the active release, known and available, neither granted nor declined for the active release. The dashboard prompt reads this list."
     ExtensionGrantChange:
       type: object
       additionalProperties: false
@@ -3215,12 +3287,16 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases, unsatisfied_extensions]
+      required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases, unsatisfied_extensions, pending_extensions]
       properties:
         unsatisfied_extensions:
           type: array
           items: {$ref: "#/components/schemas/ExtensionId"}
           description: "D95: required extensions the active release cannot use (unknown, unavailable, disabled or not granted). The app keeps running; its calls are refused."
+        pending_extensions:
+          type: array
+          items: {$ref: "#/components/schemas/ExtensionId"}
+          description: "D98: extensions the active release declares that the host can decide on — known and available, neither granted nor declined for the active release. The dashboard shows a prompt; same list as `attention`."
 
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}

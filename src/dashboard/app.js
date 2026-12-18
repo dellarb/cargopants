@@ -1093,6 +1093,9 @@
     var status = el("span", { class: "app-status-detail" });
     var degraded = el("span", { class: "app-degraded" });
     var degradedShown = "";
+    /* D98: extensions the active release declares that the host has not decided on. */
+    var pending = el("span", { class: "app-pending" });
+    var pendingShown = "";
     var mode = el("span", null);
     var release = el("span", { class: "mono" });
     var staged = el("span", { class: "muted" }, "—");
@@ -1119,7 +1122,7 @@
     }
     var cellReleases = cell("Releases", staged);
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
-      cell("Status", [runtime, status, degraded]), cell("Mode", mode), cell("Release", release),
+      cell("Status", [runtime, status, degraded, pending]), cell("Mode", mode), cell("Release", release),
       cellReleases, cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
       cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
 
@@ -1145,6 +1148,13 @@
         degradedShown = missingExt;
         degraded.replaceChildren();
         if (missingExt) degraded.appendChild(el("a", { href: tabHref(id, "extensions"), title: "Required extensions unavailable: " + missingExt }, badge("extension degraded", "warn")));
+      }
+      /* D98: extensions the active release declares that the host has not decided on yet. */
+      var pendingExt = api.pendingExtensions(app).join(", ");
+      if (pendingExt !== pendingShown) {
+        pendingShown = pendingExt;
+        pending.replaceChildren();
+        if (pendingExt) pending.appendChild(el("a", { href: tabHref(id, "extensions"), title: "Extensions awaiting a decision: " + pendingExt }, badge("extension pending", "info")));
       }
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
@@ -1685,6 +1695,10 @@
     if (app.unsatisfied_extensions && app.unsatisfied_extensions.length) {
       badgeRow.appendChild(titled(badge("extension degraded", "warn"), "Required extensions unavailable: " + app.unsatisfied_extensions.join(", ")));
     }
+    var pendingHere = api.pendingExtensions(app);
+    if (pendingHere.length) {
+      badgeRow.appendChild(titled(badge("extension pending", "info"), "Extensions awaiting a decision: " + pendingHere.join(", ")));
+    }
 
     /* Start/Stop share the apps-table toggle's rule and single-click action; the
      * inapplicable one is disabled with its reason as the tooltip. */
@@ -1733,9 +1747,11 @@
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
     var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || canManageSuperusers(app.id); });
+    var pendingTabs = api.pendingExtensions(app);
     visibleTabs.forEach(function (tab) {
       var active = tab.id === requestedTab || (!requestedTab && tab.id === "overview");
-      var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
+      var label = tab.id === "extensions" && pendingTabs.length ? tab.label + " (" + pendingTabs.length + ")" : tab.label;
+      var link = el("a", { href: tabHref(app.id, tab.id) }, label);
       if (active) link.setAttribute("aria-current", "page");
       tabs.appendChild(link);
     });
@@ -5383,7 +5399,7 @@
       var items = view.extensions || [];
       if (!items.length) tbody.appendChild(fillerRow(5, "This host has no extensions."));
       items.forEach(function (item) {
-        var label = api.extensionStateLabel(item.state);
+        var label = api.extensionRowLabel(item);
         var name = el("td", null, item.name ? el("a", { href: "#/extensions/" + encodeURIComponent(item.id) }, item.name) : el("span", { class: "mono" }, item.id));
         if (item.name) name.appendChild(el("span", { class: "mono small muted" }, " " + item.id));
         var actions = el("div", { class: "row" });
@@ -5392,6 +5408,14 @@
           btn.setAttribute("aria-label", (item.granted ? "Revoke " : "Grant ") + item.id + " for " + app.id);
           btn.addEventListener("click", function () { change(item, btn); });
           actions.appendChild(btn);
+          /* D98: an optional declaration can be declined to silence the prompt, and an
+             existing decline cleared. A required one can only be granted. */
+          if (!item.granted && item.declared === "optional" && item.state !== "optional_unavailable") {
+            var dcline = el("button", { type: "button", class: "button small" }, item.declined ? "Undo decline" : "Decline");
+            dcline.setAttribute("aria-label", (item.declined ? "Undo decline " : "Decline ") + item.id + " for " + app.id);
+            dcline.addEventListener("click", function () { declineChange(item, dcline); });
+            actions.appendChild(dcline);
+          }
         }
         tbody.appendChild(el("tr", { "data-extension": item.id },
           name,
@@ -5432,6 +5456,32 @@
       } catch (err) {
         alertSlot.replaceChildren(errorAlert(err));
       }
+      load();
+    }
+
+    /* D98: decline or clear a decline for an optional declaration of the active release. */
+    async function declineChange(item, btn) {
+      var path = base + "/" + encodeURIComponent(item.id) + "/decline";
+      if (item.declined) {
+        setBusy(btn, true, "Clearing…");
+        try {
+          await transport.request(path, { method: "DELETE" });
+          toast("success", item.name + " decline cleared for " + app.id + ".");
+        } catch (err) {
+          alertSlot.replaceChildren(errorAlert(err));
+        }
+        load();
+        return;
+      }
+      await confirmDialog({
+        title: "Decline " + item.name + " for " + app.id + "?",
+        body: "The app keeps running without " + item.name + ". A new release that declares it again will ask once more.",
+        confirmLabel: "Decline",
+        action: async function () {
+          await transport.request(path, { method: "PUT", body: {} });
+          toast("success", item.name + " declined for " + app.id + ".");
+        },
+      });
       load();
     }
 

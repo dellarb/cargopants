@@ -158,6 +158,11 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "content_hash",
         "extension_approval_required",
         "unsatisfied_extensions",
+        // D98: declining an optional declaration and the pending prompt.
+        "pending_extensions",
+        "/decline",
+        "extension pending",
+        "undo decline",
     ] {
         assert!(
             lower.contains(needle),

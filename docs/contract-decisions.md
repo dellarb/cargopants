@@ -3904,3 +3904,28 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   `timeout`, `worker_failed`, `extension_unavailable`). Grants are per extension: a
   grant for one never implies another, and neither extension is granted to existing
   applications.
+
+### D98 — Declining an optional extension declaration (amends D95)
+
+- **Acknowledgement, not access.** A host can decline an optional extension a release
+  declares. A decline is only a dashboard acknowledgement that silences the prompt; it
+  changes no access: the extension stays unusable until granted, `effective` is
+  unchanged and the call-refusal order is untouched.
+- **Scope.** A decline is recorded per (app, extension, release version): it applies
+  while that version is the app's active release and still declares the extension as
+  optional (`extension_declines`, migration 21). A different active version (promote,
+  rollback, restore) asks again. Declines are not carried by archives, are host-only,
+  and a grant clears every decline for the pair. Only optional declarations can be
+  declined: a required one, an already-granted one, or an ID the active release does
+  not declare is `422 extension_not_optional`. Decline changes hold the app's
+  operation lock like a grant change.
+- **Prompt.** `GET /api/v1/apps/{id}/extensions` gains `declined`, `declined_at` per
+  entry and `attention` (extensions the host still has to decide on: declared by the
+  active release, known and available, neither granted nor declined for the active
+  release; a required extension the host cannot grant stays out). `App` gains
+  `pending_extensions`, the same list. `unsatisfied_extensions` keeps its D95 meaning
+  (required extensions the app cannot use). `PUT`/`DELETE
+  /api/v1/apps/{id}/extensions/{extension}/decline` record and clear a decline, both
+  host only, returning `ExtensionGrantChange`. No lifecycle, runtime or notification
+  change: `Extension declined` and `Extension decline cleared` are lifecycle log
+  entries (D95 audit rule); no D34 event or D56 notification kind is added.

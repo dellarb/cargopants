@@ -47,6 +47,19 @@ async fn grant(h: &Harness, app: &str, ext: &str, key: &str, on: bool) -> (Statu
     (s, b)
 }
 
+async fn decide(h: &Harness, app: &str, ext: &str, key: &str, on: bool) -> (StatusCode, Value) {
+    let (s, _, b) = h
+        .api(
+            if on { "PUT" } else { "DELETE" },
+            "/api/v1/apps/{id}/extensions/{extension}/decline",
+            &format!("/api/v1/apps/{app}/extensions/{ext}/decline"),
+            Some(key),
+            None,
+        )
+        .await;
+    (s, b)
+}
+
 async fn promote(h: &Harness, app: &str, key: &str, body: Value) -> (StatusCode, Value) {
     h.send(
         "PUT",
@@ -606,6 +619,117 @@ async fn declarations_follow_the_active_release_and_grants_outlive_them() {
             .with(|c| db::all_extension_grants(c).unwrap())
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn declining_an_optional_declaration_silences_the_prompt_until_a_new_release() {
+    let h = Harness::new().await;
+    app(&h, "alpha").await;
+    h.upload(
+        "alpha",
+        BOOTSTRAP,
+        release_zip("1", r#", "extensions": {"pdfium": "optional"}"#, &[]),
+    )
+    .await;
+    h.upload(
+        "alpha",
+        BOOTSTRAP,
+        release_zip("2", r#", "extensions": {"pdfium": "required"}"#, &[]),
+    )
+    .await;
+    force_active(&h, "alpha", "1");
+    async fn view(h: &Harness) -> Value {
+        h.get(
+            "/api/v1/apps/{id}/extensions",
+            "/api/v1/apps/alpha/extensions",
+            Some(BOOTSTRAP),
+        )
+        .await
+        .1
+    }
+    // Optional, not granted: in this harness the worker is unavailable, so it is not on
+    // the attention list (a worker that cannot be isolated cannot be granted either — the
+    // unit test in admin.rs covers the available case).
+    let b = view(&h).await;
+    assert_eq!(b["extensions"][0]["declined"], json!(false));
+    assert_eq!(b["attention"], json!([]));
+    let (_, appb) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(appb["pending_extensions"], json!([]));
+    assert_eq!(appb["unsatisfied_extensions"], json!([]));
+
+    // An app key can never decline; only a host key can.
+    let admin = admin_key(&h, "alpha").await;
+    let (s, b) = decide(&h, "alpha", "pdfium", &admin, true).await;
+    assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "forbidden_scope"));
+
+    // A host declines: the prompt clears, access does not change.
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["changed"], json!(true));
+    assert_eq!(b["extension"]["declined"], json!(true));
+    assert_eq!(b["extension"]["effective"], json!(false));
+    // Idempotent: a second decline changes nothing.
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["changed"], json!(false));
+    let b = view(&h).await;
+    assert_eq!(b["attention"], json!([]));
+    assert_eq!(b["extensions"][0]["declined"], json!(true));
+    assert!(b["extensions"][0]["declined_at"].is_string());
+    let (_, appb) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/alpha", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(appb["pending_extensions"], json!([]));
+    // Still unusable: nothing was granted.
+    assert!(
+        !h.p.db
+            .with(|c| db::extension_granted(c, "alpha", "pdfium").unwrap())
+    );
+
+    // A new active release re-arms the prompt, even for the same extension.
+    force_active(&h, "alpha", "2");
+    let b = view(&h).await;
+    assert_eq!(b["extensions"][0]["declined"], json!(false));
+    // A required declaration cannot be declined; it must be granted.
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "extension_not_optional")
+    );
+    // Rolling back to the declined release silences it again (same version, same decision).
+    force_active(&h, "alpha", "1");
+    assert_eq!(view(&h).await["extensions"][0]["declined"], json!(true));
+
+    // Clearing the decline brings the prompt back.
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["changed"], json!(true));
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["changed"], json!(false));
+    assert_eq!(view(&h).await["extensions"][0]["declined"], json!(false));
+
+    // A grant clears a decline.
+    decide(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    let (s, _) = grant(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let b = view(&h).await;
+    assert_eq!(b["extensions"][0]["declined"], json!(false));
+    assert!(!b["extensions"][0]["declined_at"].is_string());
+    let (s, b) = decide(&h, "alpha", "pdfium", BOOTSTRAP, true).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "extension_not_optional")
+    );
+    // An ID the active release does not declare is not declinable either.
+    let (s, b) = decide(&h, "alpha", "nope", BOOTSTRAP, true).await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "extension_not_optional")
+    );
+    assert_eq!(b["error"]["details"]["extension"], json!("nope"));
 }
 
 #[tokio::test]

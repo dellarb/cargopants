@@ -631,6 +631,12 @@ test("extension routes, state labels and release status (D95)", () => {
   assert.equal(api.releaseExtensionStatus(undefined).status, "none");
   assert.deepEqual(api.releaseExtensionStatus({ status: "blocked", items: [] }), { status: "blocked", text: "Blocked", tone: "bad" });
   assert.equal(api.releaseExtensionStatus({ status: "approval_required" }).text, "Approval required");
+  // D98: a declined optional declaration reads differently from an undecided one.
+  assert.deepEqual(api.extensionRowLabel({ state: "optional_not_granted", declined: true }), { text: "Optional · declined", tone: "" });
+  assert.deepEqual(api.extensionRowLabel({ state: "optional_not_granted", declined: false }), { text: "Optional · not granted", tone: "warn" });
+  assert.deepEqual(api.extensionRowLabel({ state: "required_not_granted", declined: true }), { text: "Required · not granted", tone: "bad" });
+  assert.deepEqual(api.pendingExtensions({ pending_extensions: ["pdfium"] }), ["pdfium"]);
+  assert.deepEqual(api.pendingExtensions({}), []);
 });
 
 test("promotion approval plan never pre-approves and separates blockers (D95)", () => {

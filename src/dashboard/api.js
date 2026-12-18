@@ -605,6 +605,20 @@
     return entry ? { text: entry[0], tone: entry[1] } : { text: String(state || "—"), tone: "" };
   }
 
+  /* D98: a declined optional declaration is still `optional_not_granted` to the API (the
+     decline changes no access); the row label says so. */
+  function extensionRowLabel(item) {
+    if (item && item.declined && item.state === "optional_not_granted") {
+      return { text: "Optional · declined", tone: "" };
+    }
+    return extensionStateLabel(item && item.state);
+  }
+
+  /* D98: the extensions a prompt is shown for, from the app's `pending_extensions`. */
+  function pendingExtensions(app) {
+    return (app && Array.isArray(app.pending_extensions)) ? app.pending_extensions : [];
+  }
+
   /* D95: the releases-table summary of a release's extension evaluation. */
   var RELEASE_EXTENSION_STATUS = {
     none: ["None", ""],
@@ -897,6 +911,8 @@
     utf8ByteLength: utf8ByteLength,
     parseRoute: parseRoute,
     extensionStateLabel: extensionStateLabel,
+    extensionRowLabel: extensionRowLabel,
+    pendingExtensions: pendingExtensions,
     releaseExtensionStatus: releaseExtensionStatus,
     extensionApprovalPlan: extensionApprovalPlan,
     extensionApprovals: extensionApprovals,

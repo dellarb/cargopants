@@ -286,6 +286,7 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE IF EXISTS legacy_release_extensions")  # D95, migration 20
             c.execute("DROP TABLE IF EXISTS extension_grants")
             c.execute("DROP TABLE IF EXISTS extension_settings")
+            c.execute("DROP TABLE IF EXISTS extension_declines")  # D98, migration 21
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
             # D94's grant setting, as a pre-extension database held it.

@@ -7,6 +7,7 @@ use crate::validate;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -390,6 +391,18 @@ const MIGRATIONS: &[&str] = &[
         SELECT r.app_id, r.version, 'pdfium', 'optional' FROM releases r
         JOIN extension_grants g ON g.app_id = r.app_id AND g.extension_id = 'pdfium';
     DELETE FROM app_variables WHERE name = 'PLATFORM_ADDON_PDF_READER';
+    ",
+    // 21: D98 optional-extension declines. A host can acknowledge an optional declaration it
+    // does not want to grant; the acknowledgement is scoped to the release version that made
+    // the declaration, so a new active release asks again. It changes no access.
+    "
+    CREATE TABLE extension_declines (
+        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL CHECK (length(extension_id) BETWEEN 1 AND 64),
+        release_version TEXT NOT NULL CHECK (length(release_version) BETWEEN 1 AND 64),
+        declined_at TEXT NOT NULL,
+        PRIMARY KEY (app_id, extension_id, release_version)
+    ) STRICT;
     ",
 ];
 
@@ -3372,12 +3385,20 @@ pub fn all_extension_grants(c: &Connection) -> rusqlite::Result<Vec<(String, Str
         .collect()
 }
 
-/// Returns `true` when this created the grant.
+/// Returns `true` when this created the grant. D98: a grant clears any decline for the same
+/// (app, extension), since declining was a statement about not granting it.
 pub fn grant_extension(c: &Connection, app_id: &str, ext: &str) -> rusqlite::Result<bool> {
-    Ok(c.execute(
+    let tx = c.unchecked_transaction()?;
+    let created = tx.execute(
         "INSERT OR IGNORE INTO extension_grants(app_id, extension_id, granted_at) VALUES(?1, ?2, ?3)",
         params![app_id, ext, now_string()],
-    )? == 1)
+    )? == 1;
+    tx.execute(
+        "DELETE FROM extension_declines WHERE app_id = ?1 AND extension_id = ?2",
+        params![app_id, ext],
+    )?;
+    tx.commit()?;
+    Ok(created)
 }
 
 /// Returns `true` when a grant existed.
@@ -3385,6 +3406,56 @@ pub fn revoke_extension(c: &Connection, app_id: &str, ext: &str) -> rusqlite::Re
     Ok(c.execute(
         "DELETE FROM extension_grants WHERE app_id = ?1 AND extension_id = ?2",
         params![app_id, ext],
+    )? == 1)
+}
+
+/// D98: every decline row: (app, extension, release version, declined_at).
+pub fn all_extension_declines(
+    c: &Connection,
+) -> rusqlite::Result<Vec<(String, String, String, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT app_id, extension_id, release_version, declined_at FROM extension_declines ORDER BY app_id, extension_id, release_version",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
+}
+
+/// D98: one app's declines, keyed by extension ID, with the release version and when.
+pub fn extension_declines(
+    c: &Connection,
+    app_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, (String, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT extension_id, release_version, declined_at FROM extension_declines WHERE app_id = ?1 ORDER BY extension_id",
+    )?;
+    stmt.query_map([app_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect()
+}
+
+/// D98: record a decline of `ext` against `version`. Returns `true` when this created it.
+pub fn decline_extension(
+    c: &Connection,
+    app_id: &str,
+    ext: &str,
+    version: &str,
+) -> rusqlite::Result<bool> {
+    Ok(c.execute(
+        "INSERT OR IGNORE INTO extension_declines(app_id, extension_id, release_version, declined_at) VALUES(?1, ?2, ?3, ?4)",
+        params![app_id, ext, version, now_string()],
+    )? == 1)
+}
+
+/// D98: remove a decline. Returns `true` when one existed. A grant clears every decline for
+/// the (app, extension) pair in `grant_extension`.
+pub fn clear_decline(
+    c: &Connection,
+    app_id: &str,
+    ext: &str,
+    version: &str,
+) -> rusqlite::Result<bool> {
+    Ok(c.execute(
+        "DELETE FROM extension_declines WHERE app_id = ?1 AND extension_id = ?2 AND release_version = ?3",
+        params![app_id, ext, version],
     )? == 1)
 }
 
@@ -3441,6 +3512,26 @@ pub fn active_declarations(
         Some(v) => release_declarations(c, app_id, &v)?.unwrap_or_default(),
         None => Default::default(),
     })
+}
+
+/// D98: the active release version of every app that has one.
+pub fn all_active_versions(c: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut stmt = c.prepare(
+        "SELECT id, active_version FROM apps WHERE active_version IS NOT NULL AND lifecycle <> 'deleting' ORDER BY id",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// D98: one app's active release version, if it has one.
+pub fn active_version_of(c: &Connection, app_id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT active_version FROM apps WHERE id = ?1 AND lifecycle <> 'deleting'",
+        [app_id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .flatten())
 }
 
 /// Every app with an active release and what that release declares.
@@ -3976,6 +4067,61 @@ mod tests {
             app_permissions: 0,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn decline_migration_and_a_grant_clearing_the_decline() {
+        // D98: a schema-20 database gains the declines table on migration 21; a decline is
+        // scoped to a release version; a grant clears every decline for the pair.
+        let mut old = Connection::open_in_memory().unwrap();
+        old.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..20].iter().enumerate() {
+            let rebuild = is_rebuild(i);
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            migrate_step(&mut old, i, sql).unwrap();
+            if rebuild {
+                old.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+        old.execute(
+            "INSERT INTO apps(id,hostname,port,lifecycle,created_at) VALUES('alpha','alpha.example.test',20001,'undeployed','t')",
+            [],
+        )
+        .unwrap();
+        migrate(&mut old).unwrap();
+        assert_eq!(
+            old.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            MIGRATIONS.len()
+        );
+        assert!(decline_extension(&old, "alpha", "pdfium", "1").unwrap());
+        assert!(!decline_extension(&old, "alpha", "pdfium", "1").unwrap());
+        let rows = all_extension_declines(&old).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (&rows[0].0, &rows[0].1, &rows[0].2),
+            (
+                &"alpha".to_string(),
+                &"pdfium".to_string(),
+                &"1".to_string()
+            )
+        );
+        assert!(!rows[0].3.is_empty());
+        // Another version is a separate decision; clearing one leaves the other.
+        assert!(decline_extension(&old, "alpha", "pdfium", "2").unwrap());
+        assert!(clear_decline(&old, "alpha", "pdfium", "1").unwrap());
+        assert!(!clear_decline(&old, "alpha", "pdfium", "1").unwrap());
+        assert_eq!(all_extension_declines(&old).unwrap().len(), 1);
+        // A grant clears every decline for the pair.
+        assert!(grant_extension(&old, "alpha", "pdfium").unwrap());
+        assert!(all_extension_declines(&old).unwrap().is_empty());
+        // Deleting the app removes the declines.
+        assert!(decline_extension(&old, "alpha", "pdfium", "3").unwrap());
+        old.execute("DELETE FROM apps WHERE id = 'alpha'", [])
+            .unwrap();
+        assert!(all_extension_declines(&old).unwrap().is_empty());
     }
 
     #[test]

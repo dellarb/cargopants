@@ -128,6 +128,9 @@ upload. Grants approved with `PUT /active` are written in the same transaction
 as the new `active_version` (the `finish` step), so `reverted`, `failed`,
 `revert_failed` and `interrupted` outcomes leave none. Grant changes take the
 app's operation lock (`409 operation_in_progress` during an activation).
+A decline (D98) is a dashboard acknowledgement only: it also changes no
+lifecycle or runtime state, and a declined optional extension stays unusable
+without a grant.
 Restore and import never change grants.
 
 `mode` transitions are independent writes of `PLATFORM_MODE` (host only),

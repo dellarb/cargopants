@@ -517,6 +517,19 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         delete(crate::extensions::admin::revoke).with_state(p.clone()),
     );
+    // D98: declining an optional declaration (a dashboard acknowledgement, no access change).
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/extensions/{extension}/decline",
+        &[Host],
+        put(crate::extensions::admin::decline).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/extensions/{extension}/decline",
+        &[Host],
+        delete(crate::extensions::admin::clear_decline).with_state(p.clone()),
+    );
     // D83: backup policy is host-only; an app's own backups need Administer on that app.
     r.add(
         "GET",
@@ -2717,6 +2730,7 @@ async fn list_apps(
                 settings.remove(&r.id).as_ref(),
                 n,
                 snap.unsatisfied(&r.id),
+                snap.attention(&r.id),
             )
         })
         .collect();

@@ -26,6 +26,12 @@ pub struct Snapshot {
     pub grants: BTreeSet<(String, String)>,
     pub active: BTreeMap<String, Declarations>,
     pub available: HashMap<&'static str, bool>,
+    /// D98: the release version that declared the active declarations (per app).
+    pub active_version: BTreeMap<String, String>,
+    /// D98: (app, extension, release version) declines made against the active release.
+    pub declines: BTreeSet<(String, String, String)>,
+    /// D98: when each decline was made, for the status view.
+    pub decline_times: BTreeMap<(String, String, String), String>,
 }
 
 impl Snapshot {
@@ -36,11 +42,22 @@ impl Snapshot {
             grants: db::all_extension_grants(c)?.into_iter().collect(),
             active: db::all_active_declarations(c)?.into_iter().collect(),
             available: HashMap::new(),
+            active_version: db::all_active_versions(c)?,
+            declines: db::all_extension_declines(c)?
+                .iter()
+                .map(|(a, e, v, _)| (a.clone(), e.clone(), v.clone()))
+                .collect(),
+            decline_times: db::all_extension_declines(c)?
+                .into_iter()
+                .map(|(a, e, v, t)| ((a, e, v), t))
+                .collect(),
         })
     }
 
     /// The DB part for one app only (its grants and active declarations).
     pub fn load_app(c: &Connection, app: &str) -> rusqlite::Result<Snapshot> {
+        let active_version = db::active_version_of(c, app)?;
+        let declines = db::extension_declines(c, app)?;
         Ok(Snapshot {
             enabled: db::extension_settings(c)?,
             grants: db::extension_grants(c, app)?
@@ -49,6 +66,18 @@ impl Snapshot {
                 .collect(),
             active: BTreeMap::from([(app.to_string(), db::active_declarations(c, app)?)]),
             available: HashMap::new(),
+            active_version: active_version
+                .map(|v| (app.to_string(), v))
+                .into_iter()
+                .collect(),
+            declines: declines
+                .iter()
+                .map(|(ext, (version, _))| (app.to_string(), ext.clone(), version.clone()))
+                .collect(),
+            decline_times: declines
+                .into_iter()
+                .map(|(ext, (version, t))| ((app.to_string(), ext, version), t))
+                .collect(),
         })
     }
 
@@ -71,6 +100,66 @@ impl Snapshot {
 
     pub fn active(&self, app: &str) -> Declarations {
         self.active.get(app).cloned().unwrap_or_default()
+    }
+
+    /// D98: the host declined `id` for `app` against the app's currently active release.
+    pub fn declined(&self, app: &str, id: &str) -> bool {
+        match self.active_version.get(app) {
+            Some(v) => self
+                .declines
+                .contains(&(app.to_string(), id.to_string(), v.clone())),
+            None => false,
+        }
+    }
+
+    /// D98: the release version a decline of `id` for `app` would be recorded against.
+    pub fn active_version_of(&self, app: &str) -> Option<String> {
+        self.active_version.get(app).cloned()
+    }
+
+    /// D98: declines of `app` that match its currently active release version, keyed by
+    /// extension ID with the time of the decline.
+    pub fn declines_for(&self, app: &str) -> BTreeMap<String, String> {
+        let Some(v) = self.active_version.get(app) else {
+            return BTreeMap::new();
+        };
+        self.declines
+            .iter()
+            .filter(|(a, _, ver)| a == app && ver == v)
+            .map(|(_, ext, _)| {
+                (
+                    ext.clone(),
+                    self.decline_times
+                        .get(&(app.to_string(), ext.clone(), v.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// D98: extensions the host still has to decide on — the active release declares them,
+    /// the host has and enables them, and they are neither granted nor declined for this
+    /// active release. A required extension stays in this list when it cannot be granted
+    /// (`unavailable`), same as before; unknown or disabled ones are out.
+    pub fn attention(&self, app: &str) -> Vec<String> {
+        let active = self.active(app);
+        let mut out = Vec::new();
+        for (id, req) in active.iter() {
+            let s = self.standing(app, id);
+            if !s.known || !s.available {
+                continue;
+            }
+            if *req == Requirement::Optional && !s.enabled {
+                continue;
+            }
+            if s.granted || self.declined(app, id) {
+                continue;
+            }
+            out.push(id.clone());
+        }
+        out.sort();
+        out
     }
 
     /// `target` against the app's active release.
@@ -137,6 +226,7 @@ impl Platform {
         granted_at: &BTreeMap<String, String>,
     ) -> Value {
         let active = snap.active(app);
+        let declines = snap.declines_for(app);
         let mut items: Vec<Value> = CATALOGUE
             .iter()
             .map(|ext| {
@@ -149,7 +239,8 @@ impl Platform {
                     "formats": ext.formats.iter().map(|f| json!({"name": f.name, "mime": f.mime})).collect::<Vec<_>>(),
                     "experimental": ext.experimental,
                 });
-                status_fields(&mut v, s, declared, granted_at.get(ext.id));
+                let declined_at = declines.get(ext.id);
+                status_fields(&mut v, s, declared, granted_at.get(ext.id), declined_at);
                 v
             })
             .collect();
@@ -158,10 +249,10 @@ impl Platform {
                 "id": id, "name": Value::Null, "description": Value::Null,
                 "formats": [], "experimental": false,
             });
-            status_fields(&mut v, snap.standing(app, id), Some(*req), None);
+            status_fields(&mut v, snap.standing(app, id), Some(*req), None, None);
             items.push(v);
         }
-        json!({"extensions": items, "unsatisfied": snap.unsatisfied(app)})
+        json!({"extensions": items, "unsatisfied": snap.unsatisfied(app), "attention": snap.attention(app)})
     }
 }
 
@@ -171,7 +262,10 @@ fn status_fields(
     s: Standing,
     declared: Option<Requirement>,
     granted_at: Option<&String>,
+    declined_at: Option<&String>,
 ) {
+    // D98: a decline only exists for an optional declaration, and only for the active version.
+    let declined = declined_at.is_some() && declared == Some(Requirement::Optional) && !s.granted;
     let effective = declared.is_some() && s.known && s.available && s.enabled && s.granted;
     let state = if !s.known {
         "unknown"
@@ -194,6 +288,8 @@ fn status_fields(
     v["granted"] = json!(s.granted);
     v["granted_at"] = json!(granted_at);
     v["declared"] = json!(declared.map(Requirement::as_str));
+    v["declined"] = json!(declined);
+    v["declined_at"] = json!(if declined { declined_at } else { None });
     v["effective"] = json!(effective);
     v["state"] = json!(state);
 }
@@ -329,6 +425,130 @@ pub async fn revoke(
     change_grant(p, id, ext_id, false).await
 }
 
+/// `PUT /api/v1/apps/{id}/extensions/{extension}/decline` (host): D98 decline an optional
+/// declaration of the active release, silencing the dashboard prompt for that version.
+pub async fn decline(
+    State(p): State<Arc<Platform>>,
+    Path((id, ext_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    change_decline(p, id, ext_id, true).await
+}
+
+/// `DELETE /api/v1/apps/{id}/extensions/{extension}/decline` (host): clear a decline.
+pub async fn clear_decline(
+    State(p): State<Arc<Platform>>,
+    Path((id, ext_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    change_decline(p, id, ext_id, false).await
+}
+
+/// D98: a decline is an acknowledgement of an optional declaration of the active release. It
+/// changes no access. Hold the app's operation lock like a grant change, so it cannot
+/// interleave with a promotion that changes the active version under it.
+async fn change_decline(
+    p: Arc<Platform>,
+    id: String,
+    ext_id: String,
+    decline: bool,
+) -> Result<Response, ApiError> {
+    let app = p.app_row(&id).await?;
+    if !crate::extensions::valid_id(&ext_id) {
+        return Err(unknown_extension(&ext_id));
+    }
+    let rt = p.runtime_for(&app.id, app.port);
+    let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
+        return Err(p.busy(&id).await);
+    };
+    let (idc, e) = (id.clone(), ext_id.clone());
+    let outcome: Result<bool, ApiError> = {
+        let failed = std::sync::Arc::new(std::sync::Mutex::new(None::<ApiError>));
+        let failed_inner = failed.clone();
+        let changed = p
+            .db
+            .run(move |c| {
+                let fail = |err: ApiError| {
+                    *failed_inner.lock().unwrap() = Some(err);
+                    Ok::<bool, rusqlite::Error>(false)
+                };
+                let Some(row) = db::get_app(c, &idc)? else {
+                    return fail(ApiError::app_not_found());
+                };
+                if row.lifecycle == "deleting" {
+                    return fail(ApiError::app_not_found());
+                }
+                let Some(version) = row.active_version else {
+                    return fail(
+                        ApiError::new(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "extension_not_optional",
+                            "this app has no active release declaring this extension as optional",
+                        )
+                        .details(json!({"extension": e})),
+                    );
+                };
+                let declared = db::active_declarations(c, &idc)?.get(&e).copied();
+                if decline {
+                    if declared != Some(Requirement::Optional) {
+                        return fail(
+                            ApiError::new(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "extension_not_optional",
+                                "only an optional declaration of the active release can be declined; a required one must be granted",
+                            )
+                            .details(json!({"extension": e})),
+                        );
+                    }
+                    if db::extension_granted(c, &idc, &e)? {
+                        return fail(
+                            ApiError::new(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "extension_not_optional",
+                                "the app already has a grant for this extension",
+                            )
+                            .details(json!({"extension": e})),
+                        );
+                    }
+                    db::decline_extension(c, &idc, &e, &version)
+                } else {
+                    db::clear_decline(c, &idc, &e, &version)
+                }
+            })
+            .await?;
+        match failed.lock().unwrap().take() {
+            Some(err) => Err(err),
+            None => Ok(changed),
+        }
+    };
+    let changed = outcome?;
+    if changed {
+        p.extensions.logs.lifecycle(
+            &id,
+            Level::Info,
+            if decline {
+                "Extension declined"
+            } else {
+                "Extension decline cleared"
+            }
+            .into(),
+            json!({"extension": ext_id}),
+        );
+    }
+    let snap = p.extension_snapshot().await?;
+    let idc = id.clone();
+    let granted_at = p.db.run(move |c| db::extension_grants(c, &idc)).await?;
+    let view = p.app_extensions_json(&snap, &id, &granted_at);
+    let item = view["extensions"]
+        .as_array()
+        .and_then(|a| a.iter().find(|v| v["id"] == ext_id.as_str()).cloned())
+        .unwrap_or_else(|| json!({"id": ext_id, "granted": false}));
+    Ok(Json(json!({
+        "changed": changed,
+        "extension": item,
+        "unsatisfied": view["unsatisfied"],
+    }))
+    .into_response())
+}
+
 /// Grant changes hold the app's operation lock, so they never interleave with a promotion that
 /// is evaluating or committing this app's grants. Revocation applies to the next call.
 async fn change_grant(
@@ -406,6 +626,7 @@ mod tests {
                 },
                 declared,
                 None,
+                None,
             );
             v["state"].as_str().unwrap().to_string()
         };
@@ -455,5 +676,43 @@ mod tests {
         snap.enabled.insert("pdfium".into(), false);
         assert_eq!(snap.unsatisfied("alpha"), ["pdfium"]);
         assert!(snap.unsatisfied("beta").is_empty());
+    }
+
+    #[test]
+    fn attention_lists_only_decidable_declarations_and_a_decline_clears_it() {
+        // D98: declared, known, available, enabled, neither granted nor declined.
+        let mut snap = Snapshot::default();
+        snap.available.insert("pdfium", true);
+        snap.active.insert(
+            "alpha".into(),
+            BTreeMap::from([("pdfium".to_string(), Requirement::Optional)]),
+        );
+        snap.active_version.insert("alpha".into(), "1".into());
+        assert_eq!(snap.attention("alpha"), ["pdfium"]);
+        // A decline scoped to the active version removes it.
+        snap.declines
+            .insert(("alpha".into(), "pdfium".into(), "1".into()));
+        assert!(snap.declined("alpha", "pdfium"));
+        assert!(snap.attention("alpha").is_empty());
+        // A different active version is not covered by the decline.
+        snap.active_version.insert("alpha".into(), "2".into());
+        assert!(!snap.declined("alpha", "pdfium"));
+        assert_eq!(snap.attention("alpha"), ["pdfium"]);
+        // An unavailable worker cannot be decided on; a grant settles it for good.
+        snap.available.insert("pdfium", false);
+        assert!(snap.attention("alpha").is_empty());
+        snap.available.insert("pdfium", true);
+        snap.grants.insert(("alpha".into(), "pdfium".into()));
+        assert!(snap.attention("alpha").is_empty());
+        // Unknown IDs and disabled optionals are out too.
+        snap.grants.clear();
+        snap.enabled.insert("pdfium".into(), false);
+        assert!(snap.attention("alpha").is_empty());
+        snap.enabled.insert("pdfium".into(), true);
+        snap.active.insert(
+            "alpha".into(),
+            BTreeMap::from([("synthetic-ocr".to_string(), Requirement::Optional)]),
+        );
+        assert!(snap.attention("alpha").is_empty());
     }
 }

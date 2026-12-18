@@ -81,6 +81,8 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/extensions | – | ✓ | ✓ | 11 | the app's grants, declarations and effective access; read-only (D95) | deploy or upload_releases |
 | PUT | /api/v1/apps/{id}/extensions/{extension} | – | ✓ | – | 11 | grant; host only, never an app key (D95) | |
 | DELETE | /api/v1/apps/{id}/extensions/{extension} | – | ✓ | – | 11 | revoke; host only (D95) | |
+| PUT | /api/v1/apps/{id}/extensions/{extension}/decline | – | ✓ | – | 11 | decline an optional declaration of the active release; host only, no access change (D98) | |
+| DELETE | /api/v1/apps/{id}/extensions/{extension}/decline | – | ✓ | – | 11 | clear a decline; host only (D98) | |
 | GET | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | secrets redacted for everyone | deploy |
 | PATCH | /api/v1/apps/{id}/variables | – | ✓ | ✓ | 1 | app keys are revalidated in the transaction and cannot write `PLATFORM_*` (403); extension grants are not variables (D95) | deploy |
 | GET | /api/v1/apps/{id}/logs | – | ✓ | ✓ | 3 | | deploy |
@@ -139,7 +141,7 @@ required key switch. App-key discovery is independent of switches.
 | Read host status, change the free-space floor and log bounds | host |
 | Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host — the created app's external custom names are managed afterwards through the hostname operations with Deploy (D92) |
 | Write ordinary variables and secrets | host, app with Deploy |
-| Grant or revoke an extension, approve an extension grant during promotion, enable or disable an extension for the host (D95) | host only; no app key, including Administer App; DB Read and DB Edit never imply it |
+| Grant or revoke an extension, approve an extension grant during promotion, enable or disable an extension for the host (D95), decline or clear a decline of an optional declaration (D98) | host only; no app key, including Administer App; DB Read and DB Edit never imply it |
 | Promote a release whose extension requirements are already granted, or decline optional extensions | host, app with Deploy (D95) |
 | Stage a release that declares extensions | host, app with Upload Releases; staging never grants (D95) |
 | Read secret values | nobody (write-only) |
