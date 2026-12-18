@@ -57,6 +57,11 @@ pub enum Output {
     /// Bytes of the document's own data, always served inert (`application/octet-stream`, or the
     /// image's stored encoding for `images.extract` with `format: "original"`).
     Bytes,
+    /// A produced document file (D101): `application/pdf` or one of the Office Open XML types,
+    /// served inert with `Content-Disposition: attachment`. An inline call gets the document's
+    /// bytes; a workspace call writes them to the named output, or over the selected inputs with
+    /// `read_write` (in place).
+    Document,
 }
 impl Output {
     pub fn describe(self) -> &'static str {
@@ -64,6 +69,7 @@ impl Output {
             Output::Json => "application/json",
             Output::Png => "image/png",
             Output::Bytes => "application/octet-stream",
+            Output::Document => "application/octet-stream",
         }
     }
     /// The content types a worker may answer with for this kind of result.
@@ -77,7 +83,19 @@ impl Output {
                 "image/jpeg",
                 "image/jp2",
             ],
+            Output::Document => &[
+                "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ],
         }
+    }
+    /// Whether a workspace call may answer with produced files (D101): a `Document` operation
+    /// answers inline with the document's bytes and in the workspace with files; every other
+    /// output kind answers the same way in both modes.
+    pub fn files(self) -> bool {
+        matches!(self, Output::Document)
     }
 }
 
@@ -195,6 +213,20 @@ const READ_BINARY: WorkspaceCaps = WorkspaceCaps {
     outputs: &[OutputKind::File, OutputKind::Directory],
     process: Process::Each,
 };
+
+/// Operations that produce a document file (D101). Inline, the result is the document's bytes.
+/// Over the workspace: `read_output` writes the produced file to the named output (one file per
+/// input, path structure kept, extension replaced), and `read_write` swaps it over the selected
+/// input in place. One worker call handles all the selected files together, because several
+/// inputs may be combined into one document and an invocation may also supply asset files.
+const DOCUMENT_WRITE: WorkspaceCaps = WorkspaceCaps {
+    access: &[Access::ReadOutput, Access::ReadWrite],
+    inputs: &[InputKind::File, InputKind::Files, InputKind::Directory],
+    outputs: &[OutputKind::File, OutputKind::Directory],
+    process: Process::Together,
+};
+/// Operations that only inspect documents: JSON results, one file at a time, as for every reader.
+const DOCUMENT_INSPECT: WorkspaceCaps = READ_JSON;
 
 pub struct Operation {
     pub name: &'static str,
@@ -325,6 +357,7 @@ const fn op(
         workspace: Some(match output {
             Output::Json => &READ_JSON,
             Output::Png | Output::Bytes => &READ_BINARY,
+            Output::Document => &DOCUMENT_WRITE,
         }),
     }
 }
@@ -515,6 +548,81 @@ const RXING_OPERATIONS: &[Operation] = &[op(
     Output::Json,
     10,
 )];
+
+/// The document extensions (D101) share one worker protocol and one operation set family: the
+/// inspection operations are the same for the three Office formats, and every extension adds its
+/// own creation and editing operations. `op_write` is a writing operation (its workspace
+/// capabilities are [`DOCUMENT_WRITE`]); `op_read` is an inspection operation (JSON, [`READ_JSON`]).
+const fn op_write(
+    name: &'static str,
+    summary: &'static str,
+    timeout_secs: u64,
+) -> Operation {
+    Operation {
+        name,
+        summary,
+        output: Output::Document,
+        timeout_secs,
+        workspace: Some(&DOCUMENT_WRITE),
+    }
+}
+const fn op_read(
+    name: &'static str,
+    summary: &'static str,
+    timeout_secs: u64,
+) -> Operation {
+    Operation {
+        name,
+        summary,
+        output: Output::Json,
+        timeout_secs,
+        workspace: Some(&DOCUMENT_INSPECT),
+    }
+}
+
+/// `openpyxl` (D101): XLSX workbook inspection, creation and editing.
+const OPENPYXL_OPERATIONS: &[Operation] = &[
+    op_read("workbook.inspect", "Workbook and worksheet structure, settings, defined names, tables, merged cells, charts and images", 20),
+    op_read("cells.read", "Cell values, formulas and formatting of a range, with optional styles, comments and hyperlinks", 20),
+    op_write("workbook.create", "Create a workbook from a description of sheets, cells, styles, tables, charts and settings", 30),
+    op_write("workbook.edit", "Apply a list of edits to an existing workbook: sheets, cells, ranges, rows and columns, styles, merges, panes, filters, tables, validation, conditional formatting, charts, images, page setup, metadata", 45),
+    op_write("template.fill", "Fill placeholders in an existing workbook template with supplied values and assets", 45),
+];
+
+/// `python-docx` (D101): DOCX document inspection, creation and editing.
+const PYTHON_DOCX_OPERATIONS: &[Operation] = &[
+    op_read("document.inspect", "Document metadata, sections, page setup, styles, paragraphs, tables, headers and footers, images", 20),
+    op_read("paragraphs.list", "Paragraphs with style, text, run formatting, alignment and spacing, filterable and paged", 20),
+    op_read("tables.list", "Tables with rows, cells, spans, widths and cell content, filterable and paged", 20),
+    op_write("document.create", "Create a document from a description of blocks: headings, paragraphs, tables, lists, images, page breaks, sections, headers and footers, styles, metadata", 30),
+    op_write("document.edit", "Apply a list of edits to an existing document: paragraphs, text replacement, styles, formatting, tables, images, page breaks, sections, headers and footers, metadata", 45),
+    op_write("template.fill", "Fill placeholders in an existing document template with supplied values and assets, across formatted runs", 45),
+];
+
+/// `python-pptx` (D101): PPTX presentation inspection, creation and editing.
+const PYTHON_PPTX_OPERATIONS: &[Operation] = &[
+    op_read("presentation.inspect", "Presentation metadata, slide size, slide order, layouts, masters, shapes, placeholders, tables, charts, images and notes", 30),
+    op_read("slides.list", "Slides with layout, title, shape summaries, text and notes, filterable and paged", 20),
+    op_write("presentation.create", "Create a presentation from a description of slides: layouts, placeholders, text boxes, shapes, tables, charts, images, notes, background, metadata", 30),
+    op_write("presentation.edit", "Apply a list of edits to an existing presentation: slides, placeholders, text, shapes, formatting, tables, charts, images, notes, background, metadata", 45),
+    op_write("template.fill", "Fill placeholders in an existing presentation template with supplied values and assets", 45),
+];
+
+/// `pypdf` (D101): PDF inspection and manipulation.
+const PYPDF_OPERATIONS: &[Operation] = &[
+    op_read("document.inspect", "Metadata, page count, page sizes and rotation, encryption status, form fields, bookmarks and attachments", 20),
+    op_read("forms.list", "Form fields with their types, current values, options and flags", 20),
+    op_read("attachments.list", "Embedded attachments with their names, sizes and indices", 20),
+    op_write("pdf.merge", "Merge several PDFs into one document in the order given", 45),
+    op_write("pdf.split", "Split a PDF into several documents by page ranges or every page", 45),
+    op_write("pdf.edit", "Apply a list of page edits to a PDF: extract, remove, reorder, rotate, crop, overlay, underlay, watermark, fill forms, metadata, bookmarks, attach and detach files, encrypt, decrypt", 45),
+];
+
+/// `reportlab` (D101): PDF generation from structured content.
+const REPORTLAB_OPERATIONS: &[Operation] = &[
+    op_read("capabilities", "The page sizes, fonts, fonts that cover a character, and the content model the generator supports (takes no document)", 10),
+    op_write("pdf.generate", "Generate a PDF from structured content: flowing paragraphs, headings, lists, tables, images, page headers and footers, page numbers, page breaks, explicit positioning, shapes and charts", 30),
+];
 
 const MIB: usize = 1024 * 1024;
 
@@ -774,6 +882,200 @@ pub static CATALOGUE: &[Extension] = &[
         },
         operations: RXING_OPERATIONS,
     },
+    Extension {
+        id: "openpyxl",
+        name: "openpyxl",
+        description: "Excel workbook (XLSX) inspection, creation and editing.",
+        version: "1.0.0",
+        engine: "openpyxl",
+        // Kept equal to `extensions/python/deps.lock` by a unit test.
+        engine_version: "3.1.5",
+        upstream_url: "https://foss.heptapod.net/openpyxl/openpyxl",
+        licence: "MIT",
+        formats: &[Format {
+            name: "XLSX",
+            mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "python",
+        worker: "document-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 20 * MIB,
+            max_output_bytes: 20 * MIB,
+            memory_bytes: 512 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_package_bytes", 128 * MIB as u64),
+                ("max_package_entries", 20_000),
+                ("max_compression_ratio", 100),
+                ("max_operations", 2_000),
+                ("max_cells", 200_000),
+                ("max_image_bytes", 8 * MIB as u64),
+                ("max_images", 200),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_series_points", 50_000),
+                ("max_assets", 64),
+            ],
+        },
+        operations: OPENPYXL_OPERATIONS,
+    },
+    Extension {
+        id: "python-docx",
+        name: "python-docx",
+        description: "Word document (DOCX) inspection, creation and editing.",
+        version: "1.0.0",
+        engine: "python-docx",
+        // Kept equal to `extensions/python/deps.lock` by a unit test.
+        engine_version: "1.2.0",
+        upstream_url: "https://github.com/python-openxml/python-docx",
+        licence: "MIT",
+        formats: &[Format {
+            name: "DOCX",
+            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "python",
+        worker: "document-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 20 * MIB,
+            max_output_bytes: 20 * MIB,
+            memory_bytes: 512 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_package_bytes", 128 * MIB as u64),
+                ("max_package_entries", 20_000),
+                ("max_compression_ratio", 100),
+                ("max_operations", 2_000),
+                ("max_blocks", 10_000),
+                ("max_tables", 500),
+                ("max_table_rows", 5_000),
+                ("max_image_bytes", 8 * MIB as u64),
+                ("max_images", 200),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_assets", 64),
+            ],
+        },
+        operations: PYTHON_DOCX_OPERATIONS,
+    },
+    Extension {
+        id: "python-pptx",
+        name: "python-pptx",
+        description: "PowerPoint presentation (PPTX) inspection, creation and editing.",
+        version: "1.0.0",
+        engine: "python-pptx",
+        // Kept equal to `extensions/python/deps.lock` by a unit test.
+        engine_version: "1.0.2",
+        upstream_url: "https://github.com/scanny/python-pptx",
+        licence: "MIT",
+        formats: &[Format {
+            name: "PPTX",
+            mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "python",
+        worker: "document-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 20 * MIB,
+            max_output_bytes: 20 * MIB,
+            memory_bytes: 512 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_package_bytes", 128 * MIB as u64),
+                ("max_package_entries", 20_000),
+                ("max_compression_ratio", 100),
+                ("max_operations", 2_000),
+                ("max_slides", 500),
+                ("max_shapes", 50_000),
+                ("max_tables", 200),
+                ("max_table_rows", 1_000),
+                ("max_image_bytes", 8 * MIB as u64),
+                ("max_images", 200),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_series_points", 50_000),
+                ("max_assets", 64),
+            ],
+        },
+        operations: PYTHON_PPTX_OPERATIONS,
+    },
+    Extension {
+        id: "pypdf",
+        name: "pypdf",
+        description: "PDF inspection and manipulation: merge, split, pages, watermarks, forms, bookmarks, attachments, encryption.",
+        version: "1.0.0",
+        engine: "pypdf",
+        // Kept equal to `extensions/python/deps.lock` by a unit test.
+        engine_version: "7.4.1",
+        upstream_url: "https://github.com/py-pdf/pypdf",
+        licence: "BSD-3-Clause",
+        formats: &[Format {
+            name: "PDF",
+            mime: "application/pdf",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "python",
+        worker: "document-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 32 * MIB,
+            max_output_bytes: 32 * MIB,
+            memory_bytes: 512 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_pages", 5_000),
+                ("max_operations", 2_000),
+                ("max_forms", 500),
+                ("max_attachments", 500),
+                ("max_attachment_bytes", 16 * MIB as u64),
+                ("max_outputs", 64),
+                ("max_text_chars", 4 * MIB as u64),
+            ],
+        },
+        operations: PYPDF_OPERATIONS,
+    },
+    Extension {
+        id: "reportlab",
+        name: "reportlab",
+        description: "PDF generation from structured content: reports, invoices, certificates, letters, labels.",
+        version: "1.0.0",
+        engine: "reportlab",
+        // Kept equal to `extensions/python/deps.lock` by a unit test.
+        engine_version: "5.1.3",
+        upstream_url: "https://hg.reportlab.com/hg-public/reportlab",
+        licence: "BSD-3-Clause",
+        formats: &[Format {
+            name: "PDF",
+            mime: "application/pdf",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "python",
+        worker: "document-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 20 * MIB,
+            max_output_bytes: 32 * MIB,
+            memory_bytes: 512 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_pages", 1_000),
+                ("max_blocks", 10_000),
+                ("max_table_rows", 5_000),
+                ("max_image_bytes", 8 * MIB as u64),
+                ("max_images", 200),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_series_points", 50_000),
+                ("max_assets", 64),
+            ],
+        },
+        operations: REPORTLAB_OPERATIONS,
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static Extension> {
@@ -1010,10 +1312,130 @@ mod tests {
                 "office-oxide",
                 "mail-parser",
                 "msg-parser",
-                "rxing"
+                "rxing",
+                "openpyxl",
+                "python-docx",
+                "python-pptx",
+                "pypdf",
+                "reportlab"
             ],
             "only bundled workers are registered"
         );
+    }
+
+    #[test]
+    fn the_python_extensions_are_experimental_and_declare_their_formats_and_operations() {
+        let expected = [
+            (
+                "openpyxl",
+                "XLSX",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "MIT",
+                vec![
+                    "workbook.inspect",
+                    "cells.read",
+                    "workbook.create",
+                    "workbook.edit",
+                    "template.fill",
+                ],
+            ),
+            (
+                "python-docx",
+                "DOCX",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "MIT",
+                vec![
+                    "document.inspect",
+                    "paragraphs.list",
+                    "tables.list",
+                    "document.create",
+                    "document.edit",
+                    "template.fill",
+                ],
+            ),
+            (
+                "python-pptx",
+                "PPTX",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "MIT",
+                vec![
+                    "presentation.inspect",
+                    "slides.list",
+                    "presentation.create",
+                    "presentation.edit",
+                    "template.fill",
+                ],
+            ),
+            (
+                "pypdf",
+                "PDF",
+                "application/pdf",
+                "BSD-3-Clause",
+                vec![
+                    "document.inspect",
+                    "forms.list",
+                    "attachments.list",
+                    "pdf.merge",
+                    "pdf.split",
+                    "pdf.edit",
+                ],
+            ),
+            (
+                "reportlab",
+                "PDF",
+                "application/pdf",
+                "BSD-3-Clause",
+                vec!["capabilities", "pdf.generate"],
+            ),
+        ];
+        for (id, format, mime, licence, ops) in expected {
+            let e = find(id).unwrap_or_else(|| panic!("{id} is registered"));
+            assert!(e.experimental, "{id}");
+            assert_eq!(e.formats.len(), 1, "{id}");
+            assert_eq!((e.formats[0].name, e.formats[0].mime), (format, mime), "{id}");
+            assert_eq!(e.licence, licence, "{id}");
+            assert_eq!(e.dir, "python", "{id}");
+            assert_eq!(e.worker, "document-worker", "{id}");
+            assert_eq!(e.architectures, ["amd64", "arm64"], "{id}");
+            assert_eq!(
+                e.operations.iter().map(|o| o.name).collect::<Vec<_>>(),
+                ops,
+                "{id}"
+            );
+            for o in e.operations {
+                let caps = o.workspace.unwrap();
+                if o.output == Output::Document {
+                    assert!(caps.access.contains(&Access::ReadWrite), "{id} {}", o.name);
+                    assert_eq!(caps.process, Process::Together, "{id} {}", o.name);
+                } else {
+                    assert_eq!(o.output, Output::Json, "{id} {}", o.name);
+                    assert_eq!(caps.process, Process::Each, "{id} {}", o.name);
+                }
+            }
+            // No path or executable is exposed.
+            let text = e.describe().to_string();
+            assert!(!text.contains("libexec") && !text.contains("document-worker"), "{id}");
+        }
+        assert_eq!(find("openpyxl").unwrap().engine_version, "3.1.5");
+        assert_eq!(find("python-docx").unwrap().engine_version, "1.2.0");
+        assert_eq!(find("python-pptx").unwrap().engine_version, "1.0.2");
+        assert_eq!(find("pypdf").unwrap().engine_version, "7.4.1");
+        assert_eq!(find("reportlab").unwrap().engine_version, "5.1.3");
+    }
+
+    #[test]
+    fn the_python_engines_match_the_pinned_dependency_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../extensions/python/deps.lock")).unwrap();
+        for id in ["openpyxl", "python-docx", "python-pptx", "pypdf", "reportlab"] {
+            let e = find(id).unwrap();
+            assert_eq!(e.engine_version, lock["engines"][id].as_str().unwrap(), "{id}");
+        }
+        // Every package in the lock is one of the wheels the Dockerfile installs.
+        let dockerfile = include_str!("../../Dockerfile");
+        for (name, version) in lock["packages"].as_object().unwrap() {
+            let pin = format!("{name}=={}", version.as_str().unwrap());
+            assert!(dockerfile.contains(&pin), "{pin} is not pinned in the Dockerfile");
+        }
     }
 
     #[test]

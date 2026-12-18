@@ -39,6 +39,10 @@ pub struct Reply {
     pub content_type: String,
     pub meta: Value,
     pub body: Vec<u8>,
+    /// Produced files of a `Document` operation (D101): the document's bytes as one file, or
+    /// the files a multi-file result (`pdf.split`) names. Each entry is (name, content type,
+    /// bytes). Empty for every other output kind.
+    pub files: Vec<(String, String, Vec<u8>)>,
 }
 
 pub struct Runner {
@@ -180,6 +184,30 @@ impl Runner {
         permit: Option<OwnedSemaphorePermit>,
         deadline: Duration,
     ) -> Result<Reply, CallError> {
+        self.run_inputs(
+            extension,
+            op,
+            options,
+            vec![(String::new(), document)],
+            permit,
+            deadline,
+        )
+        .await
+    }
+
+    /// One worker call carrying one or more input files (D101). The first input with an empty
+    /// path is the single `document` of an inline call: the header is unchanged and its bytes
+    /// follow it. Otherwise (a workspace `together` call) the header also carries `inputs`: an
+    /// array of `{path, size}` in order, and the files' bytes follow the header in that order.
+    pub async fn run_inputs(
+        &self,
+        extension: &'static Extension,
+        op: &'static Operation,
+        options: Value,
+        inputs: Vec<(String, Vec<u8>)>,
+        permit: Option<OwnedSemaphorePermit>,
+        deadline: Duration,
+    ) -> Result<Reply, CallError> {
         let worker = self.check(extension).map_err(CallError::Unavailable)?;
         let limits = &extension.limits;
         let slot = {
@@ -250,12 +278,23 @@ impl Runner {
         let mut stdout = child.stdout.take();
         job.child = Some(child);
 
-        let header = serde_json::to_vec(&json!({
-            "operation": op.name,
-            "options": options,
-            "limits": limits.to_worker(),
-        }))
-        .map_err(|_| CallError::Failed("the request could not be encoded".into()))?;
+        let header = {
+            let named = !(inputs.len() == 1 && inputs[0].0.is_empty());
+            let mut h = json!({
+                "extension": extension.id,
+                "operation": op.name,
+                "options": options,
+                "limits": limits.to_worker(),
+            });
+            if named {
+                h["inputs"] = json!(inputs
+                    .iter()
+                    .map(|(path, bytes)| json!({"path": path, "size": bytes.len()}))
+                    .collect::<Vec<_>>());
+            }
+            serde_json::to_vec(&h)
+                .map_err(|_| CallError::Failed("the request could not be encoded".into()))?
+        };
         let max_reply = 4 + MAX_HEADER + limits.max_output_bytes;
         let exchange = async {
             let write = async {
@@ -263,10 +302,12 @@ impl Runner {
                     // A worker that stops reading early (a refusal) closes the pipe: not an error.
                     let _ = input.write_all(&(header.len() as u32).to_be_bytes()).await;
                     let _ = input.write_all(&header).await;
-                    let _ = input.write_all(&document).await;
+                    for (_, bytes) in &inputs {
+                        let _ = input.write_all(bytes).await;
+                    }
                     let _ = input.shutdown().await;
                 }
-                drop(document);
+                drop(inputs);
             };
             let read = async {
                 let mut out = Vec::new();
@@ -372,11 +413,87 @@ fn interpret(
             "the worker answered with an unexpected type".into(),
         ));
     }
+    let meta = header["meta"].clone();
+    let mut files = Vec::new();
+    if op.output == super::Output::Document {
+        if content_type == "application/json" {
+            // A multi-file result (D101): {"files": [{"name", "content_type", "data" (base64)}]}.
+            let manifest: Value = serde_json::from_slice(&body)
+                .map_err(|_| CallError::Failed("the worker answered with an invalid file list".into()))?;
+            let list = manifest["files"]
+                .as_array()
+                .ok_or_else(|| CallError::Failed("the worker answered with an invalid file list".into()))?;
+            let mut total = 0usize;
+            for item in list {
+                let name = item["name"].as_str().unwrap_or_default().to_string();
+                let ctype = item["content_type"].as_str().unwrap_or_default().to_string();
+                if !name.is_empty() || list.len() > 1 {
+                    if name.is_empty() {
+                        return Err(CallError::Failed("the worker named no output file".into()));
+                    }
+                }
+                if !allowed.contains(&ctype.as_str()) {
+                    return Err(CallError::Failed(
+                        "the worker answered with an unexpected type".into(),
+                    ));
+                }
+                let data = base64_decode(item["data"].as_str().unwrap_or_default())
+                    .ok_or_else(|| CallError::Failed("the worker answered with invalid file data".into()))?;
+                total += data.len();
+                if total > extension.limits.max_output_bytes {
+                    return Err(CallError::Failed("invalid worker result".into()));
+                }
+                
+            }
+            if files.is_empty() {
+                return Err(CallError::Failed("the worker produced no file".into()));
+            }
+        } else {
+            files.push((String::new(), content_type.clone(), body.clone()));
+        }
+    }
     Ok(Reply {
         content_type,
-        meta: header["meta"].clone(),
+        meta,
         body,
+        files,
     })
+}
+
+/// Strict RFC 4648 base64 (standard alphabet, padded), as the worker encodes file data.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 4 != 0 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for (i, chunk) in b.chunks(4).enumerate() {
+        let last = i + 1 == b.len() / 4;
+        let (pad, chunk) = match (chunk[2], chunk[3]) {
+            (b'=', b'=') if last => (2, &chunk[..2]),
+            (_, b'=') if last => (1, &chunk[..3]),
+            (b'=', _) => return None,
+            _ => (0, chunk),
+        };
+        let mut n = 0u32;
+        for &c in chunk {
+            n = (n << 6) | val(c)?;
+        }
+        n <<= 6 * pad;
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    Some(out)
 }
 
 fn make_job_dir(dir: &Path, uid: u32) -> std::io::Result<()> {

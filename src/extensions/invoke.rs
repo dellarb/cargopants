@@ -51,9 +51,10 @@ pub struct WorkerOutput {
     pub content_type: String,
     pub meta: Value,
     pub body: Vec<u8>,
-    /// Produced files. For `read_output` the path is relative to the output directory; for
-    /// `read_write` it is a workspace path inside a selected scope.
-    pub files: Vec<(String, Vec<u8>)>,
+    /// Produced files: (name, content type, bytes). For `read_output` the path is relative to
+    /// the output directory; for `read_write` it is a workspace path inside a selected scope.
+    /// An empty name is a bare document the gateway names after its output or input (D101).
+    pub files: Vec<(String, String, Vec<u8>)>,
     /// `read_write` only: files of a selected scope to remove.
     pub deleted: Vec<String>,
 }
@@ -362,6 +363,10 @@ fn suffix_for(content_type: &str) -> &'static str {
         "image/png" => ".png",
         "image/jpeg" => ".jpg",
         "image/jp2" => ".jp2",
+        "application/pdf" => ".pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => ".docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => ".xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => ".pptx",
         _ => ".bin",
     }
 }
@@ -685,7 +690,7 @@ pub async fn run(
                 )));
             }
             let mut seen: HashSet<RelPath> = HashSet::new();
-            let mut files = reply.files;
+            let files = reply.files;
             if let Some(Dest::File(_)) = plan.dest
                 && files.len() != 1
             {
@@ -694,7 +699,44 @@ pub async fn run(
                     files.len()
                 ))));
             }
-            for (name, data) in files.drain(..) {
+            // D101: a produced document comes back as one unnamed file. Its destination depends
+            // on the mode: with `output.path` or `output.directory` it takes that name (keeping
+            // the input's path structure below a directory, extension replaced); with
+            // `read_write` it replaces the selected file; with `output.directory` and
+            // `output.path` absent it is refused.
+            let mut files = files;
+            if files.len() == 1 && files[0].0.is_empty() {
+                let name = match (&plan.dest, plan.access) {
+                    (Some(Dest::File(p)), _) => p.to_string(),
+                    (Some(Dest::Directory(d)), _) => {
+                        let Some(first) = items.first() else {
+                            return Err(CallError::Workspace(WsError::output_invalid(
+                                "the operation produced a document without an input to name it after; name one output with `output.path`",
+                            )));
+                        };
+                        d.join_path(&first.rel)
+                            .with_suffix(suffix_for(&files[0].1))
+                            .map_err(CallError::Workspace)?
+                            .to_string()
+                    }
+                    (None, Access::ReadWrite) => match items.as_slice() {
+                        [one] => one.path.to_string(),
+                        _ => {
+                            return Err(CallError::Workspace(WsError::output_invalid(
+                                "several inputs were combined into one document; change one file with `read_write`, or use `read_output` with `output.path`",
+                            )));
+                        }
+                    },
+                    _ => String::new(),
+                };
+                files[0].0 = name;
+            }
+            for (name, ctype, data) in files.drain(..) {
+                if plan.access == Access::ReadOutput && name.is_empty() {
+                    return Err(CallError::Workspace(WsError::output_invalid(
+                        "the operation produced a document without a name; name one output with `output.path`",
+                    )));
+                }
                 let rel = RelPath::parse(&name).map_err(|_| {
                     CallError::Workspace(WsError::output_invalid(
                         "the worker named an invalid output path",
@@ -705,6 +747,7 @@ pub async fn run(
                         "the worker named an invalid output path",
                     )));
                 }
+                let content_type = ctype;
                 let (dest_path, how) = match (&plan.dest, plan.access) {
                     (Some(Dest::File(p)), _) => (p.clone(), replace.clone()),
                     (Some(Dest::Directory(d)), _) => (d.join_path(&rel), replace.clone()),
@@ -737,8 +780,9 @@ pub async fn run(
                 }
                 let size = data.len();
                 let (staged_name, sha) = stage.put(data).await.map_err(CallError::Workspace)?;
-                outputs_json
-                    .push(json!({"path": dest_path.to_string(), "size": size, "sha256": sha}));
+                outputs_json.push(
+                    json!({"path": dest_path.to_string(), "size": size, "sha256": sha, "content_type": content_type}),
+                );
                 staged.push(Staged {
                     dest: dest_path,
                     staged: staged_name,
@@ -829,23 +873,25 @@ impl Executor for super::Extensions {
         op: &'static Operation,
         options: &'a Value,
         _access: Access,
-        mut inputs: Vec<WorkerInput>,
+        inputs: Vec<WorkerInput>,
         deadline: Duration,
     ) -> BoxFuture<'a, Result<WorkerOutput, CallError>> {
         Box::pin(async move {
-            let (Some(input), true) = (inputs.pop(), inputs.is_empty()) else {
+            if inputs.is_empty() && op.workspace.is_none_or(|c| !c.inputs.contains(&InputKind::None)) {
                 return Err(CallError::Unavailable(
                     "this extension's worker processes one document per call".into(),
                 ));
-            };
+            }
+            let named = inputs.into_iter().map(|i| (i.path, i.bytes)).collect::<Vec<_>>();
             let reply = self
                 .runner
-                .run(extension, op, options.clone(), input.bytes, None, deadline)
+                .run_inputs(extension, op, options.clone(), named, None, deadline)
                 .await?;
             Ok(WorkerOutput {
                 content_type: reply.content_type,
                 meta: reply.meta,
                 body: reply.body,
+                files: reply.files,
                 ..WorkerOutput::default()
             })
         })
@@ -976,8 +1022,8 @@ mod tests {
                 match op.name {
                     "generate" => {
                         out.files = vec![
-                            ("a/one.txt".into(), b"1".to_vec()),
-                            ("two.txt".into(), b"2".to_vec()),
+                            ("a/one.txt".into(), "text/plain".into(), b"1".to_vec()),
+                            ("two.txt".into(), "text/plain".into(), b"2".to_vec()),
                         ];
                     }
                     "merge" => {
@@ -989,7 +1035,7 @@ mod tests {
                             serde_json::to_vec(&json!({"bytes": all.len(), "files": inputs.len()}))
                                 .unwrap();
                         if access != Access::Read {
-                            out.files = vec![("merged.txt".into(), all)];
+                            out.files = vec![("merged.txt".into(), "text/plain".into(), all)];
                         }
                     }
                     "length" => {
@@ -1017,25 +1063,25 @@ mod tests {
                                 out.deleted.push(i.path.clone());
                             } else {
                                 out.files
-                                    .push((i.path.clone(), i.bytes.to_ascii_uppercase()));
+                                    .push((i.path.clone(), "text/plain".into(), i.bytes.to_ascii_uppercase()));
                             }
                         }
                         if !inputs.iter().any(|i| i.path == "project/added.txt") {
                             out.files
-                                .push(("project/added.txt".into(), b"ADDED".to_vec()));
+                                .push(("project/added.txt".into(), "text/plain".into(), b"ADDED".to_vec()));
                         }
                     }
-                    "escape" => out.files = vec![("../escape".into(), b"x".to_vec())],
+                    "escape" => out.files = vec![("../escape".into(), "text/plain".into(), b"x".to_vec())],
                     "late-failure" => {
-                        out.files = vec![("ok.txt".into(), b"x".to_vec())];
+                        out.files = vec![("ok.txt".into(), "text/plain".into(), b"x".to_vec())];
                         return Err(CallError::Worker {
                             code: "limit_exceeded".into(),
                             message: "too much".into(),
                         });
                     }
-                    "stray-edit" => out.files = vec![("outside/x.txt".into(), b"x".to_vec())],
+                    "stray-edit" => out.files = vec![("outside/x.txt".into(), "text/plain".into(), b"x".to_vec())],
                     "twice" => {
-                        out.files = vec![("x".into(), b"1".to_vec()), ("x".into(), b"2".to_vec())]
+                        out.files = vec![("x".into(), "text/plain".into(), b"1".to_vec()), ("x".into(), "text/plain".into(), b"2".to_vec())]
                     }
                     "delete-unselected" => out.deleted = vec!["other/keep.txt".into()],
                     _ => {}
@@ -1777,15 +1823,31 @@ mod tests {
                 }
             }
         }
-        // Every bundled operation supports workspace invocation, read-only and with outputs.
+        // Every bundled operation supports workspace invocation. Reading operations (D95–D100)
+        // read one file at a time and never modify anything; the document operations (D101)
+        // that produce a document may also change the selected files in place, one call for
+        // all of them.
         for ext in crate::extensions::CATALOGUE {
             for op in ext.operations {
                 let caps = op.workspace.unwrap();
-                assert!(
-                    caps.access.contains(&Access::ReadOutput)
-                        && !caps.access.contains(&Access::ReadWrite)
-                );
-                assert_eq!(caps.process, Process::Each);
+                assert!(caps.access.contains(&Access::ReadOutput), "{}", op.name);
+                if op.output == Output::Document {
+                    assert!(caps.access.contains(&Access::ReadWrite), "{}", op.name);
+                    assert_eq!(caps.process, Process::Together, "{}", op.name);
+                    assert!(
+                        caps.outputs.contains(&OutputKind::File)
+                            && caps.outputs.contains(&OutputKind::Directory),
+                        "{}",
+                        op.name
+                    );
+                    assert!(!caps.outputs.contains(&OutputKind::Api), "{}", op.name);
+                } else if op.output == Output::Json {
+                    assert!(!caps.access.contains(&Access::ReadWrite), "{}", op.name);
+                    assert_eq!(caps.process, Process::Each, "{}", op.name);
+                } else {
+                    assert!(!caps.access.contains(&Access::ReadWrite), "{}", op.name);
+                    assert_eq!(caps.process, Process::Each, "{}", op.name);
+                }
             }
         }
     }

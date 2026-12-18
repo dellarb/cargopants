@@ -1,0 +1,22 @@
+#!/usr/bin/python3 -I
+"""Document extension worker (D101): openpyxl, python-docx, python-pptx, pypdf and reportlab.
+
+One process, one operation, one answer. The request arrives on stdin as a big-endian u32 header
+length, a JSON header and the input bytes; the answer leaves on stdout the same way. The worker
+is passive: documents are opened from bytes in memory, macros and embedded scripts are never
+executed, formulas are never calculated, external references and linked content are never
+fetched, and nothing is logged. See worker/common.py for the protocol and the engines' modules
+for the operations.
+"""
+import os
+import sys
+
+# Isolated mode was requested on the command line; keep the worker's own modules importable and
+# never write bytecode (the launcher's RLIMIT_FSIZE is 0 and the job directory is discarded).
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from worker.main import main  # noqa: E402
+
+if __name__ == "__main__":
+    main()

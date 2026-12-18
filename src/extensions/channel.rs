@@ -462,7 +462,7 @@ async fn handle(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    if op.output == Output::Bytes {
+    if op.output == Output::Bytes || op.output == Output::Document {
         h.insert(
             header::CONTENT_DISPOSITION,
             HeaderValue::from_static("attachment"),
