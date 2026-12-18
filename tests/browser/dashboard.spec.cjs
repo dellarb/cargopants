@@ -427,7 +427,7 @@ async function main() {
   const releaseZip = makeReleaseZip("1.0.0");
 
   async function uploadReleaseViaUi(buffer) {
-    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.locator('.tabs a[href*="tab=overview"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
     await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
@@ -436,7 +436,7 @@ async function main() {
   }
 
   await step("upload a release ZIP through the UI", async () => {
-    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.locator('.tabs a[href*="tab=overview"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
     await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
@@ -484,7 +484,7 @@ async function main() {
     await requiredRow.locator('input[type="text"]').fill("synthetic-required-value");
     await page.getByRole("button", { name: /Save 1 variable change/ }).click();
     await page.getByText("No staged changes", { exact: true }).waitFor();
-    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.locator('.tabs a[href*="tab=overview"]').click();
     await page.getByRole("button", { name: "Deploy" }).waitFor();
     await page.getByRole("button", { name: "Deploy" }).first().click();
     await page.locator(".modal").waitFor();
@@ -1333,7 +1333,8 @@ async function main() {
     await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]").getByRole("button", { name: "Revoke pdfium for notes" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
     await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]", { hasText: "Not declared" }).waitFor();
-    // The releases table carries each release's extension status.
+    // The releases table carries each release's extension status; old ?tab=releases
+    // links land on the overview, where the releases now live.
     await page.goto(baseUrl + "/#/apps/notes?tab=releases");
     await page.locator(".releases td.release-extensions").first().waitFor();
   });

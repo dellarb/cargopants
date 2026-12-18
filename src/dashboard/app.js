@@ -101,15 +101,11 @@
   }
 
   function updateAppStatus(st, runtime, status) {
-    var off = st.mode === "disabled";
-    updateText(runtime, off ? "disabled" : st.runtime);
-    runtime.classList.toggle("ok", !off && st.runtime === "running" && st.health === "ok");
-    runtime.classList.toggle("bad", off);
-    var detail = st.lifecycle === "deployed" ? "" : st.lifecycle;
-    if (st.health === "start_failed" || st.health === "degraded") {
-      detail = [detail, st.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
-    }
-    updateText(status, detail);
+    var s = api.runtimeStatus(st);
+    updateText(runtime, s.text);
+    runtime.classList.toggle("ok", s.kind === "ok");
+    runtime.classList.toggle("bad", s.kind === "bad");
+    updateText(status, s.detail);
   }
 
   function pendingReleasesLink(id, stagedCount) {
@@ -119,21 +115,6 @@
       title: "Open Releases for " + id,
       "aria-label": stagedCount + " staged release" + (stagedCount === 1 ? "" : "s") + " pending for " + id,
     }, warningIcon(), document.createTextNode(stagedCount + " staged"));
-  }
-
-  /* Status chips in reading order: is it running, is it deployed, how does it
-   * wake, and how did its last start go. Each carries a tooltip naming the field. */
-  function stateBadges(appState) {
-    if (!appState) return [];
-    var off = appState.mode === "disabled";
-    var runtimeBadge = off ? badge("disabled", "bad") : badge(appState.runtime, appState.runtime === "running" ? "ok" : "");
-    runtimeBadge.classList.add("dot");
-    return [
-      titled(runtimeBadge, off ? "Disabled: no access until enabled" : "Runtime"),
-      titled(badge(appState.lifecycle, appState.lifecycle === "maintenance" ? "warn" : appState.lifecycle === "deployed" ? "info" : ""), "Lifecycle"),
-      titled(badge(appState.mode, appState.mode === "disabled" ? "bad" : ""), "Mode (PLATFORM_MODE)"),
-      titled(badge("health " + appState.health, healthKind(appState.health)), "Health of the last start"),
-    ];
   }
 
   function pageHeader(title, lede, actions) {
@@ -1617,7 +1598,6 @@
 
   var APP_TABS = [
     { id: "overview", label: "Overview" },
-    { id: "releases", label: "Releases" },
     { id: "variables", label: "Variables & settings" },
     { id: "extensions", label: "Extensions" },
     { id: "superusers", label: "Superusers" },
@@ -1651,18 +1631,23 @@
 
   async function renderApp(id, requestedTab, requestedView) {
     markNav("app");
+    // Releases now live on the overview; old ?tab=releases links land there, on the list.
+    var scrollToReleases = requestedTab === "releases";
+    if (scrollToReleases) requestedTab = "overview";
     var page = el("div", { class: "app-page" });
     page.appendChild(el("a", { href: "#/apps", class: "back-link" }, "All apps"));
     var head = el("header", { class: "app-head" });
-    var titleRow = el("div", { class: "title-line" }, el("h1", null, id));
-    var hostLine = el("div", { class: "mono host" });
-    var badgeRow = el("div", { class: "badges" });
+    var titleBlock = el("div", { class: "app-title" }, el("h1", null, id));
+    var titleRow = el("div", { class: "title-line" }, titleBlock);
+    var hostLine = el("div", { class: "app-hosts" });
+    var facts = el("dl", { class: "app-facts" });
     head.appendChild(titleRow);
     head.appendChild(hostLine);
+    head.appendChild(facts);
 
     page.appendChild(head);
     var alertSlot = el("div", null);
-    var bodySlot = el("div", null);
+    var bodySlot = el("div", { class: "app-body" });
     var loadingNote = el("p", { class: "muted" }, "Loading…");
     page.appendChild(alertSlot);
     page.appendChild(bodySlot);
@@ -1682,22 +1667,89 @@
     try {
       activeView = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/active");
     } catch (err) {
-      activeView = null; // overview still renders; activation card notes it
+      activeView = null; // the header still renders; the activation fact is left out
     }
     loadingNote.remove();
     while (bodySlot.firstChild) bodySlot.removeChild(bodySlot.firstChild);
-    hostLine.appendChild(appHostnameLink(app.hostname));
-    stateBadges(app.state).forEach(function (b) {
-      badgeRow.appendChild(b);
-    });
-    if (app.state && app.state.active_version) badgeRow.appendChild(titled(badge("v" + app.state.active_version, "info"), "Active release"));
-    else badgeRow.appendChild(badge("no active release", "warn"));
-    if (app.unsatisfied_extensions && app.unsatisfied_extensions.length) {
-      badgeRow.appendChild(titled(badge("extension degraded", "warn"), "Required extensions unavailable: " + app.unsatisfied_extensions.join(", ")));
+
+    var pill = el("span", { class: "status-pill" });
+    titleBlock.appendChild(pill);
+    /* The header's status pill and facts. Redrawn in place after a deploy or
+     * lifecycle change so the page's own alerts survive. */
+    function drawHead(a, view) {
+      var st = a.state || {};
+      var s = api.runtimeStatus(st);
+      pill.className = "status-pill" + (s.kind ? " " + s.kind : "") + (st.runtime === "running" && s.kind === "ok" ? " live" : "");
+      pill.title = "Runtime · mode";
+      pill.replaceChildren.apply(pill, [
+        el("span", { class: "status-dot", "aria-hidden": "true" }),
+        el("span", { class: "status-word" }, s.text),
+        s.detail ? el("span", { class: "status-detail" }, s.detail) : null,
+        st.mode && st.mode !== "disabled" ? el("span", { class: "status-mode" }, st.mode) : null,
+      ].filter(Boolean));
+
+      hostLine.replaceChildren();
+      var names = (a.hostnames || []).slice().sort(function (x, y) { return (y.primary ? 1 : 0) - (x.primary ? 1 : 0); });
+      if (!names.length && a.hostname) names = [{ hostname: a.hostname, primary: true }];
+      names.forEach(function (h) {
+        var link = appHostnameLink(h.hostname, "host-chip" + (h.primary ? " primary" : ""));
+        link.appendChild(externalLinkIcon());
+        if (h.primary) link.title = "Primary hostname";
+        hostLine.appendChild(link);
+      });
+
+      facts.replaceChildren();
+      function fact(label, value, title) {
+        var item = el("div", { class: "fact" }, el("dt", null, label), el("dd", null, value));
+        if (title) item.title = title;
+        facts.appendChild(item);
+        return item;
+      }
+      var release = el("span", { class: "fact-value" });
+      if (st.active_version) {
+        release.appendChild(el("a", { href: tabHref(a.id, "releases"), class: "mono fact-link" }, st.active_version));
+      } else {
+        release.appendChild(el("span", { class: "muted" }, "no active release"));
+      }
+      if (a.staged_releases) release.appendChild(pendingReleasesLink(a.id, a.staged_releases));
+      fact("Release", release, "Active release");
+      var pb = el("span", { class: "fact-value" }, el("span", { class: "mono" }, a.pocketbase || "—"));
+      if (isHostCaller() && api.newerRuntimes(state.pocketbaseVersions, a.pocketbase).length) {
+        var upgradeBtn = el("button", { type: "button", class: "button small ghost fact-action" }, "Upgrade PocketBase");
+        upgradeBtn.disabled = !st.active_version;
+        if (!st.active_version) upgradeBtn.title = "Activate a release first.";
+        upgradeBtn.addEventListener("click", function () { openRuntimeUpgradeDialog(a); });
+        pb.appendChild(upgradeBtn);
+      }
+      fact("PocketBase", pb);
+      fact("Health", badge(st.health || "unknown", st.health === "ok" ? "ok" : healthKind(st.health)), "Health of the last start");
+      if (view && view.in_progress && view.intent) {
+        fact("Last deploy", badge("in progress · " + view.intent.attempted_version, "warn"), "Started " + api.formatDateTime(view.intent.started_at));
+      } else if (view && view.last) {
+        var last = view.last;
+        var good = last.outcome === "activated" || last.outcome === "unchanged";
+        var lastText = el("span", { class: "fact-value" }, badge(last.outcome || "—", good ? "ok" : "warn"),
+          el("span", { class: "muted" }, api.formatAgo(last.finished_at || last.started_at)));
+        fact("Last deploy", lastText, "Attempted " + last.attempted_version + " · started " + api.formatDateTime(last.started_at) +
+          (last.finished_at ? " · finished " + api.formatDateTime(last.finished_at) : "") + (last.recovery ? " · recovery: " + last.recovery : ""));
+      }
+      fact("Created", api.formatDate(a.created_at), api.formatDateTime(a.created_at));
+      if (a.unsatisfied_extensions && a.unsatisfied_extensions.length) {
+        fact("Extensions", el("a", { href: tabHref(a.id, "extensions"), title: "Required extensions unavailable: " + a.unsatisfied_extensions.join(", ") }, badge("extension degraded", "warn")));
+      } else if (api.pendingExtensions(a).length) {
+        fact("Extensions", el("a", { href: tabHref(a.id, "extensions"), title: "Extensions awaiting a decision: " + api.pendingExtensions(a).join(", ") }, badge("extension pending", "info")));
+      }
     }
-    var pendingHere = api.pendingExtensions(app);
-    if (pendingHere.length) {
-      badgeRow.appendChild(titled(badge("extension pending", "info"), "Extensions awaiting a decision: " + pendingHere.join(", ")));
+    drawHead(app, activeView);
+    async function refreshHead() {
+      try {
+        var fresh = await transport.request("/api/v1/apps/" + encodeURIComponent(id));
+        var view = null;
+        try { view = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/active"); } catch (e) { view = null; }
+        if (pill.isConnected) drawHead(fresh, view);
+      } catch (err) {
+        // The header keeps its last reading; the page's own alerts carry the error.
+      }
     }
 
     /* Start/Stop share the apps-table toggle's rule and single-click action; the
@@ -1737,12 +1789,17 @@
         if (done) renderApp(app.id, requestedTab, requestedView);
       });
     });
-    var adminSlot = el("span", null);
-    titleRow.appendChild(el("div", { class: "actions row" }, startBtn, stopBtn, restartBtn, enableBtn, adminSlot));
-    /* Open PocketBase Admin (D76), next to Restart: offered to every host caller,
-     * whatever PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
+    var actions = el("div", { class: "actions app-actions-bar" },
+      el("div", { class: "button-group", role: "group", "aria-label": "Run state" }, startBtn, stopBtn, restartBtn),
+      enableBtn);
+    titleRow.appendChild(actions);
+    /* Open PocketBase Admin (D76): offered to every host caller, whatever
+     * PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
     if (isHostCaller()) {
-      adminSlot.appendChild(adminButton(app, "Open PocketBase Admin", "button", "Open PocketBase Admin"));
+      var loginBtn = el("button", { type: "button", class: "button" }, "Create PocketBase login");
+      loginBtn.addEventListener("click", function () { openCreateLoginDialog(app); });
+      actions.appendChild(loginBtn);
+      actions.appendChild(adminButton(app, "Open PocketBase Admin", "button primary", "Open PocketBase Admin"));
     }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
@@ -1750,23 +1807,21 @@
     var pendingTabs = api.pendingExtensions(app);
     visibleTabs.forEach(function (tab) {
       var active = tab.id === requestedTab || (!requestedTab && tab.id === "overview");
-      var label = tab.id === "extensions" && pendingTabs.length ? tab.label + " (" + pendingTabs.length + ")" : tab.label;
-      var link = el("a", { href: tabHref(app.id, tab.id) }, label);
+      var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
+      if (tab.id === "extensions" && pendingTabs.length) link.appendChild(el("span", { class: "tab-count", "aria-label": pendingTabs.length + " pending" }, String(pendingTabs.length)));
       if (active) link.setAttribute("aria-current", "page");
       tabs.appendChild(link);
     });
     bodySlot.appendChild(tabs);
-    var tabSlot = el("div", null);
+    var tabSlot = el("div", { class: "app-section" });
     bodySlot.appendChild(tabSlot);
     var tab = visibleTabs.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
-    if (tab !== "overview") head.appendChild(badgeRow);
-    if (tab === "releases") renderReleasesTab(app, tabSlot, alertSlot);
-    else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
+    if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
     else if (tab === "extensions") renderAppExtensionsTab(app, tabSlot, alertSlot);
     else if (tab === "superusers") renderSuperusersTab(app, tabSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
-    else renderOverviewTab(app, activeView, tabSlot, alertSlot);
+    else renderOverviewTab(app, tabSlot, alertSlot, refreshHead, scrollToReleases);
   }
 
   /* The app's Backups tab: the same card the overview used to carry, now its own
@@ -1775,110 +1830,177 @@
     slot.appendChild(buildBackupsCard(app));
   }
 
-  function renderOverviewTab(app, activeView, slot, alertSlot) {
-    var wrap = el("div", { class: "stack" });
-    var st = app.state || {};
-    var statusCard = el("div", { class: "card overview-status" });
-    if (isHostCaller()) {
-      var loginBtn = el("button", { type: "button", class: "button primary small" }, "Create PocketBase login");
-      loginBtn.addEventListener("click", function () { openCreateLoginDialog(app); });
-      var headActions = el("div", { class: "card-head-actions" }, loginBtn);
-      if (api.newerRuntimes(state.pocketbaseVersions, app.pocketbase).length) {
-        var upgradeBtn = el("button", { type: "button", class: "button small" }, "Upgrade PocketBase");
-        upgradeBtn.disabled = !st.active_version;
-        if (!st.active_version) upgradeBtn.title = "Activate a release first.";
-        upgradeBtn.addEventListener("click", function () { openRuntimeUpgradeDialog(app); });
-        headActions.appendChild(upgradeBtn);
-      }
-      statusCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Status"), headActions));
-    } else {
-      statusCard.appendChild(el("h2", null, "Status"));
-    }
-    var runtime = badge("", "dot");
-    var detail = el("span", { class: "app-status-detail" });
-    updateAppStatus(st, runtime, detail);
-    var release = el("div", { class: "row" }, el("span", { class: "mono" }, st.active_version || "—"));
-    if (app.staged_releases) release.appendChild(pendingReleasesLink(app.id, app.staged_releases));
-    statusCard.appendChild(kvList([
-      ["Runtime", el("div", null, runtime, detail)],
-      ["Mode", st.mode],
-      ["Active release", release],
-      ["PocketBase", app.pocketbase],
-      ["Created", api.formatDateTime(app.created_at)],
-    ]));
-    wrap.appendChild(statusCard);
+  /* Overview: where the app answers, what it runs, what it uses and what it has
+   * scheduled — the runtime state lives in the header above every tab. */
+  function renderOverviewTab(app, slot, alertSlot, refreshHead, scrollToReleases) {
+    var wrap = el("div", { class: "stack overview" });
     wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "overview"); }));
-
-    var res = app.resources;
-    var resCard = el("div", { class: "card overview-resources" });
-    resCard.appendChild(el("h2", null, "Live resources"));
-    if (!res) {
-      resCard.appendChild(el("p", { class: "muted" }, "Refresh to check resource usage."));
-    } else {
-      var storage = res.storage_bytes || {};
-      resCard.appendChild(
-        kvList([
-          ["Memory (RSS)", res.rss_bytes ? api.formatBytes(res.rss_bytes) : "—"],
-          ["Memory limit (reactive)", res.memory_limit_bytes ? api.formatBytes(res.memory_limit_bytes) : "unlimited"],
-          ["CPU", res.cpu_percent === null || res.cpu_percent === undefined ? "—" : Math.round(res.cpu_percent * 10) / 10 + "%"],
-          ["Uptime", res.uptime_seconds ? res.uptime_seconds + " s" : "—"],
-          ["Storage: data", api.formatBytes(storage.data)],
-          ["Storage: releases", api.formatBytes(storage.releases)],
-          ["Storage: logs", api.formatBytes(storage.logs)],
-          ["Storage allowance", res.storage_allowance_bytes ? api.formatBytes(res.storage_allowance_bytes) : "unlimited"],
-          ["HTTP in flight", String(res.http_inflight !== undefined ? res.http_inflight : "—")],
-          ["SSE streams", String(res.sse_streams !== undefined ? res.sse_streams : "—")],
-          ["Last activity", api.formatDateTime(res.last_activity_at)],
-          ["Next wake", res.next_wake_at ? api.formatDateTime(res.next_wake_at) : "—"],
-        ])
-      );
-      if (res.storage_over_allowance) {
-        resCard.appendChild(alertBox("warning", "Over storage allowance", "Workers over the limit are stopped and may restart after a cooldown."));
-      }
-      var jobs = res.scheduled_jobs;
-      if (jobs) {
-        var jobBits = el("div", { class: "row" }, el("h3", null, "Scheduled jobs"));
-        jobBits.appendChild(badge(jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""));
-        jobBits.appendChild(badge(jobs.running + " running", ""));
-        resCard.appendChild(jobBits);
-        if (jobs.reason) resCard.appendChild(el("p", { class: "small muted" }, jobs.reason));
-        if (jobs.jobs && jobs.jobs.length) {
-          var body = el("tbody", null);
-          jobs.jobs.forEach(function (job) {
-            body.appendChild(el("tr", null, el("td", { class: "mono" }, job.id), el("td", { class: "mono" }, job.expression)));
-          });
-          resCard.appendChild(el("div", { class: "table-wrap" }, el("table", { class: "table" },
-            el("thead", null, el("tr", null, el("th", null, "Job"), el("th", null, "Schedule"))), body)));
-        }
-      }
-    }
-    wrap.appendChild(resCard);
-
-    var actCard = el("div", { class: "card" });
-    actCard.appendChild(el("h2", null, "Activation"));
-    if (!activeView) {
-      actCard.appendChild(el("p", { class: "muted" }, "Activation state could not be loaded."));
-    } else if (activeView.in_progress && activeView.intent) {
-      var intent = activeView.intent;
-      actCard.appendChild(el("div", { class: "row" }, badge("in progress", "warn")));
-      actCard.appendChild(el("p", { class: "small" }, "Attempt " + intent.attempt_id + " for v" + intent.attempted_version + " started " + api.formatDateTime(intent.started_at) + "."));
-    } else if (activeView.last) {
-      var last = activeView.last;
-      var row = el("div", { class: "row" });
-      row.appendChild(badge("last outcome: " + (last.outcome || "—"), last.outcome === "activated" || last.outcome === "unchanged" ? "ok" : "warn"));
-      if (last.recovery) row.appendChild(badge("recovery: " + last.recovery, ""));
-      actCard.appendChild(row);
-      actCard.appendChild(el("p", { class: "small muted" }, "Attempted v" + last.attempted_version + " · started " + api.formatDateTime(last.started_at) + (last.finished_at ? " · finished " + api.formatDateTime(last.finished_at) : "")));
-      if (last.data_may_have_changed) {
-        actCard.appendChild(el("p", { class: "small" }, "That attempt may have changed data: code is reverted on failure, data (including migrations) is not."));
-      }
-    } else {
-      actCard.appendChild(el("p", { class: "muted" }, "No activation attempted yet."));
-    }
-    wrap.appendChild(actCard);
-
+    var releasesCard = el("section", { class: "card releases-card", id: "releases", "aria-label": "Releases" });
+    wrap.appendChild(releasesCard);
+    renderReleasesTab(app, releasesCard, alertSlot, refreshHead).then(function () {
+      if (scrollToReleases && releasesCard.isConnected) releasesCard.scrollIntoView({ block: "start" });
+    });
+    var usage = el("div", { class: "usage-grid" }, buildResourcesCard(app), buildJobsCard(app));
+    wrap.appendChild(usage);
     wrap.appendChild(buildDangerZone(app));
     slot.appendChild(wrap);
+  }
+
+  /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
+   * geometry attributes are markup. `parts` is [{ value, className }] summed
+   * against `total`; a non-zero part keeps a sliver so it never vanishes. */
+  function meterBar(parts, total, label, split) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "meter" + (split ? " split" : ""));
+    svg.setAttribute("viewBox", "0 0 100 8");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", label);
+    var track = document.createElementNS(ns, "rect");
+    track.setAttribute("class", "meter-track");
+    track.setAttribute("width", "100");
+    track.setAttribute("height", "8");
+    svg.appendChild(track);
+    var x = 0;
+    parts.forEach(function (p) {
+      if (!p.value || !total) return;
+      var w = Math.max(0.8, Math.min(100 - x, (p.value / total) * 100));
+      if (w <= 0) return;
+      var r = document.createElementNS(ns, "rect");
+      r.setAttribute("class", "meter-fill " + (p.className || ""));
+      r.setAttribute("x", String(x));
+      r.setAttribute("width", String(split ? Math.max(0.6, w - 0.6) : w));
+      r.setAttribute("height", "8");
+      svg.appendChild(r);
+      x += w;
+    });
+    return el("div", { class: "meter-wrap" }, svg);
+  }
+
+  function buildResourcesCard(app) {
+    var res = app.resources;
+    var card = el("section", { class: "card resources-card", "aria-label": "Resources" });
+    card.appendChild(el("div", { class: "card-head" }, el("h2", null, "Resources"),
+      el("span", { class: "muted small" }, res ? "Sampled " + api.formatAgo(new Date().toISOString()) : "")));
+    if (!res) {
+      card.appendChild(el("p", { class: "muted" }, "Refresh to check resource usage."));
+      return card;
+    }
+    var storage = res.storage_bytes || {};
+    var gauges = el("div", { class: "gauges" });
+
+    var rss = res.rss_bytes || 0;
+    var memLimit = res.memory_limit_bytes || 0;
+    gauges.appendChild(el("div", { class: "gauge" },
+      el("div", { class: "gauge-label" }, "Memory"),
+      el("div", { class: "gauge-value" }, rss ? api.formatBytes(rss) : "—"),
+      memLimit ? meterBar([{ value: rss, className: rss / memLimit > 0.85 ? "hot" : "" }], memLimit, "Memory: " + api.formatBytes(rss) + " of " + api.formatBytes(memLimit)) : null,
+      el("div", { class: "gauge-note" }, memLimit ? "of " + api.formatBytes(memLimit) + " limit" : "No memory limit")));
+
+    var cpu = res.cpu_percent;
+    var hasCpu = cpu !== null && cpu !== undefined;
+    gauges.appendChild(el("div", { class: "gauge" },
+      el("div", { class: "gauge-label" }, "CPU"),
+      el("div", { class: "gauge-value" }, hasCpu ? Math.round(cpu * 10) / 10 + "%" : "—"),
+      hasCpu ? meterBar([{ value: cpu, className: cpu > 85 ? "hot" : "" }], 100, "CPU " + Math.round(cpu) + "%") : null,
+      el("div", { class: "gauge-note" }, hasCpu ? "of one core, sampled" : "Not running")));
+
+    var data = storage.data || 0;
+    var rel = storage.releases || 0;
+    var logs = storage.logs || 0;
+    var used = data + rel + logs;
+    var allowance = res.storage_allowance_bytes || 0;
+    var legend = el("ul", { class: "legend" },
+      el("li", null, el("span", { class: "swatch data", "aria-hidden": "true" }), "Data ", el("strong", null, api.formatBytes(data))),
+      el("li", null, el("span", { class: "swatch releases", "aria-hidden": "true" }), "Releases ", el("strong", null, api.formatBytes(rel))),
+      el("li", null, el("span", { class: "swatch logs", "aria-hidden": "true" }), "Logs ", el("strong", null, api.formatBytes(logs))));
+    gauges.appendChild(el("div", { class: "gauge gauge-wide" },
+      el("div", { class: "gauge-label" }, "Storage"),
+      el("div", { class: "gauge-value" }, api.formatBytes(used)),
+      meterBar([{ value: data, className: "data" }, { value: rel, className: "releases" }, { value: logs, className: "logs" }], allowance || used,
+        "Storage: data " + api.formatBytes(data) + ", releases " + api.formatBytes(rel) + ", logs " + api.formatBytes(logs), !allowance),
+      el("div", { class: "gauge-note" }, allowance ? "of " + api.formatBytes(allowance) + " allowance" : "No storage allowance"),
+      legend));
+    card.appendChild(gauges);
+    if (res.storage_over_allowance) {
+      card.appendChild(alertBox("warning", "Over storage allowance", "Workers over the limit are stopped and may restart after a cooldown."));
+    }
+
+    card.appendChild(el("dl", { class: "activity" },
+      el("div", null, el("dt", null, "Uptime"), el("dd", null, res.uptime_seconds ? api.formatDuration(res.uptime_seconds) : "—")),
+      el("div", null, el("dt", null, "Requests in flight"), el("dd", null, String(res.http_inflight !== undefined ? res.http_inflight : "—"))),
+      el("div", null, el("dt", null, "Live streams"), el("dd", null, String(res.sse_streams !== undefined ? res.sse_streams : "—"))),
+      el("div", { title: api.formatDateTime(res.last_activity_at) }, el("dt", null, "Last activity"), el("dd", null, res.last_activity_at ? api.formatAgo(res.last_activity_at) : "—")),
+      el("div", { title: res.next_wake_at ? api.formatDateTime(res.next_wake_at) : "" }, el("dt", null, "Next wake"), el("dd", null, res.next_wake_at ? api.formatUntil(Date.parse(res.next_wake_at)) : "—"))));
+    return card;
+  }
+
+  /* "Fri 22:10" within the week, "21 Jan, 09:30" beyond it; local time. */
+  function shortWhen(ms, now) {
+    var d = new Date(ms);
+    var soon = ms - now < 6 * 86400000;
+    try {
+      return d.toLocaleString(undefined, soon
+        ? { weekday: "short", hour: "2-digit", minute: "2-digit" }
+        : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    } catch (e) {
+      return d.toISOString().slice(0, 16).replace("T", " ");
+    }
+  }
+
+  var JOB_STATUS_LABEL = { scheduled: "kept awake for jobs", "always-on-fallback": "always-on fallback" };
+
+  /* The app's own PocketBase cron jobs, one row each: what runs, when in words,
+   * the raw expression, and a live countdown to the next run (in UTC, as PocketBase). */
+  function buildJobsCard(app) {
+    var jobs = app.resources && app.resources.scheduled_jobs;
+    var card = el("section", { class: "card jobs-card", "aria-label": "Scheduled jobs" });
+    var headBadges = el("div", { class: "card-head-actions" });
+    card.appendChild(el("div", { class: "card-head" }, el("h2", null, "Scheduled jobs"), headBadges));
+    if (!jobs) {
+      card.appendChild(el("p", { class: "muted" }, app.resources ? "This app reports no scheduled jobs." : "Refresh to check scheduled jobs."));
+      return card;
+    }
+    if (jobs.status) headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status));
+    if (jobs.running) headBadges.appendChild(badge(jobs.running + " running", "ok"));
+    if (jobs.reason) card.appendChild(el("p", { class: "small muted" }, jobs.reason));
+    var list = (jobs.jobs || []).map(function (job) { return { job: job, next: api.nextCronRun(job.expression) }; });
+    if (!list.length) {
+      card.appendChild(el("p", { class: "muted empty-note" }, "No jobs registered by the active release."));
+      return card;
+    }
+    list.sort(function (a, b) { return (a.next === null ? Infinity : a.next) - (b.next === null ? Infinity : b.next); });
+    var table = el("table", { class: "table jobs-table", "aria-label": "Scheduled jobs" });
+    table.appendChild(el("thead", null, el("tr", null, el("th", null, "Job"), el("th", null, "Runs"), el("th", null, "Next run"), el("th", { class: "sort-blank" }, ""))));
+    var body = table.createTBody();
+    var countdowns = [];
+    list.forEach(function (item) {
+      var until = el("span", { class: "job-until" });
+      var at = el("span", { class: "job-at" });
+      countdowns.push({ item: item, until: until, at: at });
+      body.appendChild(el("tr", null,
+        el("td", { class: "mono job-id" }, item.job.id),
+        el("td", { class: "job-when" }, el("span", null, api.describeJobSchedule(item.job.expression)), el("code", { class: "cron" }, item.job.expression)),
+        el("td", { class: "job-next", "data-sort": String(item.next === null ? "" : item.next) }, until),
+        el("td", { class: "job-next-at", title: item.next === null ? "" : api.formatDateTime(new Date(item.next).toISOString()) }, at)));
+    });
+    function tick() {
+      var now = Date.now();
+      countdowns.forEach(function (c) {
+        if (c.item.next !== null && c.item.next <= now) c.item.next = api.nextCronRun(c.item.job.expression, now);
+        updateText(c.until, c.item.next === null ? "never" : api.formatUntil(c.item.next, now));
+        updateText(c.at, c.item.next === null ? "" : shortWhen(c.item.next, now));
+      });
+    }
+    tick();
+    var timer = setInterval(function () {
+      if (!table.isConnected) { clearInterval(timer); return; }
+      tick();
+    }, 15000);
+    card.appendChild(el("div", { class: "table-wrap" }, table));
+    card.appendChild(el("p", { class: "small muted table-foot" }, "Schedules are read in UTC, as PocketBase runs them; next-run times show in your local time."));
+    return card;
   }
 
   /* ---------- Backups (D59, D80, D83) ---------- */
@@ -2503,12 +2625,16 @@
 
   function buildDangerZone(app) {
     var zone = el("section", { class: "danger-zone" });
-    zone.appendChild(el("h2", null, "Danger zone — delete this app"));
-    zone.appendChild(
+    var copy = el("div", { class: "danger-copy" });
+    var controls = el("div", { class: "danger-controls" });
+    zone.appendChild(copy);
+    zone.appendChild(controls);
+    copy.appendChild(el("h2", null, "Danger zone — delete this app"));
+    copy.appendChild(
       el("p", null, "Permanent deletion removes the app's data, releases, logs, variables and keys. The worker is stopped first. This cannot be undone — create a backup first if you might need it. A soft disable (mode: disabled) is not a delete.")
     );
     var alertSlot = el("div", null);
-    zone.appendChild(alertSlot);
+    copy.appendChild(alertSlot);
     var typed = textInput({ placeholder: "type the exact app ID: " + app.id, autocomplete: "off" });
     typed.setAttribute("aria-label", "Type the exact app ID to arm deletion");
     var deleteBtn = el("button", { type: "button", class: "button danger" }, "Arm deletion");
@@ -2516,9 +2642,9 @@
     typed.addEventListener("input", function () {
       deleteBtn.disabled = typed.value !== app.id;
     });
-    zone.appendChild(field("Type the exact app ID to enable the delete button", typed));
-    var row = el("div", { class: "row" }, deleteBtn, el("span", { class: "small" }, "The final confirmation appears in a separate dialog."));
-    zone.appendChild(row);
+    controls.appendChild(field("Type the exact app ID to enable the delete button", typed));
+    var row = el("div", { class: "row" }, deleteBtn, el("span", { class: "small muted" }, "The final confirmation appears in a separate dialog."));
+    controls.appendChild(row);
     deleteBtn.addEventListener("click", function () {
       confirmDialog({
         title: "Permanently delete " + app.id + "?",
@@ -2546,17 +2672,16 @@
     return zone;
   }
 
-  /* ---------- Releases tab ---------- */
+  /* ---------- Releases (on the overview) ---------- */
 
-  async function renderReleasesTab(app, slot, alertSlot) {
-    var wrap = el("div", { class: "stack" });
-    var card = el("div", { class: "card" });
+  /* Fills `card` with the release list, newest first. `refreshHead` redraws the
+   * app header after a deploy so its status and release agree with the list. */
+  async function renderReleasesTab(app, card, alertSlot, refreshHead) {
     var uploadBtn = el("button", { type: "button", class: "button primary small" }, "Upload release");
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Releases (newest first)"), el("div", { class: "card-head-actions" }, uploadBtn)));
+    var countNote = el("span", { class: "muted small card-count" });
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Releases"), countNote, el("div", { class: "card-head-actions" }, uploadBtn)));
     var listSlot = el("div", null, el("p", { class: "muted small" }, "Loading releases…"));
     card.appendChild(listSlot);
-    wrap.appendChild(card);
-    slot.appendChild(wrap);
     uploadBtn.addEventListener("click", openUploadDialog);
 
     /* Built fresh on each open: no stale file or note survives a cancel, and
@@ -2642,11 +2767,15 @@
       return modal;
     }
 
+    var loadedOnce = false;
     async function loadReleases() {
+      if (loadedOnce && refreshHead) refreshHead();
+      loadedOnce = true;
       while (listSlot.firstChild) listSlot.removeChild(listSlot.firstChild);
       try {
         var body = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases");
         var releases = (body && body.releases) || [];
+        updateText(countNote, releases.length ? releases.length + (releases.length === 1 ? " release" : " releases") + ", newest first" : "");
         if (releases.length === 0) {
           listSlot.appendChild(alertBox("warning", null, "No releases uploaded yet. Upload a ZIP with the Upload release button, then activate it."));
           return;
@@ -2669,7 +2798,7 @@
         listSlot.appendChild(errorAlert(err));
       }
     }
-    loadReleases();
+    await loadReleases();
   }
 
   /* A note is rendered as text only — never as markup. Long notes collapse to
@@ -3023,7 +3152,7 @@
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Hostnames"), el("div", { class: "card-head-actions" }, addBtn)));
     addBtn.addEventListener("click", openAddHostnameDialog);
     var tableWrap = el("div", { class: "table-wrap" });
-    var table = el("table", { class: "table" });
+    var table = el("table", { class: "table hostnames-table" });
     table.appendChild(el("thead", null, el("tr", null, el("th", null, "Hostname"), el("th", null, "Kind"), el("th", { class: "sort-blank" }, ""))));
     var tbody = el("tbody", null);
     (app.hostnames || []).forEach(function (h) {
@@ -3062,7 +3191,7 @@
       var nameCell = el("td", { class: "mono" }, appHostnameLink(h.hostname));
       if (h.primary) nameCell.appendChild(document.createTextNode(" "));
       if (h.primary) nameCell.appendChild(badge("primary", "info"));
-      tbody.appendChild(el("tr", null, nameCell, el("td", null, kind), el("td", null, actions)));
+      tbody.appendChild(el("tr", null, nameCell, el("td", null, kind), el("td", { class: "row-actions" }, actions)));
     });
     table.appendChild(tbody);
     tableWrap.appendChild(table);

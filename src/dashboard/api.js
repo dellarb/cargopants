@@ -741,6 +741,114 @@
     return "Every " + c.days.slice().sort().map(function (n) { return WEEKDAY_NAMES[n].slice(0, 3); }).join(", ") + " at " + time;
   }
 
+  /* An app's own scheduled jobs (PocketBase cronAdd). PocketBase evaluates them in UTC and
+     a moment is due only when every field matches (day of month AND weekday, unlike
+     classic cron), so the next run here follows the same rule. Returns epoch ms or null
+     for an expression this reader cannot parse or that never fires within ~5 years. */
+  var CRON_MACROS = {
+    "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@hourly": "0 * * * *",
+  };
+
+  function cronField(text, min, max) {
+    var set = {};
+    var ok = String(text).split(",").every(function (part) {
+      var m = /^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/.exec(part);
+      if (!m) return false;
+      var lo = min;
+      var hi = max;
+      if (m[1] !== "*") {
+        var range = m[1].split("-").map(Number);
+        lo = range[0];
+        hi = range.length > 1 ? range[1] : (m[2] ? max : range[0]);
+      }
+      var step = m[2] ? +m[2] : 1;
+      if (lo < min || hi > max || lo > hi || step < 1) return false;
+      for (var v = lo; v <= hi; v += step) set[v] = true;
+      return true;
+    });
+    return ok ? set : null;
+  }
+
+  function parseCron(expr) {
+    var raw = String(expr || "").trim().replace(/\s+/g, " ");
+    var parts = (CRON_MACROS[raw] || raw).split(" ");
+    if (parts.length !== 5) return null;
+    var limits = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 6]];
+    var fields = parts.map(function (p, i) { return cronField(p, limits[i][0], limits[i][1]); });
+    return fields.every(Boolean) ? { minute: fields[0], hour: fields[1], dom: fields[2], month: fields[3], dow: fields[4] } : null;
+  }
+
+  function nextCronRun(expr, fromMs) {
+    var c = parseCron(expr);
+    if (!c) return null;
+    var d = new Date(Math.floor((fromMs === undefined ? Date.now() : fromMs) / 60000) * 60000 + 60000);
+    var limit = d.getTime() + 5 * 366 * 86400000;
+    while (d.getTime() <= limit) {
+      if (!c.month[d.getUTCMonth() + 1]) {
+        d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+      } else if (!c.dom[d.getUTCDate()] || !c.dow[d.getUTCDay()]) {
+        d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
+      } else if (!c.hour[d.getUTCHours()]) {
+        d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours() + 1));
+      } else if (!c.minute[d.getUTCMinutes()]) {
+        d = new Date(d.getTime() + 60000);
+      } else {
+        return d.getTime();
+      }
+    }
+    return null;
+  }
+
+  /* A job's schedule in words, in UTC (the zone PocketBase runs jobs in). */
+  function describeJobSchedule(expr) {
+    if (!parseCron(expr)) return "Unrecognised schedule";
+    var text = describeCron(expr);
+    if (/^Custom schedule/.test(text)) return "Custom schedule";
+    return /\d\d:\d\d$/.test(text) ? text + " UTC" : text;
+  }
+
+  // Time until a moment: "in under a minute", "in 12 min", "in 3 h 5 min", "in 2 days 4 h".
+  function formatUntil(ms, now) {
+    if (ms === null || ms === undefined || !isFinite(ms)) return "—";
+    var secs = Math.floor((ms - (now === undefined ? Date.now() : now)) / 1000);
+    if (secs < 60) return "in under a minute";
+    var mins = Math.floor(secs / 60);
+    if (mins < 60) return "in " + mins + " min";
+    var hours = Math.floor(mins / 60);
+    var restMins = mins % 60;
+    if (hours < 24) return "in " + hours + " h" + (restMins ? " " + restMins + " min" : "");
+    var days = Math.floor(hours / 24);
+    var restHours = hours % 24;
+    return "in " + days + (days === 1 ? " day" : " days") + (restHours && days < 30 ? " " + restHours + " h" : "");
+  }
+
+  // Seconds as a compact duration: "45 s", "12 min", "3 h 5 min", "2 days 4 h".
+  function formatDuration(seconds) {
+    if (seconds === null || seconds === undefined || !isFinite(seconds) || seconds < 0) return "—";
+    var s = Math.floor(seconds);
+    if (s < 60) return s + " s";
+    var mins = Math.floor(s / 60);
+    if (mins < 60) return mins + " min";
+    var hours = Math.floor(mins / 60);
+    if (hours < 24) return hours + " h" + (mins % 60 ? " " + (mins % 60) + " min" : "");
+    var days = Math.floor(hours / 24);
+    return days + (days === 1 ? " day" : " days") + (hours % 24 ? " " + (hours % 24) + " h" : "");
+  }
+
+  /* The one reading of an app's runtime, shared by the Apps table and the app header:
+     the word, its colour, and the qualifier shown beside it ("undeployed", "Start failed"). */
+  function runtimeStatus(st) {
+    var s = st || {};
+    var off = s.mode === "disabled";
+    var kind = off ? "bad" : s.runtime === "running" && s.health === "ok" ? "ok" : "";
+    var detail = s.lifecycle === "deployed" ? "" : s.lifecycle || "";
+    if (s.health === "start_failed" || s.health === "degraded") {
+      detail = [detail, s.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
+    }
+    return { text: off ? "disabled" : s.runtime || "unknown", kind: kind, detail: detail };
+  }
+
   /* Schedule and history times shown on the host's clock (the one cron expressions are read
      in), not the browser's: "15 Dec 2026, 02:00". `offsetSeconds` is the host's UTC offset. */
   function formatHostTime(iso, offsetSeconds) {
@@ -942,6 +1050,11 @@
     cronFromCalendar: cronFromCalendar,
     calendarFromCron: calendarFromCron,
     describeCron: describeCron,
+    nextCronRun: nextCronRun,
+    describeJobSchedule: describeJobSchedule,
+    formatUntil: formatUntil,
+    formatDuration: formatDuration,
+    runtimeStatus: runtimeStatus,
     selectionSummary: selectionSummary,
     formatHostTime: formatHostTime,
     WEEKDAY_NAMES: WEEKDAY_NAMES,

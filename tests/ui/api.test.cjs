@@ -688,3 +688,42 @@ test("extension operations report their invocation modes and workspace access (D
   assert.equal(api.extensionInvocation({ invocation: ["workspace"], workspace: { access: ["read_write"], inputs: [], outputs: [], process: "together" } }).access, "read-write in place");
   assert.equal(api.extensionInvocation({}).modes, "Inline");
 });
+
+test("an app's scheduled jobs: next run in UTC, PocketBase's all-fields-match rule", () => {
+  const from = Date.UTC(2026, 11, 18, 14, 2, 30); // Fri 18 Dec 2026 14:02:30 UTC
+  const next = (expr) => { const t = api.nextCronRun(expr, from); return t === null ? null : new Date(t).toISOString(); };
+  assert.equal(next("*/5 * * * *"), "2026-12-18T14:05:00.000Z");
+  assert.equal(next("0 * * * *"), "2026-12-18T15:00:00.000Z");
+  assert.equal(next("17 3 * * *"), "2026-12-19T03:17:00.000Z");
+  assert.equal(next("30 9 * * 1"), "2026-12-21T09:30:00.000Z");
+  assert.equal(next("@yearly"), "2027-01-01T00:00:00.000Z");
+  assert.equal(next("0 0 1-7 * 1"), "2027-01-04T00:00:00.000Z", "day of month AND weekday");
+  assert.equal(next("0 9-17/4 * * *"), "2026-12-18T17:00:00.000Z", "9, 13, 17");
+  assert.equal(next("3 14 * * *"), "2026-12-18T14:03:00.000Z", "a minute later today");
+  assert.equal(next("0 0 31 2 *"), null, "never fires");
+  for (const bad of ["", "nonsense", "61 * * * *", "* * * *", "0 0 * * 7"]) assert.equal(api.nextCronRun(bad, from), null, bad);
+  assert.equal(api.describeJobSchedule("17 3 * * *"), "Every day at 03:17 UTC");
+  assert.equal(api.describeJobSchedule("*/5 * * * *"), "Every 5 minutes");
+  assert.equal(api.describeJobSchedule("0 * * * *"), "Every hour, on the hour");
+  assert.equal(api.describeJobSchedule("0 0 1-7 * 1"), "Custom schedule");
+  assert.equal(api.describeJobSchedule("bogus"), "Unrecognised schedule");
+});
+
+test("durations read in two units at most", () => {
+  const now = 1_000_000_000_000;
+  assert.equal(api.formatUntil(now + 20_000, now), "in under a minute");
+  assert.equal(api.formatUntil(now + 12 * 60_000, now), "in 12 min");
+  assert.equal(api.formatUntil(now + (3 * 60 + 5) * 60_000, now), "in 3 h 5 min");
+  assert.equal(api.formatUntil(now + (52 * 60) * 60_000, now), "in 2 days 4 h");
+  assert.equal(api.formatUntil(null, now), "—");
+  assert.equal(api.formatDuration(45), "45 s");
+  assert.equal(api.formatDuration(3 * 3600 + 300), "3 h 5 min");
+  assert.equal(api.formatDuration(86400), "1 day");
+  assert.equal(api.formatDuration(null), "—");
+});
+
+test("one runtime status reading for the Apps table and the app header", () => {
+  assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "ok", lifecycle: "deployed" }), { text: "running", kind: "ok", detail: "" });
+  assert.deepEqual(api.runtimeStatus({ mode: "disabled", runtime: "stopped", health: "ok", lifecycle: "deployed" }), { text: "disabled", kind: "bad", detail: "" });
+  assert.deepEqual(api.runtimeStatus({ mode: "on-demand", runtime: "stopped", health: "start_failed", lifecycle: "undeployed" }), { text: "stopped", kind: "", detail: "undeployed · Start failed" });
+});
