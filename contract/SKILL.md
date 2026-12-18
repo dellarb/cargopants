@@ -529,8 +529,14 @@ operation on the same app is running: wait and re-read state.
   access. In a serving hook, use `$os.getenv("PLATFORM_EXTENSION_URL")` as the
   base for `GET /v1/extensions` (use a feature only when `effective` is true)
   and `POST /v1/extensions/pdfium/render.page` (multipart file `document` and
-  text `options` such as `{"page":1,"scale":1}`, returns PNG). No egress or key
-  required. Keep this channel private. Grants stay local on restore.
+  text `options` such as `{"page":1,"scale":1}`, returns PNG). A second bundled
+  extension, `office-oxide` (experimental, D96), reads DOC/DOCX/XLS/XLSX/PPT/PPTX
+  through the same channel (`POST /v1/extensions/office-oxide/text.extract` with
+  `document`, optional `options`; also `document.info`, `text.markdown`,
+  `structure.get`, `paragraphs.list`, `tables.list`, `sheets.list`,
+  `spreadsheet.cells`, `slides.list`, `images.list`, `images.extract`); it has
+  its own grant and declaration, and a PDFium grant never implies it. No egress
+  or key required. Keep this channel private. Grants stay local on restore.
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS

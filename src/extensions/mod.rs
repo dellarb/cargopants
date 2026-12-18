@@ -283,44 +283,180 @@ const PDF_OPERATIONS: &[Operation] = &[
     ),
 ];
 
+const OFFICE_OPERATIONS: &[Operation] = &[
+    op(
+        "document.info",
+        "Format, metadata, sections (pages, sheets, slides), flags, warnings and damage",
+        Output::Json,
+        10,
+    ),
+    op(
+        "text.extract",
+        "Plain text of the whole document, form-feed separated at section boundaries",
+        Output::Json,
+        30,
+    ),
+    op(
+        "text.markdown",
+        "Markdown: headings, tables, lists, notes and other structure preserved",
+        Output::Json,
+        30,
+    ),
+    op(
+        "structure.get",
+        "Structured content: headings, paragraphs, tables, lists, notes as bounded elements",
+        Output::Json,
+        30,
+    ),
+    op(
+        "paragraphs.list",
+        "Headings and paragraphs, filterable by section and paged",
+        Output::Json,
+        30,
+    ),
+    op(
+        "tables.list",
+        "Tables with rows, cells, spans and spreadsheet cell types, filterable and paged",
+        Output::Json,
+        30,
+    ),
+    op(
+        "sheets.list",
+        "Worksheet, chart, macro and dialog sheets of a workbook",
+        Output::Json,
+        30,
+    ),
+    op(
+        "spreadsheet.cells",
+        "One worksheet's cells: text, type, raw number, format, formula text (never calculated)",
+        Output::Json,
+        30,
+    ),
+    op(
+        "slides.list",
+        "Slides of a presentation with title, text and speaker notes",
+        Output::Json,
+        30,
+    ),
+    op(
+        "images.list",
+        "Embedded and linked images with alt text, type, size and position in the document",
+        Output::Json,
+        30,
+    ),
+    op(
+        "images.extract",
+        "One embedded image's stored bytes as inert data (PNG or JPEG typed, else octet-stream)",
+        Output::Bytes,
+        30,
+    ),
+];
+
 const MIB: usize = 1024 * 1024;
 
 /// The production catalogue. Only extensions whose worker the image really bundles belong here.
-pub static CATALOGUE: &[Extension] = &[Extension {
-    id: "pdfium",
-    name: "PDFium",
-    description: "PDF document inspection, extraction and rendering.",
-    version: "1.0.0",
-    engine: "PDFium",
-    // Kept equal to `pdfium.lock` by a unit test.
-    engine_version: "chromium/8206",
-    upstream_url: "https://pdfium.googlesource.com/pdfium/",
-    licence: "BSD-3-Clause",
-    formats: &[Format {
-        name: "PDF",
-        mime: "application/pdf",
-    }],
-    architectures: &["amd64", "arm64"],
-    experimental: false,
-    dir: "pdfium",
-    worker: "pdfium-worker",
-    files: &["libpdfium.so"],
-    limits: Limits {
-        max_input_bytes: 32 * MIB,
-        max_output_bytes: 16 * MIB,
-        memory_bytes: 1536 * MIB as u64,
-        max_concurrency: 2,
-        engine: &[
-            ("max_document_pages", 5000),
-            ("max_pages_per_call", 100),
-            ("max_pixels", 16 * 1024 * 1024),
-            ("max_dimension", 8192),
-            ("max_nodes", 20_000),
-            ("max_coordinate_chars", 50_000),
-        ],
+pub static CATALOGUE: &[Extension] = &[
+    Extension {
+        id: "pdfium",
+        name: "PDFium",
+        description: "PDF document inspection, extraction and rendering.",
+        version: "1.0.0",
+        engine: "PDFium",
+        // Kept equal to `pdfium.lock` by a unit test.
+        engine_version: "chromium/8206",
+        upstream_url: "https://pdfium.googlesource.com/pdfium/",
+        licence: "BSD-3-Clause",
+        formats: &[Format {
+            name: "PDF",
+            mime: "application/pdf",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: false,
+        dir: "pdfium",
+        worker: "pdfium-worker",
+        files: &["libpdfium.so"],
+        limits: Limits {
+            max_input_bytes: 32 * MIB,
+            max_output_bytes: 16 * MIB,
+            memory_bytes: 1536 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_document_pages", 5000),
+                ("max_pages_per_call", 100),
+                ("max_pixels", 16 * 1024 * 1024),
+                ("max_dimension", 8192),
+                ("max_nodes", 20_000),
+                ("max_coordinate_chars", 50_000),
+            ],
+        },
+        operations: PDF_OPERATIONS,
     },
-    operations: PDF_OPERATIONS,
-}];
+    Extension {
+        id: "office-oxide",
+        name: "Office Oxide",
+        description: "Microsoft Office document inspection and extraction (DOC, DOCX, XLS, XLSX, PPT, PPTX).",
+        version: "1.0.0",
+        engine: "Office Oxide",
+        // Kept equal to `office-oxide.lock` by a unit test.
+        engine_version: "5f4ce46a4e66ea5159b0728d06936de287d507c6",
+        upstream_url: "https://github.com/yfedoseev/office_oxide",
+        licence: "MIT OR Apache-2.0",
+        formats: &[
+            Format {
+                name: "DOC",
+                mime: "application/msword",
+            },
+            Format {
+                name: "DOCX",
+                mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            },
+            Format {
+                name: "XLS",
+                mime: "application/vnd.ms-excel",
+            },
+            Format {
+                name: "XLSX",
+                mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            },
+            Format {
+                name: "PPT",
+                mime: "application/vnd.ms-powerpoint",
+            },
+            Format {
+                name: "PPTX",
+                mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            },
+        ],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "office-oxide",
+        worker: "office-oxide-worker",
+        // A self-contained native executable: nothing beside it is loaded at run time.
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 50 * MIB,
+            max_output_bytes: 50 * MIB,
+            memory_bytes: 256 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_package_bytes", 256 * MIB as u64),
+                ("max_part_bytes", 64 * MIB as u64),
+                ("max_package_entries", 20_000),
+                ("max_inflate_ratio", 100),
+                ("max_embedded_depth", 1),
+                ("max_embedded_packages", 8),
+                ("max_text_chars", 8 * MIB as u64),
+                ("max_memory_bytes", 96 * MIB as u64),
+                ("max_sections", 500),
+                ("max_units", 20_000),
+                ("max_nodes", 50_000),
+                ("max_text_output_chars", 4 * MIB as u64),
+                ("max_image_bytes", 8 * MIB as u64),
+            ],
+        },
+        operations: OFFICE_OPERATIONS,
+    },
+];
 
 pub fn find(id: &str) -> Option<&'static Extension> {
     CATALOGUE.iter().find(|a| a.id == id)
@@ -401,6 +537,9 @@ impl CallError {
                         (StatusCode::UNPROCESSABLE_ENTITY, "encrypted_document")
                     }
                     "page_out_of_range" => (StatusCode::UNPROCESSABLE_ENTITY, "page_out_of_range"),
+                    "section_out_of_range" => {
+                        (StatusCode::UNPROCESSABLE_ENTITY, "section_out_of_range")
+                    }
                     "not_found" => (StatusCode::NOT_FOUND, "not_found"),
                     "limit_exceeded" => (StatusCode::UNPROCESSABLE_ENTITY, "limit_exceeded"),
                     "malformed_request" => (StatusCode::BAD_REQUEST, "malformed_input"),
@@ -513,7 +652,53 @@ mod tests {
     #[test]
     fn the_production_catalogue_holds_only_bundled_extensions() {
         let ids: Vec<&str> = CATALOGUE.iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["pdfium"], "only bundled workers are registered");
+        assert_eq!(
+            ids,
+            ["pdfium", "office-oxide"],
+            "only bundled workers are registered"
+        );
+    }
+
+    #[test]
+    fn the_office_oxide_revision_matches_the_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../office-oxide.lock")).unwrap();
+        assert_eq!(
+            find("office-oxide").unwrap().engine_version,
+            lock["revision"]
+        );
+        assert_eq!(
+            find("office-oxide").unwrap().engine_version,
+            lock["revision"]
+        );
+    }
+
+    #[test]
+    fn office_oxide_is_experimental_and_declares_its_formats_and_operations() {
+        let o = find("office-oxide").unwrap();
+        assert!(o.experimental);
+        let names: Vec<&str> = o.formats.iter().map(|f| f.name).collect();
+        assert_eq!(names, ["DOC", "DOCX", "XLS", "XLSX", "PPT", "PPTX"]);
+        assert_eq!(o.licence, "MIT OR Apache-2.0");
+        let ops: Vec<&str> = o.operations.iter().map(|op| op.name).collect();
+        assert_eq!(
+            ops,
+            [
+                "document.info",
+                "text.extract",
+                "text.markdown",
+                "structure.get",
+                "paragraphs.list",
+                "tables.list",
+                "sheets.list",
+                "spreadsheet.cells",
+                "slides.list",
+                "images.list",
+                "images.extract",
+            ]
+        );
+        assert_eq!(o.limits.max_input_bytes, 50 * MIB);
+        assert_eq!(o.limits.max_output_bytes, 50 * MIB);
+        assert_eq!(o.limits.memory_bytes, 768 * MIB as u64);
     }
 
     #[test]
@@ -539,6 +724,41 @@ mod tests {
             for (name, _) in a.limits.engine {
                 assert!(!["max_input_bytes", "max_output_bytes"].contains(name));
             }
+        }
+    }
+
+    #[test]
+    fn office_oxide_worker_receives_the_limits_it_was_built_for() {
+        let v = find("office-oxide").unwrap().limits.to_worker();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "max_embedded_depth",
+                "max_embedded_packages",
+                "max_image_bytes",
+                "max_inflate_ratio",
+                "max_input_bytes",
+                "max_memory_bytes",
+                "max_nodes",
+                "max_output_bytes",
+                "max_package_bytes",
+                "max_package_entries",
+                "max_part_bytes",
+                "max_sections",
+                "max_text_chars",
+                "max_text_output_chars",
+                "max_units",
+            ]
+        );
+        // The worker's own Limits struct accepts exactly these names.
+        let src = include_str!("../../extensions/office-oxide/src/lib.rs");
+        for key in keys {
+            assert!(
+                src.contains(&format!("pub {key}:")),
+                "the worker's Limits has no field {key}"
+            );
         }
     }
 
@@ -581,6 +801,8 @@ mod tests {
         let text = v.to_string();
         assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
         assert!(!text.contains("libpdfium"));
+        let text = find("office-oxide").unwrap().describe().to_string();
+        assert!(!text.contains("libexec") && !text.contains("office-oxide-worker"));
     }
 
     #[test]

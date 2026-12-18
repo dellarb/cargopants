@@ -312,16 +312,20 @@ and the active release's declaration before upload and again before dispatch.
 Staging, import and restore cannot confer a grant; an approved grant is written
 only in the transaction that activates the release it was approved for.
 
-PDFium processes hostile bytes outside the gateway and PocketBase. Each
-call gets a separate UID/GID, cleared environment, no capabilities, no
-network sockets, limited resources and a private scratch directory. D49
-applies with the same optional Landlock layer. Without it, world-readable
-image files are visible. Keep secrets out of them. Workers share the host
-kernel and container memory budget. Concurrent calls may compete for RAM
-and the two global slots. The limits bound work but do not ensure fairness.
+PDFium (D95) and Office Oxide (D96) process hostile bytes outside the gateway
+and PocketBase. Each call gets a separate UID/GID, cleared environment, no
+capabilities, no network sockets, limited resources and a private scratch
+directory. D49 applies with the same optional Landlock layer. Without it,
+world-readable image files are visible. Keep secrets out of them. Workers share
+the host kernel and container memory budget. Concurrent calls may compete for
+RAM and the global slots. The limits bound work but do not ensure fairness.
 Memory is bounded per worker with `RLIMIT_AS`, not across the container: no
-cgroup is used, so the container's memory budget must allow the PDFium
-concurrency (two workers). Every call and refusal, every grant change and every
+cgroup is used, so the container's memory budget must allow the concurrency
+(two PDFium workers of up to 1,536 MiB, two Office Oxide workers of up to
+768 MiB each). Office Oxide opens the document from memory only: macros are
+flagged (`has_macros`) and never executed or extracted, links, external
+references, linked images and XML external entities are never fetched or
+resolved, formulas are never calculated, and nothing is written to disk. Every call and refusal, every grant change and every
 host enablement change is a lifecycle entry in the app's log (no content or
 options), so a hook's use is reviewable. The log is bounded and clearable by
 the host, so it is a record of use, not tamper-proof evidence.

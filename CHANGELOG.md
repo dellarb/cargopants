@@ -3,7 +3,20 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D95)
+## V1 candidate (decisions D1–D96)
+
+- **Office Oxide: the second trusted extension (D96).** `office-oxide` (experimental) is bundled
+  beside `pdfium` and reads DOC, DOCX, XLS, XLSX, PPT and PPTX through the same private channel,
+  grants, declarations, promotion approval and dashboard. Its native Rust worker
+  (`extensions/office-oxide`) is built from a pinned, SHA-256-verified Office Oxide source
+  revision (`office-oxide.lock`, `scripts/fetch-office-oxide.sh`; MIT OR Apache-2.0). Operations:
+  `document.info`, `text.extract`, `text.markdown`, `structure.get`, `paragraphs.list`,
+  `tables.list`, `sheets.list`, `spreadsheet.cells`, `slides.list`, `images.list` and
+  `images.extract`. 50 MiB input/output, 768 MiB address space, two calls at once, 30 s per
+  operation; documents over a limit are cut with warnings, never crashed. Macros are flagged and
+  never run; links, external references and entities are never fetched; formulas are not
+  calculated. `section_out_of_range` joins the `422` document codes. See
+  [Trusted extensions](docs/extensions.md).
 
 - **Breaking:** trusted add-ons become trusted extensions (D95, supersedes D94). The PDF Reader
   add-on is now the `pdfium` extension: apps call `PLATFORM_EXTENSION_URL` and

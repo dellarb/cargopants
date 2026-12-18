@@ -507,4 +507,41 @@ mod tests {
         std::os::unix::fs::symlink(worker, library).unwrap();
         assert!(runner.check(extension).is_err());
     }
+
+    #[test]
+    fn office_oxide_worker_is_checked_like_pdfium_and_fails_closed_without_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let extension = crate::extensions::find("office-oxide").unwrap();
+        let bundle = root.join("bundle");
+        let dir = bundle.join(extension.dir);
+        let worker = dir.join(extension.worker);
+        let launcher = root.join("launcher");
+        fs::create_dir_all(&dir).unwrap();
+        for file in [&worker, &launcher] {
+            fs::write(file, []).unwrap();
+        }
+        for path in [&bundle, &dir, &worker, &launcher] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut runner = Runner::new(
+            root.into(),
+            bundle.clone(),
+            launcher.clone(),
+            Isolation::decide(Mode::Standard, Landlock::TooOld(4), false).unwrap(),
+        );
+        runner.identities = true;
+        runner.prepare().unwrap();
+        runner.prepared = true;
+        assert_eq!(runner.check(extension).unwrap(), worker);
+        // A writable worker is refused: fails closed with a reason an operator can act on.
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o775)).unwrap();
+        let err = runner.check(extension).unwrap_err();
+        assert!(err.contains("Office Oxide"), "{err}");
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+        // No bundled file to protect, so removing the worker is the missing-bundle refusal.
+        fs::remove_file(&worker).unwrap();
+        let err = runner.check(extension).unwrap_err();
+        assert!(err.contains("not bundled"), "{err}");
+    }
 }

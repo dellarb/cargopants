@@ -3741,7 +3741,7 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   bundled file it loads, its operations and output types, and its limits: shared
   input, output, memory and concurrency bounds plus the extension's own typed limits.
   The production catalogue holds only extensions whose worker the image bundles;
-  PDFium is the only one. No installation, executable upload, manifest-driven command,
+  it holds PDFium and, since D96, Office Oxide. No installation, executable upload, manifest-driven command,
   shell, arbitrary path, environment or isolation setting reaches any API. The
   catalogue never exposes a path, executable or isolation detail.
 - **Effective access** for one call needs, in this order: the extension is registered
@@ -3803,3 +3803,45 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   promotion approval) and host enablement changes are lifecycle entries in each
   affected app's log. Never logged: document bytes, file names, option names or
   values, results, worker stderr. No separate store, event kind or notification.
+
+### D96 — Office Oxide: the second trusted extension (amends D95)
+
+- **Registration.** `office-oxide` (display name "Office Oxide", experimental) is the
+  second entry in the production catalogue beside `pdfium`; the catalogue, grants,
+  declarations, promotion approval, private channel and dashboard are unchanged. It
+  reads DOC, DOCX, XLS, XLSX, PPT and PPTX. Upstream is `yfedoseev/office_oxide`,
+  pinned to one reviewed revision (`office-oxide.lock`, SHA-256-verified source
+  archive, `scripts/fetch-office-oxide.sh`), licensed MIT OR Apache-2.0 with
+  `default-features = false` (no Python/WASM bindings, no `default-password`
+  decryption: encrypted documents answer the `encrypted_document` code). Its worker is a
+  native compiled Rust executable (`extensions/office-oxide`, `office-oxide-worker`)
+  built into the image; nothing is downloaded at run time.
+- **Operations.** `document.info`, `text.extract`, `text.markdown`, `structure.get`,
+  `paragraphs.list`, `tables.list`, `sheets.list`, `spreadsheet.cells`,
+  `slides.list`, `images.list` (JSON) and `images.extract` (inert bytes:
+  `image/png`, `image/jpeg` or `application/octet-stream`). All go through the same
+  `POST /v1/extensions/{extension}/{operation}` multipart channel and the same
+  authorization order as PDFium; one request is one document in, one result out.
+- **Limits.** Per call: 50 MiB input, 50 MiB output, 768 MiB address space (measured:
+  a 1.8 MB dense workbook peaks near 390 MiB resident and 256 MiB aborted it), two
+  calls at once across the host, 30 s per operation. Office Oxide's own bounds are the
+  registered typed limits: 256 MiB decompressed per package, 64 MiB per part, 20,000
+  entries, inflate ratio 100, embedded-package depth 1 (8 packages), 8 Mi characters
+  of multiplied text, 96 MiB memory budget, 500 sections, 20,000 text units, 50,000
+  structured nodes, 4 Mi characters of structured text and 8 MiB per extracted image.
+  A document beyond a bound is cut, not failed, with `warnings`, `text_truncated`,
+  `damage` and `elements_truncated`/`truncated`/`more` saying what was left out;
+  `strict: true` on a text operation turns an incomplete result into the
+  `limit_exceeded` code.
+- **Passive by construction.** The document arrives as bytes and is opened from
+  memory; macros are flagged (`has_macros`), never executed or extracted; links,
+  external references, linked images and XML external entities are never fetched or
+  resolved; formula text is reported, never calculated; embedded files are not
+  extracted; nothing is written to disk and no socket of any family is opened. The
+  existing extension isolation (separate identity, seccomp, `RLIMIT_AS`, `RLIMIT_CPU`,
+  `RLIMIT_FSIZE` 0, no inherited environment, optional Landlock) applies unchanged,
+  and the worker fails closed if its isolation preflight fails.
+- **No new API surface.** No contract endpoint, schema or error code is added: Office
+  Oxide uses the D95 catalogue and channel, with two Office-specific codes the channel
+  maps already covers (`section_out_of_range` joins `page_out_of_range` as `422`;
+  `not_found` as `404`). Grants for one extension never imply the other.

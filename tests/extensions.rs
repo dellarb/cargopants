@@ -83,7 +83,7 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let list = b["extensions"].as_array().unwrap();
-    assert_eq!(list.len(), 1);
+    assert_eq!(list.len(), 2);
     let e = &list[0];
     assert_eq!(e["id"], "pdfium");
     assert_eq!(e["name"], "PDFium");
@@ -92,8 +92,17 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
     // No bundle in this harness: the preflight fails closed.
     assert_eq!(e["available"], false);
     assert!(e["operations"].as_array().unwrap().len() >= 16);
+    // The second catalogue entry is Office Oxide, experimental, with its own formats.
+    let o = &list[1];
+    assert_eq!(o["id"], "office-oxide");
+    assert_eq!(o["name"], "Office Oxide");
+    assert_eq!(o["experimental"], true);
+    assert_eq!(o["formats"].as_array().unwrap().len(), 6);
+    assert_eq!(o["available"], false);
+    assert_eq!(o["operations"].as_array().unwrap().len(), 11);
     let text = b.to_string();
     assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
+    assert!(!text.contains("office-oxide-worker"));
     let key = admin_key(&h, "alpha").await;
     let (s, b) = h
         .get("/api/v1/extensions", "/api/v1/extensions", Some(&key))
@@ -128,11 +137,17 @@ async fn grants_are_host_only_idempotent_and_reported_per_app() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["extensions"][0]["granted"], true);
     // Unknown IDs and apps.
-    let (s, b) = grant(&h, "alpha", "office-oxide", BOOTSTRAP, true).await;
+    let (s, b) = grant(&h, "alpha", "synthetic-ocr", BOOTSTRAP, true).await;
     assert_eq!(
         (s, code(&b)),
         (StatusCode::NOT_FOUND, "extension_not_found")
     );
+    // The second registered extension is known here too.
+    let (s, b) = grant(&h, "alpha", "office-oxide", BOOTSTRAP, true).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["extension"]["id"], "office-oxide");
+    assert_eq!(grants(&h, "alpha"), ["office-oxide", "pdfium"]);
+    grant(&h, "alpha", "office-oxide", BOOTSTRAP, false).await;
     let (s, b) = grant(&h, "nope", "pdfium", BOOTSTRAP, true).await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
     // Revoke.
@@ -182,7 +197,7 @@ async fn manifests_declare_extensions_with_validated_syntax_and_staging_never_gr
             BOOTSTRAP,
             release_zip(
                 "1",
-                r#", "extensions": {"pdfium": "required", "office-oxide": "optional"}"#,
+                r#", "extensions": {"pdfium": "required", "synthetic-ocr": "optional"}"#,
                 &[],
             ),
         )
@@ -191,7 +206,7 @@ async fn manifests_declare_extensions_with_validated_syntax_and_staging_never_gr
     let ext = &b["release"]["extensions"];
     assert_eq!(ext["status"], "blocked", "{ext}");
     let items = ext["items"].as_array().unwrap();
-    let oxide = items.iter().find(|i| i["id"] == "office-oxide").unwrap();
+    let oxide = items.iter().find(|i| i["id"] == "synthetic-ocr").unwrap();
     assert_eq!(
         (oxide["known"].clone(), oxide["warning"].is_string()),
         (json!(false), true)
@@ -259,7 +274,7 @@ async fn promotion_enforces_requirements_and_host_only_approval() {
         BOOTSTRAP,
         release_zip(
             "unk",
-            r#", "extensions": {"office-oxide": "required"}"#,
+            r#", "extensions": {"synthetic-ocr": "required"}"#,
             &[],
         ),
     )
@@ -269,7 +284,7 @@ async fn promotion_enforces_requirements_and_host_only_approval() {
         (s, code(&b)),
         (StatusCode::CONFLICT, "extension_unavailable")
     );
-    assert_eq!(b["error"]["details"]["unknown"], json!(["office-oxide"]));
+    assert_eq!(b["error"]["details"]["unknown"], json!(["synthetic-ocr"]));
     // A host disablement is reported as such.
     let (s, _) = h
         .send(

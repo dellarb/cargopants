@@ -78,8 +78,8 @@ def deploy(gw, app, version="1", extensions=REQUIRED, approve=True):
     assert s == 200, (s, b)
 
 
-def grant(gw, app, on=True, key=BOOTSTRAP):
-    s, _, b = gw.api("PUT" if on else "DELETE", f"/api/v1/apps/{app}/extensions/pdfium", key=key)
+def grant(gw, app, on=True, key=BOOTSTRAP, extension="pdfium"):
+    s, _, b = gw.api("PUT" if on else "DELETE", f"/api/v1/apps/{app}/extensions/{extension}", key=key)
     assert s == 200, (s, b)
     return b
 
@@ -440,7 +440,13 @@ class Grants(unittest.TestCase):
                 self.assertEqual(s, 200, b)
                 self.assertEqual(self.call_code(gw, "gamma", doc), (403, "extension_not_granted"))
                 cat = gw.host(host_of("gamma"), path="/api/test/extensions")[2]["extensions"]
-                self.assertEqual([(c["id"], c["declared"], c["effective"]) for c in cat], [("pdfium", "optional", False)])
+                self.assertEqual([(c["id"], c["declared"], c["effective"]) for c in cat],
+                                 [("pdfium", "optional", False), ("office-oxide", "optional", False)])
+                # Office Oxide is registered, experimental and available next to PDFium; its own
+                # grants are independent.
+                oxide = cat[1]
+                self.assertEqual((oxide["experimental"], oxide["available"], oxide["granted"]),
+                                 (True, True, False))
 
                 # The host catalogue sees all of it.
                 host = gw.api("GET", "/api/v1/extensions")[2]["extensions"][0]

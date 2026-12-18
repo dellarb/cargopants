@@ -6,12 +6,21 @@ worker process: no network, no app data, no secrets, no persistent worker. The
 host decides which apps may use which extension, and each release declares
 which extensions it needs.
 
-PDFium is the only bundled extension. The image includes its worker and a
-pinned PDFium build without V8 or XFA. Nothing is downloaded at run time. For a
-source build, run `scripts/fetch-pdfium.sh` alongside
-`scripts/fetch-pocketbase.sh` before building the image; the lock records the
-archive digest for each architecture. Licences ship under
-`/usr/local/share/licenses/pdfium`.
+Two extensions are bundled (D95, D96):
+
+- **`pdfium`** — PDF inspection, extraction and rendering. The image includes its
+  worker and a pinned PDFium build without V8 or XFA. Licences ship under
+  `/usr/local/share/licenses/pdfium`.
+- **`office-oxide`** — Microsoft Office document inspection and extraction (DOC,
+  DOCX, XLS, XLSX, PPT, PPTX), experimental. The image includes its native Rust
+  worker built from a pinned, checksum-verified Office Oxide source revision
+  (`office-oxide.lock`). Licences ship under
+  `/usr/local/share/licenses/office-oxide`.
+
+Nothing is downloaded at run time. For a source build, run
+`scripts/fetch-pdfium.sh` and `scripts/fetch-office-oxide.sh` alongside
+`scripts/fetch-pocketbase.sh` before building the image; each lock records the
+digest the fetch verifies.
 
 ## How access works
 
@@ -57,8 +66,7 @@ declaration never grants anything. Declarations are part of the immutable
 release, and an app cannot change them at run time. There are no version
 constraints.
 
-A future release might declare both a required and an optional extension. This
-is only an illustration: `office-oxide` is not bundled.
+A release may declare both bundled extensions, one required and one optional:
 
 ```json
 {"extensions": {"pdfium": "required", "office-oxide": "optional"}}
@@ -205,17 +213,85 @@ For `render.page`, choose at most one of `scale` (0.01–32, default 2), `dpi`
 Optional `background` is `white` or `transparent`. `annotations` defaults to
 true and `grayscale` to false.
 
+## Office Oxide operations
+
+Office Oxide reads DOC, DOCX, XLS, XLSX, PPT and PPTX. The file name is never sent
+or trusted: the format is identified from the bytes. Each call takes one document
+and returns one result; no document handle survives a call. Results are bounded:
+a document beyond a limit is cut, not failed, and says so in `warnings`,
+`text_truncated`, `damage` and, for structured results, `truncated`/`more`.
+
+| Operation | Options and result | Seconds |
+| --- | --- | ---: |
+| `document.info` | Format, metadata, sections (pages, sheets, slides), flags (`has_macros`, `has_digital_signature`, …), warnings and damage. No options | 10 |
+| `text.extract` | Plain text of the whole document; a form feed (`\u{c}`) marks a page, worksheet or slide boundary. Optional `include_hidden`, `include_deleted`, `strict` | 30 |
+| `text.markdown` | Markdown with headings, tables, lists and notes preserved. Optional `include_hidden`, `include_deleted`, `strict`, `embed_images` (off by default: images are alt text only) | 30 |
+| `structure.get` | Bounded structured content (see below). Optional `max_elements` | 30 |
+| `paragraphs.list` | Headings and paragraphs. Optional `section`, `in_table`, `offset`, `limit`, `include_hidden`, `include_deleted` | 30 |
+| `tables.list` | Tables with rows, cells, spans, spreadsheet cell types and formula text. Same filter and paging options | 30 |
+| `sheets.list` | A workbook's sheets: index, name, kind (`worksheet`, `chart`, `macro`, `dialog`), hidden, row count, and the defined names. XLS/XLSX only | 30 |
+| `spreadsheet.cells` | One sheet's cells. Options `sheet` (default 0), `first_row`/`last_row`, `first_column`/`last_column`, `offset`, `limit`. Each cell: `row`, `column`, `reference`, `text`, `data_type`, `raw_number`, `number_format`, `formula` (text only, never calculated), spans. XLS/XLSX only | 30 |
+| `slides.list` | A presentation's slides: `index`, `title`, `text`, `notes` (speaker notes), `hidden` and counts. Options `notes`, `offset`, `limit`. PPT/PPTX only | 30 |
+| `images.list` | Embedded and linked images in document order: `index`, `section`, `alt_text`, `format`, `size`, `pixel_width`/`pixel_height`, `has_bytes`, `source_url` (linked, never fetched). Options `section`, `offset`, `limit` | 30 |
+| `images.extract` | Required `index`. One embedded image's stored bytes: `image/png`, `image/jpeg`, else `application/octet-stream`. A linked image is `404 not_found` | 30 |
+
+`structure.get` returns `sections` (index, title, kind, `element_count`, `hidden`,
+`has_speaker_notes`) and `elements`, a flattened walk in document order where each
+element is a typed object: `heading` (`level`, `text`, `runs`), `paragraph` (`text`,
+`runs`, `style`), `table` (`row_count`, rows of cells with `text`, spans, `data_type`,
+`formula`), `list` (`ordered`, `items`, `nested`), `image` (alt text, format), `list`,
+`text_box`, `footnote`/`endnote` (id, marker, author, text), `code_block`,
+`thematic_break`, `page_break`, `column_break`, `shape`, and `speaker_notes`.
+`runs` carry `text` with `bold`, `italic`, `strikethrough`, `underline` and
+`hyperlink` (described, never followed). The element set is a bounded projection:
+`elements_truncated`, `text_truncated` and `warnings` say what was cut.
+
+For a spreadsheet, `spreadsheet.cells` returns the cells as the document stores
+them: `text` is the displayed text, `data_type` is `text`, `number`, `date`,
+`boolean` or `error`, `raw_number` is the underlying number (an Excel date serial
+for a date), and `formula` is the formula text beside its cached value. Nothing is
+calculated: a cell without a cached value has no `text`. Cell text is returned
+verbatim as data; a string such as `=HYPERLINK(...)` is never evaluated, and a
+caller that writes cell text into a new file is responsible for escaping it.
+
+For a presentation, `slides.list` includes speaker notes as `notes` and reports
+`hidden` slides. For a word-processing document, `structure.get`,
+`paragraphs.list` and `tables.list` cover headings, paragraphs, tables, lists,
+text boxes and notes.
+
+`document.info` metadata includes title, author, subject, keywords, description,
+category, company, manager, created/modified, revision, content status, language,
+custom properties, defined names and the `has_macros` and `has_digital_signature`
+flags. A macro-enabled file (DOCM, XLSM, PPTM) is read as its base format; its
+macros are flagged, never executed or extracted. An embedded attachment is not
+extracted as a file (PDFium's `attachments.extract` has no Office equivalent).
+
 ## Limits and failures
 
 The private channel allows four connections per worker and 64 overall. Excess
-connections can reset. Two PDFium calls may run across the gateway, including
-uploads. There is no queue. Uploads have 30 seconds, 32 MiB for the PDF,
-16 KiB for options and 64 KiB extra for multipart framing. Output is limited to
-16 MiB. PDFium's own limits are 5,000 document pages, 100 selected pages, 8,192
-pixels per side, 16,777,216 pixels per image, 20,000 nodes and 50,000
-coordinate characters. The operator can lower execution deadlines with
-`<ENV>_EXTENSION_TIMEOUT_SECONDS`. Allow for upload time and the calling hook's
-own timeout.
+connections can reset. Two calls of one extension may run across the gateway,
+including uploads. There is no queue. Uploads have 30 seconds, 16 KiB for
+options and 64 KiB extra for multipart framing. The operator can lower execution
+deadlines with `<ENV>_EXTENSION_TIMEOUT_SECONDS`. Allow for upload time and the
+calling hook's own timeout.
+
+PDFium: 32 MiB input, 16 MiB output, 1,536 MiB address space, and its own limits
+of 5,000 document pages, 100 selected pages, 8,192 pixels per side, 16,777,216
+pixels per image, 20,000 nodes and 50,000 coordinate characters.
+
+Office Oxide: 50 MiB input, 50 MiB output, 768 MiB address space, 30 seconds per
+operation (its operations allow up to 30 s). The address-space ceiling is 768 MiB
+rather than 256 MiB because a measured 1.8 MB dense workbook (20,000 rows x 20
+cells) peaks near 390 MiB resident and aborts under 256 MiB; two Office Oxide calls
+at once stay within the container's memory budget beside PDFium's two. Its own bounds are the registered
+typed limits: 256 MiB decompressed per OOXML package, 64 MiB per part, 20,000
+entries, inflate ratio 100, embedded-package depth 1 (8 packages per document),
+8 Mi characters of multiplied text (spreadsheet cell fan-out, shared headers and
+notes), a 96 MiB memory budget, 500 sections, 20,000 text units, 50,000
+structured nodes, 4 Mi characters of structured text and 8 MiB per extracted
+image. A document over one of these is cut, never failed, with the cut reported;
+`strict: true` on `text.extract` or `text.markdown` turns an incomplete result
+into the `limit_exceeded` refusal (HTTP 422).
 
 Read `error.code` and `error.message` on a refused operation.
 
@@ -225,16 +301,16 @@ Read `error.code` and `error.message` on a refused operation.
 | 403 | `extension_disabled`, `extension_not_granted`, `extension_not_declared` |
 | 404 | `unknown_extension`, `unsupported_operation`, `not_found` |
 | 408, 413 | `request_timeout`, `input_too_large` respectively |
-| 422 | `malformed_document`, `encrypted_document`, `page_out_of_range`, `limit_exceeded` |
+| 422 | `malformed_document`, `encrypted_document`, `page_out_of_range`, `section_out_of_range`, `limit_exceeded` |
 | 429 | `busy`. Retry after the indicated delay |
 | 502, 503, 504 | `worker_failed`, `extension_unavailable`, `timeout` respectively |
 
 ## Security boundary
 
 Each call runs in a fresh process with its own identity (outside the app
-range), its own scratch directory, a 1,536 MiB address-space limit, a CPU
-limit, no sockets of any family, no file data written (`RLIMIT_FSIZE` 0),
-no inherited environment and seccomp restrictions. Landlock is added when the
+range), its own scratch directory, an address-space limit (1,536 MiB for PDFium,
+768 MiB for Office Oxide), a CPU limit, no sockets of any family, no file data
+written (`RLIMIT_FSIZE` 0), no inherited environment and seccomp restrictions. Landlock is added when the
 host supports it and is not required. If the worker cannot be isolated, the
 call fails closed and nothing runs. The worker receives bytes over pipes and
 answers over pipes. The gateway discards worker stderr and does not record
@@ -244,9 +320,16 @@ checked to be root-owned and not writable by any other identity before every
 call.
 
 Memory is bounded per worker, not as a total for the container: two PDFium
-calls can use up to about 3 GiB of address space together, beside the apps.
-Size the container accordingly. See the [isolation limits](threat-model.md#trusted-extensions-d95),
-including world-readable image files when Landlock is unavailable.
+calls can use up to about 3 GiB of address space together, and two Office Oxide
+calls up to about 1.5 GiB, beside the apps. Size the container accordingly. See
+the [isolation limits](threat-model.md#trusted-extensions-d95), including
+world-readable image files when Landlock is unavailable.
+
+Office Oxide is passive by construction: the document arrives as bytes and is
+opened from memory, never from a file; macros are flagged, never executed; links,
+external references, linked images and XML external entities are never fetched or
+resolved; formulas are never calculated; nothing is written to disk and no socket
+is opened.
 
 Each call, including a refused one, adds one lifecycle entry to the app's log
 with the extension, operation, status, code, output size and duration. Grant
@@ -272,10 +355,9 @@ without granting anything.
 
 ## Adding an extension
 
-A second extension plugs into the same catalogue, grants, declarations,
-promotion, UI and private API without changing them. Office Oxide
-(`office-oxide`, Microsoft Office document extraction) is the expected next
-one; this outline is all that is decided about it.
+A further extension plugs into the same catalogue, grants, declarations,
+promotion, UI and private API without changing them; Office Oxide (`office-oxide`,
+D96) was added this way.
 
 1. **Dependency.** Pin a reviewed upstream revision with a lock file and a
    checksum-verifying fetch or vendored build, as `pdfium.lock` and
