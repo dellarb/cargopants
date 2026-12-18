@@ -1693,11 +1693,8 @@
         facts.appendChild(item);
         return item;
       }
-      function factLink(href, text) {
-        return el("a", { href: href, class: "mono fact-link" }, text);
-      }
       fact("Release",
-        st.active_version ? factLink(tabHref(a.id, "releases"), st.active_version) : el("span", { class: "muted" }, "no active release"),
+        st.active_version ? el("span", { class: "mono" }, st.active_version) : el("span", { class: "muted" }, "no active release"),
         "Active release");
       var pb = el("span", { class: "fact-value" }, el("span", { class: "mono" }, a.pocketbase || "—"));
       if (isHostCaller() && api.newerRuntimes(state.pocketbaseVersions, a.pocketbase).length) {

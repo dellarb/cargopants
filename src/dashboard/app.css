@@ -711,22 +711,24 @@ details.card > div > p:first-child { margin-top: 0; }
 .fact-pill .badge { white-space: nowrap; }
 .fact-pill .muted { font-weight: 450; }
 .fact-value { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
-.fact-link { color: var(--ink); text-decoration: none; font-weight: 650; }
-.fact-link:hover { color: var(--accent); text-decoration: underline; }
+/* Label and value share one size, weight and line box so they sit on one baseline. */
+.fact-pill .fact-label, .fact-pill .fact-value, .fact-pill .mono { font-size: 0.8125rem; line-height: 1.25rem; }
+.fact-pill .mono { font-weight: 600; color: var(--ink); overflow-wrap: normal; }
+.fact-pill { cursor: default; }
 
 .status-pill {
   display: inline-flex; align-items: center; gap: 0.4rem;
-  min-height: 1.75rem; padding: 0.15rem 0.75rem 0.15rem 0.6rem;
+  min-height: 1.75rem; padding: 0.1rem 0.75rem 0.1rem 0.6rem;
   border-radius: 999px; border: 1px solid var(--line-strong);
   background: var(--panel); color: var(--ink-2);
   font-size: 0.8125rem; font-weight: 600; line-height: 1; white-space: nowrap;
-  box-shadow: var(--shadow);
 }
+.status-pill .status-word, .status-pill .status-detail, .status-pill .status-mode { line-height: 1.25rem; }
 .status-pill .status-word { text-transform: capitalize; }
 .status-pill .status-detail, .status-pill .status-mode { color: var(--muted); font-weight: 500; }
 .status-pill .status-detail::before, .status-pill .status-mode::before {
   content: ""; display: inline-block; width: 3px; height: 3px; border-radius: 50%;
-  background: currentColor; margin: 0 0.5rem 0.2em 0; vertical-align: middle; opacity: 0.7;
+  background: currentColor; margin-right: 0.5rem; vertical-align: middle; opacity: 0.7;
 }
 .status-dot { position: relative; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--muted); flex: none; }
 .status-pill.ok { border-color: color-mix(in srgb, var(--ok-dot) 40%, var(--line)); background: var(--ok-bg); color: var(--ok); }
