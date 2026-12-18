@@ -675,21 +675,48 @@ details.card > div > p:first-child { margin-top: 0; }
 .form-grid > .full { grid-column: 1 / -1; }
 
 /* --- App header & tabs ---
-   Name and live status pill on one line, the run controls opposite; the app's
-   hostnames as link chips beneath, then a strip of facts (release, runtime,
-   health, last deploy). The header is the same on every tab. */
+   One compressed line: the app's name (a link back to Apps), its live status
+   pill, then a pill for each fact (release, runtime, health, last deploy,
+   created), with the run controls opposite. The header is the same on every
+   tab. */
 .app-head { margin-bottom: 0.25rem; }
-.app-head .title-line { display: flex; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; justify-content: space-between; }
-.app-title { display: flex; align-items: center; gap: 0.875rem; flex-wrap: wrap; min-width: 0; }
-.app-title h1 { font-size: 2rem; letter-spacing: -0.03em; }
-.app-actions-bar { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.app-head .title-line { display: flex; align-items: center; gap: 0.5rem 1.25rem; flex-wrap: wrap; }
+.app-title { display: flex; align-items: center; gap: 0.5rem 0.625rem; flex-wrap: wrap; min-width: 0; }
+.app-title .app-name-link {
+  font-size: 1.625rem; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15;
+  color: var(--ink); text-decoration: none; margin-right: 0.25rem;
+}
+.app-title .app-name-link:hover { color: var(--accent); }
+/* The run controls sit at the right-hand end of the same line. */
+.app-actions-bar { display: flex; gap: 0.375rem; flex-wrap: wrap; align-items: center; margin-left: auto; }
+/* Narrow desktops: the run controls drop onto their own line under the name line. */
+@media (max-width: 1440px) {
+  .app-head .title-line { align-items: flex-start; }
+  .app-actions-bar { margin-left: 0; }
+}
+
+/* Fact pills: a muted label and its value in one rounded chip, full detail on hover. */
+.app-facts { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; min-width: 0; }
+.app-facts:empty { display: none; }
+.fact-pill {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  min-height: 1.75rem; padding: 0.1rem 0.6rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel);
+  font-size: 0.8125rem; font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.fact-pill .fact-label { color: var(--muted); font-weight: 550; }
+.fact-pill .badge { min-height: 1.25rem; padding: 0 0.45rem; }
+.fact-pill .muted { font-weight: 450; }
+.fact-value { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.fact-link { color: var(--ink); text-decoration: none; font-weight: 650; }
+.fact-link:hover { color: var(--accent); text-decoration: underline; }
 
 .status-pill {
-  display: inline-flex; align-items: center; gap: 0.5rem;
-  min-height: 2rem; padding: 0.25rem 0.85rem 0.25rem 0.7rem;
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  min-height: 1.75rem; padding: 0.15rem 0.75rem 0.15rem 0.6rem;
   border-radius: 999px; border: 1px solid var(--line-strong);
   background: var(--panel); color: var(--ink-2);
-  font-size: 0.875rem; font-weight: 600; line-height: 1; white-space: nowrap;
+  font-size: 0.8125rem; font-weight: 600; line-height: 1; white-space: nowrap;
   box-shadow: var(--shadow);
 }
 .status-pill .status-word { text-transform: capitalize; }
@@ -715,37 +742,8 @@ details.card > div > p:first-child { margin-top: 0; }
   70%, 100% { transform: scale(2.8); opacity: 0; }
 }
 
-.app-hosts { display: flex; flex-wrap: wrap; gap: 0.375rem 0.5rem; margin: 0.75rem 0 0; }
-.app-hosts:empty { display: none; }
-.host-chip {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  padding: 0.2rem 0.6rem; border-radius: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem;
-  color: var(--ink-2); text-decoration: none;
-  background: var(--sunken); border: 1px solid transparent;
-  transition: border-color 0.15s, color 0.15s, background-color 0.15s;
-}
-.host-chip.primary { color: var(--ink); background: var(--panel); border-color: var(--line); }
-.host-chip svg { width: 0.8rem; height: 0.8rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: 0.55; }
-.host-chip:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
-.host-chip:hover svg { opacity: 1; }
-
-.app-facts {
-  display: flex; flex-wrap: wrap; gap: 0.75rem 0; margin: 1.25rem 0 0;
-  padding: 0.875rem 0; border-block: 1px solid var(--line);
-}
-.app-facts .fact { padding: 0 1.75rem; border-left: 1px solid var(--line); min-width: 0; }
-.app-facts .fact:first-child { padding-left: 0; border-left: 0; }
-.app-facts dt { color: var(--muted); font-size: 0.75rem; font-weight: 550; margin-bottom: 0.25rem; }
-.app-facts dd { margin: 0; display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; font-weight: 550; }
-.fact-value { display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-.fact-value .muted { font-weight: 450; font-size: 0.875rem; }
-.fact-link { color: var(--ink); text-decoration: none; font-weight: 650; }
-.fact-link:hover { color: var(--accent); text-decoration: underline; }
 @media (max-width: 640px) {
-  .app-title h1 { font-size: 1.625rem; }
-  .app-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.875rem 1rem; }
-  .app-facts .fact { padding: 0; border-left: 0; }
+  .app-title .app-name-link { font-size: 1.4rem; }
   .app-actions-bar { width: 100%; }
 }
 .fact-action.button.small { min-height: 1.5rem; padding: 0.1rem 0.5rem; color: var(--accent); }
@@ -1059,17 +1057,11 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 .row-actions .button + .button { margin-left: 0.35rem; }
 .modal-wide { max-width: 34rem; max-height: 90vh; overflow-y: auto; }
 
-/* --- Overview: hostnames, releases, then usage beside the job schedule --- */
-.overview { gap: 1.25rem; }
+/* --- App sections --- */
 .card-head { margin-bottom: 0.875rem; }
 .card-head .card-count { margin-right: auto; }
 .card-head h2 + .card-count { margin-left: -0.25rem; }
 .releases-card { scroll-margin-top: 4.5rem; }
-.usage-grid { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr); }
-/* Side by side only when each half still fits its table without wrapping. */
-@media (min-width: 1560px) {
-  .usage-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; }
-}
 
 .gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1.5rem 2rem; }
 .gauge { min-width: 0; display: grid; align-content: start; gap: 0.35rem; }
@@ -1113,7 +1105,7 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 /* App sections run down the left on wide screens; the host menu stays on top.
    Narrow screens keep the horizontal strip. */
 @media (min-width: 1000px) {
-  .app-body { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 2rem; align-items: start; margin-top: 1.5rem; }
+  .app-body { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: 1.5rem; align-items: start; margin-top: 1rem; }
   .app-body > .tabs {
     position: sticky; top: 4.5rem; flex-direction: column; gap: 0.125rem;
     margin: 0; border-bottom: 0; overflow: visible;

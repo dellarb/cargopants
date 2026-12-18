@@ -577,7 +577,7 @@
     if (parts.length === 0) return { view: "apps", query: query };
     if (parts[0] === "apps" && parts.length === 1) return { view: "apps", query: query };
     if (parts[0] === "apps" && parts.length >= 2) {
-      return { view: "app", id: dec(parts[1]), tab: query.tab || "overview", query: query };
+      return { view: "app", id: dec(parts[1]), tab: query.tab || "releases", query: query };
     }
     if (parts[0] === "host") return { view: "host", query: query };
     if (parts[0] === "keys") return { view: "keys", query: query };

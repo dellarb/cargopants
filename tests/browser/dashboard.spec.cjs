@@ -341,12 +341,13 @@ async function main() {
     // hostname; add the name the rest of this run uses as a custom hostname.
     await form.getByLabel(/Custom hostnames \(optional\)/).fill("notes.example.test");
     await form.getByRole("button", { name: "Create app" }).click();
-    await page.getByRole("heading", { name: "notes" }).waitFor();
+    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
     assert.match(await page.locator("body").innerText(), /undeployed|no active release/);
     await assertNoPersistentCredentials();
   });
 
   await step("hostnames: add an alias, move primary twice and remove the alias", async () => {
+    await page.locator('.tabs a[href*="tab=hostnames"]').click();
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");
@@ -365,8 +366,13 @@ async function main() {
     await original.getByText("primary", { exact: true }).waitFor();
   });
 
-  await step("variables: staged save, secret stays masked after reload", async () => {
+  await step("settings: platform settings are their own tab, with the danger zone", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
+    await page.getByRole("heading", { name: "Ordinary variables" }).waitFor();
+    assert.equal(await page.locator(".host-settings-table").count(), 0, "platform settings are not on the Variables tab");
+    await page.locator('.tabs a[href*="tab=settings"]').click();
+    await page.getByRole("heading", { name: "Platform settings" }).waitFor();
+    await page.locator(".danger-zone").waitFor();
     // Platform settings are one table like Host settings: a short name, its
     // control and one sentence of detail, with the PLATFORM_* name only as the
     // control's accessible name and the row's tooltip. No Reset buttons.
@@ -380,6 +386,8 @@ async function main() {
     assert.equal(await platformTable.locator("button", { hasText: "Reset" }).count(), 0, "no Reset buttons");
     assert.equal(await platformTable.getByText("PLATFORM_NOTIFY", { exact: true }).count(), 0,
       "the variable name is not a second visible label");
+    await page.locator('.tabs a[href*="tab=variables"]').click();
+    await page.getByRole("heading", { name: "Ordinary variables" }).waitFor();
     await page.getByRole("button", { name: "Add variable" }).click();
     const varDialog = page.getByRole("dialog");
     await varDialog.locator('input[placeholder="value"]').fill("hello-ui");
@@ -427,7 +435,7 @@ async function main() {
   const releaseZip = makeReleaseZip("1.0.0");
 
   async function uploadReleaseViaUi(buffer) {
-    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
     await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
@@ -436,7 +444,7 @@ async function main() {
   }
 
   await step("upload a release ZIP through the UI", async () => {
-    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
     await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
@@ -484,7 +492,7 @@ async function main() {
     await requiredRow.locator('input[type="text"]').fill("synthetic-required-value");
     await page.getByRole("button", { name: /Save 1 variable change/ }).click();
     await page.getByText("No staged changes", { exact: true }).waitFor();
-    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Deploy" }).waitFor();
     await page.getByRole("button", { name: "Deploy" }).first().click();
     await page.locator(".modal").waitFor();
@@ -529,7 +537,7 @@ async function main() {
   await step("a third upload stays staged and the Apps page flags it (D86)", async () => {
     await uploadReleaseViaUi(makeReleaseZip("1.2.0"));
     await page.getByText("v1.2.0", { exact: true }).waitFor();
-    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     await page.getByRole("columnheader", { name: "Releases" }).waitFor();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
     const cell = row.locator('[data-label="Releases"]');
@@ -543,7 +551,7 @@ async function main() {
   });
 
   await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {
-    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
     const filter = page.getByPlaceholder(/Filter by ID or hostname/);
     await row.waitFor();
@@ -615,11 +623,11 @@ async function main() {
     assert.equal(await page.getByRole("button", { name: "Sort by Mode" }).count(), 1, "each column heading is a sort control");
     // Clicking anywhere on the row except its controls opens the app page.
     await row.locator('[data-label="Mode"]').click();
-    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
-    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
+    await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     await row.waitFor();
     await row.getByRole("link", { name: "Manage notes" }).click();
-    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
     const before = pollCount;
     await page.waitForTimeout(5200);
     page.off("request", countPoll);
@@ -658,7 +666,7 @@ async function main() {
   });
 
   await step("always-on row stops and starts without changing mode", async () => {
-    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
     await row.getByText("always-on", { exact: true }).waitFor();
     for (const [action, runtime] of [["Stop", "stopped"], ["Start", "running"]]) {
@@ -668,7 +676,7 @@ async function main() {
       await row.getByText("always-on", { exact: true }).waitFor();
     }
     await row.getByRole("link", { name: "Manage notes" }).click();
-    await page.getByRole("heading", { name: "notes", exact: true }).waitFor();
+    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
   });
 
   await step("manage native superusers while public admin access is off", async () => {
@@ -687,7 +695,7 @@ async function main() {
     await account.getByRole("button", { name: "Delete" }).click();
     await modal.getByRole("button", { name: "Delete superuser" }).click();
     await account.waitFor({ state: "detached" });
-    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await page.getByRole("link", { name: "Releases", exact: true }).click();
   });
 
   await step("detail top bar starts/stops, and a host can open the PocketBase Admin whatever PLATFORM_ADMIN_UI says (D76)", async () => {
@@ -714,18 +722,18 @@ async function main() {
     }, null, { timeout: 30000 });
 
     const setAdminUi = async (value) => {
-      await page.locator('.tabs a[href*="tab=variables"]').click();
+      await page.locator('.tabs a[href*="tab=settings"]').click();
       await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
       await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
       await page.getByRole("button", { name: "Save platform settings" }).click();
       await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
     };
     await setAdminUi("on");
-    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Open PocketBase Admin", exact: true }).waitFor();
     const expected = new URL(page.url()).protocol + "//notes.manage.example.test/_/";
 
-    await page.getByRole("link", { name: "All apps", exact: true }).click();
+    await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
     const rowAdmin = row.getByRole("button", { name: "Open PocketBase Admin for notes" });
     await rowAdmin.waitFor();
@@ -735,7 +743,7 @@ async function main() {
 
     await row.getByRole("link", { name: "Manage notes" }).click();
     await setAdminUi("off");
-    await page.locator('.tabs a[href*="tab=overview"]').click();
+    await page.locator('.tabs a[href*="tab=releases"]').click();
     // D76: with the policy off, the host still opens the admin: the click mints a grant and
     // the new tab is pointed at the one-time path on the app's own hostname. The browser
     // lanes do not serve app hostnames, so the navigation is answered locally; the real
@@ -765,7 +773,7 @@ async function main() {
       const [addrA, addrB] = process.env.CLIENT_IP_SOURCES.split(",");
       const probe = (addr) => execFileSync(process.env.CLIENT_IP_PROBE, [addr, "notes.example.test", "/_/"], { encoding: "utf8" }).trim();
       const setAdminUi = async (value) => {
-        await page.locator('.tabs a[href*="tab=variables"]').click();
+        await page.locator('.tabs a[href*="tab=settings"]').click();
         await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
         await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
         await page.getByRole("button", { name: "Save platform settings" }).click();
@@ -1221,7 +1229,7 @@ async function main() {
   let exportedPath;
   await step("create a backup, download it, and see it in the table", async () => {
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
-    await page.getByRole("heading", { name: "notes" }).waitFor();
+    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
     const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
     await card.getByRole("button", { name: "Create backup" }).click();
     const dialog = page.getByRole("dialog");
@@ -1333,8 +1341,8 @@ async function main() {
     await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]").getByRole("button", { name: "Revoke pdfium for notes" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
     await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]", { hasText: "Not declared" }).waitFor();
-    // The releases table carries each release's extension status; old ?tab=releases
-    // links land on the overview, where the releases now live.
+    // The releases table carries each release's extension status; ?tab=releases is
+    // its own tab, and the old ?tab=overview links land on it.
     await page.goto(baseUrl + "/#/apps/notes?tab=releases");
     await page.locator(".releases td.release-extensions").first().waitFor();
   });
@@ -1373,11 +1381,13 @@ async function main() {
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-copy");
     await dialog.getByPlaceholder(/optional custom hostnames/).fill("notes-copy.example.test");
     await dialog.getByRole("button", { name: "Import app" }).click();
-    await page.getByRole("heading", { name: "notes-copy" }).waitFor({ timeout: 60000 });
+    await page.getByRole("link", { name: "notes-copy", exact: true }).waitFor({ timeout: 60000 });
     assert.match(await page.locator("body").innerText(), /undeployed/);
   });
 
   await step("danger zone: exact-ID gate, separate confirmation, deletion", async () => {
+    await page.goto(baseUrl + "/#/apps/notes-copy?tab=settings");
+    await page.getByRole("heading", { name: "Platform settings" }).waitFor();
     const typed = page.locator(".danger-zone input[type=text]").first();
     const arm = page.getByRole("button", { name: "Arm deletion" });
     await typed.fill("notes");

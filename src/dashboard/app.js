@@ -1596,12 +1596,18 @@
     load();
   }
 
+  // No overview tab: an app page opens on its releases, and every former overview
+  // section (hostnames, variables, settings, scheduled jobs) is a tab of its own.
+  var DEFAULT_APP_TAB = "releases";
   var APP_TABS = [
-    { id: "overview", label: "Overview" },
-    { id: "variables", label: "Variables & settings" },
     { id: "extensions", label: "Extensions" },
     { id: "superusers", label: "Superusers" },
     { id: "backups", label: "Backups" },
+    { id: "releases", label: "Releases" },
+    { id: "hostnames", label: "Hostnames" },
+    { id: "variables", label: "Variables" },
+    { id: "settings", label: "Settings" },
+    { id: "jobs", label: "Scheduled jobs" },
     { id: "logs", label: "Logs" },
   ];
 
@@ -1631,19 +1637,19 @@
 
   async function renderApp(id, requestedTab, requestedView) {
     markNav("app");
-    // Releases now live on the overview; old ?tab=releases links land there, on the list.
-    var scrollToReleases = requestedTab === "releases";
-    if (scrollToReleases) requestedTab = "overview";
+    // The old Overview tab is gone: its `?tab=overview` links land on Releases.
+    if (requestedTab === "overview" || !requestedTab) requestedTab = DEFAULT_APP_TAB;
+    var currentTab = requestedTab;
     var page = el("div", { class: "app-page" });
-    page.appendChild(el("a", { href: "#/apps", class: "back-link" }, "All apps"));
+    // One line: the app's name (a link back to Apps) and its status, then a pill
+    // for each fact — release, runtime, health, last deploy, created.
     var head = el("header", { class: "app-head" });
-    var titleBlock = el("div", { class: "app-title" }, el("h1", null, id));
-    var titleRow = el("div", { class: "title-line" }, titleBlock);
-    var hostLine = el("div", { class: "app-hosts" });
-    var facts = el("dl", { class: "app-facts" });
-    head.appendChild(titleRow);
-    head.appendChild(hostLine);
-    head.appendChild(facts);
+    var titleBlock = el("div", { class: "app-title" }, el("a", { href: "#/apps", class: "app-name-link" }, id));
+    var statusPill = el("span", { class: "status-pill" });
+    var facts = el("div", { class: "app-facts" });
+    titleBlock.appendChild(statusPill);
+    titleBlock.appendChild(facts);
+    head.appendChild(el("div", { class: "title-line" }, titleBlock));
 
     page.appendChild(head);
     var alertSlot = el("div", null);
@@ -1672,47 +1678,34 @@
     loadingNote.remove();
     while (bodySlot.firstChild) bodySlot.removeChild(bodySlot.firstChild);
 
-    var pill = el("span", { class: "status-pill" });
-    titleBlock.appendChild(pill);
-    /* The header's status pill and facts. Redrawn in place after a deploy or
+    /* The header's status pill and fact pills. Redrawn in place after a deploy or
      * lifecycle change so the page's own alerts survive. */
     function drawHead(a, view) {
       var st = a.state || {};
       var s = api.runtimeStatus(st);
-      pill.className = "status-pill" + (s.kind ? " " + s.kind : "") + (st.runtime === "running" && s.kind === "ok" ? " live" : "");
-      pill.title = "Runtime · mode";
-      pill.replaceChildren.apply(pill, [
+      statusPill.className = "status-pill" + (s.kind ? " " + s.kind : "") + (st.runtime === "running" && s.kind === "ok" ? " live" : "");
+      statusPill.title = "Runtime · mode";
+      statusPill.replaceChildren.apply(statusPill, [
         el("span", { class: "status-dot", "aria-hidden": "true" }),
         el("span", { class: "status-word" }, s.text),
         s.detail ? el("span", { class: "status-detail" }, s.detail) : null,
         st.mode && st.mode !== "disabled" ? el("span", { class: "status-mode" }, st.mode) : null,
       ].filter(Boolean));
 
-      hostLine.replaceChildren();
-      var names = (a.hostnames || []).slice().sort(function (x, y) { return (y.primary ? 1 : 0) - (x.primary ? 1 : 0); });
-      if (!names.length && a.hostname) names = [{ hostname: a.hostname, primary: true }];
-      names.forEach(function (h) {
-        var link = appHostnameLink(h.hostname, "host-chip" + (h.primary ? " primary" : ""));
-        link.appendChild(externalLinkIcon());
-        if (h.primary) link.title = "Primary hostname";
-        hostLine.appendChild(link);
-      });
-
       facts.replaceChildren();
+      // Each fact is one pill: a muted label and its value, the full detail on hover.
       function fact(label, value, title) {
-        var item = el("div", { class: "fact" }, el("dt", null, label), el("dd", null, value));
+        var item = el("span", { class: "fact-pill" }, el("span", { class: "fact-label" }, label), value);
         if (title) item.title = title;
         facts.appendChild(item);
         return item;
       }
-      var release = el("span", { class: "fact-value" });
-      if (st.active_version) {
-        release.appendChild(el("a", { href: tabHref(a.id, "releases"), class: "mono fact-link" }, st.active_version));
-      } else {
-        release.appendChild(el("span", { class: "muted" }, "no active release"));
+      function factLink(href, text) {
+        return el("a", { href: href, class: "mono fact-link" }, text);
       }
-      if (a.staged_releases) release.appendChild(pendingReleasesLink(a.id, a.staged_releases));
-      fact("Release", release, "Active release");
+      fact("Release",
+        st.active_version ? factLink(tabHref(a.id, "releases"), st.active_version) : el("span", { class: "muted" }, "no active release"),
+        "Active release");
       var pb = el("span", { class: "fact-value" }, el("span", { class: "mono" }, a.pocketbase || "—"));
       if (isHostCaller() && api.newerRuntimes(state.pocketbaseVersions, a.pocketbase).length) {
         var upgradeBtn = el("button", { type: "button", class: "button small ghost fact-action" }, "Upgrade PocketBase");
@@ -1722,18 +1715,23 @@
         pb.appendChild(upgradeBtn);
       }
       fact("PocketBase", pb);
-      fact("Health", badge(st.health || "unknown", st.health === "ok" ? "ok" : healthKind(st.health)), "Health of the last start");
+      fact("Health", badge(st.health || "unknown", st.health === "ok" ? "ok" : healthKind(st.health)), "Health of the last start: " + (st.health || "unknown"));
       if (view && view.in_progress && view.intent) {
-        fact("Last deploy", badge("in progress · " + view.intent.attempted_version, "warn"), "Started " + api.formatDateTime(view.intent.started_at));
+        fact("Deployed", badge("in progress · " + view.intent.attempted_version, "warn"), "Deploy started " + api.formatDateTime(view.intent.started_at));
       } else if (view && view.last) {
         var last = view.last;
         var good = last.outcome === "activated" || last.outcome === "unchanged";
         var lastText = el("span", { class: "fact-value" }, badge(last.outcome || "—", good ? "ok" : "warn"),
           el("span", { class: "muted" }, api.formatAgo(last.finished_at || last.started_at)));
-        fact("Last deploy", lastText, "Attempted " + last.attempted_version + " · started " + api.formatDateTime(last.started_at) +
+        fact("Deployed", lastText, "Attempted " + last.attempted_version + " · started " + api.formatDateTime(last.started_at) +
           (last.finished_at ? " · finished " + api.formatDateTime(last.finished_at) : "") + (last.recovery ? " · recovery: " + last.recovery : ""));
       }
-      fact("Created", api.formatDate(a.created_at), api.formatDateTime(a.created_at));
+      fact("Created", el("span", { class: "fact-value" }, el("span", null, api.formatDate(a.created_at))), "Created " + api.formatDateTime(a.created_at));
+      if (st.active_version && a.staged_releases) {
+        fact("Staged", el("a", { href: tabHref(a.id, "releases"), class: "badge warn releases-pending",
+          "aria-label": a.staged_releases + " staged release" + (a.staged_releases === 1 ? "" : "s") + " pending for " + a.id },
+          warningIcon(), document.createTextNode(a.staged_releases + " staged")), "Open Releases for " + a.id);
+      }
       if (a.unsatisfied_extensions && a.unsatisfied_extensions.length) {
         fact("Extensions", el("a", { href: tabHref(a.id, "extensions"), title: "Required extensions unavailable: " + a.unsatisfied_extensions.join(", ") }, badge("extension degraded", "warn")));
       } else if (api.pendingExtensions(a).length) {
@@ -1746,7 +1744,7 @@
         var fresh = await transport.request("/api/v1/apps/" + encodeURIComponent(id));
         var view = null;
         try { view = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/active"); } catch (e) { view = null; }
-        if (pill.isConnected) drawHead(fresh, view);
+        if (statusPill.isConnected) drawHead(fresh, view);
       } catch (err) {
         // The header keeps its last reading; the page's own alerts carry the error.
       }
@@ -1763,7 +1761,7 @@
         setBusy(btn, true, entry.label + "…");
         runLifecycleAction(app.id, entry.action, function (result) {
           toast("success", entry.label + " finished. Runtime: " + (result && result.runtime) + ".");
-          renderApp(app.id, requestedTab);
+          renderApp(app.id, currentTab);
         }).then(function () {
           // A rerender replaces the button; only re-enable one still on screen.
           if (btn.isConnected) setBusy(btn, false);
@@ -1786,13 +1784,13 @@
           toast("success", "Restart finished. Runtime: " + (result && result.runtime) + ", health: " + (result && result.health) + ".");
         },
       }).then(function (done) {
-        if (done) renderApp(app.id, requestedTab, requestedView);
+        if (done) renderApp(app.id, currentTab, requestedView);
       });
     });
     var actions = el("div", { class: "actions app-actions-bar" },
       el("div", { class: "button-group", role: "group", "aria-label": "Run state" }, startBtn, stopBtn, restartBtn),
       enableBtn);
-    titleRow.appendChild(actions);
+    head.firstChild.appendChild(actions);
     /* Open PocketBase Admin (D76): offered to every host caller, whatever
      * PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
     if (isHostCaller()) {
@@ -1806,7 +1804,7 @@
     var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || canManageSuperusers(app.id); });
     var pendingTabs = api.pendingExtensions(app);
     visibleTabs.forEach(function (tab) {
-      var active = tab.id === requestedTab || (!requestedTab && tab.id === "overview");
+      var active = tab.id === requestedTab;
       var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
       if (tab.id === "extensions" && pendingTabs.length) link.appendChild(el("span", { class: "tab-count", "aria-label": pendingTabs.length + " pending" }, String(pendingTabs.length)));
       if (active) link.setAttribute("aria-current", "page");
@@ -1815,35 +1813,63 @@
     bodySlot.appendChild(tabs);
     var tabSlot = el("div", { class: "app-section" });
     bodySlot.appendChild(tabSlot);
-    var tab = visibleTabs.some(function (t) { return t.id === requestedTab; }) ? requestedTab : "overview";
-    if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
+    var tab = visibleTabs.some(function (t) { return t.id === requestedTab; }) ? requestedTab : DEFAULT_APP_TAB;
+    if (tab === "releases") renderReleasesSection(app, tabSlot, alertSlot, refreshHead);
+    else if (tab === "hostnames") renderHostnamesTab(app, tabSlot);
+    else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
+    else if (tab === "settings") renderSettingsTab(app, tabSlot, alertSlot);
+    else if (tab === "jobs") renderJobsTab(app, tabSlot);
     else if (tab === "extensions") renderAppExtensionsTab(app, tabSlot, alertSlot);
     else if (tab === "superusers") renderSuperusersTab(app, tabSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
-    else renderOverviewTab(app, tabSlot, alertSlot, refreshHead, scrollToReleases);
   }
 
-  /* The app's Backups tab: the same card the overview used to carry, now its own
-   * section so the overview stays about runtime state. */
+  /* The app's Backups tab: its own card of backup history. */
   function renderBackupsTab(app, slot) {
     slot.appendChild(buildBackupsCard(app));
   }
 
-  /* Overview: where the app answers, what it runs, what it uses and what it has
-   * scheduled — the runtime state lives in the header above every tab. */
-  function renderOverviewTab(app, slot, alertSlot, refreshHead, scrollToReleases) {
-    var wrap = el("div", { class: "stack overview" });
-    wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "overview"); }));
+  /* Releases: the app's own tab, with resource usage (what it uses, and whether
+   * it is being kept awake for jobs) below the list. */
+  function renderReleasesSection(app, slot, alertSlot, refreshHead) {
+    var wrap = el("div", { class: "stack" });
     var releasesCard = el("section", { class: "card releases-card", id: "releases", "aria-label": "Releases" });
     wrap.appendChild(releasesCard);
-    renderReleasesTab(app, releasesCard, alertSlot, refreshHead).then(function () {
-      if (scrollToReleases && releasesCard.isConnected) releasesCard.scrollIntoView({ block: "start" });
-    });
-    var usage = el("div", { class: "usage-grid" }, buildResourcesCard(app), buildJobsCard(app));
-    wrap.appendChild(usage);
-    wrap.appendChild(buildDangerZone(app));
+    renderReleasesTab(app, releasesCard, alertSlot, refreshHead);
+    wrap.appendChild(buildResourcesCard(app));
     slot.appendChild(wrap);
+  }
+
+  /* Hostnames: where the app answers. */
+  function renderHostnamesTab(app, slot) {
+    slot.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "hostnames"); }));
+  }
+
+  /* Scheduled jobs: the app's own PocketBase cron jobs and whether the app is kept
+   * awake for them. */
+  function renderJobsTab(app, slot) {
+    slot.appendChild(el("div", { class: "stack jobs-tab" }, buildJobsCard(app)));
+  }
+
+  /* Settings: the PLATFORM_* settings, then the danger zone. */
+  async function renderSettingsTab(app, slot, alertSlot) {
+    var wrap = el("div", { class: "stack settings-tab" });
+    var loading = el("p", { class: "muted" }, "Loading settings…");
+    wrap.appendChild(loading);
+    slot.appendChild(wrap);
+    var data;
+    try {
+      data = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables");
+    } catch (err) {
+      wrap.replaceChildren(errorAlert(err));
+      return;
+    }
+    wrap.replaceChildren();
+    var settingsCard = el("div", { class: "card" });
+    wrap.appendChild(settingsCard);
+    renderPlatformSettings(app, settingsCard, data, alertSlot);
+    wrap.appendChild(buildDangerZone(app));
   }
 
   /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
@@ -2672,7 +2698,7 @@
     return zone;
   }
 
-  /* ---------- Releases (on the overview) ---------- */
+  /* ---------- Releases tab ---------- */
 
   /* Fills `card` with the release list, newest first. `refreshHead` redraws the
    * app header after a deploy so its status and release agree with the list. */
@@ -3133,7 +3159,7 @@
           body: { pocketbase: targetSelect.value, release: releaseSelect.value, confirm: true },
         });
         toast("success", "Now on PocketBase " + result.pocketbase + " with v" + result.release + ".");
-        renderApp(app.id, "overview");
+        renderRoute();
       },
     });
   }
@@ -3233,7 +3259,9 @@
     return card;
   }
 
-  /* ---------- Variables & platform settings tab ---------- */
+  /* ---------- Variables tab and Settings tab ---------- */
+
+  // Settings holds the reserved PLATFORM_* fields; Variables holds the app's own.
 
   // `label` is the short visible name and `details` is one sentence beside it; the
   // PLATFORM_* name is the control's aria-label and the row's tooltip. `more` is the
@@ -3431,11 +3459,18 @@
       table.appendChild(tr);
     });
     wrap.appendChild(ordinaryCard);
+  }
 
-    /* --- Platform settings (host only; dashboard is host-only) --- */
-    var platformCard = el("div", { class: "card" });
-    platformCard.appendChild(el("h2", null, "Platform settings"));
-    platformCard.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings; host keys only (app keys get 403 reserved_variable). One atomic patch of changed fields; blank or unlimited restores the documented default. No app restart, except egress, LAN-egress and memory-limit changes on a running worker."));
+  /* Platform settings (host only; the dashboard is host-only): the reserved
+   * PLATFORM_* fields in one table, one atomic patch. `data` is the app's
+   * variables response, which carries both the ordinary and the reserved rows. */
+  function renderPlatformSettings(app, card, data, alertSlot) {
+    var all = (data && data.variables) || [];
+    var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
+    /* D72: platform-set, read-only values (the primary public URL): shown greyed out, never editable. */
+    var platformSet = all.filter(function (v) { return v.read_only; });
+    card.appendChild(el("h2", null, "Platform settings"));
+    card.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings, saved in one atomic patch; blank or unlimited restores the default. No restart, except for egress, LAN egress and memory limit on a running worker."));
     var editors = {};
     /* The platform-set public URL (D72) is shown, never writable: it follows the
      * app's primary hostname and is republished at the next start. */
@@ -3474,7 +3509,7 @@
       platformTable.appendChild(rowBlock);
       editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable, rowBlock: rowBlock, details: rowBlock.lastChild };
     });
-    platformCard.appendChild(el("div", { class: "table-wrap" }, platformTable));
+    card.appendChild(el("div", { class: "table-wrap" }, platformTable));
     // D66: a dependent setting is disabled and says why, so LAN egress cannot even be staged
     // while ordinary egress is off. Clearing the parent leaves the stored value alone.
     function syncDependencies() {
@@ -3537,16 +3572,15 @@
         var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables", { method: "PATCH", body: { variables: patch } });
         var outcome2 = result && result.restart ? result.restart.outcome : "";
         toast("success", "Platform settings saved" + (outcome2 ? " (restart: " + outcome2 + ")" : "") + ".");
-        renderApp(app.id, "variables");
+        renderApp(app.id, "settings");
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));
       } finally {
         setBusy(platformSave, false);
       }
     });
-    platformCard.appendChild(el("div", { class: "form-actions" }, platformSave));
-    wrap.appendChild(platformCard);
-  }
+      card.appendChild(el("div", { class: "form-actions" }, platformSave));
+    }
 
   /* ---------- Logs tab ---------- */
 
