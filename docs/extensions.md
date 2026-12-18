@@ -6,7 +6,7 @@ worker process: no network, no app data, no secrets, no persistent worker. The
 host decides which apps may use which extension, and each release declares
 which extensions it needs.
 
-Two extensions are bundled (D95, D96):
+Four extensions are bundled (D95, D96, D97):
 
 - **`pdfium`** — PDF inspection, extraction and rendering. The image includes its
   worker and a pinned PDFium build without V8 or XFA. Licences ship under
@@ -16,11 +16,24 @@ Two extensions are bundled (D95, D96):
   worker built from a pinned, checksum-verified Office Oxide source revision
   (`office-oxide.lock`). Licences ship under
   `/usr/local/share/licenses/office-oxide`.
+- **`mail-parser`** — RFC 5322 and MIME email message inspection and extraction
+  (EML and supported raw MIME messages). The image includes its native Rust
+  worker built from the pinned `mail-parser` crates.io release
+  (`mail-parser.lock`), Apache-2.0 OR MIT. Licences ship under
+  `/usr/local/share/licenses/mail-parser`.
+- **`msg-parser`** — Microsoft Outlook MSG message inspection and extraction
+  (MSG), experimental. The image includes its native Rust worker built from the
+  pinned `msg_parser` crates.io release (`msg-parser.lock`), MIT. Licences ship
+  under `/usr/local/share/licenses/msg-parser`.
 
 Nothing is downloaded at run time. For a source build, run
 `scripts/fetch-pdfium.sh` and `scripts/fetch-office-oxide.sh` alongside
-`scripts/fetch-pocketbase.sh` before building the image; each lock records the
-digest the fetch verifies.
+`scripts/fetch-pocketbase.sh` before building the image. The email workers are
+fetched from crates.io by Cargo during the image build: their exact releases
+and every transitive crate are pinned, with the upstream crate checksum, in
+`extensions/mail-parser/Cargo.lock` and `extensions/msg-parser/Cargo.lock`, and
+`mail-parser.lock` / `msg-parser.lock` record the reviewed version and
+checksum that a unit test keeps equal to the worker lock.
 
 ## How access works
 
@@ -266,6 +279,66 @@ flags. A macro-enabled file (DOCM, XLSM, PPTM) is read as its base format; its
 macros are flagged, never executed or extracted. An embedded attachment is not
 extracted as a file (PDFium's `attachments.extract` has no Office equivalent).
 
+## Mail Parser and MSG Parser operations
+
+Both email engines (D97) expose the same four operations through the same channel as
+PDFium and Office Oxide. `mail-parser` reads EML and raw MIME messages; `msg-parser`
+reads Microsoft Outlook MSG files (experimental). Each operation takes one message and
+returns one result; no handle survives a call. Nothing is inferred: a field the message
+does not carry is `null`, and an empty recipient list is `null` where the engine cannot
+tell it from a missing one (`msg-parser`).
+
+| Operation | Options and result | Seconds |
+| --- | --- | ---: |
+| `inspect` | Metadata only: `format`, `message_id`, `subject`, `from`, `sender`, `to`, `cc`, `bcc`, `reply_to`, `message_date`, `delivery_date`, `content_type`, `body_formats` (`text`, `html`), `attachment_count`, `embedded_message_count`, `warnings`, `truncated`. Addresses are `{"name", "address"}` lists; `message_date` is the parsed message date (EML) or the submit/transport date the engine found (MSG) | 10 |
+| `extract` | Everything `inspect` returns plus `text` and `html` (untrusted text; HTML is never rendered or fetched), `attachments` and `embedded_messages` descriptors, `headers` (relevant transport headers, raw), `text_truncated`, `html_truncated`, `body_truncated`, `body_lengths`, `listed`, `more`, `partial` and `warnings`. Options: `headers` (default true), `bodies` (default true), `max_text_chars` (at most the registered limit) | 20 |
+| `attachments.list` | `attachments`: descriptors only, never bytes — `id`, `filename`, `content_type`, `size` (decoded bytes), `disposition` (`inline` or `attachment`), `inline`, `content_id`, `embedded_message`, `message_depth` | 10 |
+| `attachments.extract` | Required option `id` from `attachments.list`. Returns the decoded bytes as `application/octet-stream` (inert: `nosniff`, `Content-Disposition: attachment`), with the descriptor and `message_id` in `Extension-Meta` | 20 |
+
+### Identifiers, bodies and embedded messages
+
+- **Attachment ids** are deterministic for the same message input. `mail-parser` uses the
+  MIME tree position (`m.2`: the message root is `m`, its parts are numbered 1, 2, … in
+  document order; a nested part adds a level). `msg-parser` uses the attachment index
+  (`a.0`, `a.1`), and inside an embedded message `a.0.1`. Extracting an embedded message
+  (`mail-parser`: `message/rfc822`; `msg-parser`: attach method 5, which is the nested MSG
+  itself) returns its raw bytes; an embedded MSG's own attachments are reachable as
+  `a.N.M`.
+- **Bodies.** `text` is the plain-text body as decoded (EML: text/plain parts and
+  multipart/alternative alternatives with their charsets; MSG: the `Text` property). `html`
+  is the HTML body as text (EML: text/html parts; MSG: the `Html` property or the HTML
+  embedded in a compressed-RTF body through its `\fromhtml1` projection). Plain RTF text
+  is not decoded. Bodies of embedded messages are not inlined.
+- **Headers.** `extract` adds the relevant transport headers (delivery, conversation,
+  MIME and list headers — never all headers and never body content); `msg-parser` returns
+  the message's `TransportMessageHeaders` block unfolded and bounded.
+- **HTML is untrusted data.** It is returned as inert text; nothing is rendered or
+  executed, scripts in it are returned verbatim and never run, and links, remote images
+  and other external resources are described (their URLs are in the text), never fetched.
+  No signature verification, sender authentication or trust classification is performed.
+- **Embedded messages** are listed as descriptors (`embedded_message: true`) and can be
+  extracted like any attachment; the walk opens at most `max_message_depth` levels.
+
+### Limits
+
+`mail-parser`: 50 MiB input, 50 MiB output, 256 MiB address space, two calls at once,
+10 s for `inspect`/`attachments.list` and 20 s for `extract`/`attachments.extract`. Its own
+registered bounds are: MIME nesting depth 20, 2,000 MIME parts, 1,000 headers per part
+and 256 KiB of headers, 200 attachments, 32 MiB per attachment, 64 MiB total attachment
+bytes, 4 levels of embedded messages, 4 Mi characters of body text, 64 KiB per header
+value, 256 KiB of metadata text, 1,000 listed descriptors and 32 MiB per extracted
+attachment. Beyond one of these a result is cut with a warning (`warnings` codes:
+`header_bytes_exceeded`, `header_value_truncated`, `headers_truncated`, `metadata_truncated`,
+`attachments_truncated`, `attachment_too_large`, `parts_truncated`, `body_truncated`,
+`list_truncated`), never a crash; an attachment over the per-attachment limit is listed but
+`attachments.extract` answers the `limit_exceeded` refusal (HTTP 422).
+
+`msg-parser`: the same 50 MiB/50 MiB/256 MiB and 2 concurrency; the same attachment,
+text and metadata bounds plus: 32 MiB decompressed RTF per message, 4 Mi characters of
+RTF-extracted text, 256 KiB transport header block, 1,000 transport header fields, 16 KiB
+per transport header value, 4 levels of embedded MSG messages. A compressed-RTF body whose
+declared expanded size exceeds the limit is never decompressed (`rtf_truncated`).
+
 ## Limits and failures
 
 The private channel allows four connections per worker and 64 overall. Excess
@@ -309,7 +382,7 @@ Read `error.code` and `error.message` on a refused operation.
 
 Each call runs in a fresh process with its own identity (outside the app
 range), its own scratch directory, an address-space limit (1,536 MiB for PDFium,
-768 MiB for Office Oxide), a CPU limit, no sockets of any family, no file data
+768 MiB for Office Oxide, 256 MiB for each email worker), a CPU limit, no sockets of any family, no file data
 written (`RLIMIT_FSIZE` 0), no inherited environment and seccomp restrictions. Landlock is added when the
 host supports it and is not required. If the worker cannot be isolated, the
 call fails closed and nothing runs. The worker receives bytes over pipes and
@@ -330,6 +403,15 @@ opened from memory, never from a file; macros are flagged, never executed; links
 external references, linked images and XML external entities are never fetched or
 resolved; formulas are never calculated; nothing is written to disk and no socket
 is opened.
+
+The email workers are passive too (D97): the message arrives as bytes and is parsed
+from memory; filenames and header values are untrusted metadata and never used as
+filesystem paths or logged; HTML, scripts, macros and embedded content are never
+executed or rendered; remote images, links and external resources are never fetched;
+attachments are never auto-unpacked and no other extension is invoked on a result;
+nothing is written to disk and no socket is opened. Each email call is bounded by
+its typed limits (nesting depths, part/attachment/header counts and sizes, decoded
+output, RTF decompression) and fails closed if its isolation preflight fails.
 
 Each call, including a refused one, adds one lifecycle entry to the app's log
 with the extension, operation, status, code, output size and duration. Grant
@@ -357,7 +439,7 @@ without granting anything.
 
 A further extension plugs into the same catalogue, grants, declarations,
 promotion, UI and private API without changing them; Office Oxide (`office-oxide`,
-D96) was added this way.
+D96) and the two email engines (`mail-parser`, `msg-parser`, D97) were added this way.
 
 1. **Dependency.** Pin a reviewed upstream revision with a lock file and a
    checksum-verifying fetch or vendored build, as `pdfium.lock` and

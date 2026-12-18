@@ -1,0 +1,25 @@
+From: Ada Lovelace <ada@example.test>
+To: Grace Hopper <grace@example.test>
+Subject: Message with an embedded message
+Date: Wed, 07 Jan 2026 15:05:00 +0000
+Message-ID: <embedded-outer@example.test>
+Content-Type: multipart/mixed; boundary="synthetic-boundary-7d2c"
+
+--synthetic-boundary-7d2c
+Content-Type: text/plain; charset=utf-8
+
+Outer body forwards the inner message.
+--synthetic-boundary-7d2c
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="inner.eml"
+
+From: Nested Sender <nested@example.test>
+To: Nested Receiver <nested-receiver@example.test>
+Subject: Embedded synthetic message
+Date: Wed, 07 Jan 2026 15:00:00 +0000
+Message-ID: <embedded-1@example.test>
+Content-Type: text/plain; charset=utf-8
+
+Inner synthetic body.
+
+--synthetic-boundary-7d2c--

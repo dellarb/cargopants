@@ -1,0 +1,26 @@
+From: Hostile <h@example.test>
+To: Receiver <r@example.test>
+Subject: Malicious file names and external references
+Date: Sun, 11 Jan 2026 19:15:00 +0000
+Content-Type: multipart/mixed; boundary="synthetic-boundary-7d2c"
+
+--synthetic-boundary-7d2c
+Content-Type: text/html; charset=utf-8
+
+<html><body><img src="http://127.0.0.1:1/x.png"><a href="https://example.invalid/link">link</a></body></html>
+--synthetic-boundary-7d2c
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="../../etc/passwd"
+
+passwd-shaped data
+--synthetic-boundary-7d2c
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="..\..\windows\system32\evil.exe"
+
+windows-shaped data
+--synthetic-boundary-7d2c
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="/etc/shadow"
+
+shadow-shaped data
+--synthetic-boundary-7d2c--

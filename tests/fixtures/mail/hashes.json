@@ -1,0 +1,21 @@
+{
+  "alternative.eml": "4943c7078d896e510edeabc5dbede2238c66b873de616e3448c1b082895efb5d",
+  "attachments.eml": "cdd6077daafa45c440ef0925813a43b8c20bb1a0e66348fd54e06cea134ccc81",
+  "deep-nesting.eml": "c1708542e54147d75fa3eb14bdfee80492670df7a9248538a16cb6b9734d0794",
+  "embedded.eml": "867fd245916f4ab7e9afeebfde7e6480452f842bdbbbd3cad087a79348d5642a",
+  "empty-body.eml": "6e2a91142575f442f415f74587cb2ef2b676ff0f17e8a35bc324c9514ab88261",
+  "hostile-names.eml": "52f3537cd94f840f7b74d186561c55dd114ceb55f510bb3f16489530a7fe24fc",
+  "inline-image.eml": "be65aa821890503f001981318ff670de88de863960c3301b85553d9b8ea8af4a",
+  "large-attachment.eml": "ad963c40a62946e24b690d1ba379bea4ccbb52749fa03e169bec8cb2662d024f",
+  "large-body.eml": "bf845b00b6e1aa5641895a3d487a0ee4e5c42d10d1d782b74d60265b2df131e8",
+  "legacy-charset.eml": "bd6e29d89351d9808b75b7fcc33c34ec8b27024f1ed17b168598f08959d8be75",
+  "malformed.eml": "58457436c324d8281bd7b82b27c86ce0c2f7fbb19b8ae272b72391f7fc25d7e3",
+  "many-parts.eml": "acab7a72a486f55c923e490117610de2e32f238beabbd3487ddcae773498fbe3",
+  "missing-boundary.eml": "3f0652d1e343dbdbab651dddf060c855e52358be17ac2fcc354050a12a0daa3d",
+  "missing-headers.eml": "e80d92befc74b8467f98225984ed701879c588fc0225b9263c702c93555b5b62",
+  "nested-multipart.eml": "81615b67085e26aba956f4bb492a1c9283a725d5fa0c6cd493a49be189c7dbf0",
+  "not-a-message.txt": "6fa62e5ad97908b2ee1c487d1f537b8d74b099c2eb3e4672e38261b61dc783d9",
+  "oversized-headers.eml": "124cf51bfcbd00a09606dad8deff16832c73d0c756df1ffe31a50439688ec521",
+  "simple.eml": "1dbe1549f29d3d89a2914d03c8b70de177f9162101e6f452a420a9bd17ca0736",
+  "unicode-headers.eml": "9e31d198269775327231a5d252e017dbb688bc52bd9fe5361e8457d8c7e8f0a7"
+}

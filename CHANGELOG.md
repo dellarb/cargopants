@@ -3,7 +3,20 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D96)
+## V1 candidate (decisions D1–D97)
+
+- **Email extensions: Mail Parser and MSG Parser (D97).** Two more bundled trusted
+  extensions join `pdfium` and `office-oxide`, using the same catalogue, grants,
+  declarations, promotion approval, private channel and dashboard. `mail-parser` (EML and
+  raw MIME, stable) is built from the pinned `mail-parser` 0.11.9 crates.io release
+  (Apache-2.0 OR MIT); `msg-parser` (Microsoft Outlook MSG, experimental) from
+  `msg_parser` 0.3.6 (MIT). Both offer `inspect`, `extract`, `attachments.list` and
+  `attachments.extract`; ids are deterministic, HTML is returned as untrusted text and
+  never rendered or fetched, attachments are extracted only by id as inert bytes, and
+  nothing is written, fetched or executed. 50 MiB input/output, 256 MiB address space,
+  two calls at once, 10–20 s per operation, with registered bounds on MIME nesting and
+  part count, headers, attachments, embedded messages, decoded text and RTF
+  decompression. See [Trusted extensions](docs/extensions.md).
 
 - **Office Oxide: the second trusted extension (D96).** `office-oxide` (experimental) is bundled
   beside `pdfium` and reads DOC, DOCX, XLS, XLSX, PPT and PPTX through the same private channel,

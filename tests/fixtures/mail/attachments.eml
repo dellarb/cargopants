@@ -1,0 +1,34 @@
+From: Ada Lovelace <ada@example.test>
+To: Grace Hopper <grace@example.test>
+Subject: Message with synthetic attachments
+Date: Mon, 05 Jan 2026 13:00:00 +0000
+Message-ID: <attachments-1@example.test>
+Content-Type: multipart/mixed; boundary="synthetic-boundary-7d2c"
+
+--synthetic-boundary-7d2c
+Content-Type: text/plain; charset=utf-8
+
+See the attached synthetic files.
+--synthetic-boundary-7d2c
+Content-Type: application/pdf; name="report.pdf"
+Content-Disposition: attachment; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKVnugxeoUOV6DqM3yHEFmi7DV+iRJbpO43QcsUXabwOUPNFl+o8jtFzxhhqvQ9R9E
+aY6z2AInTHGWu+AKL1R5nsPoEjdcgabL8Bo/ZImu0/giR2yRttsFKk90mb7jDTJXfKHG6xU6X4Sp
+zvMdQmeMsdb7JUpvlLneCC1Sd5zB5hAKJSVFT0YK
+--synthetic-boundary-7d2c
+Content-Type: text/csv; name="data.csv"
+Content-Disposition: attachment; filename="data.csv"
+Content-Transfer-Encoding: quoted-printable
+
+name,qty
+widget,3
+
+--synthetic-boundary-7d2c
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+Content-Transfer-Encoding: base64
+
+U3ludGhldGljIGF0dGFjaG1lbnQ6IGhlbGxvIGZyb20gdGhlIG1haWwgZml4dHVyZS4K
+--synthetic-boundary-7d2c--

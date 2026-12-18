@@ -1,0 +1,30 @@
+[package]
+name = "msg-parser-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+description = "Trusted extension worker: passive Microsoft Outlook MSG message inspection and extraction on msg_parser, one message per process"
+
+[lib]
+name = "msg_parser_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "msg-parser-worker"
+path = "src/main.rs"
+
+[dependencies]
+# The reviewed upstream release is pinned in this worker's Cargo.lock. msg_parser 0.3.6 (MIT,
+# edition 2024, no build script) parses MSG (OLE compound) files from memory. Its transitive
+# tree is small (hex, regex, serde, serde_json, thiserror).
+msg_parser = { version = "=0.3.6" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 2
+strip = true
+panic = "unwind"

@@ -312,7 +312,8 @@ and the active release's declaration before upload and again before dispatch.
 Staging, import and restore cannot confer a grant; an approved grant is written
 only in the transaction that activates the release it was approved for.
 
-PDFium (D95) and Office Oxide (D96) process hostile bytes outside the gateway
+PDFium (D95), Office Oxide (D96) and the email workers Mail Parser and MSG Parser
+(D97) process hostile bytes outside the gateway
 and PocketBase. Each call gets a separate UID/GID, cleared environment, no
 capabilities, no network sockets, limited resources and a private scratch
 directory. D49 applies with the same optional Landlock layer. Without it,
@@ -322,10 +323,15 @@ RAM and the global slots. The limits bound work but do not ensure fairness.
 Memory is bounded per worker with `RLIMIT_AS`, not across the container: no
 cgroup is used, so the container's memory budget must allow the concurrency
 (two PDFium workers of up to 1,536 MiB, two Office Oxide workers of up to
-768 MiB each). Office Oxide opens the document from memory only: macros are
+768 MiB each, two email workers of up to 256 MiB each). Office Oxide opens the
+document from memory only: macros are
 flagged (`has_macros`) and never executed or extracted, links, external
 references, linked images and XML external entities are never fetched or
-resolved, formulas are never calculated, and nothing is written to disk. Every call and refusal, every grant change and every
+resolved, formulas are never calculated, and nothing is written to disk. The email
+workers parse the message from memory only: HTML and scripts are inert text,
+filenames are never paths, external resources are never fetched, attachments are
+never auto-unpacked, and MIME/embedded-message nesting, part, header, attachment,
+text and RTF-decompression bounds limit the work. Every call and refusal, every grant change and every
 host enablement change is a lifecycle entry in the app's log (no content or
 options), so a hook's use is reviewable. The log is bounded and clearable by
 the host, so it is a record of use, not tamper-proof evidence.

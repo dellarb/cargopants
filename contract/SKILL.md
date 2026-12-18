@@ -535,8 +535,15 @@ operation on the same app is running: wait and re-read state.
   `document`, optional `options`; also `document.info`, `text.markdown`,
   `structure.get`, `paragraphs.list`, `tables.list`, `sheets.list`,
   `spreadsheet.cells`, `slides.list`, `images.list`, `images.extract`); it has
-  its own grant and declaration, and a PDFium grant never implies it. No egress
-  or key required. Keep this channel private. Grants stay local on restore.
+  its own grant and declaration, and a PDFium grant never implies it. Two email
+  extensions (D97) use the same channel and each has its own grant and
+  declaration: `mail-parser` (EML and raw MIME) and `msg-parser` (Outlook MSG,
+  experimental). Both offer `inspect`, `extract`, `attachments.list` and
+  `attachments.extract` (required `id` from the listing; returns inert
+  `application/octet-stream` bytes with the descriptor in `Extension-Meta`);
+  identifiers are deterministic for the same message, HTML is untrusted text and
+  nothing is fetched or executed. No egress or key required. Keep this channel
+  private. Grants stay local on restore.
 - Outbound network from app code is denied by default. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS

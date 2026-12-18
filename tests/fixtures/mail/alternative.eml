@@ -1,0 +1,19 @@
+From: Ada Lovelace <ada@example.test>
+To: Grace Hopper <grace@example.test>, Alan Turing <alan@example.test>
+Cc: Edsger Dijkstra <edsger@example.test>
+Reply-To: Secretary <secretary@example.test>
+Subject: Alternative synthetic message
+Date: Fri, 02 Jan 2026 10:00:00 +0200
+Message-ID: <alternative-1@example.test>
+Content-Type: multipart/alternative; boundary="synthetic-boundary-7d2c"
+
+--synthetic-boundary-7d2c
+Content-Type: text/plain; charset=utf-8
+
+Plain synthetic body.
+Second line.
+--synthetic-boundary-7d2c
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>HTML synthetic body.</p><img src="http://127.0.0.1:1/remote.png" alt="remote"><script>alert(1)</script></body></html>
+--synthetic-boundary-7d2c--

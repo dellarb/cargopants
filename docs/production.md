@@ -26,7 +26,9 @@ built binary, exactly like the local bootstrap in the top-level README.
 - Docker with Compose v2, reachable daemon, and the pinned PocketBase
   runtimes, the PDFium library and the Office Oxide source already fetched
   (`scripts/fetch-pocketbase.sh`, `scripts/fetch-pdfium.sh` and
-  `scripts/fetch-office-oxide.sh`).
+  `scripts/fetch-office-oxide.sh`). The email extension workers (`mail-parser`,
+  `msg-parser`) are built from their pinned crates.io releases during the image
+  build; Cargo needs registry access then, and nothing is downloaded at run time.
 - AMD64 is the supported target; native ARM64 packaging is code-ready
   but ARM64 support is not claimed (see the top-level README).
 - A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`

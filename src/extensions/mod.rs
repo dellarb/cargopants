@@ -352,6 +352,36 @@ const OFFICE_OPERATIONS: &[Operation] = &[
     ),
 ];
 
+/// The email operations both email extensions offer: `inspect`, `extract`,
+/// `attachments.list` and `attachments.extract` (D97). Same names, same output types, same
+/// channel; each engine's own results are described in `docs/extensions.md`.
+const EMAIL_OPERATIONS: &[Operation] = &[
+    op(
+        "inspect",
+        "Email metadata: identifiers, addresses, dates, content type, body formats, attachment and embedded-message counts, warnings",
+        Output::Json,
+        10,
+    ),
+    op(
+        "extract",
+        "Metadata, plain-text and HTML bodies (as untrusted text), attachments, embedded messages, relevant headers, warnings and truncation indicators",
+        Output::Json,
+        20,
+    ),
+    op(
+        "attachments.list",
+        "Descriptors of attachments and inline content: id, filename, type, decoded size, disposition, content id, embedded message indicator (never bytes)",
+        Output::Json,
+        10,
+    ),
+    op(
+        "attachments.extract",
+        "One attachment's decoded bytes as inert data by its stable id; metadata in Extension-Meta",
+        Output::Bytes,
+        20,
+    ),
+];
+
 const MIB: usize = 1024 * 1024;
 
 /// The production catalogue. Only extensions whose worker the image really bundles belong here.
@@ -459,6 +489,95 @@ pub static CATALOGUE: &[Extension] = &[
             ],
         },
         operations: OFFICE_OPERATIONS,
+    },
+    Extension {
+        id: "mail-parser",
+        name: "Mail Parser",
+        description: "RFC 5322 and MIME email message inspection and extraction (EML and raw MIME).",
+        version: "1.0.0",
+        engine: "mail-parser",
+        // Kept equal to `mail-parser.lock` by a unit test.
+        engine_version: "0.11.9",
+        upstream_url: "https://github.com/stalwartlabs/mail-parser",
+        licence: "Apache-2.0 OR MIT",
+        formats: &[Format {
+            name: "EML",
+            mime: "message/rfc822",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: false,
+        dir: "mail-parser",
+        worker: "mail-parser-worker",
+        // A self-contained native executable: nothing beside it is loaded at run time.
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 50 * MIB,
+            max_output_bytes: 50 * MIB,
+            // The worker parses a 50 MiB message from memory; measured peak for the largest
+            // fixture is well under 256 MiB, and 256 MiB is the proposed email ceiling.
+            memory_bytes: 256 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_mime_depth", 20),
+                ("max_mime_parts", 2_000),
+                ("max_headers_per_part", 1_000),
+                ("max_header_bytes", 256 * 1024),
+                ("max_attachments", 200),
+                ("max_attachment_bytes", 32 * MIB as u64),
+                ("max_attachments_total_bytes", 64 * MIB as u64),
+                ("max_message_depth", 4),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_header_value_chars", 64 * 1024),
+                ("max_metadata_chars", 256 * 1024),
+                ("max_listed", 1_000),
+                ("max_attachment_output_bytes", 32 * MIB as u64),
+            ],
+        },
+        operations: EMAIL_OPERATIONS,
+    },
+    Extension {
+        id: "msg-parser",
+        name: "MSG Parser",
+        description: "Microsoft Outlook MSG message inspection and extraction (MSG).",
+        version: "1.0.0",
+        engine: "msg_parser",
+        // Kept equal to `msg-parser.lock` by a unit test.
+        engine_version: "0.3.6",
+        upstream_url: "https://github.com/marirs/msg-parser-rs",
+        licence: "MIT",
+        formats: &[Format {
+            name: "MSG",
+            mime: "application/vnd.ms-outlook",
+        }],
+        architectures: &["amd64", "arm64"],
+        experimental: true,
+        dir: "msg-parser",
+        worker: "msg-parser-worker",
+        files: &[],
+        limits: Limits {
+            max_input_bytes: 50 * MIB,
+            max_output_bytes: 50 * MIB,
+            memory_bytes: 256 * MIB as u64,
+            max_concurrency: 2,
+            engine: &[
+                ("max_attachments", 200),
+                ("max_attachment_bytes", 32 * MIB as u64),
+                ("max_attachment_output_bytes", 32 * MIB as u64),
+                ("max_message_depth", 4),
+                ("max_text_chars", 4 * MIB as u64),
+                ("max_header_value_chars", 64 * 1024),
+                ("max_metadata_chars", 256 * 1024),
+                ("max_listed", 1_000),
+                ("max_rtf_bytes", 32 * MIB as u64),
+                ("max_rtf_text_chars", 4 * MIB as u64),
+                ("max_header_bytes", 256 * 1024),
+                ("max_headers_per_part", 1_000),
+                ("max_transport_header_value_chars", 16 * 1024),
+                ("max_ole_entries", 20_000),
+                ("max_stream_share", 4),
+            ],
+        },
+        operations: EMAIL_OPERATIONS,
     },
 ];
 
@@ -658,7 +777,7 @@ mod tests {
         let ids: Vec<&str> = CATALOGUE.iter().map(|e| e.id).collect();
         assert_eq!(
             ids,
-            ["pdfium", "office-oxide"],
+            ["pdfium", "office-oxide", "mail-parser", "msg-parser"],
             "only bundled workers are registered"
         );
     }
@@ -703,6 +822,125 @@ mod tests {
         assert_eq!(o.limits.max_input_bytes, 50 * MIB);
         assert_eq!(o.limits.max_output_bytes, 50 * MIB);
         assert_eq!(o.limits.memory_bytes, 768 * MIB as u64);
+    }
+
+    #[test]
+    fn the_mail_parser_release_matches_the_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../mail-parser.lock")).unwrap();
+        assert_eq!(find("mail-parser").unwrap().engine_version, lock["version"]);
+    }
+
+    #[test]
+    fn the_msg_parser_release_matches_the_lock() {
+        let lock: Value = serde_json::from_str(include_str!("../../msg-parser.lock")).unwrap();
+        assert_eq!(find("msg-parser").unwrap().engine_version, lock["version"]);
+    }
+
+    #[test]
+    fn mail_parser_and_msg_parser_declare_their_formats_and_operations() {
+        let m = find("mail-parser").unwrap();
+        assert!(!m.experimental);
+        assert_eq!(m.formats.len(), 1);
+        assert_eq!(m.formats[0].name, "EML");
+        assert_eq!(m.licence, "Apache-2.0 OR MIT");
+        assert_eq!(
+            m.operations.iter().map(|o| o.name).collect::<Vec<_>>(),
+            [
+                "inspect",
+                "extract",
+                "attachments.list",
+                "attachments.extract"
+            ]
+        );
+        assert_eq!(m.limits.max_input_bytes, 50 * MIB);
+        assert_eq!(m.limits.max_output_bytes, 50 * MIB);
+        assert_eq!(m.limits.memory_bytes, 256 * MIB as u64);
+        let s = find("msg-parser").unwrap();
+        assert!(s.experimental);
+        assert_eq!(s.formats.len(), 1);
+        assert_eq!(s.formats[0].name, "MSG");
+        assert_eq!(s.licence, "MIT");
+        assert_eq!(
+            s.operations.iter().map(|o| o.name).collect::<Vec<_>>(),
+            [
+                "inspect",
+                "extract",
+                "attachments.list",
+                "attachments.extract"
+            ]
+        );
+        assert_eq!(s.limits.max_input_bytes, 50 * MIB);
+        assert_eq!(s.limits.max_output_bytes, 50 * MIB);
+        assert_eq!(s.limits.memory_bytes, 256 * MIB as u64);
+    }
+
+    #[test]
+    fn email_workers_receive_the_limits_they_were_built_for() {
+        for (id, src) in [
+            (
+                "mail-parser",
+                include_str!("../../extensions/mail-parser/src/lib.rs"),
+            ),
+            (
+                "msg-parser",
+                include_str!("../../extensions/msg-parser/src/lib.rs"),
+            ),
+        ] {
+            let v = find(id).unwrap().limits.to_worker();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for key in &keys {
+                assert!(
+                    src.contains(&format!("pub {key}:")),
+                    "{id}: the worker's Limits has no field {key}"
+                );
+            }
+            // Every typed limit the worker declares is registered (no field left out).
+            let mut declared: Vec<&str> = src
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("pub "))
+                .filter_map(|l| l.strip_suffix(':'))
+                .filter(|name| name.starts_with("max_") && !name.contains(' '))
+                .collect();
+            declared.sort_unstable();
+            for name in &declared {
+                assert!(
+                    keys.contains(name),
+                    "{id}: worker limit {name} is not registered"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn email_locks_match_the_workers_cargo_locks() {
+        for (lock, cargo_lock) in [
+            (
+                include_str!("../../mail-parser.lock"),
+                include_str!("../../extensions/mail-parser/Cargo.lock"),
+            ),
+            (
+                include_str!("../../msg-parser.lock"),
+                include_str!("../../extensions/msg-parser/Cargo.lock"),
+            ),
+        ] {
+            let lock: Value = serde_json::from_str(lock).unwrap();
+            let name = lock["crate"].as_str().unwrap();
+            let version = lock["version"].as_str().unwrap();
+            let digest = lock["sha256"].as_str().unwrap();
+            let block = cargo_lock
+                .split("[[package]]")
+                .find(|b| b.contains(&format!("name = \"{name}\"")))
+                .unwrap_or_else(|| panic!("{name} is not pinned in the worker's Cargo.lock"));
+            assert!(
+                block.contains(&format!("version = \"{version}\"")),
+                "{name}"
+            );
+            assert!(
+                block.contains(&format!("checksum = \"{digest}\"")),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -807,6 +1045,11 @@ mod tests {
         assert!(!text.contains("libpdfium"));
         let text = find("office-oxide").unwrap().describe().to_string();
         assert!(!text.contains("libexec") && !text.contains("office-oxide-worker"));
+        for id in ["mail-parser", "msg-parser"] {
+            let text = find(id).unwrap().describe().to_string();
+            assert!(!text.contains("libexec"), "{id}");
+            assert!(!text.contains(&format!("{id}-worker")), "{id}");
+        }
     }
 
     #[test]

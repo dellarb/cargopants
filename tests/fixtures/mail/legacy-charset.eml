@@ -1,0 +1,9 @@
+From: Legacy Sender <legacy@example.test>
+To: Receiver <receiver@example.test>
+Subject: Legacy charset
+Date: Sun, 04 Jan 2026 12:00:00 +0000
+Message-ID: <legacy-1@example.test>
+Content-Type: text/plain; charset=iso-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+Caf=E9 na=EFve r=E9sum=E9

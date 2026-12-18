@@ -3845,3 +3845,62 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   Oxide uses the D95 catalogue and channel, with two Office-specific codes the channel
   maps already covers (`section_out_of_range` joins `page_out_of_range` as `422`;
   `not_found` as `404`). Grants for one extension never imply the other.
+
+### D97 — Email extensions: Mail Parser and MSG Parser (amends D95)
+
+- **Registration.** `mail-parser` (display name "Mail Parser", EML and raw MIME email
+  messages, not experimental) and `msg-parser` (display name "MSG Parser", Microsoft
+  Outlook MSG messages, experimental) are the third and fourth entries in the
+  production catalogue beside `pdfium` and `office-oxide`; the catalogue, grants,
+  declarations, promotion approval, private channel and dashboard are unchanged. Upstream
+  for `mail-parser` is `stalwartlabs/mail-parser`, pinned to crates.io release `0.11.9`
+  (`mail-parser.lock`; licensed Apache-2.0 OR MIT; built on the platform's Rust 1.90 toolchain
+  — the newer 1.0.x line requires Rust 1.98 and was not adopted); for `msg-parser` it is
+  `marirs/msg-parser-rs`, pinned to `msg_parser` `0.3.6` (`msg-parser.lock`; MIT). Each
+  lock records the exact version and the crates.io crate checksum, and
+  `extensions/<id>/Cargo.lock` pins every transitive crate. Neither crate has a build
+  script, git dependency, or network or filesystem code; nothing is downloaded at run
+  time. Both workers are native Rust executables built into the image
+  (`mail-parser-worker`, `msg-parser-worker`) from the pinned releases, and their
+  upstream licence texts ship under `/usr/local/share/licenses/mail-parser` and
+  `/usr/local/share/licenses/msg-parser`.
+- **Operations.** Both engines expose the same four operations: `inspect`, `extract`,
+  `attachments.list` (JSON) and `attachments.extract` (inert bytes,
+  `application/octet-stream`, with the descriptor and message id in `Extension-Meta`).
+  `extract` returns metadata, the plain-text and HTML bodies as untrusted text,
+  attachment and embedded-message descriptors, the relevant transport headers, warnings
+  and the truncation/partial indicators; `attachments.list` returns descriptors only
+  (never bytes); `attachments.extract` takes the original message and an attachment id
+  from the listing. Identifiers are deterministic for the same message input (`m.N…`
+  MIME-tree position for EML; `a.N` attachment index, `a.N.M` inside an embedded MSG).
+  Missing metadata is `null`, never invented; `inspect` never returns body content.
+- **Limits.** Per call: 50 MiB input, 50 MiB output, 256 MiB address space (measured
+  peak under 30 MiB for the largest fixture), two calls at once across the host, 10 s
+  for `inspect`/`attachments.list` and 20 s for `extract`/`attachments.extract`. The
+  workers' own registered typed limits bound MIME nesting depth (20), MIME parts
+  (2,000), headers per part (1,000) and header bytes (256 KiB), attachments (200, 32 MiB
+  each, 64 MiB total), embedded-message depth (4), body text (4 Mi characters), header
+  values (64 KiB each), metadata text (256 KiB), listed descriptors (1,000) and an
+  extracted attachment's size (32 MiB); `msg-parser` additionally bounds decompressed RTF
+  (32 MiB per message, 4 Mi characters of extracted text), the transport header block
+  (256 KiB, 1,000 fields, 16 KiB per value) and embedded MSG depth (4). A result beyond
+  a bound is cut with a `warnings` entry, never a crash; an attachment over the
+  per-attachment limit is listed with its size and `attachments.extract` answers
+  `limit_exceeded`.
+- **Passive by construction.** The message arrives as bytes and is parsed from memory;
+  filenames and header values are untrusted metadata, never used as filesystem paths;
+  HTML, scripts, macros and embedded content are never executed or rendered; remote
+  images, links and external resources are never fetched; attachments are never
+  auto-unpacked and no other extension is invoked on a result; no signature verification,
+  sender authentication or trust classification is performed. Nothing is written to disk
+  and no socket of any family is opened; the existing extension isolation (separate
+  identity, seccomp, `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_FSIZE` 0, no inherited
+  environment, optional Landlock) applies unchanged, and each worker fails closed if its
+  isolation preflight fails.
+- **No new API surface.** No contract endpoint, schema or error code is added: the
+  engines use the D95 catalogue and channel with the codes the channel already maps
+  (`malformed_document`, `invalid_options`, `limit_exceeded`, `not_found`,
+  `unsupported_operation`, the `extension_*` refusals, `input_too_large`, `busy`,
+  `timeout`, `worker_failed`, `extension_unavailable`). Grants are per extension: a
+  grant for one never implies another, and neither extension is granted to existing
+  applications.

@@ -83,7 +83,7 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let list = b["extensions"].as_array().unwrap();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 4);
     let e = &list[0];
     assert_eq!(e["id"], "pdfium");
     assert_eq!(e["name"], "PDFium");
@@ -100,9 +100,35 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
     assert_eq!(o["formats"].as_array().unwrap().len(), 6);
     assert_eq!(o["available"], false);
     assert_eq!(o["operations"].as_array().unwrap().len(), 11);
+    // The email extensions (D97): Mail Parser (EML, stable) and MSG Parser (MSG, experimental).
+    let m = &list[2];
+    assert_eq!(m["id"], "mail-parser");
+    assert_eq!(m["name"], "Mail Parser");
+    assert_eq!(m["experimental"], false);
+    assert_eq!(
+        m["formats"],
+        serde_json::json!([{"name": "EML", "mime": "message/rfc822"}])
+    );
+    assert_eq!(m["engine"]["version"], "0.11.9");
+    assert_eq!(m["licence"], "Apache-2.0 OR MIT");
+    assert_eq!(m["operations"].as_array().unwrap().len(), 4);
+    assert_eq!(m["available"], false);
+    let g = &list[3];
+    assert_eq!(g["id"], "msg-parser");
+    assert_eq!(g["name"], "MSG Parser");
+    assert_eq!(g["experimental"], true);
+    assert_eq!(
+        g["formats"],
+        serde_json::json!([{"name": "MSG", "mime": "application/vnd.ms-outlook"}])
+    );
+    assert_eq!(g["engine"]["version"], "0.3.6");
+    assert_eq!(g["licence"], "MIT");
+    assert_eq!(g["operations"].as_array().unwrap().len(), 4);
+    assert_eq!(g["available"], false);
     let text = b.to_string();
     assert!(!text.contains("libexec") && !text.contains("pdfium-worker"));
     assert!(!text.contains("office-oxide-worker"));
+    assert!(!text.contains("mail-parser-worker") && !text.contains("msg-parser-worker"));
     let key = admin_key(&h, "alpha").await;
     let (s, b) = h
         .get("/api/v1/extensions", "/api/v1/extensions", Some(&key))

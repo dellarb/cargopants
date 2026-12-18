@@ -1,0 +1,8 @@
+From: Malformed Sender <malformed@example.test>
+To: Receiver <receiver@example.test>
+Subject: Malformed but recoverable
+Date: not a date at all
+Content-Type: multipart/mixed; boundary="broken
+Content-Transfer-Encoding: base64
+
+This is not valid base64 !!! and there is no boundary.

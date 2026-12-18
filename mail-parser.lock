@@ -1,0 +1,9 @@
+{
+  "comment": "mail-parser for the Mail Parser extension (mail-parser-worker). One reviewed crates.io release, pinned exactly in extensions/mail-parser/Cargo.lock, which pins every transitive crate (sha2: the crates.io checksum of the crate archive). The worker is built from the crates.io registry at image build time (no vendored source, no path patch, no git dependency) and nothing is downloaded at run time. Licensed Apache-2.0 OR MIT.",
+  "version": "0.11.9",
+  "crate": "mail-parser",
+  "sha256": "4ec00bda90c6e645a54506c630c2820cd6b1890cfd2b0a169b50f74b2b8c7c86",
+  "url": "https://crates.io/api/v1/crates/mail-parser/0.11.9/download",
+  "features": ["full_encoding"],
+  "rust_version": "1.90 (edition 2024, no build script, no unsafe code)"
+}

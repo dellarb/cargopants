@@ -2,7 +2,9 @@
 # Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook + the
 # bundled trusted extensions (D95; build/<arch>/pdfium holds the checksum-verified PDFium library,
 # scripts/fetch-pdfium.sh, and build/office-oxide-src the checksum-verified Office Oxide source,
-# scripts/fetch-office-oxide.sh, compiled into the native office-oxide-worker). Root entry for the
+# scripts/fetch-office-oxide.sh, compiled into the native office-oxide-worker; D97 adds the
+# native mail-parser-worker and msg-parser-worker crates from their pinned crates.io releases,
+# extensions/mail-parser and extensions/msg-parser). Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
 # own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain
 # build/<arch>/runtimes/<version>/pocketbase for every version in pocketbase.lock (D84;
@@ -42,11 +44,15 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     set -eu; \
     cargo build --release --locked; \
     eval "$(target/release/gateway names | sed 's/^/export /')"; \
-    mkdir -p /out/bin /out/libexec /out/test /out/libexec/extensions/pdfium /out/libexec/extensions/office-oxide; \
+    mkdir -p /out/bin /out/libexec /out/test /out/libexec/extensions/pdfium /out/libexec/extensions/office-oxide /out/libexec/extensions/mail-parser /out/libexec/extensions/msg-parser; \
     cargo build --release --locked --manifest-path extensions/pdfium/Cargo.toml --target-dir /src/target/extensions; \
     install -m 0755 target/extensions/release/pdfium-worker /out/libexec/extensions/pdfium/pdfium-worker; \
     cargo build --release --locked --manifest-path extensions/office-oxide/Cargo.toml --target-dir /src/target/extensions/office-oxide; \
     install -m 0755 target/extensions/office-oxide/release/office-oxide-worker /out/libexec/extensions/office-oxide/office-oxide-worker; \
+    cargo build --release --locked --manifest-path extensions/mail-parser/Cargo.toml --target-dir /src/target/extensions/mail-parser; \
+    install -m 0755 target/extensions/mail-parser/release/mail-parser-worker /out/libexec/extensions/mail-parser/mail-parser-worker; \
+    cargo build --release --locked --manifest-path extensions/msg-parser/Cargo.toml --target-dir /src/target/extensions/msg-parser; \
+    install -m 0755 target/extensions/msg-parser/release/msg-parser-worker /out/libexec/extensions/msg-parser/msg-parser-worker; \
     gcc -O2 -Wall -Wextra -Werror "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o "/out/bin/${LAUNCHER_NAME}"; \
     install -m 0755 target/release/gateway /out/bin/gateway; \
     cp -r launcher/provision /out/libexec/provision; \
@@ -74,6 +80,12 @@ COPY build/${TARGETARCH}/pdfium/licenses/ /usr/local/share/licenses/pdfium/third
 COPY --chmod=0644 build/office-oxide-src/LICENSE-MIT /usr/local/share/licenses/office-oxide/LICENSE-MIT
 COPY --chmod=0644 build/office-oxide-src/LICENSE-APACHE /usr/local/share/licenses/office-oxide/LICENSE-APACHE
 COPY --chmod=0644 build/office-oxide-src/NOTICE /usr/local/share/licenses/office-oxide/NOTICE
+# D97: the email workers are native Rust executables built from pinned crates.io releases
+# (extensions/mail-parser, extensions/msg-parser); their upstream licence texts ship beside
+# Office Oxide's.
+COPY --chmod=0644 extensions/mail-parser/licenses/Apache-2.0.txt /usr/local/share/licenses/mail-parser/Apache-2.0.txt
+COPY --chmod=0644 extensions/mail-parser/licenses/MIT.txt /usr/local/share/licenses/mail-parser/MIT.txt
+COPY --chmod=0644 extensions/msg-parser/licenses/LICENSE-MIT /usr/local/share/licenses/msg-parser/LICENSE-MIT
 # D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway
 # refuses to start if one is missing or writable by anyone but root.
 COPY --chmod=0755 build/${TARGETARCH}/runtimes/ /usr/local/libexec/pocketbase/
