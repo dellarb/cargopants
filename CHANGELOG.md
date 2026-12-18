@@ -8,6 +8,7 @@ product name is a working title (see `docs/naming.md`).
 - Hosts can enable PDF Reader per app in the dashboard or through the variables API.
   It runs locally in a fresh isolated process per call. See [Trusted add-ons](docs/addons.md)
   for the private API and limits (D94). Fetch PDFium before building. No migration.
+  Each add-on call, including a refused one, is logged to the app's log (D94); no content.
 
 - Import on an app's page is tied to that app (D93). `POST /apps/{id}/backups/import` verifies an
   uploaded archive of this app and adds it to its backups; Restore applies it. No new app ID or

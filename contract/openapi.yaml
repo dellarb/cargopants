@@ -1295,7 +1295,10 @@ paths:
         entries (`app.worker_started`, `app.worker_stopped`,
         `app.start_failed`, `app.crashed`) carry `fields.reason`, a short
         stable token naming the initiator of the transition (D55); the
-        same token appears in the message.
+        same token appears in the message. Trusted add-on calls (D94) are
+        lifecycle entries `Add-on call` / `Add-on call refused` with
+        `fields.addon`, `operation`, `status`, `code`, `output_bytes` and
+        `duration_ms`; no document content or options.
       x-status: implemented
       x-phase: 3
       x-scopes: [host, app]

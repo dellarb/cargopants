@@ -329,6 +329,17 @@ class Grants(unittest.TestCase):
                 self.assertEqual((cat["id"], cat["api_version"], cat["granted"], cat["available"]), ("pdf-reader", 1, True, True))
                 self.assertEqual(len(cat["operations"]), 16)
                 self.assertFalse(gw.host(host_of("beta"), path="/api/test/addons")[2]["addons"][0]["granted"])
+                # D94: granted and refused calls are lifecycle entries, without content.
+                rows = gw.api("GET", "/api/v1/apps/alpha/logs?source=lifecycle&limit=500")[2]["entries"]
+                calls = [r["fields"] for r in rows if r["message"].startswith("Add-on call")]
+                self.assertEqual(sorted(c["status"] for c in calls), [200, 403, 403])
+                self.assertTrue(all(c["addon"] == "pdf-reader" and c["operation"] == "document.info" for c in calls), calls)
+                self.assertTrue(all(c.get("code") == "addon_not_granted" for c in calls if c["status"] == 403))
+                self.assertTrue(all("duration_ms" in c for c in calls))
+                self.assertEqual([c["output_bytes"] > 0 for c in calls if c["status"] == 200], [True])
+                beta = gw.api("GET", "/api/v1/apps/beta/logs?source=lifecycle&limit=500")[2]["entries"]
+                self.assertEqual([r["fields"]["status"] for r in beta if r["message"].startswith("Add-on call")], [403] * 3)
+                self.assertNotIn("INV-2026-0042", json.dumps(rows))
                 grant(gw, "alpha", "off")
                 s, _, b = jcall(gw, "alpha", "document.info", doc)
                 self.assertEqual((s, b["error"]["code"]), (403, "addon_not_granted"), "revocation blocks the next call")

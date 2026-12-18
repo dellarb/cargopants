@@ -271,6 +271,11 @@ pub async fn build(
     let unknown_hosts = crate::platform::UnknownHosts::new(&host, &cfg.management_host);
     // D94: the trusted add-ons. Nothing here can stop the platform from starting: an add-on that
     // cannot be isolated on this host answers every call with `addon_unavailable` instead.
+    let logs = Arc::new(crate::logs::LogStore::new(
+        apps_root,
+        host.log_max_bytes,
+        host.log_max_age_days,
+    ));
     let (addons, addon_channel) = crate::addons::Addons::new(
         db.clone(),
         data.clone(),
@@ -278,6 +283,7 @@ pub async fn build(
         paths.launcher.clone(),
         isolation.clone(),
         cfg.addon_timeout,
+        logs.clone(),
     );
     for addon in crate::addons::CATALOGUE {
         match addons.runner.check(addon) {
@@ -316,11 +322,7 @@ pub async fn build(
         request_body_max: std::sync::atomic::AtomicU64::new(host.request_body_max_bytes),
         scheduled_sleep: AtomicBool::new(host.scheduled_jobs_may_sleep),
         unknown_hosts: RwLock::new(Arc::new(unknown_hosts)),
-        logs: Arc::new(crate::logs::LogStore::new(
-            apps_root,
-            host.log_max_bytes,
-            host.log_max_age_days,
-        )),
+        logs,
         below_floor: AtomicBool::new(false),
         notify: crate::notify::NotifyHandle::new(notify_transport),
         backups: crate::backup::Backups::new(&data),

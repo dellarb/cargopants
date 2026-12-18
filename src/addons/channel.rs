@@ -9,6 +9,7 @@
 
 use super::{API_PREFIX, Addons, CATALOGUE, CallError, Output, find};
 use crate::error::ApiError;
+use crate::logs::Level;
 use axum::{
     Router,
     extract::{ConnectInfo, Path, Request, State, connect_info::Connected},
@@ -234,8 +235,14 @@ async fn call(
 ) -> Response {
     let (parts, body) = req.into_parts();
     let mut stream = body.into_data_stream().fuse();
-    let deadline = tokio::time::Instant::now() + UPLOAD_TIMEOUT;
-    match handle(
+    let started = tokio::time::Instant::now();
+    let deadline = started + UPLOAD_TIMEOUT;
+    // D94: names are logged only when they match the catalogue, never as the caller wrote them.
+    let addon_label = find(&addon_id).map_or("unknown", |a| a.id);
+    let op_label = find(&addon_id)
+        .and_then(|a| a.operation(&op_name))
+        .map_or("unknown", |o| o.name);
+    let outcome = handle(
         &addons,
         &peer,
         &addon_id,
@@ -244,9 +251,22 @@ async fn call(
         &mut stream,
         deadline,
     )
-    .await
-    {
-        Ok(r) => r,
+    .await;
+    let mut fields = json!({
+        "addon": addon_label, "operation": op_label,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    });
+    match outcome {
+        Ok(r) => {
+            fields["status"] = json!(200);
+            if let Some(n) = axum::body::HttpBody::size_hint(r.body()).exact() {
+                fields["output_bytes"] = json!(n);
+            }
+            addons
+                .logs
+                .lifecycle(&peer.app, Level::Info, "Add-on call".into(), fields);
+            r
+        }
         Err(e) => {
             // PocketBase writes the multipart body concurrently with reading the reply.
             // Closing a socketpair with unread data can replace a refusal with EPIPE.
@@ -266,7 +286,17 @@ async fn call(
                 }
             })
             .await;
-            e.into_api().into_response()
+            let api = e.into_api();
+            fields["status"] = json!(api.status.as_u16());
+            fields["code"] = json!(api.code);
+            let level = match api.status.as_u16() {
+                500.. => Level::Error,
+                _ => Level::Warn,
+            };
+            addons
+                .logs
+                .lifecycle(&peer.app, level, "Add-on call refused".into(), fields);
+            api.into_response()
         }
     }
 }

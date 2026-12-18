@@ -973,7 +973,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
   own console output and app-hook `console.log`), and the platform's
   lifecycle entries for the app (starts, readiness, failures, stops with
   reason, restarts, evictions, cooldowns, activation outcomes,
-  `logs_cleared`, output drops). **Not retained and never read or modified:**
+  `logs_cleared`, output drops, trusted add-on calls (D94)). **Not retained and never read or modified:**
   PocketBase's native request-log database (`_logs` in `pb_data`); it stays
   under `storage_bytes.data` and is managed by PocketBase.
 - **Storage:** `apps/<id>/logs/seg-<n>.jsonl`, one JSON object per line
@@ -3718,4 +3718,12 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   Discovery and calls belong to the [private API](addons.md) only.
 - Each accepted invocation gets a separate identity and process with hard
   limits. Isolation failure denies the call. No new platform database schema,
-  worker restart, per-call audit payload or public management route.
+  worker restart or public management route.
+- **Audit.** Every call that reaches the channel, granted or refused (including
+  a refusal for a missing grant), writes one lifecycle entry (D31) to the calling
+  app's log: `Add-on call` (info, 200) or `Add-on call refused` (warn for 4xx,
+  error for 5xx). Fields: `addon`, `operation` (catalogue names, else `unknown`),
+  `status`, `code` (refusals), `output_bytes` (success) and `duration_ms`. Never
+  logged: document bytes, file names, option names or values, results, worker
+  stderr. The entries follow D31's size and age bounds and are cleared with the
+  log. No separate store, event kind or notification.

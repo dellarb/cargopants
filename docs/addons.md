@@ -115,5 +115,7 @@ Each call runs in a fresh process with its own identity, scratch directory,
 1,536 MiB address-space limit, CPU limit and seccomp restrictions. The
 worker receives bytes over pipes and cannot open network sockets. The
 gateway discards worker stderr and does not record document contents or
-per-call audit events. [Isolation limits](threat-model.md#trusted-add-ons-d94)
+options. Each call, including a refusal for a missing grant, adds one
+lifecycle entry to the app's log with the add-on, operation, status, code,
+output size and duration (D94). [Isolation limits](threat-model.md#trusted-add-ons-d94)
 include world-readable image files when Landlock is unavailable.

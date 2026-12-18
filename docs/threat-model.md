@@ -315,3 +315,6 @@ applies with the same optional Landlock layer. Without it, world-readable
 image files are visible. Keep secrets out of them. Workers share the host
 kernel and container memory budget. Concurrent calls may compete for RAM
 and the two global slots. The limits bound work but do not ensure fairness.
+Every call and refusal is a lifecycle entry in the app's log (no content or
+options), so a hook's use is reviewable. The log is bounded and clearable by
+the host, so it is a record of use, not tamper-proof evidence.

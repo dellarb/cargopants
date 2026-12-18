@@ -373,6 +373,8 @@ pub struct Addons {
     pub runner: Runner,
     /// Operator-lowered wall-clock cap for every operation.
     pub timeout_cap: Option<Duration>,
+    /// Each call is recorded as a lifecycle entry in the calling app's log (D94).
+    pub logs: Arc<crate::logs::LogStore>,
     channel: channel::Channel,
 }
 
@@ -385,6 +387,7 @@ impl Addons {
         launcher: PathBuf,
         isolation: crate::isolation::Isolation,
         timeout_cap: Option<Duration>,
+        logs: Arc<crate::logs::LogStore>,
     ) -> (Arc<Addons>, channel::Receiver) {
         let (channel, rx) = channel::Channel::new();
         (
@@ -392,6 +395,7 @@ impl Addons {
                 db,
                 runner: Runner::new(data, bundle, launcher, isolation),
                 timeout_cap,
+                logs,
                 channel,
             }),
             rx,
