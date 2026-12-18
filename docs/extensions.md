@@ -155,8 +155,9 @@ if (reply.statusCode !== 200) return e.json(reply.statusCode, reply.json);
 return e.blob(200, "image/png", reply.body);
 ```
 
-PocketBase Base apps can use its `extensions` helper module instead, which
-wraps the same calls.
+A server-side helper for PocketBase Base apps (`core_extensions.js`, wrapping
+these same calls) is planned but not yet released; until it is, call the
+channel directly as above.
 
 - `GET /v1/extensions` returns `{"extensions":[...]}`: each extension's ID,
   name, description, versions, formats, limits and operations, plus
