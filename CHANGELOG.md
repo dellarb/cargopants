@@ -3,7 +3,15 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D101)
+## V1 candidate (decisions D1–D102)
+
+- **Extension summaries (D102).** Each catalogue entry now carries a `summary` — one short
+  phrase saying what the extension does ("Extracts links from QR codes", "Writes .docx
+  documents") — beside its full `description`. It is returned by `GET /api/v1/extensions`
+  and the app's extension view, and shown under the extension's name in the dashboard's
+  catalogue table, the app's Extensions tab and the promotion approval prompt; the
+  extension's own page keeps the full description.
+
 
 - **Document extensions (D101).** Five more bundled trusted extensions, all experimental:
   `openpyxl` (XLSX workbooks), `python-docx` (DOCX documents), `python-pptx` (PPTX

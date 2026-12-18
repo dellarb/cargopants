@@ -4224,3 +4224,18 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   and D99's workspace invocation with the two new capability values (`together`, `read_write`)
   it already describes. Grants are per extension and none is granted to an existing
   application.
+
+### D102 — A short summary for each extension in the catalogue (amends D95)
+
+- **Summary.** Every catalogue entry carries a `summary` beside its `description`: one short
+  phrase a person can scan in a list ("Extracts links from QR codes", "Writes .docx
+  documents"). `description` stays the full sentence, shown on the extension's own page.
+  Both are plain text about what the engine does; neither names a path, executable or
+  isolation detail.
+- **Where it appears.** `GET /api/v1/extensions` (`HostExtension.summary`) and each app's
+  extension view (`AppExtension.summary`, null for an ID this host does not have) carry it.
+  The dashboard shows the summary under the extension's name in the catalogue table and on
+  the app's Extensions tab, and in the promotion approval prompt; the extension's own page
+  heads with the description.
+- **No other surface.** No new endpoint, error code, permission or scope: the D95 catalogue,
+  grants and private channel are unchanged.

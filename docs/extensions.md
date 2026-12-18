@@ -196,7 +196,7 @@ these same calls) is planned but not yet released; until it is, call the
 channel directly as above.
 
 - `GET /v1/extensions` returns `{"extensions":[...]}`: each extension's ID,
-  name, description, versions, formats, limits and operations, plus
+  name, summary, description, versions, formats, limits and operations, plus
   `available`, `enabled`, `granted`, `declared` (`required`, `optional` or
   null) and `effective`. Enable an optional feature only when `effective` is
   true.
@@ -824,8 +824,9 @@ were added this way.
    and the document bytes on stdin, one response header and the payload on
    stdout. It re-checks every limit it is sent, never writes files outside its
    working directory, opens no sockets and never runs subprocesses.
-3. **Catalogue entry.** One `Extension` in `CATALOGUE`: ID, name, description,
-   versions, upstream URL, licence, formats and MIME types, architectures,
+3. **Catalogue entry.** One `Extension` in `CATALOGUE`: ID, name, summary (one short
+   phrase for lists, D102), description (the full sentence), versions, upstream URL, licence,
+   formats and MIME types, architectures,
    experimental flag, worker and bundled files, operations with output types
    and timeouts, and limits (shared plus its own typed `engine` limits).
    Formats may overlap with other extensions.

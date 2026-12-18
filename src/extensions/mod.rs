@@ -301,6 +301,9 @@ pub struct Extension {
     /// The engine's own name, as used in manifests, grants and the private API.
     pub id: &'static str,
     pub name: &'static str,
+    /// One phrase a person can scan in a table (D102).
+    pub summary: &'static str,
+    /// The full sentence shown on the extension's own page.
     pub description: &'static str,
     /// This integration's version (the worker and its operation set).
     pub version: &'static str,
@@ -329,6 +332,7 @@ impl Extension {
         json!({
             "id": self.id,
             "name": self.name,
+            "summary": self.summary,
             "description": self.description,
             "version": self.version,
             "protocol_version": PROTOCOL_VERSION,
@@ -759,6 +763,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "pdfium",
         name: "PDFium",
+        summary: "Reads and renders PDFs",
         description: "PDF document inspection, extraction and rendering.",
         version: "1.0.0",
         engine: "PDFium",
@@ -794,6 +799,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "office-oxide",
         name: "Office Oxide",
+        summary: "Reads Office documents",
         description: "Microsoft Office document inspection and extraction (DOC, DOCX, XLS, XLSX, PPT, PPTX).",
         version: "1.0.0",
         engine: "Office Oxide",
@@ -863,6 +869,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "mail-parser",
         name: "Mail Parser",
+        summary: "Reads .eml email files",
         description: "RFC 5322 and MIME email message inspection and extraction (EML and raw MIME).",
         version: "1.0.0",
         engine: "mail-parser",
@@ -908,6 +915,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "msg-parser",
         name: "MSG Parser",
+        summary: "Reads Outlook .msg files",
         description: "Microsoft Outlook MSG message inspection and extraction (MSG).",
         version: "1.0.0",
         engine: "msg_parser",
@@ -952,6 +960,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "rxing",
         name: "rxing",
+        summary: "Extracts links from QR codes",
         description: "QR code and barcode recognition from images.",
         version: "1.0.0",
         engine: "rxing",
@@ -1013,6 +1022,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "openpyxl",
         name: "openpyxl",
+        summary: "Writes .xlsx workbooks",
         description: "Excel workbook (XLSX) inspection, creation and editing.",
         version: "1.0.0",
         engine: "openpyxl",
@@ -1052,6 +1062,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "python-docx",
         name: "python-docx",
+        summary: "Writes .docx documents",
         description: "Word document (DOCX) inspection, creation and editing.",
         version: "1.0.0",
         engine: "python-docx",
@@ -1092,6 +1103,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "python-pptx",
         name: "python-pptx",
+        summary: "Writes .pptx presentations",
         description: "PowerPoint presentation (PPTX) inspection, creation and editing.",
         version: "1.0.0",
         engine: "python-pptx",
@@ -1134,6 +1146,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "pypdf",
         name: "pypdf",
+        summary: "Merges, splits and edits PDFs",
         description: "PDF inspection and manipulation: merge, split, pages, watermarks, forms, bookmarks, attachments, encryption.",
         version: "1.0.0",
         engine: "pypdf",
@@ -1170,6 +1183,7 @@ pub static CATALOGUE: &[Extension] = &[
     Extension {
         id: "reportlab",
         name: "reportlab",
+        summary: "Generates PDFs from content",
         description: "PDF generation from structured content: reports, invoices, certificates, letters, labels.",
         version: "1.0.0",
         engine: "reportlab",
@@ -1972,6 +1986,17 @@ mod tests {
             let text = find(id).unwrap().describe().to_string();
             assert!(!text.contains("libexec"), "{id}");
             assert!(!text.contains(&format!("{id}-worker")), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_extension_has_a_short_summary() {
+        for ext in CATALOGUE {
+            // D102: one phrase a person can scan in a list, not a sentence.
+            assert!(!ext.summary.is_empty(), "{}", ext.id);
+            assert!(ext.summary.len() <= 48, "{}: {}", ext.id, ext.summary);
+            assert!(!ext.summary.ends_with('.'), "{}: {}", ext.id, ext.summary);
+            assert_eq!(ext.describe()["summary"], json!(ext.summary), "{}", ext.id);
         }
     }
 

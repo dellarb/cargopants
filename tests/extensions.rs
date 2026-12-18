@@ -146,6 +146,8 @@ async fn the_catalogue_is_host_only_and_describes_pdfium_without_paths() {
         r["description"],
         "QR code and barcode recognition from images."
     );
+    // D102: the one-phrase summary shown in lists, beside the full description.
+    assert_eq!(r["summary"], "Extracts links from QR codes");
     assert_eq!(r["experimental"], true);
     assert_eq!(
         r["formats"],

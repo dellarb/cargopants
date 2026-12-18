@@ -1000,6 +1000,7 @@ mod tests {
     static FIXTURE: Extension = Extension {
         id: "fixture",
         name: "Fixture",
+        summary: "test only",
         description: "test only",
         version: "1.0.0",
         engine: "fixture",

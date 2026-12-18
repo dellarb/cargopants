@@ -235,6 +235,7 @@ impl Platform {
                 let mut v = json!({
                     "id": ext.id,
                     "name": ext.name,
+                    "summary": ext.summary,
                     "description": ext.description,
                     "formats": ext.formats.iter().map(|f| json!({"name": f.name, "mime": f.mime})).collect::<Vec<_>>(),
                     "experimental": ext.experimental,
@@ -246,7 +247,7 @@ impl Platform {
             .collect();
         for (id, req) in active.iter().filter(|(id, _)| find(id).is_none()) {
             let mut v = json!({
-                "id": id, "name": Value::Null, "description": Value::Null,
+                "id": id, "name": Value::Null, "summary": Value::Null, "description": Value::Null,
                 "formats": [], "experimental": false,
             });
             status_fields(&mut v, snap.standing(app, id), Some(*req), None, None);

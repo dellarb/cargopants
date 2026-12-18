@@ -1307,6 +1307,8 @@ async function main() {
     await page.getByRole("heading", { name: "Catalogue" }).waitFor();
     const extRow = page.locator(".extensions-table tbody tr", { hasText: "PDFium" });
     assert.match(await extRow.innerText(), /available[\s\S]*enabled[\s\S]*0 granted/);
+    // D102: the catalogue row shows the short summary, not the full description.
+    assert.match(await extRow.innerText(), /Reads and renders PDFs/);
     await page.screenshot({ path: path.join(evidenceDir, "extensions-page.png"), fullPage: true });
     await page.goto(baseUrl + "/#/apps/notes?tab=extensions");
     const appRow = page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]");

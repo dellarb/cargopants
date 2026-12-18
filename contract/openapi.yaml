@@ -3083,7 +3083,10 @@ components:
       properties:
         name: {type: string}
         summary: {type: string}
-        output: {type: string, enum: [application/json, image/png, application/octet-stream]}
+        output:
+          type: string
+          enum: [application/json, image/png, application/octet-stream]
+          description: "D101: a document-writing operation answers the produced file's own media type (a PDF, DOCX, XLSX or PPTX type)."
         timeout_seconds: {type: integer, minimum: 1}
         invocation:
           type: array
@@ -3127,10 +3130,11 @@ components:
     HostExtension:
       type: object
       additionalProperties: false
-      required: [id, name, description, version, protocol_version, engine, upstream_url, licence, formats, architectures, experimental, limits, operations, available, enabled, granted_apps, declaring_apps]
+      required: [id, name, summary, description, version, protocol_version, engine, upstream_url, licence, formats, architectures, experimental, limits, operations, available, enabled, granted_apps, declaring_apps]
       properties:
         id: {$ref: "#/components/schemas/ExtensionId"}
         name: {type: string}
+        summary: {type: string, description: "D102: one short phrase saying what the extension does, for lists."}
         description: {type: string}
         version: {type: string, description: This integration's version.}
         protocol_version: {type: integer, description: The gateway–worker protocol version.}
@@ -3165,10 +3169,11 @@ components:
     AppExtension:
       type: object
       additionalProperties: false
-      required: [id, name, description, formats, experimental, available, enabled, granted, granted_at, declared, effective, state, declined, declined_at]
+      required: [id, name, summary, description, formats, experimental, available, enabled, granted, granted_at, declared, effective, state, declined, declined_at]
       properties:
         id: {$ref: "#/components/schemas/ExtensionId"}
         name: {type: [string, "null"], description: Null for an ID this host does not have.}
+        summary: {type: [string, "null"], description: "D102: one short phrase saying what the extension does, for lists. Null for an ID this host does not have."}
         description: {type: [string, "null"]}
         formats: {type: array, items: {$ref: "#/components/schemas/ExtensionFormat"}}
         experimental: {type: boolean}

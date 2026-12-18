@@ -621,6 +621,13 @@
     };
   }
 
+  /* D102: what an extension does, in one short phrase for lists; the full description is
+     the extension page's own text. An item from an older host has only the description. */
+  function extensionSummary(item) {
+    if (!item) return "";
+    return item.summary || item.description || "";
+  }
+
   function extensionRowLabel(item) {
     if (item && item.declined && item.state === "optional_not_granted") {
       return { text: "Optional · declined", tone: "" };
@@ -927,6 +934,7 @@
     extensionStateLabel: extensionStateLabel,
     extensionRowLabel: extensionRowLabel,
     extensionInvocation: extensionInvocation,
+    extensionSummary: extensionSummary,
     pendingExtensions: pendingExtensions,
     releaseExtensionStatus: releaseExtensionStatus,
     extensionApprovalPlan: extensionApprovalPlan,

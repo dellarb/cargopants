@@ -5549,7 +5549,8 @@
               "application/json",
               "image/png",
               "application/octet-stream"
-            ]
+            ],
+            "description": "D101: a document-writing operation answers the produced file's own media type (a PDF, DOCX, XLSX or PPTX type)."
           },
           "timeout_seconds": {
             "type": "integer",
@@ -5670,6 +5671,7 @@
         "required": [
           "id",
           "name",
+          "summary",
           "description",
           "version",
           "protocol_version",
@@ -5692,6 +5694,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "summary": {
+            "type": "string",
+            "description": "D102: one short phrase saying what the extension does, for lists."
           },
           "description": {
             "type": "string"
@@ -5805,6 +5811,7 @@
         "required": [
           "id",
           "name",
+          "summary",
           "description",
           "formats",
           "experimental",
@@ -5828,6 +5835,13 @@
               "null"
             ],
             "description": "Null for an ID this host does not have."
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "D102: one short phrase saying what the extension does, for lists. Null for an ID this host does not have."
           },
           "description": {
             "type": [

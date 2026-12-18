@@ -2905,7 +2905,8 @@
       items.forEach(function (item) {
         var box = el("input", { type: "checkbox", name: "approve-" + item.id, "data-extension": item.id });
         boxes[item.id] = box;
-        list.appendChild(el("label", { class: "checkbox-line" }, box, el("span", null, "Grant " + extensionName(item) + (item.description ? " — " + item.description : ""))));
+        var sum = api.extensionSummary(item);
+        list.appendChild(el("label", { class: "checkbox-line" }, box, el("span", null, "Grant " + extensionName(item) + (sum ? " — " + sum : ""))));
       });
       wrap.appendChild(list);
     }
@@ -5247,7 +5248,7 @@
     list.forEach(function (ext) {
       var title = el("div", null, el("strong", null, el("a", { href: "#/extensions/" + encodeURIComponent(ext.id) }, ext.name)), " ", el("span", { class: "mono small muted" }, ext.id));
       if (ext.experimental) title.appendChild(el("span", null, " ", badge("experimental", "warn")));
-      var name = el("td", null, title, el("div", { class: "small muted" }, ext.description));
+      var name = el("td", null, title, el("div", { class: "small muted" }, api.extensionSummary(ext)));
       var toggle = el("button", { type: "button", class: "button small" + (ext.enabled ? "" : " primary") }, ext.enabled ? "Disable" : "Enable");
       toggle.addEventListener("click", function () {
         setBusy(toggle, true);
@@ -5404,6 +5405,8 @@
         var label = api.extensionRowLabel(item);
         var name = el("td", null, item.name ? el("a", { href: "#/extensions/" + encodeURIComponent(item.id) }, item.name) : el("span", { class: "mono" }, item.id));
         if (item.name) name.appendChild(el("span", { class: "mono small muted" }, " " + item.id));
+        var summary = api.extensionSummary(item);
+        if (summary) name.appendChild(el("div", { class: "small muted" }, summary));
         var actions = el("div", { class: "row" });
         if (item.name) {
           var btn = el("button", { type: "button", class: "button small" + (item.granted ? " danger" : "") }, item.granted ? "Revoke" : "Grant");

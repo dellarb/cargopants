@@ -637,6 +637,10 @@ test("extension routes, state labels and release status (D95)", () => {
   assert.deepEqual(api.extensionRowLabel({ state: "required_not_granted", declined: true }), { text: "Required · not granted", tone: "bad" });
   assert.deepEqual(api.pendingExtensions({ pending_extensions: ["pdfium"] }), ["pdfium"]);
   assert.deepEqual(api.pendingExtensions({}), []);
+  // D102: the catalogue's short summary in lists, the description only when no summary is sent.
+  assert.equal(api.extensionSummary({ summary: "Extracts links from QR codes", description: "QR code and barcode recognition from images." }), "Extracts links from QR codes");
+  assert.equal(api.extensionSummary({ description: "QR code and barcode recognition from images." }), "QR code and barcode recognition from images.");
+  assert.equal(api.extensionSummary(null), "");
 });
 
 test("promotion approval plan never pre-approves and separates blockers (D95)", () => {
