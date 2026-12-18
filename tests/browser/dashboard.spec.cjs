@@ -347,7 +347,8 @@ async function main() {
   });
 
   await step("hostnames: add an alias, move primary twice and remove the alias", async () => {
-    await page.locator('.tabs a[href*="tab=hostnames"]').click();
+    await page.locator('.tabs a[href*="tab=settings"]').click();
+    await page.getByRole("heading", { name: "Hostnames" }).waitFor();
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");
@@ -364,6 +365,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Remove hostname" }).click();
     await alias.waitFor({ state: "detached" });
     await original.getByText("primary", { exact: true }).waitFor();
+    assert.match(await page.locator(".hostnames-url").innerText(), /notes\.manage\.example\.test/, "the public URL follows the primary");
   });
 
   await step("settings: platform settings are their own tab, with the danger zone", async () => {
@@ -379,7 +381,7 @@ async function main() {
     const platformTable = page.locator(".host-settings-table").last();
     await platformTable.getByRole("columnheader", { name: "Details" }).waitFor();
     const platformDetails = await platformTable.locator(".host-details").allInnerTexts();
-    assert.equal(platformDetails.length, 10, "one detail line per platform setting and the public URL");
+    assert.equal(platformDetails.length, 9, "one detail line per platform setting, no public URL row");
     for (const d of platformDetails) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }

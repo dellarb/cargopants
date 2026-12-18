@@ -116,7 +116,8 @@ can still use the API directly for their app).
   plain ZIPs.
 - **Danger zone:** permanent deletion requires typing the exact app ID
   and confirming in a separate dialog.
-- **Hostnames:** the generated name, custom names, add/remove and Make primary.
+- **Hostnames:** the generated name, custom names, add/remove and Make primary,
+  on the Settings tab with the primary public URL shown beside them.
 - **Host & Keys pages:** app base, worker cap, storage floor and log
   bounds; live status with each limit's true enforcement kind; key
   create (token shown once) and revoke.
@@ -138,11 +139,14 @@ is for plain-HTTP local testing only and is logged as a warning when set.
 
 ## Checks
 
-Run the full required suite through the layered runner, which writes all
-detail to a per-run folder and prints only a short summary:
+Run the required suite through the layered runner, which writes all
+detail to a per-run folder and prints only a short summary. Run only
+the suites the change touches: the full `scripts/test.sh` is for a release
+or a blast-radius change (startup, isolation, naming, config, DB
+migrations, Dockerfile, compose, shared harnesses), not routine edits.
 
 ```sh
-scripts/test.sh                       # fmt, clippy, rust tests, contract, e2e
+scripts/test.sh                       # full gate: fmt, clippy, rust tests, contract, e2e (releases / blast-radius only)
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
 scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4 out as its shards; see tests/e2e/run.py)

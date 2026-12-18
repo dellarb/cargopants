@@ -1139,6 +1139,8 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 .extensions-table td:last-child .row { flex-wrap: nowrap; justify-content: flex-end; }
 
 .hostnames-table td { vertical-align: middle; padding-block: 0.55rem; }
+.hostnames-url { margin: -0.5rem 0 0.75rem; }
+.hostnames-url .mono { overflow-wrap: anywhere; }
 .hostnames-table td:first-child { width: 55%; }
 .hostnames-table .row-actions .row { justify-content: flex-end; flex-wrap: nowrap; }
 .releases th:last-child { text-align: right; }

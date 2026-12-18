@@ -1590,11 +1590,11 @@
   }
 
   // No overview tab: an app page opens on its releases, and every former overview
-  // section (hostnames, variables, settings, scheduled jobs) is a tab of its own.
+  // section (variables, settings, scheduled jobs) is a tab of its own. Hostnames are
+  // the first card of Settings.
   var DEFAULT_APP_TAB = "releases";
   var APP_TABS = [
     { id: "releases", label: "Releases" },
-    { id: "hostnames", label: "Hostnames" },
     { id: "settings", label: "Settings" },
     { id: "variables", label: "Variables" },
     { id: "backups", label: "Backups" },
@@ -1631,7 +1631,9 @@
   async function renderApp(id, requestedTab, requestedView) {
     markNav("app");
     // The old Overview tab is gone: its `?tab=overview` links land on Releases.
+    // Hostnames moved into Settings: old `?tab=hostnames` links land there.
     if (requestedTab === "overview" || !requestedTab) requestedTab = DEFAULT_APP_TAB;
+    if (requestedTab === "hostnames") requestedTab = "settings";
     var currentTab = requestedTab;
     var page = el("div", { class: "app-page" });
     // One line: the app's name (a link back to Apps) and its status, then a pill
@@ -1793,7 +1795,6 @@
     bodySlot.appendChild(tabSlot);
     var tab = visibleTabs.some(function (t) { return t.id === requestedTab; }) ? requestedTab : DEFAULT_APP_TAB;
     if (tab === "releases") renderReleasesSection(app, tabSlot, alertSlot, refreshHead);
-    else if (tab === "hostnames") renderHostnamesTab(app, tabSlot);
     else if (tab === "variables") renderVariablesTab(app, tabSlot, alertSlot);
     else if (tab === "settings") renderSettingsTab(app, tabSlot, alertSlot);
     else if (tab === "jobs") renderJobsTab(app, tabSlot);
@@ -1819,18 +1820,14 @@
     slot.appendChild(wrap);
   }
 
-  /* Hostnames: where the app answers. */
-  function renderHostnamesTab(app, slot) {
-    slot.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "hostnames"); }));
-  }
-
   /* Scheduled jobs: the app's own PocketBase cron jobs and whether the app is kept
    * awake for them. */
   function renderJobsTab(app, slot) {
     slot.appendChild(el("div", { class: "stack jobs-tab" }, buildJobsCard(app)));
   }
 
-  /* Settings: the PLATFORM_* settings, then the danger zone. */
+  /* Settings: hostnames (where the app answers), the PLATFORM_* settings, then the
+   * danger zone. */
   async function renderSettingsTab(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack settings-tab" });
     var loading = el("p", { class: "muted" }, "Loading settings…");
@@ -1844,6 +1841,7 @@
       return;
     }
     wrap.replaceChildren();
+    wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "settings"); }));
     var settingsCard = el("div", { class: "card" });
     wrap.appendChild(settingsCard);
     renderPlatformSettings(app, settingsCard, data, alertSlot);
@@ -3151,9 +3149,17 @@
   };
 
   function buildHostnamesCard(app, refresh) {
-    var card = el("div", { class: "card" });
+    var card = el("div", { class: "card hostnames-card" });
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add hostname");
+    var primary = (app.hostnames || []).filter(function (h) { return h.primary; })[0];
+    // D72: the app is told its primary public URL at each start; shown once, beside the
+    // table where the primary is chosen, instead of as a Settings row of its own.
+    var publicUrl = primary
+      ? el("p", { class: "muted small hostnames-url" }, "Public URL ", el("span", { class: "mono" }, appUrl(primary.hostname)),
+        " — published to the app at its next start.")
+      : null;
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Hostnames"), el("div", { class: "card-head-actions" }, addBtn)));
+    if (publicUrl) card.appendChild(publicUrl);
     addBtn.addEventListener("click", openAddHostnameDialog);
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", { class: "table hostnames-table" });
@@ -3445,24 +3451,13 @@
   function renderPlatformSettings(app, card, data, alertSlot) {
     var all = (data && data.variables) || [];
     var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
-    /* D72: platform-set, read-only values (the primary public URL): shown greyed out, never editable. */
-    var platformSet = all.filter(function (v) { return v.read_only; });
+    /* D72's read-only public URL is still listed by the API but not shown here: it is
+     * derived from the primary hostname, which the Hostnames card above shows. */
     card.appendChild(el("h2", null, "Platform settings"));
     card.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings, saved in one atomic patch; blank or unlimited restores the default. No restart, except for egress, LAN egress and memory limit on a running worker."));
     var editors = {};
-    /* The platform-set public URL (D72) is shown, never writable: it follows the
-     * app's primary hostname and is republished at the next start. */
     var platformTable = el("table", { class: "host-settings-table" },
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
-    platformSet.forEach(function (variable) {
-      var input = textInput({ value: variable.value || "", placeholder: "(not set: no valid primary hostname)" });
-      input.disabled = true;
-      var row = settingRow("Public URL (primary hostname)", input, null,
-        "Set from the primary hostname at each start; a hostname change applies at the next start.");
-      row.classList.add("is-disabled");
-      row.title = variable.name;
-      platformTable.appendChild(row);
-    });
     reserved.forEach(function (variable) {
       var spec = PLATFORM_FIELDS[variable.name];
       var current = variable.value === null || variable.value === undefined ? "" : String(variable.value);
