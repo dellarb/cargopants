@@ -621,3 +621,44 @@ test("older staged uploads offer rollback even if never activated", () => {
   assert.deepEqual(api.releaseActions([staged, staged, { active: true }]),
     ["Deploy", "Deploy", null]);
 });
+
+test("extension routes, state labels and release status (D95)", () => {
+  assert.deepEqual(api.parseRoute("#/extensions"), { view: "extensions", query: {} });
+  assert.deepEqual(api.parseRoute("#/extensions/pdfium"), { view: "extension", id: "pdfium", query: {} });
+  assert.deepEqual(api.extensionStateLabel("required_not_granted"), { text: "Required · not granted", tone: "bad" });
+  assert.deepEqual(api.extensionStateLabel("optional_granted"), { text: "Optional · granted", tone: "ok" });
+  assert.deepEqual(api.extensionStateLabel("something_new"), { text: "something_new", tone: "" });
+  assert.equal(api.releaseExtensionStatus(undefined).status, "none");
+  assert.deepEqual(api.releaseExtensionStatus({ status: "blocked", items: [] }), { status: "blocked", text: "Blocked", tone: "bad" });
+  assert.equal(api.releaseExtensionStatus({ status: "approval_required" }).text, "Approval required");
+});
+
+test("promotion approval plan never pre-approves and separates blockers (D95)", () => {
+  const item = (id, requirement, extra) => Object.assign({
+    id, requirement, change: "unchanged", known: true, available: true, enabled: true, granted: false, blocker: null, warning: null,
+  }, extra);
+  const plan = api.extensionApprovalPlan({
+    status: "blocked",
+    items: [
+      item("pdfium", "required", { change: "new" }),
+      item("ocr", "optional"),
+      item("granted-one", "required", { granted: true }),
+      item("off", "required", { enabled: false, blocker: "disabled" }),
+      item("ghost", "optional", { known: false, available: false, blocker: "unknown", warning: "this host has no such extension; the release runs without it" }),
+      item("undeclared", null, { change: "removed" }),
+    ],
+  });
+  assert.deepEqual(plan.required.map((i) => i.id), ["pdfium"]);
+  assert.deepEqual(plan.optional.map((i) => i.id), ["ocr"]);
+  assert.deepEqual(plan.blocked.map((i) => i.id), ["off"]);
+  assert.deepEqual(plan.warnings.map((i) => i.id), ["ghost"]);
+  assert.deepEqual(plan.changes.map((i) => i.id), ["pdfium", "undeclared"]);
+  assert.equal(plan.needsDialog, true);
+
+  const quiet = api.extensionApprovalPlan({ status: "satisfied", items: [item("pdfium", "required", { granted: true })] });
+  assert.equal(quiet.needsDialog, false);
+  assert.equal(api.extensionApprovalPlan(undefined).needsDialog, false);
+
+  assert.deepEqual(api.extensionApprovals({}), {});
+  assert.deepEqual(api.extensionApprovals({ pdfium: true, ocr: false }), { pdfium: true });
+});

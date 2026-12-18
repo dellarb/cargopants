@@ -1302,6 +1302,40 @@ async function main() {
     assert.equal(await page.locator(".backup-table tbody tr").count() >= 1, true);
   });
 
+  await step("Extensions: host catalogue, per-app grant, disable with confirmation and revoke (D95)", async () => {
+    await page.locator('[data-nav="extensions"]').click();
+    await page.getByRole("heading", { name: "Catalogue" }).waitFor();
+    const extRow = page.locator(".extensions-table tbody tr", { hasText: "PDFium" });
+    assert.match(await extRow.innerText(), /available[\s\S]*enabled[\s\S]*0 granted/);
+    await page.screenshot({ path: path.join(evidenceDir, "extensions-page.png"), fullPage: true });
+    await page.goto(baseUrl + "/#/apps/notes?tab=extensions");
+    const appRow = page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]");
+    await appRow.waitFor();
+    assert.match(await appRow.innerText(), /Not declared/);
+    await appRow.getByRole("button", { name: "Grant pdfium for notes" }).click();
+    await page.locator(".toast.success").filter({ hasText: "granted to notes" }).waitFor();
+    await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]", { hasText: "Granted · not declared" }).waitFor();
+    // No active release requires it, so disabling needs no confirmation; the grant is kept
+    // and shows as disabled until the host enables it again.
+    await page.goto(baseUrl + "/#/extensions/pdfium");
+    await page.getByRole("heading", { name: "Operations" }).waitFor();
+    assert.match(await page.locator(".extension-apps tbody").innerText(), /notes[\s\S]*granted/);
+    await page.getByRole("button", { name: "Disable" }).click();
+    await page.locator(".toast.success").filter({ hasText: "disabled" }).waitFor();
+    await page.goto(baseUrl + "/#/apps/notes?tab=extensions");
+    await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]", { hasText: "Disabled on host" }).waitFor();
+    await page.goto(baseUrl + "/#/extensions/pdfium");
+    await page.getByRole("button", { name: "Enable" }).click();
+    await page.locator(".toast.success").filter({ hasText: "enabled" }).waitFor();
+    await page.goto(baseUrl + "/#/apps/notes?tab=extensions");
+    await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]").getByRole("button", { name: "Revoke pdfium for notes" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
+    await page.locator(".app-extensions tbody tr[data-extension=\"pdfium\"]", { hasText: "Not declared" }).waitFor();
+    // The releases table carries each release's extension status.
+    await page.goto(baseUrl + "/#/apps/notes?tab=releases");
+    await page.locator(".releases td.release-extensions").first().waitFor();
+  });
+
   await step("a form dialog with unsaved edits asks before discarding them", async () => {
     await page.goto(baseUrl + "/#/backups");
     await page.getByRole("heading", { name: "Scheduled backups" }).waitFor();
