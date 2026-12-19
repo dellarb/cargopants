@@ -256,7 +256,7 @@ and is never reported as an activation.
 
 ## D42 delegated requests
 
-D69 superuser operations use the ordinary request limits and wake path under
+D69 superuser and D104 account operations use the ordinary request limits and wake path under
 the app operation lock. They require a deployed, enabled app and its managed
 identity, independent of collection policy or public admin access. Normal
 idle shutdown applies after the request.

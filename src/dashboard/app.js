@@ -1445,7 +1445,7 @@
   /* After success: offer the app's stock admin (D76: a host can always open it from here)
    * and say what its policy is for everyone else. Nothing here changes the policy. */
   async function showLoginCreated(app, email) {
-    var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, reset it on the Superusers tab.")];
+    var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, reset it on the Users tab.")];
     var policy = await adminUiPolicy(app.id);
     var url = adminUrl(app);
     var actions = [el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "button" }, "Close")];
@@ -1486,6 +1486,7 @@
   }
 
   function renderSuperusersTab(app, slot) {
+    slot.classList.add("stack", "users-tab");
     var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/pocketbase/superusers";
     var list = el("div");
     var page = 1;
@@ -1517,9 +1518,7 @@
           var generated = generate.input.checked;
           if (!row || email.value.trim() !== row.email) body.email = email.value.trim();
           if (generated) {
-            body.password = Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) {
-              return b.toString(16).padStart(2, "0");
-            }).join("");
+            body.password = generatePassword();
           } else if (password.value) body.password = password.value;
           if (!email.value.trim() || !email.checkValidity() || (!row && !body.password) ||
               (body.password && body.password.length < 8) || !Object.keys(body).length) {
@@ -1575,7 +1574,187 @@
             rows.length === 25 ? button("Next", function () { page++; load(); }) : null));
       } catch (err) { list.replaceChildren(errorAlert(err)); }
     }
-    load();
+    // Management calls share the app operation lock.
+    load().then(function () {
+      if (slot.isConnected) renderRegularUsers(app, slot, button);
+    });
+  }
+
+  function generatePassword() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) {
+      return b.toString(16).padStart(2, "0");
+    }).join("");
+  }
+
+  function renderRegularUsers(app, slot, button) {
+    var root = "/api/v1/apps/" + encodeURIComponent(app.id) + "/pocketbase/accounts";
+    var toolbar = el("div", { class: "toolbar account-toolbar" });
+    var list = el("div");
+    var collection;
+    var page = 1;
+    var refresh = button("Refresh", discover);
+    var create = button("Create user", function () { edit(null); }, "primary");
+    var picker;
+    slot.appendChild(el("section", { class: "card stack" },
+      el("h2", null, "Regular users"), toolbar, list));
+
+    function endpoint(row) {
+      return root + "/" + encodeURIComponent(collection.id) + (row ? "/" + encodeURIComponent(row.id) : "");
+    }
+
+    async function discover() {
+      toolbar.replaceChildren(refresh);
+      refresh.disabled = true;
+      list.replaceChildren("Loading collections…");
+      try {
+        var items = (await transport.request(root)).items;
+        if (!items.length) {
+          list.replaceChildren("No regular user collections.");
+          return;
+        }
+        var previous = collection && collection.id;
+        collection = items.find(function (c) { return c.id === previous; }) ||
+          items.find(function (c) { return c.id === "_pb_users_auth_"; }) || items[0];
+        if (previous !== collection.id) page = 1;
+        picker = selectInput(items.map(function (c) { return { label: c.name, value: c.id }; }), collection.id, function () {
+          collection = items.find(function (c) { return c.id === picker.value; });
+          page = 1;
+          load();
+        });
+        picker.setAttribute("aria-label", "User collection");
+        toolbar.replaceChildren(picker, refresh, create);
+        await load();
+      } catch (err) { list.replaceChildren(errorAlert(err)); }
+      finally { refresh.disabled = false; }
+    }
+
+    function edit(row) {
+      var error = el("div");
+      var nodes = [error];
+      if (row) {
+        nodes.push(el("div", { class: "muted small" }, "ID " + row.id,
+          row.created ? el("div", null, "Created " + api.formatDateTime(row.created)) : null,
+          row.updated ? el("div", null, "Updated " + api.formatDateTime(row.updated)) : null));
+      }
+      var labels = { email: "Email", name: "Name", verified: "Verified", emailVisibility: "Show email publicly" };
+      var controls = collection.fields.map(function (spec) {
+        var name = spec.name;
+        var label = Object.hasOwn(labels, name) ? labels[name] : name;
+        var value = row && Object.hasOwn(row, name) ? row[name] : "";
+        var input;
+        if (spec.type === "bool") {
+          var check = checkbox(label, value);
+          input = check.input;
+          nodes.push(check.label);
+        } else {
+          if (spec.type === "select") {
+            input = selectInput([{ value: "", label: "Choose…" }].concat(spec.values.map(function (v) {
+              return { value: v, label: v };
+            })), value);
+          } else {
+            input = textInput({ type: ["email", "url", "number"].includes(spec.type) ? spec.type : "text", value: value });
+            if (spec.type === "number") input.step = "any";
+            if (spec.type === "date") input.placeholder = "YYYY-MM-DD HH:mm:ss.sssZ";
+          }
+          nodes.push(field(label, input));
+        }
+        input.required = spec.required || name === "email";
+        function read() {
+          if (spec.type === "bool") return input.checked;
+          if (spec.type === "number") return input.value === "" ? null : input.valueAsNumber;
+          return name === "email" ? input.value.trim() : input.value;
+        }
+        return { name: name, input: input, read: read, initial: read() };
+      });
+      var password = textInput({ type: "password", autocomplete: "new-password", required: !row });
+      var generate = checkbox("Generate a password and show it once", false);
+      generate.input.onchange = function () {
+        password.value = "";
+        password.disabled = generate.input.checked;
+      };
+      nodes.push(field(row ? "New password (leave blank to keep)" : "Password (8–71 characters)", password), generate.label);
+      formDialog({
+        title: row ? "Edit user" : "Create user",
+        saveLabel: row ? "Save changes" : "Create user",
+        nodes: nodes,
+        action: async function () {
+          var body = Object.create(null);
+          for (var control of controls) {
+            if (!control.input.reportValidity()) return false;
+            var value = control.read();
+            if (row ? value !== control.initial : value !== "" && value !== null) body[control.name] = value;
+          }
+          if (!password.reportValidity()) return false;
+          if (generate.input.checked) body.password = generatePassword();
+          else if (password.value) {
+            var length = Array.from(password.value).length;
+            if (length < 8 || length > 71 || new TextEncoder().encode(password.value).length > 72) {
+              error.replaceChildren(alertBox("error", null, "Use 8–71 characters and at most 72 bytes."));
+              return false;
+            }
+            body.password = password.value;
+          }
+          if (!Object.keys(body).length) {
+            error.replaceChildren(alertBox("error", null, "Change at least one field."));
+            return false;
+          }
+          error.replaceChildren();
+          await transport.request(endpoint(row), { method: row ? "PATCH" : "POST", body: body });
+          password.value = "";
+          if (generate.input.checked) {
+            setTimeout(function () { showNewToken(null, body.password, body.email || row.email || row.id); }, 0);
+          } else toast("success", row ? "User updated." : "User created.");
+          load();
+        },
+      });
+    }
+
+    function confirmChange(row, remove) {
+      confirmDialog({
+        title: (remove ? "Delete " : "Revoke tokens for ") + (row.email || row.id) + "?",
+        body: remove ? "This permanently deletes the user from " + collection.name + "." : "Existing tokens will stop working. The password will stay the same.",
+        confirmLabel: remove ? "Delete user" : "Revoke tokens",
+        danger: true,
+        action: async function () {
+          await transport.request(endpoint(row), remove ? { method: "DELETE" } : { method: "PATCH", body: { "@revokeTokens": true } });
+          toast("success", remove ? "User deleted." : "Tokens revoked.");
+          load();
+        },
+      });
+    }
+
+    async function load() {
+      picker.disabled = refresh.disabled = create.disabled = true;
+      list.replaceChildren("Loading users…");
+      try {
+        var rows = (await transport.request(endpoint() + "?page=" + page)).items;
+        if (!rows.length && page > 1) {
+          page--;
+          return await load();
+        }
+        var tbody = el("tbody");
+        rows.forEach(function (row) {
+          tbody.appendChild(el("tr", null,
+            el("td", null, row.email, el("div", { class: "mono small muted" }, row.id)),
+            el("td", null, row.name || "—"),
+            el("td", null, row.verified ? "Yes" : "No"),
+            el("td", null, row.emailVisibility ? "Public" : "Private"),
+            el("td", null, el("div", { class: "row" },
+              button("Edit", function () { edit(row); }),
+              button("Revoke tokens", function () { confirmChange(row, false); }),
+              button("Delete", function () { confirmChange(row, true); }, "danger")))));
+        });
+        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", null,
+          el("thead", null, el("tr", null, ["Email / ID", "Name", "Verified", "Email visibility", "Actions"].map(function (name) {
+            return el("th", null, name);
+          }))), tbody)) : el("p", null, "No regular users."),
+          el("div", { class: "row" },
+            page > 1 ? button("Previous", function () { page--; load(); }) : null,
+            rows.length === 25 && page < 10000 ? button("Next", function () { page++; load(); }) : null));
+      } catch (err) { list.replaceChildren(errorAlert(err)); }
+      finally { picker.disabled = refresh.disabled = create.disabled = false; }
+    }
+    discover();
   }
 
   // No overview tab: an app page opens on its releases, and every former overview
@@ -1588,7 +1767,7 @@
     { id: "variables", label: "Variables" },
     { id: "backups", label: "Backups" },
     { id: "jobs", label: "Scheduled jobs" },
-    { id: "superusers", label: "Superusers" },
+    { id: "superusers", label: "Users" },
     { id: "logs", label: "Logs" },
   ];
 

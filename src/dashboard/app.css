@@ -449,7 +449,11 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .toolbar { display: flex; gap: 0.5rem; align-items: center; margin: 1.5rem 0 0.75rem; }
 .toolbar input[type="search"] { flex: 1; max-width: 22rem; }
 .toolbar .count { margin-left: auto; }
+.users-tab, .users-tab > .card { grid-template-columns: minmax(0, 1fr); }
+.users-tab td { overflow-wrap: anywhere; }
 .superusers-toolbar { justify-content: flex-end; }
+.account-toolbar { flex-wrap: wrap; }
+.account-toolbar select { width: auto; max-width: 100%; margin-right: auto; }
 
 .apps-page .toolbar { flex-wrap: wrap; }
 .apps-page .toolbar [role="status"]:empty { display: none; }

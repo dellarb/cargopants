@@ -196,7 +196,8 @@ GET    /api/v1/apps/{id}/logs
   - Native superusers can be managed later through the API: by host
     callers, and by an app key holding Administer this app (D69), including
     a separate human login a host creates on its own authority (D71).
-    The Superusers tab lists native accounts, protects the managed account,
+    The Users tab lists regular users below superusers (D104). It allows
+    account creation, protects the managed account,
     and supports email changes, password resets, token revocation and confirmed
     deletion. Generated passwords are shown once in the browser.
   - Never falsely claim that the superuser was created.

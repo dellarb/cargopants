@@ -400,7 +400,12 @@ fn audit(
         "operation":operation,"status":status.as_u16()});
     // D69: superuser changes name the target and the fields touched, never a value.
     if let Some(detail) = detail {
-        fields["superuser"] = detail;
+        let subject = if operation.starts_with("accounts.") {
+            "account"
+        } else {
+            "superuser"
+        };
+        fields[subject] = detail;
     }
     p.logs.lifecycle(
         id,
@@ -564,6 +569,7 @@ pub enum Target {
     Users,
     /// Any non-system auth collection, with native validation (administer_app only).
     Accounts,
+    AccountCollections,
     Settings,
     /// D69: the app's native PocketBase superusers (Administer this app only).
     Superusers,
@@ -583,6 +589,8 @@ pub async fn handle(
         (Target::Records, _) => "records.write",
         (Target::Users, &Method::GET) => "users.read",
         (Target::Users, _) => "users.write",
+        (Target::AccountCollections, _) => "accounts.collections",
+        (Target::Accounts, &Method::DELETE) => "accounts.delete",
         (Target::Accounts, &Method::GET) => "accounts.read",
         (Target::Accounts, _) => "accounts.write",
         (Target::Settings, &Method::GET) => "settings.read",
@@ -670,8 +678,11 @@ async fn execute(
     if enrolled.identity.next.is_some() {
         return Err(failed());
     }
-    let lease = if matches!(target, Target::Superusers) {
-        // D69 uses the identity directly, independent of the collection allowlist.
+    let lease = if matches!(
+        target,
+        Target::Superusers | Target::Accounts | Target::AccountCollections
+    ) {
+        // D69 and D104 use the identity directly, independent of the collection allowlist.
         let global = p
             .requests
             .clone()
@@ -719,7 +730,7 @@ async fn execute(
                 .as_str(),
             None,
         )),
-        Target::Settings | Target::Superusers => None,
+        Target::Settings | Target::Superusers | Target::AccountCollections => None,
     };
     // The worker lock is held only to bind this operation to one live generation of the
     // current release. The app operation lock (`_op`, held to the end) keeps activation,
@@ -764,6 +775,9 @@ async fn execute(
             .to_owned(),
     );
     drop(auth);
+    if matches!(target, Target::AccountCollections) {
+        return account_collections(&native, &token).await;
+    }
     if matches!(target, Target::Superusers) {
         return superusers(
             &native,
@@ -787,15 +801,37 @@ async fn execute(
             )
             .await?;
         let accounts = matches!(target, Target::Accounts);
-        let projection = collection_fields(collection, fields, &schema, accounts)?;
+        let mut projection = collection_fields(collection, fields, &schema, accounts)?;
+        if accounts && method == Method::GET {
+            for field in schema["fields"].as_array().ok_or_else(failed)? {
+                if field["type"] == "autodate"
+                    && field["hidden"] == false
+                    && let Some(name @ ("created" | "updated")) = field["name"].as_str()
+                {
+                    projection.insert(name.to_owned());
+                }
+            }
+        }
+        if accounts && method != Method::GET {
+            *detail = Some(json!({"collection":collection,"record_id":record}));
+        }
         if let Some(input) = &mut input {
-            validate_record(
-                input,
-                &projection,
-                fields.is_none(),
-                accounts,
-                method == Method::POST,
-            )?;
+            if accounts
+                && method == Method::PATCH
+                && input.len() == 1
+                && input.get("@revokeTokens") == Some(&Value::Bool(true))
+            {
+                input.clear();
+                input.insert("tokenKey".into(), json!(crypto::random_hex::<24>()));
+            } else {
+                validate_record(
+                    input,
+                    &projection,
+                    fields.is_none(),
+                    accounts,
+                    method == Method::POST,
+                )?;
+            }
         }
         let mut path = format!("/api/collections/{collection}/records");
         if let Some(record) = record {
@@ -1035,6 +1071,43 @@ impl Native<'_> {
         }
         serde_json::from_slice(&data).map_err(|_| failed())
     }
+}
+
+async fn account_collections(native: &Native<'_>, token: &str) -> Result<Response, ApiError> {
+    let mut items = Vec::new();
+    for page in 1..=100 {
+        let path = format!(
+            "/api/collections?filter=type%3D%27auth%27%26%26system%3Dfalse&perPage=25&page={page}&sort=id"
+        );
+        let result = native.call(Method::GET, &path, Some(token), None).await?;
+        let schemas = result["items"].as_array().ok_or_else(failed)?;
+        for schema in schemas {
+            let Some(id) = schema["id"].as_str().filter(|id| identifier(id)) else {
+                continue;
+            };
+            let allowed = collection_fields(id, None, schema, true)?;
+            let mut fields = Vec::new();
+            for field in schema["fields"].as_array().ok_or_else(failed)? {
+                let Some(name) = field["name"]
+                    .as_str()
+                    .filter(|name| allowed.contains(*name))
+                else {
+                    continue;
+                };
+                let mut spec =
+                    json!({"name":name,"type":field["type"],"required":field["required"] == true});
+                if field["type"] == "select" {
+                    spec["values"] = field["values"].clone();
+                }
+                fields.push(spec);
+            }
+            items.push(json!({"id":id,"name":schema["name"],"fields":fields}));
+        }
+        if schemas.len() < 25 {
+            return Ok(Json(json!({"items":items})).into_response());
+        }
+    }
+    Err(failed())
 }
 
 fn collection_fields(

@@ -4133,6 +4133,66 @@
         }
       }
     },
+    "/api/v1/apps/{id}/pocketbase/accounts": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "operationId": "listAccountCollections",
+        "description": "List non-system auth collections and editable fields (D104).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "responses": {
+          "200": {
+            "description": "Projected PocketBase response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountCollections"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/pocketbase/accounts/{collection}": {
       "parameters": [
         {
@@ -4150,7 +4210,7 @@
       ],
       "get": {
         "operationId": "listDelegatedAccounts",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4215,7 +4275,7 @@
       },
       "post": {
         "operationId": "createDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4233,7 +4293,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DelegatedUser"
+                "$ref": "#/components/schemas/DelegatedFields"
               }
             }
           }
@@ -4301,7 +4361,7 @@
       ],
       "get": {
         "operationId": "getDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4354,7 +4414,7 @@
       },
       "patch": {
         "operationId": "editDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46).",
+        "description": "Update editable fields or send @revokeTokens=true alone to invalidate sessions; needs Administer this app (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
@@ -4372,11 +4432,62 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DelegatedUser"
+                "$ref": "#/components/schemas/DelegatedFields"
               }
             }
           }
         },
+        "responses": {
+          "204": {
+            "description": "Completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDelegatedAccount",
+        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "administer_app",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
         "responses": {
           "204": {
             "description": "Completed."
@@ -6093,6 +6204,61 @@
               "items": {
                 "type": "string",
                 "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
+              }
+            }
+          }
+        }
+      },
+      "AccountCollections": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "fields"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "type",
+                      "required"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "values": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           }

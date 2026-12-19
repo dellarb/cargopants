@@ -242,6 +242,13 @@ class DelegatedAdministration(unittest.TestCase):
             call("PUT", "/policy", 204, {"collections": {}})
             gw.host(host)
 
+            call("GET", "/accounts", 403, key=manager)
+            schemas = call("GET", "/accounts", 200, key=admin)["items"]
+            self.assertNotIn("_superusers", json.dumps(schemas))
+            schema = next(item for item in schemas if item["id"] == users)
+            role = next(field for field in schema["fields"] if field["name"] == "role")
+            self.assertTrue(role["required"])
+            self.assertIn("admin", role["values"])
             account = f"/accounts/{users}"
             password = "synthetic-first-admin-pw-1"
             body = {"email": "first-admin@example.test", "password": password, "role": "admin"}
@@ -292,6 +299,16 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual([item["title"] for item in page["items"]], ["kept"])
             self.request(gw, "GET", account, 200, key=admin, app="roster")
+
+            path = f"{account}/{row['id']}"
+            token = login()
+            call("PATCH", path, 204, {"@revokeTokens": True}, key=admin)
+            self.assertNotEqual(gw.host(host, "POST", "/api/collections/users/auth-refresh",
+                                        headers={"Authorization": token})[0], 200)
+            login()
+            call("DELETE", path, 403, key=manager)
+            call("DELETE", path, 204, key=admin)
+            call("GET", path, 404, key=admin)
 
     def test_superuser_administration(self):
         """D69: full Admin manages human native superusers; the managed identity is untouchable."""

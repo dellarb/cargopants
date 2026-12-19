@@ -697,6 +697,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         ),
         (
             "GET",
+            "/api/v1/apps/{id}/pocketbase/accounts",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::GET,
+            delegated::Target::AccountCollections,
+        ),
+        (
+            "GET",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}",
             AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
@@ -721,6 +728,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}",
             AppPermission::AdministerApp,
             axum::routing::MethodFilter::PATCH,
+            delegated::Target::Accounts,
+        ),
+        (
+            "DELETE",
+            "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}",
+            AppPermission::AdministerApp,
+            axum::routing::MethodFilter::DELETE,
             delegated::Target::Accounts,
         ),
         (

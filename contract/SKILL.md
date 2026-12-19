@@ -975,3 +975,12 @@ Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
 directory. If you supply it, it must encode a 32-byte key in base64url. An
 invalid value prevents startup, as does a key that does not match the
 existing encrypted data.
+
+## Regular accounts (D104)
+
+Host or Administer this app can GET `/api/v1/apps/{id}/pocketbase/accounts`
+for non-system auth collection IDs and editable fields. Append `/{collection}`
+to list or POST (email, password and required fields), then `/{record}`
+to GET, PATCH changed fields or DELETE permanently. PATCH only
+`{"@revokeTokens":true}` to revoke sessions. These routes wake the app
+independently of the record policy. Files and relations use native admin.

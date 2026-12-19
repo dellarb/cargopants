@@ -3772,3 +3772,14 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   the launcher has no worker mode, and the image ships no worker executables, `libpdfium`,
   Python engines or extension licences.
 
+
+### D104 — Regular users in the app Users tab (extends D46)
+
+Host and Administer this app callers can discover non-system auth collections,
+manage visible scalar account fields, delete a record and revoke sessions.
+Like D69 these admin operations wake the enabled app without requiring a
+collection policy. The narrower Manage users interface retains its policy,
+permissions and field restrictions. Discovery returns names, IDs and editable
+field descriptors only. PocketBase enforces native constraints. A PATCH with
+only `{"@revokeTokens":true}` rotates the token key internally. The prefix
+cannot collide with an allowed custom field. Passwords remain write-only.

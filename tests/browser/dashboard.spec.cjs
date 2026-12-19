@@ -699,8 +699,8 @@ async function main() {
     await page.getByRole("link", { name: "notes", exact: true }).waitFor();
   });
 
-  await step("manage native superusers while public admin access is off", async () => {
-    await page.getByRole("link", { name: "Superusers", exact: true }).click();
+  await step("manage superusers and regular users while public admin access is off", async () => {
+    await page.getByRole("link", { name: "Users", exact: true }).click();
     const managed = page.getByRole("row").filter({ hasText: "Platform managed" });
     await managed.waitFor();
     assert.equal(await managed.getByRole("button").count(), 0);
@@ -715,6 +715,34 @@ async function main() {
     await account.getByRole("button", { name: "Delete" }).click();
     await modal.getByRole("button", { name: "Delete superuser" }).click();
     await account.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Create user", exact: true }).click();
+    await modal.getByLabel("Email", { exact: true }).fill("regular@example.test");
+    await modal.getByLabel("Name", { exact: true }).fill("Test user");
+    await modal.locator('input[type=password]').fill("short");
+    await modal.getByRole("button", { name: "Create user" }).click();
+    await modal.getByText(/Use 8–71 characters/).waitFor();
+    await modal.getByLabel("Generate a password and show it once").check();
+    await modal.getByRole("button", { name: "Create user" }).click();
+    await modal.getByText("Dismiss — I saved it").click();
+    const user = page.getByRole("row").filter({ hasText: "regular@example.test" });
+    await user.waitFor();
+    for (const width of [1920, 390, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth,
+        ...Array.from(document.querySelectorAll(".app-section .table-wrap"), table => table.scrollWidth - table.clientWidth)));
+      assert.ok(overflow <= 1, "Users overflow " + overflow + "px at " + width);
+    }
+    await user.getByRole("button", { name: "Edit" }).click();
+    await modal.getByLabel("Verified").check();
+    await modal.getByLabel("Name", { exact: true }).fill("New name");
+    await modal.getByRole("button", { name: "Save changes" }).click();
+    await user.getByText("New name").waitFor();
+    await user.getByText("Yes", { exact: true }).waitFor();
+    await user.getByRole("button", { name: "Revoke tokens" }).click();
+    await modal.getByRole("button", { name: "Revoke tokens" }).click();
+    await user.getByRole("button", { name: "Delete" }).click();
+    await modal.getByRole("button", { name: "Delete user" }).click();
+    await user.waitFor({ state: "detached" });
     await page.getByRole("link", { name: "Releases", exact: true }).click();
   });
 
