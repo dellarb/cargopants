@@ -1418,7 +1418,7 @@ async function main() {
     const dialog = page.getByRole("dialog");
     const change = page.getByRole("button", { name: "Change destination" });
     await change.click();
-    const storage = dialog.getByLabel("Storage", { exact: true });
+    const storage = dialog.getByRole("combobox", { name: "Storage", exact: true });
     assert.equal(await storage.inputValue(), "local_zip");
     await storage.selectOption("remote_restic");
     const repository = "http://127.0.0.1:18001/private/";
@@ -1455,8 +1455,8 @@ async function main() {
     await remote.getByRole("button", { name: "Download" }).click();
     assert.equal(await (await download).failure(), null);
     await recover.click();
-    await dialog.getByLabel("Snapshot").waitFor();
-    assert.match(await dialog.getByLabel("Snapshot").innerText(), /notes/);
+    await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).waitFor();
+    assert.match(await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).innerText(), /notes/);
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-recovered");
     await dialog.getByRole("button", { name: "Import app" }).click();
     await page.getByRole("link", { name: "notes-recovered", exact: true }).waitFor();
