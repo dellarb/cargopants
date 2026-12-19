@@ -59,10 +59,10 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
 | POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
-| POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
+| POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an eligible app the same click also signs in as the named superuser (D105) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
-| DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
+| DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16), including all local backups for that app; an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | ✓ | 11 | add an external custom hostname (D51); app key with Deploy on this app only, never a name in the host's range (D92) | deploy |
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | ✓ | 11 | not the generated name (D51); app key with Deploy on this app only removes an external name, primary included — the primary resets to the generated name — and never a name in the host's range (D92) | deploy |
 | PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | ✓ | 11 | atomic, no restart (D51); app key with Deploy on this app only, external names only — never the generated name or a name in the host's range (D92) | deploy |

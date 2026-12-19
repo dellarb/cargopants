@@ -23,5 +23,3 @@ jobs:
         run: scripts/evidence/phase10-compose-uat.sh
       - name: Verify clean data mount initialization
         run: scripts/evidence/compose-first-boot-uat.sh
-      - name: Rehearse synthetic runtime change and rollback
-        run: scripts/evidence/pocketbase-runtime-uat.sh

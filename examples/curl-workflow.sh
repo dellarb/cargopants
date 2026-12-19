@@ -8,7 +8,7 @@
 # Optional environment:
 #   APP_ID              app to create            (default: example)
 #   SUPERUSER_EMAIL     initial PocketBase superuser email
-#   SUPERUSER_PASSWORD  its password (8-71 characters, sent once, never stored)
+#   SUPERUSER_PASSWORD  its password (8-71 characters, encrypted by the platform for admin sign-in)
 #   BASE_DOMAIN         optional app base for <id>.<base> hostnames (skipped if unset)
 #   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
 #   EXAMPLE_SECRET      secret variable value (only sent if set)

@@ -51,8 +51,8 @@ Startup fails closed, and never writes or rewrites anything, when:
 
 **Setting a different encryption key is not a rotation.** The platform has no
 rotation path: a value that does not match the data it is starting with is a
-configuration error, so the start stops before anything is read or written
-until the matching key is supplied again. Keep the key for as long as the data
+configuration error. Startup reads the existing key check before migrations
+and refuses a mismatch without changing the database. Keep the key for as long as the data
 exists.
 
 ## The management API key: applied on every start
@@ -339,7 +339,14 @@ taking that key over; pick a value that is not used by any key.
 
 ## Native PocketBase superusers
 
-Open an app’s **Superusers** tab with a host session. A management client
+When a host supplies a superuser at app creation or through
+`POST /api/v1/apps/{id}/superusers`, the platform keeps the most recent
+email and password encrypted in the platform DB. **Open PocketBase Admin**
+uses that account on eligible apps. Signing out of the platform ends the
+grant but a PocketBase token can remain valid until expiry or revocation.
+See [D105](contract-decisions.md) for retention and reset rules.
+
+Open an app’s **Users** tab with a host session. A management client
 can also use a host key or an app key with `administer_app: true` for that app.
 The app must have a deployed, enabled release and a managed identity. For
 legacy apps missing one, enroll the app or use host recovery (D70).

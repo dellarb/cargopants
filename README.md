@@ -61,7 +61,7 @@ derive `<ENV>` from it rather than spelling it out.
 ## Quick start
 
 Run these from a fresh checkout of this repository on a Linux AMD64 host
-with Docker, Docker Compose v2 and OpenSSL. The management hostname is
+with Docker, Docker Compose v2, OpenSSL, curl and Python 3. The management hostname is
 selected by the HTTP `Host` header; this walkthrough uses
 `manage.example.test` and the local Compose file, which publishes the
 listener on loopback only. For a long-running host use the hardened
@@ -105,23 +105,35 @@ Check the host answers:
 curl -fsS -H 'Host: manage.example.test' http://127.0.0.1:8080/api/v1/info
 ```
 
-For a real browser, resolve the management hostname to `127.0.0.1` (a hosts
-entry is enough) and open `http://manage.example.test:8080/`. Do not expose
+For a local browser on **loopback HTTP only**, run the following in the same
+shell so the browser can use the session cookie. Skip this step for HTTPS
+and API-only use. Remove the setting before switching to HTTPS.
+
+```sh
+printf '%s_COOKIE_SECURE=false\n' "$prefix" >> .env
+docker compose up -d --force-recreate
+```
+
+Resolve the management hostname to `127.0.0.1` (a hosts entry is enough)
+and open `http://manage.example.test:8080/` once the gateway is ready. Do not expose
 the plain-HTTP listener to other machines: put a TLS-terminating reverse
 proxy in front of it that forwards the original `Host` header
 ([`docs/reverse-proxy.md`](docs/reverse-proxy.md)).
 
-### 2. A scoped deploy key
+### 2. Create the app and issue a scoped deploy key
 
-Sign in to the dashboard with the host key and open **Keys**, or use the
-API:
+Create the app before issuing a key for it. With a host key, use **Apps →
+New app** and then **Keys** in the dashboard, or use the API below.
+The app starts empty and no worker runs yet.
 
 ```sh
 export API=http://127.0.0.1:8080
 export HOST_KEY=...   # the bootstrap or management key
 api() { curl -fsS -H "Authorization: Bearer $HOST_KEY" -H "Host: manage.example.test" "$@"; }
 
-# One app, deploy only: Upload Releases and Deploy, the other four permissions off.
+api -X POST -H 'Content-Type: application/json' -d '{"id":"notes"}' "$API/api/v1/apps"
+
+# One app, Upload Releases and Deploy, the other four permissions off.
 api -X POST -H 'Content-Type: application/json' \
   -d '{"name":"notes deploy","scope":{"type":"app","app":"notes",
         "permissions":{"upload_releases":true,"deploy":true}},"expires_at":null}' \
@@ -130,25 +142,21 @@ api -X POST -H 'Content-Type: application/json' \
 
 The response contains `token` exactly once (`<prefix>_<43 chars>`, the
 prefix from `gateway names` `KEY_TOKEN_PREFIX`); store it. An app key of this
-shape can upload releases, activate, roll back, set ordinary variables and
-read logs for that one app, and nothing else: no host settings, no other
-apps, no dashboard session, no backups. Add `administer_app` for the full
+shape can upload and activate releases, roll back, delete inactive releases,
+set ordinary variables, read logs, control the app lifecycle and manage
+external hostnames. It cannot access host settings, other apps, dashboard
+sessions or backups. See the [permission matrix](docs/permissions.md). Add `administer_app` for the full
 grant on that app, or use the app-set scope for several apps with per-app
 permissions; [`contract/SKILL.md`](contract/SKILL.md) §1 lists them all. The
 same key is created in the dashboard with **New key** under **App keys**.
 
 ### 3. First deploy
 
-Provision the app with the host key (it starts empty; no worker runs yet),
-then upload the example release and activate it with the app key. The example
+Upload the example release and activate it with the app key. The example
 in [`examples/example-app/`](examples/example-app/) is a stock PocketBase app:
 a manifest, a hook that reads `EXAMPLE_GREETING` and one static page.
 
 ```sh
-api -X POST -H 'Content-Type: application/json' \
-  -d '{"id":"notes","superuser":{"email":"admin@example.com","password":"<8-71 chars>"}}' \
-  "$API/api/v1/apps"
-
 examples/package-release.sh   # writes examples/release.zip from examples/example-app
 export KEY=...                # the app key token from step 2
 export APP=notes
@@ -177,9 +185,9 @@ curl -fsS -H 'Host: notes.manage.example.test' http://127.0.0.1:8080/api/hello
 The example's `manifest.json` targets the newest PocketBase version in
 `pocketbase.lock`; check `GET /api/v1/info` → `pocketbase_version` against it
 if you upgrade the checkout. [`examples/curl-workflow.sh`](examples/curl-workflow.sh)
-does the same steps end to end, and the dashboard does them in the browser:
-**Apps → New app** (with the host key), then on the app page's **Releases**
-tab **Upload release** and **Activate** (with the app key).
+shows a separate host-key workflow. In the dashboard, stay signed in with
+the host key and use **Upload release** and **Activate** on the app's
+**Releases** tab. App keys are for API clients only.
 
 ### 4. Update
 
@@ -235,7 +243,9 @@ The archive is validated, `pb_data` swapped and the previous pair restored on
 any failure. In the dashboard: **Create backup** on the app's **Backups**
 tab, then **Download** or **Restore** in its **Backup history**; the host
 **Backups** page schedules automatic backups per app and sets the deploy
-policy. Host-level backup details are in [`contract/SKILL.md`](contract/SKILL.md)
+policy. Deleting an app deletes all its local backups. Download a copy
+before deletion if you need to recover it later.
+Host-level backup details are in [`contract/SKILL.md`](contract/SKILL.md)
 ("Backups and same-app restore").
 
 ### 6. Rollback
@@ -263,9 +273,10 @@ by the dashboard (they can still use the API directly for their app).
 - **Sign-in:** the host key is exchanged once for a browser session (D10):
   an `HttpOnly; SameSite=Strict` cookie, `Secure` and `__Host-` named by
   default, valid at most 8 hours and ended after 30 idle minutes, on
-  sign-out, or when its key is revoked or expires. The key is not kept;
-  nothing credential-like is saved in browser storage, sent in a URL, or
-  logged; a page reload resumes a live session. Changes made with the
+  confirmed sign-out, or when its key is revoked or expires. A page reload
+  resumes a live session. The management dashboard keeps the host key out
+  of browser storage, URLs and logs. PocketBase Admin stores its own token
+  on the app origin. That token can outlive platform sign-out (D105). Changes made with the
   cookie carry a CSRF token; scripts keep using bearer keys unchanged.
 - **Apps:** live status and resources; **New app** provisions an empty app
   with its initial superuser, and **Import app** creates one from a backup

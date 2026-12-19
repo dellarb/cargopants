@@ -182,8 +182,10 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 ```
 
 To create a human PocketBase superuser at the same time, include
-`"superuser":{"email":"admin@example.com","password":"..."}`. Its password
-is passed to PocketBase once and never stored, logged or returned. Native
+`"superuser":{"email":"admin@example.com","password":"..."}`. The platform
+keeps the latest named credential provisioned here or through the host
+superusers endpoint encrypted for one-click admin sign-in (D105). The
+password is never logged or returned. Native
 admin access is off by default. A host can also create one later with
 `POST /api/v1/apps/{id}/superusers` and the same email/password object. This
 stops a running worker, which wakes normally on the next request.
@@ -215,8 +217,8 @@ the generated name always routes. Removing the primary external name resets
 the primary to the generated name; the generated name stays live throughout.
 A host key keeps every right it had, including names in the base and removing
 nothing that is primary (reset the primary first).
-Deleting an app is permanent
-and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
+Download any backup you need first. Deleting an app permanently removes
+its local archives and needs the exact ID: `DELETE /api/v1/apps/notes?confirm=notes`.
 
 ## 1. Find out who you are
 
@@ -671,7 +673,9 @@ operation on the same app is running: wait and re-read state.
   PocketBase enforces its own superuser authentication. A host signed in to the
   dashboard can always open the admin from **Open PocketBase Admin** (a short,
   session-bound grant, D76; `POST /api/v1/apps/{id}/admin-access`, dashboard session
-  only, so not available to an API key). Behind a TLS proxy
+  only, so not available to an API key). Eligible apps also sign in as the stored
+  named superuser (D105). The PocketBase token can outlive the grant.
+  Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
   in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
   clients apart. Your app's own PocketBase (`e.realIP()`, rate limits,

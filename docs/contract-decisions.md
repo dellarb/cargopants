@@ -221,11 +221,11 @@ temp directory.**
    `422 superuser_invalid` (PocketBase validation message passed through, it
    never contains the password) or `500 provisioning_failed`.
 
-Properties: the password is never in argv, env, files, logs, responses or
-process metadata; it passes through a kernel pipe buffer only. It is never
-stored by the platform for a supplied human account (PocketBase stores its
-own bcrypt hash). Managed credentials are encrypted at rest as in D42. No setup
-token is ever generated, because PocketBase prints an installer token only
+Provisioning passes the password through a kernel pipe. Plaintext stays out
+of argv, env, files, logs, responses and process metadata. PocketBase stores
+its own bcrypt hash. D105 adds encrypted storage of the latest named
+credential provisioned here for one-click admin sign-in. Managed credentials
+are encrypted at rest as in D42. No setup token is ever generated, because PocketBase prints an installer token only
 when `serve` starts with zero superusers, and every created app has one
 before any `serve`.
 
@@ -546,7 +546,10 @@ byte-for-byte, else `422 confirmation_mismatch`. Host keys only. Sequence:
 2. Stop and reap the worker.
 3. Atomically rename `apps/<id>` to `apps/.deleted-<id>-<unix-ts>` and
    sync the parent directory so the cleanup survives a crash.
-4. Delete keys, variables, release rows and the app row in one transaction.
+4. Remove the app's local backup archives. Delete keys, variables, release
+   rows and the app row in one database transaction. If archive cleanup
+   fails, report `backup_archives` among the remaining items even when
+   the database transaction succeeds. The startup sweep retries cleanup.
 5. Remove the renamed directory recursively.
 
 A failure after step 1 returns `500 deletion_incomplete` listing what remains.
@@ -3217,8 +3220,8 @@ account when an operator or agent meets the row in a native `_superusers` list.
 admin from **Open PocketBase Admin**, whatever that app's `PLATFORM_ADMIN_UI` says. The gate
 of D29 is not removed or weakened for anyone else: a request to the native administration
 surface now passes if the policy allows the client address **or** the request carries a live
-host grant for that app. PocketBase still asks for a human superuser's password; nothing is
-signed in on the host's behalf (D72 is unchanged) and the managed identity is never used.
+host grant for that app. D105 adds sign-in with the stored named superuser on eligible
+apps and falls back to normal login. The managed identity is never used.
 
 - **Why a link cannot do it.** The block is in the gateway before any worker wakes, and the
   dashboard session cookie is host-only for the management hostname (D10), so the browser
@@ -3819,7 +3822,7 @@ available. Managing or injecting superusers beyond what is below is deliberately
 - **The credential.** Kept for the named superuser the host
   provisioned through the API (`create app` with `superuser`, or `POST
   /api/v1/apps/{id}/superusers`): one per app, the most recent winning. It is sealed with the
-  platform key (AES-GCM, bound to the app id) in the platform database's `meta` table and
+  platform key (XChaCha20-Poly1305, bound to the app id) in the platform database's `meta` table and
   is read only inside `/_/handoff/start`, held in memory for that one request and zeroized.
   It is never returned by any API, never an app variable or part of a worker's environment,
   never in a log, a URL, an export, a backup (host state is never captured, D80/D83) or a

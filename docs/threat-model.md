@@ -40,7 +40,7 @@ Each must be backed by a test.
 | I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. |
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. |
 | I5 | Secret values never appear in API responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. |
-| I6 | Superuser passwords never appear in argv, env, files, logs, responses or `/proc` (D6). |
+| I6 | Plaintext superuser passwords stay out of argv, env, files, logs, responses and `/proc` (D6). The platform stores the latest D6 credential encrypted per app (D105). |
 | I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. |
 | I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). |
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). |

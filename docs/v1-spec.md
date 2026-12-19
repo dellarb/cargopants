@@ -191,7 +191,8 @@ GET    /api/v1/apps/{id}/logs
 - **Initial superuser:** a caller may supply a native PocketBase superuser
   email and password through the API. If omitted, the platform provisions a
   private managed superuser with encrypted credentials before creation commits.
-  - A supplied password is never retained, and never appears in argv, logs,
+  - The platform encrypts the latest named credential for one-click admin
+    sign-in (D105). The password never appears in argv, logs,
     responses or process metadata.
   - Native superusers can be managed later through the API: by host
     callers, and by an app key holding Administer this app (D69), including
@@ -477,8 +478,9 @@ GET    /api/v1/apps/{id}/logs
       copied in, puts the final button in a distinct position and shows an
       explicit irreversible warning. The API requires exact confirmation.
     - The worker is stopped and reaped first. Then data, releases, logs,
-      variables and keys are removed. Crashes or partial filesystem errors
-      are reported visibly.
+      variables, keys and all local backups are removed. Both warnings
+      explain that local backups are deleted. Crashes or partial filesystem
+      errors are reported visibly.
     - A soft disable is never treated as a delete.
 
 ## 7. Local backups and same-app restore (D59 extension, D83 policy)

@@ -24,7 +24,7 @@ Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
 - `maintenance`: a per-app operation (activation, variable restart, explicit
   restart, backup copy) holds the lock. Persisted with an intent so a crash
   cannot leave it ambiguous.
-- `deleting`: deletion started (D16). Terminal; the row disappears.
+- `deleting`: deletion started (D16). Terminal. All local backups for the app are removed and the row disappears.
 
 `health` starts `unknown` and becomes `ok`/`start_failed` after each start of
 the active release (activation, wake, restart). `degraded` is never persisted:
