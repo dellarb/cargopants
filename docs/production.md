@@ -58,7 +58,8 @@ establish compatibility with all container profiles.
    releases. Save external credentials separately. Reserve host IDs
    30000–59999 (or their namespace mappings) for the app identities.
 2. Upgrade image and Compose together. The current platform DB schema
-   is 22. Schema 7 assigns stable app IDs in creation order (D49); schema
+   is 23. Migration 23 records the repository for each remote snapshot.
+   Existing backups remain local ZIPs and require no changes. Schema 7 assigns stable app IDs in creation order (D49); schema
    8 (D51) copies every app's existing hostname into the routing table as
    its primary, so no URL stops working, then adds each app's generated
    `<app-id>.<app base>` name (the management hostname is the base when no
@@ -86,7 +87,7 @@ establish compatibility with all container profiles.
 3. For rollback stop the new service and restore the complete pre-upgrade
    snapshot and matching credentials before starting the old image with
    its original Compose file. A binary older than the database refuses
-   to start against it (the current schema is 22), so there is no
+   to start against it (the current schema is 23), so there is no
    downgrade in place: hostnames, backups, key scopes and every other
    post-upgrade change exist only in the new DB and are lost by the
    restore (apps then answer on the single hostname they had before D51).
@@ -341,8 +342,10 @@ schedules and the deploy policy (API: `/api/v1/backup-schedules`,
 `/api/v1/backup-deploy`). Deploy backups are on by default for every app, three
 kept; no schedule exists until you add one. Schedules read their cron in the host
 timezone, UTC unless the container sets `TZ` (and has tzdata); the page shows which.
-Backups add no service, mount, package or daemon: an
-archive is a plain ZIP under `/data/backups` on the existing bind mount.
+Local ZIP is the default on both new and upgraded hosts. It writes a
+plain ZIP under `/data/backups` on the existing mount. Change the host-wide
+destination on **Backups → Change destination**. See
+[Remote Restic](#remote-restic-d106) for setup and recovery.
 
 - **Layout.** `/data/backups/<app>/<trigger>/<backup id>.zip`, with the trigger
   `scheduled`, `pre_activation` (the Deploy type) or `manual`. Directories are `0700`, archives
@@ -359,7 +362,7 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   each schedule keeps its own newest `keep` archives, the deploy policy keeps its
   own count, and manual archives are never pruned; older ones are deleted only
   after a new archive has been written and verified. Deleting or disabling a
-  schedule keeps what it made. The Backups page shows the total storage used.
+  schedule keeps what it made. The storage total counts local ZIPs only.
 - **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
   1 GiB per file, and every write must leave the host free-space floor
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
@@ -399,10 +402,97 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   variable named by `--encryptionEnv` when present.
 - **Interruptions.** An interrupted restore is rolled back at the next start
   (a `.restore-old` directory is restored over the staged data), stale staging
-  directories and incomplete `.incoming-*.zip` files are removed, and archives
+  directories and incomplete `.incoming-*` files and trees are removed, and archives
   whose history row is gone are deleted. An interrupted *backup* leaves
   nothing: the temporary file is removed and no history entry or rotation
   happens.
+
+## Remote Restic (D106)
+
+The gateway image includes the Restic CLI. Supply an existing REST service
+with a dedicated repository path. Use HTTPS with a trusted certificate.
+Plain HTTP exposes access credentials and traffic metadata in transit.
+
+1. Save the repository URL, REST username and password (if required), and
+   **repository password** in a separate recovery store. Losing that password
+   can make all snapshots unreadable. Host encryption keys cannot replace it.
+2. Choose **Backups → Change destination → Remote Restic**. Enter an HTTP(S)
+   URL such as `https://backups.example.com/apps/` without credentials, query
+   or fragment. Supply the access pair together or leave both blank.
+3. Save. The gateway opens the repository and initializes it only if Restic
+   reports it missing during configuration. A failed check leaves the current
+   destination unchanged. Check the path carefully before saving.
+4. Create a full manual backup with variables and data. Verify the **Remote
+   Restic** label, then rehearse recovery on an isolated host.
+
+The URL and passwords are sealed as host settings. Local ZIP keeps the saved
+connection unless you explicitly clear it. Clearing or replacing the connection
+does not remove snapshots. Reconnect the original repository to download,
+restore or delete its backups. Each row keeps its capture-time label. Notes
+are local metadata. Download always produces a **plaintext ZIP**.
+
+Manual and scheduled captures pause the worker only through staging. The
+gateway resumes prior service while holding the app operation lock through
+upload. Restic reads the private staged files directly, including the release,
+manifest and selected data and variables. Reserve space for the full stage.
+Restoring needs space for a temporary ZIP and the extracted tree. A required
+deploy backup waits for successful upload before promotion. Failure triggers
+the existing backup alert if subscribed, without a local fallback. An interrupted
+or partial upload may leave an unrecorded snapshot. Inspect it before use.
+
+Rotation counts local ZIPs and each repository separately. Automatic removal
+uses only recorded snapshot IDs belonging to that app and schedule or deploy
+policy. Manual backups stay until deleted. The remote size is logical before
+deduplication. Deleting a snapshot uses `restic forget`. Schedule repository
+maintenance (`restic check` and `restic prune`) separately to check integrity and
+reclaim unreferenced storage. Deleting an app removes its local history and
+ZIPs but leaves remote snapshots available for independent recovery.
+
+### Recover an app on a fresh host
+
+1. Start a clean installation with a supported runtime and set its base domain.
+   Keep recovery isolated from production traffic and external integrations.
+2. Enter the saved connection and repository password under **Backups →
+   Change destination**. Choose **Recover app** to discover tagged snapshots
+   directly from the repository. No old platform database, host key, history
+   row or snapshot ID is needed.
+3. Select the app and time. Import with data and variables selected for a full
+   recovery. A backup can restore only what it captured. Resolve ID conflicts
+   by choosing a new ID. Archived hostnames are never claimed automatically.
+4. Review the imported app and activate its stored release. Check readiness,
+   database records, uploads, sign-in and variables before changing DNS.
+   Reconfigure routes, external storage and host policy separately.
+
+**Independent CLI recovery.** In a private shell, inject `RESTIC_REPOSITORY`
+(the saved URL prefixed with `rest:`), `RESTIC_PASSWORD`, and, if used,
+`RESTIC_REST_USERNAME` and `RESTIC_REST_PASSWORD` from the recovery store.
+Avoid putting credentials in command arguments or logs. With Restic and
+Python 3 installed, choose a full snapshot ID from the listing.
+
+```sh
+set -eu
+umask 077
+restic snapshots --tag app-backup-v2
+read -r snapshot
+work=$(mktemp -d)
+restic restore "$snapshot" --target "$work/app" --verify
+test -f "$work/app/backup.json"
+python3 - "$work" <<'PYTHON'
+from pathlib import Path
+import sys, zipfile
+base = Path(sys.argv[1])
+root = base / "app"
+with zipfile.ZipFile(base / "recovered.zip", "x", zipfile.ZIP_STORED) as archive:
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError("unexpected snapshot entry")
+        archive.write(path, path.relative_to(root))
+PYTHON
+printf '%s\n' "$work/recovered.zip"
+```
+
+Use **Apps → Import app** with that ZIP, then follow step 4. Protect and
+remove the temporary plaintext directory and ZIP after verification.
 
 ## HTTPS reverse proxy (out of the box)
 

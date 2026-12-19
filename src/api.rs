@@ -529,6 +529,30 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "GET",
+        "/api/v1/backup-destination",
+        &[Host],
+        get(crate::backup::restic::get).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/backup-destination",
+        &[Host],
+        patch(crate::backup::restic::patch).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/backup-snapshots",
+        &[Host],
+        get(crate::backup::restic::list).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/backup-snapshots/{backup}/import",
+        &[Host],
+        post(crate::backup::restic::recover).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
         "/api/v1/backup-deploy",
         &[Host],
         get(crate::backup::get_deploy).with_state(p.clone()),

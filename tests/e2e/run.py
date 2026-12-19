@@ -78,6 +78,7 @@ SHARDS = {
     "backups-scheduled": ("test_backups", ["LocalBackups.test_scheduled_backup_and_restore_round_trip"]),
     "backups-restore": ("test_backups", ["LocalBackups.test_restore_rebuilds_a_missing_or_damaged_release"]),
     "backups-rest": ("test_backups", [
+        "LocalBackups.test_remote_restic_and_clean_host_recovery",
         "LocalBackups.test_importing_an_archive_on_an_app_attaches_it_to_that_app",
         "LocalBackups.test_pre_activation_backup_and_a_failed_one_blocks_activation",
     ]),

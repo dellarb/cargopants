@@ -2957,7 +2957,7 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
     let db_path = dir.path().join("platform.db");
     rusqlite::Connection::open(&db_path)
         .unwrap()
-        .execute_batch("CREATE TABLE extension_declines (id TEXT); PRAGMA user_version = 21;")
+        .execute_batch("ALTER TABLE app_backups DROP COLUMN repository; CREATE TABLE extension_declines(id TEXT); PRAGMA user_version = 21;")
         .unwrap();
     let before = std::fs::read(&db_path).unwrap();
     let err = start(dir.path(), &[("ENCRYPTION_KEY", key_b)], prov())

@@ -40,7 +40,7 @@ static VALIDATION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1)
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImportOptions {
+pub(crate) struct ImportOptions {
     data: Option<bool>,
     variables: Option<bool>,
     id: Option<String>,
@@ -268,6 +268,21 @@ pub(crate) async fn receive_archive(
     })
     .await
     .map_err(|_| ApiError::bad_request("the import upload was not received within 600 s"))?
+}
+
+/// D106: a recovered snapshot uses the identical validation and import transaction.
+pub(crate) async fn import_snapshot(
+    p: Arc<Platform>,
+    source: &Path,
+    options: ImportOptions,
+) -> Result<Response, ApiError> {
+    let stage = Stage::new(&p, &p.paths.apps, HOST_STAGE_PREFIX)?;
+    let archive_path = stage.path().join("in.zip");
+    fs::rename(source, &archive_path).map_err(io_error)?;
+    let result = tokio::spawn(import_app(p, stage, archive_path, options, None))
+        .await
+        .map_err(|e| ApiError::internal("import task", e))??;
+    Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 
 pub(crate) async fn import(

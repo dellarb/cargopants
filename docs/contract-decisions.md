@@ -3854,3 +3854,21 @@ available. Managing or injecting superusers beyond what is below is deliberately
   `auth-refresh`) as an empty chunked stream, which PocketBase answers `400`. It is now forwarded
   as a known-empty body; nonempty and streamed bodies, GET/HEAD handling and the rule that a
   write is never replayed are unchanged (D89).
+
+### D106 — Host backup destination and independent recovery (extends D59, D80, D83)
+
+Local ZIP remains the default. Host-only settings select the standard Restic
+REST backend. The gateway seals the URL and credentials together, retains
+them on switching to ZIP unless explicitly cleared, and binds history to
+the repository ID. Existing rows and uploaded archives are local.
+
+Both destinations use the same capture, import and restore rules. Manual and
+scheduled uploads run from a private staged directory after service resumes.
+A required snapshot gates promotion. A failed backup emits the existing
+failure event without switching destinations. Automatic rotation forgets
+only exact recorded snapshots beyond the count for that app, trigger,
+schedule and repository. Repository maintenance remains separate.
+
+Host-only discovery reads tagged snapshots directly. Recovery as a new app
+requires no original history, host key or platform database. A downloaded
+ZIP is a sensitive plaintext copy. See [production](production.md).

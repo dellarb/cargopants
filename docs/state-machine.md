@@ -178,7 +178,14 @@ During maintenance the drain counts ordinary requests only. SSE streams
 close when the worker stops. A `504 activation_timeout` ends the caller's
 wait, and any persisted intent remains pollable until the task finishes.
 
-## Backups and restores (D59)
+## Backups and restores (D59, D106)
+
+Manual, scheduled and pre-activation captures share the host destination.
+Manual and scheduled remote captures restore prior service after staging and
+retain the operation lock until upload finishes. Deploy waits for upload before promotion.
+Failure emits the backup failure event without publishing a history row or
+falling back. A required deploy capture failure enters the previous-release
+restart path before the target can start.
 
 A scheduled or manual backup and a restore enter the same `maintenance` state as an
 activation, under the same exclusive operation lock: new ordinary requests get
@@ -221,8 +228,8 @@ and is never reported as an activation.
   `deployed`, the outcome is `interrupted`, and committed settings stay
   committed.
 - **Manual backup** (D80) requires an active release. The capture holds the app
-  operation lock, drains and stops the worker, writes and verifies the archive,
-  then restores the prior running or stopped state and stored mode. A worker
+  operation lock, drains and stops the worker, writes the ZIP or stages the remote
+  tree, then restores the prior running or stopped state and stored mode. A worker
   that cannot restart is reported with its actual state.
 - **Import interruption**: an incomplete upload is removed. After upload, the
   accepted operation finishes independently of the connection. The directory

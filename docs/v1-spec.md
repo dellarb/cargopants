@@ -294,7 +294,7 @@ GET    /api/v1/apps/{id}/logs
     (undeployed / failed / disabled) is part of the state machine
     ([`state-machine.md`](state-machine.md), D14).
   - No migration rollback, automatic database rollback or recovery engine.
-    (Host-scheduled local backups and the manual same-app restore are the D59
+    (Host-scheduled backups and the manual same-app restore are the D59
     extension below; an activation failure still never rolls data back.)
     Applied migrations are never undone, and code rollback is never reported
     as data rollback.
@@ -430,7 +430,7 @@ GET    /api/v1/apps/{id}/logs
     via bootstrap.
   - Validate a restore on a separate clean install and on vanilla PocketBase.
     Full clones retain authentication state. Per-app archives (D59, D80) are not a host
-    backup: they hold one app and are stored on the data mount.
+    backup. Each holds one app, either locally or in the selected repository.
 - **Notifications:** host-level, through three channels (D41):
   - a webhook (custom URL, headers and payload, plus a built-in ntfy
     template)
@@ -483,23 +483,16 @@ GET    /api/v1/apps/{id}/logs
       errors are reported visibly.
     - A soft disable is never treated as a delete.
 
-## 7. Local backups and same-app restore (D59 extension, D83 policy)
+## 7. App backups and same-app restore (D59, D83, D106)
 
-This extension extends V1 with platform-owned local backups. It adds no second
-service, mount, package, daemon or remote backend, and it does not become a
-recovery engine.
-
-- **What a backup is.** One ZIP archive of a single app's **active release
-  pair**: its PocketBase `pb_data` (SQLite databases in their consistent
-  on-disk state, and local uploads) plus the active release tree, captured
-  together while the worker is stopped. Archives are full copies without
-  deduplication. The platform DB, keys, credentials, variables and secrets,
-  logs, `tmp`, other apps, inactive releases, the backup directory itself and
-  any external storage an app's own settings point at are never included.
-- **Where it lives.** `<data>/backups/<app id>/<trigger>/<backup id>.zip` on
-  the existing single bind mount, mode 0600 inside 0700 directories owned by
-  the platform user. Archives are unencrypted ZIPs with PB data sensitivity;
-  there is no download endpoint and no off-host integration.
+- **Destination.** One host setting selects Local ZIP (default on fresh and
+  upgraded hosts) or Remote Restic over HTTP(S). Each backup records its own
+  storage. Local ZIPs remain under `<data>/backups/<app id>/<trigger>/<backup id>.zip`
+  with private permissions. The gateway sends the staged files directly to
+  Restic for encrypted, deduplicated snapshots. It never falls back.
+- **Contents.** The D80 release, settings and selected variables and data come
+  from the same stopped app. The platform database, host credentials, other
+  apps, inactive releases and external storage are excluded.
 - **Policy is host-level (D83).** Named schedules (cron in the host timezone, an
   app selector, contents, a count per app) and one deploy policy (on by default,
   every app, three kept) decide what runs; there are no per-app settings. Three
@@ -513,7 +506,12 @@ recovery engine.
   drain failure is a logged scheduled skip or an aborted activation; nothing
   is force-killed and there is no quiet-window polling. The prior
   run/sleep/disabled behaviour is restored afterwards.
-- **Publication.** The archive is written to a private temporary file,
+- **Remote publication.** Manual and scheduled uploads run after service
+  resumes. Deploy waits for success. Only successful snapshots enter history.
+  Retention counts are independent per repository and local storage.
+  A host operator can discover snapshots on a fresh host and import an app
+  with the saved recovery credentials. See [production](production.md).
+- **Local publication.** The archive is written to a private temporary file,
   flushed, reopened and verified, then published by rename. An incomplete
   write is removed, records a failure and changes nothing; the last complete
   archive is retained until its replacement is complete.

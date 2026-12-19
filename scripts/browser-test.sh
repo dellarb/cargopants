@@ -115,7 +115,9 @@ for lane in $LANES; do
       echo "== lane http: plain HTTP loopback, session cookie not Secure"
       start_gateway -p "127.0.0.1:${PORT}:8080" -e "${prefix}_COOKIE_SECURE=false"
       wait_ready "http://127.0.0.1:${PORT}/api/v1/info" -H "Host: ${MGMT_HOST}"
-      run_spec "http://${MGMT_HOST}:${PORT}" false "$(name_of SESSION_COOKIE_INSECURE)" http
+      # Loopback-only disposable Restic server, owned by the HTTP lane container.
+      docker exec -d "$GATEWAY" restic-rest-server --listen 127.0.0.1:18001 --path /data/test-repository --no-auth
+      BROWSER_RESTIC=1 run_spec "http://${MGMT_HOST}:${PORT}" false "$(name_of SESSION_COOKIE_INSECURE)" http
       ;;
     https)
       # An ordinary HTTPS reverse proxy in front of a gateway left at its defaults:

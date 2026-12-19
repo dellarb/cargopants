@@ -749,6 +749,13 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   "$API/api/v1/backup-schedules"
 # PATCH/DELETE /api/v1/backup-schedules/$ID, POST .../$ID/run (Run Now),
 # GET /api/v1/backups?app=&type= (every app's history and total bytes),
+# GET|PATCH /api/v1/backup-destination (host only, D106). GET returns storage and configured.
+# PATCH storage=local_zip retains credentials unless clear=true. remote_restic reuses saved
+# settings or validates and initializes a missing repository with repository_url,
+# repository_password and optional username + password. Never print these values.
+# GET /api/v1/backup-snapshots lists saved-repository snapshots independently of local rows.
+# POST /api/v1/backup-snapshots/{backup}/import with JSON import options creates an undeployed app.
+# Each history entry has its own storage. For fresh-host recovery see docs/production.md.
 # GET|PATCH /api/v1/backup-deploy  (enabled, selection, apps, keep; default on, all apps, 3)
 ```
 

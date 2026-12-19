@@ -1,4 +1,4 @@
-//! D59/D80: platform-owned local archives and deliberate same-app restore.
+//! D59/D80/D106: platform-owned backups and deliberate same-app restore.
 //!
 //! An archive is one ZIP of the app's **active release** (`release/`) and its
 //! configuration (`backup.json`: the `PLATFORM_*` settings), plus two
@@ -25,6 +25,8 @@
 //! and recovers a coherent pair (data, variables, configuration, identity) after an
 //! interruption.
 
+pub(crate) mod restic;
+
 use crate::{
     activation::Attempt, api::JsonBody, crypto, db, error::ApiError, logs::Level,
     platform::Platform, release,
@@ -40,9 +42,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
@@ -239,6 +241,7 @@ pub struct Backups {
     skips: StdMutex<HashMap<String, Instant>>,
     /// Schedules run one at a time, whether the clock or Run Now started them.
     run: tokio::sync::Mutex<()>,
+    settings: tokio::sync::Mutex<()>,
 }
 
 impl Backups {
@@ -247,6 +250,7 @@ impl Backups {
             root: data.join(crate::naming::BACKUP_DIR),
             skips: StdMutex::new(HashMap::new()),
             run: tokio::sync::Mutex::new(()),
+            settings: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -388,6 +392,7 @@ fn deploy_json(d: &db::DeployPolicy) -> Value {
 fn backup_json(r: &db::BackupRow) -> Value {
     json!({
         "id": r.snapshot,
+        "storage":restic::storage(r.repository.is_some()),
         "short_id": r.snapshot.chars().take(8).collect::<String>(),
         "app_id": r.app_id,
         "type": kind(&r.trigger),
@@ -747,9 +752,16 @@ pub async fn download(
     AppPath((id, backup)): AppPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let (row, path) = p.recorded_archive(&id, &backup).await?;
-    let file = tokio::task::spawn_blocking(move || archive::read_file(&path))
-        .await
-        .map_err(|e| ApiError::internal("backup download", e))??;
+    let temporary = if row.repository.is_some() {
+        Some(restic::dump(&p, &row).await?)
+    } else {
+        None
+    };
+    let file = tokio::task::spawn_blocking(move || {
+        archive::read_file(temporary.as_ref().map_or(&path, |tmp| &tmp.0))
+    })
+    .await
+    .map_err(|e| ApiError::internal("backup download", e))??;
     let len = file
         .metadata()
         .map_err(|e| ApiError::internal("backup download", e.kind()))?
@@ -791,13 +803,18 @@ pub async fn delete(
     AppPath((id, backup)): AppPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let (row, path) = p.recorded_archive(&id, &backup).await?;
+    if row.repository.is_some() {
+        restic::forget(&p, &row).await?;
+    }
     let (idc, snap) = (id.clone(), row.snapshot.clone());
     p.db.run(move |c| db::delete_backups(c, &idc, std::slice::from_ref(&snap)))
         .await?;
-    tokio::task::spawn_blocking(move || release::remove_tree(&path))
-        .await
-        .map_err(|e| ApiError::internal("backup removal", e))?
-        .map_err(|e| ApiError::internal("backup removal", e.kind()))?;
+    if row.repository.is_none() {
+        tokio::task::spawn_blocking(move || release::remove_tree(&path))
+            .await
+            .map_err(|e| ApiError::internal("backup removal", e))?
+            .map_err(|e| ApiError::internal("backup removal", e.kind()))?;
+    }
     p.logs.lifecycle(
         &id,
         Level::Info,
@@ -930,8 +947,13 @@ pub(crate) fn valid_backup_id(id: &str) -> bool {
 
 // ------------------------------------------------------------------ archive I/O (blocking)
 
+struct Prepared {
+    row: db::BackupRow,
+    upload: Option<(restic::Destination, Incoming)>,
+}
 struct Built {
     id: String,
+    tree: Option<Incoming>,
     size_bytes: i64,
     files: i64,
     created_at: String,
@@ -954,7 +976,7 @@ struct Incoming(PathBuf);
 
 impl Drop for Incoming {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = release::remove_tree(&self.0);
     }
 }
 
@@ -979,7 +1001,55 @@ fn archive_write_failed() -> Failure {
     Failure::new("the archive could not be written")
 }
 
-/// Stream the archive into a private incoming file and publish it atomically.
+// Both sinks use the same enumeration, path checks, bounds, digests and manifest.
+enum Sink {
+    Zip(Box<ZipWriter<File>>),
+    Tree(PathBuf),
+}
+impl Sink {
+    fn directory(&mut self, name: &str) -> Result<(), Failure> {
+        match self {
+            Sink::Zip(zip) => zip
+                .add_directory(
+                    format!("{name}/"),
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                )
+                .map_err(|_| archive_write_failed()),
+            Sink::Tree(root) => fs::DirBuilder::new()
+                .mode(0o700)
+                .create(root.join(name))
+                .map_err(io_error),
+        }
+    }
+    fn file<T>(
+        &mut self,
+        name: &str,
+        write: impl FnOnce(&mut dyn Write) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        match self {
+            Sink::Zip(zip) => {
+                zip.start_file(
+                    name,
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                )
+                .map_err(|_| archive_write_failed())?;
+                write(zip)
+            }
+            Sink::Tree(root) => {
+                let mut out = archive::new_file(&root.join(name))
+                    .map_err(|e| api_failure("backup staging", e))?;
+                write(&mut out)
+            }
+        }
+    }
+    fn bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
+        self.file(name, |out| {
+            out.write_all(bytes).map_err(|_| archive_write_failed())
+        })
+    }
+}
+
+/// Publish a verified ZIP or return a private tree for upload.
 /// Runs on the blocking pool: it reads `pb_data/` and `release/` straight from the (stopped)
 /// app tree without making a temporary data copy.
 #[allow(clippy::too_many_arguments)]
@@ -990,13 +1060,16 @@ fn build_archive(
     trigger: Trigger,
     scope: Scope,
     capture: Capture,
+    remote: bool,
     data: &Path,
     release_dir: &Path,
     deadline: Instant,
 ) -> Result<Built, Failure> {
     p.backups.create_root().map_err(io_error)?;
     let dir = p.backups.dir(app, trigger);
-    p.backups.create_dir(&dir).map_err(io_error)?;
+    if !remote {
+        p.backups.create_dir(&dir).map_err(io_error)?;
+    }
     // Enumerate first: the bound is checked before any byte is written.
     let mut entries = Vec::new();
     if scope.data {
@@ -1032,19 +1105,23 @@ fn build_archive(
         .map_err(floor)?;
     // 64 lowercase hex characters: the archive's immutable, unguessable identity.
     let id = crypto::random_hex::<32>();
+    let suffix = if remote { "" } else { ".zip" };
     let incoming = Incoming(
         p.backups
             .root
-            .join(format!("{INCOMING_PREFIX}{id}.{ARCHIVE_EXT}")),
+            .join(format!("{INCOMING_PREFIX}{id}{suffix}")),
     );
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&incoming.0)
-        .map_err(io_error)?;
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let mut zip = ZipWriter::new(file);
+    let mut sink = if remote {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&incoming.0)
+            .map_err(io_error)?;
+        Sink::Tree(incoming.0.clone())
+    } else {
+        let file = archive::new_file(&incoming.0).map_err(|e| api_failure("backup file", e))?;
+        Sink::Zip(Box::new(ZipWriter::new(file)))
+    };
+    let mut logical = total;
     let mut files = BTreeMap::new();
     for entry in &entries {
         if Instant::now() >= deadline {
@@ -1053,21 +1130,16 @@ fn build_archive(
         p.check_physical_space(BLOCK).map_err(floor)?;
         match entry.size {
             Some(size) => {
-                zip.start_file(&entry.name, options)
-                    .map_err(|_| archive_write_failed())?;
                 let reader = archive::read_file(&entry.source)
                     .map_err(|e| Failure::new(format!("backup filesystem: {}", e.message)))?;
                 let release_file = entry.name.starts_with("release/");
-                let digest =
-                    archive::transfer(p, reader, &mut zip, size, deadline, false, release_file)
-                        .map_err(|e| {
-                            Failure::new(format!("writing {}: {}", entry.name, e.message))
-                        })?;
+                let digest = sink.file(&entry.name, |out| {
+                    archive::transfer(p, reader, out, size, deadline, false, release_file)
+                        .map_err(|e| Failure::new(format!("writing {}: {}", entry.name, e.message)))
+                })?;
                 files.insert(entry.name.clone(), digest);
             }
-            None => zip
-                .add_directory(format!("{}/", entry.name), options)
-                .map_err(|_| archive_write_failed())?,
+            None => sink.directory(&entry.name)?,
         }
     }
     for (name, bytes) in [
@@ -1077,9 +1149,8 @@ fn build_archive(
         let Some(bytes) = bytes else { continue };
         p.check_physical_space(bytes.len() as u64 + BLOCK)
             .map_err(floor)?;
-        zip.start_file(name, options)
-            .map_err(|_| archive_write_failed())?;
-        zip.write_all(bytes).map_err(|_| archive_write_failed())?;
+        sink.bytes(name, bytes)?;
+        logical += bytes.len() as u64;
         files.insert(
             name.to_string(),
             format!("{:x}", Sha256::digest(bytes.as_slice())),
@@ -1107,9 +1178,27 @@ fn build_archive(
     }
     p.check_physical_space(bytes.len() as u64 + BLOCK)
         .map_err(floor)?;
-    zip.start_file(crate::naming::BACKUP_METADATA_FILE, options)
-        .map_err(|_| archive_write_failed())?;
-    zip.write_all(&bytes).map_err(|_| archive_write_failed())?;
+    sink.bytes(crate::naming::BACKUP_METADATA_FILE, &bytes)?;
+    let Sink::Zip(zip) = sink else {
+        logical += bytes.len() as u64;
+        let extra =
+            1 + usize::from(capture.variables.is_some()) + usize::from(capture.identity.is_some());
+        let entry_count = entries.len() + extra;
+        if entry_count > archive::LIMITS.entries
+            || logical + entry_count as u64 * BLOCK > archive::LIMITS.archive_bytes
+        {
+            return Err(Failure::too_large(
+                "the staged backup exceeds the portable archive bound",
+            ));
+        }
+        return Ok(Built {
+            id,
+            tree: Some(incoming),
+            size_bytes: logical as i64,
+            files: count,
+            created_at,
+        });
+    };
     let file = zip.finish().map_err(|_| archive_write_failed())?;
     file.sync_all().map_err(io_error)?;
     let size = file.metadata().map_err(io_error)?.len() as i64;
@@ -1127,6 +1216,7 @@ fn build_archive(
         .map_err(|e| Failure::new(format!("backup directory: {}", e.message)))?;
     Ok(Built {
         id,
+        tree: None,
         size_bytes: size,
         files: count,
         created_at,
@@ -1224,7 +1314,7 @@ impl Platform {
             "app_id": app.id,
             "timezone": timezone,
             "utc_offset_seconds": utc_offset_seconds,
-            "total_bytes": rows.iter().map(|r| r.size_bytes).sum::<i64>(),
+            "total_bytes": rows.iter().filter(|r| r.repository.is_none()).map(|r| r.size_bytes).sum::<i64>(),
             "policies": {
                 "schedules": schedules
                     .iter()
@@ -1321,7 +1411,7 @@ impl Platform {
     /// Build one backup of the app's active release. The caller has already stopped the
     /// worker (the scheduled/restore paths do it themselves; activation has just stopped it)
     /// and no other writer exists for this app.
-    pub(crate) async fn backup_stopped(
+    async fn backup_stopped(
         self: &Arc<Self>,
         id: &str,
         version: &str,
@@ -1329,6 +1419,25 @@ impl Platform {
         origin: Origin,
         scope: Scope,
     ) -> Result<db::BackupRow, Failure> {
+        let prepared = self
+            .prepare_backup(id, version, trigger, origin, scope)
+            .await?;
+        self.publish_backup(prepared).await
+    }
+
+    async fn prepare_backup(
+        self: &Arc<Self>,
+        id: &str,
+        version: &str,
+        trigger: Trigger,
+        origin: Origin,
+        scope: Scope,
+    ) -> Result<Prepared, Failure> {
+        let destination = restic::load(self)
+            .await
+            .map_err(|_| Failure::new("cannot read backup destination"))?
+            .filter(|d| d.active());
+        let remote = destination.is_some();
         let app_dir = self.app_dir(id);
         let release_dir = self
             .release_path(id, version)
@@ -1354,6 +1463,7 @@ impl Platform {
                 trigger,
                 scope,
                 capture,
+                remote,
                 &dir,
                 &rel,
                 Instant::now() + BACKUP_TIMEOUT,
@@ -1364,6 +1474,7 @@ impl Platform {
         let row = db::BackupRow {
             app_id: id.to_string(),
             snapshot: built.id,
+            repository: destination.as_ref().map(|d| d.repository_id.clone()),
             trigger: trigger.as_str().to_string(),
             release: version.to_string(),
             created_at: built.created_at,
@@ -1375,6 +1486,38 @@ impl Platform {
             notes: origin.notes,
             pocketbase: Some(pocketbase),
         };
+        let upload = match (destination, built.tree) {
+            (Some(dest), Some(tree)) => Some((dest, tree)),
+            (None, None) => None,
+            _ => {
+                return Err(Failure::new(
+                    "backup staging did not match the selected destination",
+                ));
+            }
+        };
+        Ok(Prepared { row, upload })
+    }
+
+    async fn publish_backup(&self, prepared: Prepared) -> Result<db::BackupRow, Failure> {
+        let Prepared { mut row, upload } = prepared;
+        let trigger = Trigger::parse(&row.trigger).expect("internal trigger");
+        let id = &row.app_id;
+        let version = &row.release;
+        if let Some((destination, tree)) = upload {
+            let result = destination
+                .backup(
+                    &self.backups.root,
+                    &tree.0,
+                    id,
+                    trigger,
+                    Instant::now() + BACKUP_TIMEOUT,
+                )
+                .await;
+            tokio::task::spawn_blocking(move || drop(tree))
+                .await
+                .map_err(|_| Failure::new("staging cleanup failed"))?;
+            row.snapshot = result?;
+        }
         let stored = row.clone();
         self.db
             .run(move |c| db::insert_backup(c, &stored))
@@ -1395,8 +1538,8 @@ impl Platform {
                 "backup": row.snapshot,
                 "size_bytes": row.size_bytes,
                 "files": row.files,
-                "variables": scope.variables,
-                "data": scope.data,
+                "variables": row.variables,
+                "data": row.data,
             }),
         );
         Ok(row)
@@ -1459,6 +1602,7 @@ impl Platform {
         let row = db::BackupRow {
             app_id: id.to_string(),
             snapshot: snapshot.clone(),
+            repository: None,
             trigger: trigger.as_str().to_string(),
             release: metadata.release.clone(),
             created_at: metadata.captured_at.clone(),
@@ -1516,7 +1660,7 @@ impl Platform {
             .ok_or_else(backup_not_found)?;
         let trigger = Trigger::parse(&row.trigger).ok_or_else(backup_not_found)?;
         let path = self.backups.archive(&app.id, trigger, &row.snapshot);
-        if !path.is_file() {
+        if row.repository.is_none() && !path.is_file() {
             return Err(backup_not_found());
         }
         Ok((row, path))
@@ -1570,10 +1714,10 @@ impl Platform {
     /// is rebuilt from it rather than refused; what is stored here is the expectation the
     /// archive is held to.
     async fn recorded_restore(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         backup: &str,
-    ) -> Result<(db::BackupRow, PathBuf, Stored), ApiError> {
+    ) -> Result<(db::BackupRow, PathBuf, Stored, Option<Incoming>), ApiError> {
         let (row, path) = self.recorded_archive(id, backup).await?;
         let (idc, rel) = (id.to_string(), row.release.clone());
         let hash = self
@@ -1582,17 +1726,39 @@ impl Platform {
             .await?
             .map(|r| r.content_hash);
         let tree = self.release_path(id, &row.release).ok();
-        Ok((row, path, Stored { hash, tree }))
+        let tmp = if row.repository.is_some() {
+            Some(restic::dump(self, &row).await?)
+        } else {
+            None
+        };
+        let path = tmp.as_ref().map_or(path, |t| t.0.clone());
+        Ok((row, path, Stored { hash, tree }, tmp))
     }
 
     /// Count-based rotation for one app: delete the rows and files beyond `keep` for this
     /// trigger (and schedule). Only called after a complete archive is published, so a failed
     /// attempt never removes the last good backup.
-    async fn retain(&self, id: &str, trigger: Trigger, schedule_id: Option<&str>, keep: u32) {
+    async fn retain(
+        &self,
+        id: &str,
+        trigger: Trigger,
+        schedule_id: Option<&str>,
+        keep: u32,
+        repository: Option<String>,
+    ) {
         let (idc, sched) = (id.to_string(), schedule_id.map(str::to_string));
         let old = match self
             .db
-            .run(move |c| db::backups_beyond(c, &idc, trigger.as_str(), sched.as_deref(), keep))
+            .run(move |c| {
+                db::backups_beyond(
+                    c,
+                    &idc,
+                    trigger.as_str(),
+                    sched.as_deref(),
+                    keep,
+                    repository.as_deref(),
+                )
+            })
             .await
         {
             Ok(rows) => rows,
@@ -1602,7 +1768,17 @@ impl Platform {
             }
         };
         for row in old {
-            // Rows first: a crash here leaves an orphan file the startup sweep removes,
+            // Forget only a full snapshot ID recorded here, never a tag or repository-wide policy.
+            if row.repository.is_some() && restic::forget(self, &row).await.is_err() {
+                self.log_event(
+                    id,crate::events::Event::BackupFailed,
+                    Level::Warn,
+                    "Remote Restic retention failed".to_string(),
+                    json!({"operation":"backup_retention","trigger":trigger.as_str(),"outcome":"retention_failed","backup":row.snapshot}),
+                );
+                return;
+            }
+            // For ZIPs, rows first: a crash leaves an orphan file the startup sweep removes,
             // never a history entry whose archive is already gone.
             let (idc, snap) = (id.to_string(), row.snapshot.clone());
             if let Err(e) = self
@@ -1612,6 +1788,9 @@ impl Platform {
             {
                 eprintln!("app {id}: backup retention: deleting a row: {e}");
                 return;
+            }
+            if row.repository.is_some() {
+                continue;
             }
             let path = self.backups.archive(id, trigger, &row.snapshot);
             if let Err(e) = tokio::task::spawn_blocking(move || release::remove_tree(&path))
@@ -1693,10 +1872,16 @@ impl Platform {
                 .offline_backup(&app.id, Trigger::Scheduled, origin, scope)
                 .await
             {
-                Ok(_) => {
+                Ok(row) => {
                     done += 1;
-                    self.retain(&app.id, Trigger::Scheduled, Some(&s.id), s.keep)
-                        .await;
+                    self.retain(
+                        &app.id,
+                        Trigger::Scheduled,
+                        Some(&s.id),
+                        s.keep,
+                        row.repository,
+                    )
+                    .await;
                 }
                 Err(Refusal::Busy(why)) => {
                     skipped += 1;
@@ -1831,7 +2016,7 @@ impl Platform {
             None => None,
         };
         let result = self
-            .backup_stopped(id, &version, trigger, origin, scope)
+            .prepare_backup(id, &version, trigger, origin, scope)
             .await;
         // Put the prior behaviour back exactly: restart only a worker that was running. A
         // backup changes neither code nor data, so a dormant, sleeping or disabled app is
@@ -1873,6 +2058,12 @@ impl Platform {
             eprintln!("app {id}: recording the backup outcome: {}", e.message);
         }
         let _ = self.reload_routes().await;
+        // The worker is routable again before any network I/O. Keep the app
+        // operation lock until publication so deletion cannot race the upload.
+        let result = match result {
+            Ok(prepared) => self.publish_backup(prepared).await,
+            Err(f) => Err(f),
+        };
         match result {
             Ok(row) => Ok(row),
             Err(f) => {
@@ -1948,18 +2139,19 @@ impl Platform {
             .await
         {
             Ok(row) => {
-                self.retain(id, Trigger::Deploy, None, keep).await;
+                self.retain(id, Trigger::Deploy, None, keep, row.repository.clone())
+                    .await;
                 Ok(row)
             }
             Err(f) => {
-                self.logs.lifecycle(
-                    id,
+                self.log_event(
+                    id,crate::events::Event::BackupFailed,
                     Level::Error,
                     format!(
                         "deploy backup failed; activation aborted: {}",
                         f.reason
                     ),
-                    json!({"operation": "backup", "trigger": "pre_activation", "release": previous}),
+                    json!({"operation": "backup", "trigger": "pre_activation", "outcome":"failed", "release": previous}),
                 );
                 Err(crate::lifecycle::StartError {
                     version: previous.to_string(),
@@ -2010,7 +2202,7 @@ impl Platform {
         };
         let (recorded, want_data, want_variables, release) = match upgrade {
             None => {
-                let (row, archive_path, stored) = self.recorded_restore(id, &req.id).await?;
+                let (row, archive_path, stored, tmp) = self.recorded_restore(id, &req.id).await?;
                 let want_data = req.data.unwrap_or(row.data);
                 let want_variables = req.variables.unwrap_or(row.variables);
                 if (want_data && !row.data) || (want_variables && !row.variables) {
@@ -2028,7 +2220,7 @@ impl Platform {
                 }
                 let release = row.release.clone();
                 (
-                    Some((row, archive_path, stored)),
+                    Some((row, archive_path, stored, tmp)),
                     want_data,
                     want_variables,
                     release,
@@ -2111,7 +2303,7 @@ impl Platform {
         let uid = self.app_uid(id).await.ok();
         let keep = mode == crate::platform::Mode::AlwaysOn
             || (mode == crate::platform::Mode::OnDemand && running);
-        let (row, archive_path, stored) = match recorded {
+        let (row, archive_path, stored, _temporary) = match recorded {
             Some(recorded) => recorded,
             None => {
                 // D84: the mandatory pre-upgrade checkpoint of the runtime, release, data and
@@ -2130,7 +2322,12 @@ impl Platform {
                     .await
                 {
                     Ok(row) => self.recorded_restore(id, &row.snapshot).await,
-                    Err(f) => Err(failure_error(f)),
+                    Err(f) => {
+                        self.log_event(id,crate::events::Event::BackupFailed, Level::Error,
+                            format!("runtime upgrade checkpoint failed: {}",f.reason),
+                            json!({"operation":"backup","trigger":"manual","outcome":"failed","release":current}));
+                        Err(failure_error(f))
+                    }
                 };
                 match made {
                     Ok(recorded) => recorded,
@@ -2976,7 +3173,9 @@ impl Platform {
                 .run(move |c| db::list_backups(c, Some(&idc), None, u32::MAX))
                 .await?;
             for row in rows {
-                known.insert((app.id.clone(), row.trigger, row.snapshot));
+                if row.repository.is_none() {
+                    known.insert((app.id.clone(), row.trigger, row.snapshot));
+                }
             }
         }
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {

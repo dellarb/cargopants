@@ -876,7 +876,7 @@
     newAppBtn.addEventListener("click", function () {
       openCreateAppDialog(function () { refreshApps(false); });
     });
-    importBtn.addEventListener("click", openImportDialog);
+    importBtn.addEventListener("click", function () { openImportDialog(); });
     replaceMain(page);
 
     var rows = new Map();
@@ -1285,7 +1285,10 @@
     return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
   }
 
-  function openImportDialog() {
+  function openImportDialog(snapshots) {
+    var snapshot = snapshots && selectInput(snapshots.map(function (s) {
+      return { value: s.id, label: s.app_id + " · " + api.formatDateTime(s.created_at) + " · " + s.id.slice(0, 8) };
+    }));
     var data = checkbox("Data if present, including accounts and managed credentials", true);
     var variables = checkbox("Variables if present, including secrets", true);
     var alertSlot = el("div", null);
@@ -1295,15 +1298,15 @@
     var suEmail = textInput({ type: "email", autocomplete: "off", placeholder: "optional initial superuser email" });
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
     var modal = formDialog({
-      title: "Import an app archive",
+      title: snapshot ? "Recover an app from Remote Restic" : "Import an app archive",
       saveLabel: "Import app",
       busyLabel: "Importing…",
       nodes: [
         el("p", { class: "muted small" }, "Creates a new app; use Restore to replace an existing app."),
         alertSlot,
-        field("Archive (.zip)", fileInput),
+        snapshot ? field("Snapshot", snapshot) : field("Archive (.zip)", fileInput),
         el("div", { class: "stack" }, data.label, variables.label),
-        alertBox("warning", null, "Use only trusted ZIPs. App settings include network access and admin access. Clones with data retain credentials and sign-in state."),
+        alertBox("warning", null, (snapshot ? "Use only trusted snapshots." : "Use only trusted ZIPs.") + " App settings include network access and admin access. Clones with data retain credentials and sign-in state."),
         el("div", { class: "form-grid" },
           field("New app ID (optional)", idInput),
           field("Custom hostnames (optional)", hostInput),
@@ -1315,7 +1318,7 @@
         var file = fileInput.files && fileInput.files[0];
         var newPw = suPw.value;
         suPw.value = "";
-        if (!file) {
+        if (!snapshot && !file) {
           alertSlot.appendChild(alertBox("error", null, "Choose an archive first."));
           suPw.value = newPw;
           return false;
@@ -1335,15 +1338,20 @@
           }
           options.superuser = { email: email, password: newPw };
         }
-        var formData = new FormData();
-        formData.append("archive", new File([file], file.name || "backup.zip", { type: "application/zip" }));
-        formData.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }));
-        var app = await transport.request("/api/v1/imports", { method: "POST", body: formData });
+        var app;
+        if (snapshot) {
+          app = await transport.request("/api/v1/backup-snapshots/" + encodeURIComponent(snapshot.value) + "/import", { method: "POST", body: options });
+        } else {
+          var formData = new FormData();
+          formData.append("archive", new File([file], file.name || "backup.zip", { type: "application/zip" }));
+          formData.append("options", new Blob([JSON.stringify(options)], { type: "application/json" }));
+          app = await transport.request("/api/v1/imports", { method: "POST", body: formData });
+        }
         toast("success", "Imported app " + app.id + " (undeployed). Activate its stored release when ready.");
         location.hash = "#/apps/" + encodeURIComponent(app.id);
       },
     });
-    var first = modal.querySelector("input");
+    var first = snapshot || modal.querySelector("input");
     if (first) first.focus();
     return modal;
   }
@@ -2139,9 +2147,10 @@
       var tr = el("tr", null);
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
       tr.appendChild(datedCell(row.created_at, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
-      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type])));
+      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type]),
+        el("div", { class: "small muted" }, storageLabel(row.storage))));
       tr.appendChild(backupContents(row.variables, row.data));
-      tr.appendChild(el("td", { "data-sort": String(row.size_bytes) }, api.formatBytes(row.size_bytes)));
+      tr.appendChild(el("td", { "data-sort": String(row.size_bytes), title: row.storage === "remote_restic" ? "Snapshot size before deduplication" : "Local ZIP size" }, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
       tr.appendChild(el("td", { class: "backup-actions" }, downloadBtn, restoreBtn, notesBtn, deleteBtn));
       body.appendChild(tr);
@@ -2169,7 +2178,7 @@
   function openBackupDelete(row, opts) {
     confirmDialog({
       title: "Delete the backup from " + api.formatDateTime(row.created_at) + "?",
-      body: el("div", null, el("p", null, "The archive file is removed from the host. This cannot be undone."), el("p", { class: "mono small" }, row.app_id + " · backup " + row.id)),
+      body: el("div", null, el("p", null, row.storage === "remote_restic" ? "The snapshot is removed from the remote repository. This cannot be undone." : "The archive file is removed from the host. This cannot be undone."), el("p", { class: "mono small" }, row.app_id + " · backup " + row.id)),
       confirmLabel: "Delete backup",
       danger: true,
       action: async function () {
@@ -2283,7 +2292,7 @@
     }
 
     function openCreate() {
-      var variables = checkbox("Variables — every ordinary and secret value, in plaintext", true);
+      var variables = checkbox("Variables — every ordinary and secret value", true);
       var data = checkbox("Data — pb_data: PocketBase databases and local uploads", true);
       var notes = textInput({ maxlength: 500, placeholder: "optional" });
       var dl = checkbox("Download when done", true);
@@ -2295,17 +2304,21 @@
           el("p", { class: "muted small" }, "The app pauses briefly. The release and app settings are always included."),
           el("div", { class: "stack" }, variables.label, data.label),
           field("Notes", notes),
-          alertBox("warning", null, "Archives are unencrypted and may contain credentials, the PocketBase settings key, and secrets. Protect downloaded copies."),
+          alertBox("warning", null, "Archives are unencrypted when saved as Local ZIP or downloaded. Protect these copies because they may contain credentials and secrets."),
           el("div", { class: "stack" }, dl.label),
         ],
         action: async function () {
           var created = await transport.request(base, { method: "POST", body: { variables: variables.input.checked, data: data.input.checked, notes: notes.value } });
           toast("success", "Backup " + created.short_id + " created.");
-          if (dl.input.checked) {
-            var result = await transport.request(base + "/" + encodeURIComponent(created.id) + "/download", { responseType: "blob" });
-            downloadBlob(result.blob, result.filename || app.id + "-" + created.short_id + ".zip");
-          }
           load();
+          if (dl.input.checked) {
+            try {
+              var result = await transport.request(base + "/" + encodeURIComponent(created.id) + "/download", { responseType: "blob" });
+              downloadBlob(result.blob, result.filename || app.id + "-" + created.short_id + ".zip");
+            } catch (err) {
+              toast("error", "Backup saved, but download failed. " + api.messageOf(err));
+            }
+          }
         },
       });
     }
@@ -2466,6 +2479,69 @@
   /* An empty deploy policy form is a single line, and the history gets its own row with
    * the filters it already had: the page compresses without losing a control. */
 
+  function storageLabel(storage) {
+    return storage === "remote_restic" ? "Remote Restic" : "Local ZIP";
+  }
+
+  function destinationCard(cfg, alertSlot) {
+    var change = el("button", { type: "button", class: "button small" }, "Change destination");
+    var recover = el("button", { type: "button", class: "button small" }, "Recover app…");
+    recover.addEventListener("click", async function () {
+      setBusy(recover, true, "Loading snapshots…");
+      alertSlot.replaceChildren();
+      try {
+        var result = await transport.request("/api/v1/backup-snapshots");
+        if (!result.snapshots.length) throw new Error("No app snapshots found in the saved repository.");
+        openImportDialog(result.snapshots);
+      } catch (err) { alertSlot.appendChild(errorAlert(err)); }
+      finally { setBusy(recover, false); }
+    });
+    change.addEventListener("click", function () {
+      var choice = selectInput([{ value: "local_zip", label: "Local ZIP" }, { value: "remote_restic", label: "Remote Restic" }], cfg.storage, update);
+      var replace = checkbox("Replace saved repository settings", false);
+      var clear = checkbox("Clear saved repository settings (reconnect to access snapshots)", false);
+      var url = textInput({ type: "url", placeholder: "https://backup.example.com/apps/" });
+      var user = textInput();
+      var password = textInput({ type: "password", autocomplete: "new-password" });
+      var key = textInput({ type: "password", autocomplete: "new-password" });
+      var fields = el("div", { class: "stack" },
+        field("Repository URL", url, "Use HTTPS to protect access credentials in transit."),
+        el("div", { class: "form-grid" }, field("REST username (optional)", user), field("REST password (optional)", password)),
+        field("Repository password", key, "An empty repository is initialized automatically."),
+        alertBox("warning", null, "Save the URL, access credentials and repository password separately for recovery. Changing repositories leaves previous snapshots in their original location."));
+      function update() {
+        var remote = choice.value === "remote_restic";
+        clear.label.hidden = remote || !cfg.configured;
+        replace.label.hidden = !remote || !cfg.configured;
+        fields.hidden = !remote || (cfg.configured && !replace.input.checked);
+      }
+      replace.input.addEventListener("change", update);
+      update();
+      formDialog({
+        title: "Backup destination",
+        saveLabel: "Save destination",
+        nodes: [field("Storage", choice), replace.label, clear.label, fields],
+        action: async function () {
+          var body = { storage: choice.value };
+          if (!fields.hidden) {
+            if (!url.value.trim() || !key.value) throw new Error("Enter the repository URL and repository password.");
+            if (!!user.value !== !!password.value) throw new Error("Enter both REST credentials or leave both blank.");
+            body.repository_url = url.value.trim();
+            body.repository_password = key.value;
+            if (user.value) { body.username = user.value; body.password = password.value; }
+          } else if (choice.value === "local_zip" && clear.input.checked) body.clear = true;
+          await transport.request("/api/v1/backup-destination", { method: "PATCH", body: body });
+          toast("success", "Backup destination saved.");
+          renderBackups();
+        },
+      });
+      choice.focus();
+    });
+    return el("div", { class: "card" }, el("div", { class: "row card-head" },
+      el("h2", null, "Backup destination"), el("span", null, storageLabel(cfg.storage)),
+      el("div", { class: "card-head-actions" }, cfg.configured && recover, change)));
+  }
+
   /* The host's Backups page (D83): schedules, the deploy policy and every backup. */
   async function renderBackups() {
     markNav("backups");
@@ -2481,6 +2557,7 @@
         transport.request("/api/v1/backup-schedules"),
         transport.request("/api/v1/backup-deploy"),
         transport.request("/api/v1/apps"),
+        transport.request("/api/v1/backup-destination"),
       ]);
       schedulesBody = loaded[0];
       deploy = loaded[1];
@@ -2494,6 +2571,8 @@
     var appIds = (appsBody.apps || []).map(function (a) { return a.id; });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
+
+    wrap.appendChild(destinationCard(loaded[3], alertSlot));
 
     /* ----- Scheduled backups ----- */
     var schedCard = el("div", { class: "card" });
@@ -2674,7 +2753,7 @@
       if (typeFilter.value) query.push("type=" + encodeURIComponent(typeFilter.value));
       try {
         var h = await transport.request("/api/v1/backups" + (query.length ? "?" + query.join("&") : ""));
-        total.textContent = "Total backup storage: " + api.formatBytes(h.total_bytes);
+        total.textContent = "Total backup storage: " + api.formatBytes(h.total_bytes) + " local";
         histSlot.textContent = "";
         histSlot.appendChild(backupTable(h.backups || [], { showApp: true, reload: loadHistory, offset: h.utc_offset_seconds, empty: "No backups match." }));
       } catch (err) {

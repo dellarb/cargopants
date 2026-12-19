@@ -1414,6 +1414,61 @@ async function main() {
     assert.equal(await page.locator(".backup-table tbody tr").count() >= 1, true);
   });
 
+  if (process.env.BROWSER_RESTIC) await step("remote capture, mixed history and recovery after switching to ZIP", async () => {
+    const dialog = page.getByRole("dialog");
+    const change = page.getByRole("button", { name: "Change destination" });
+    await change.click();
+    const storage = dialog.getByLabel("Storage", { exact: true });
+    assert.equal(await storage.inputValue(), "local_zip");
+    await storage.selectOption("remote_restic");
+    const repository = "http://127.0.0.1:18001/private/";
+    await dialog.getByLabel(/^Repository URL/).fill(repository);
+    await dialog.getByLabel(/^Repository password/).fill("browser-recovery-synthetic");
+    await dialog.getByRole("button", { name: "Save destination" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const recover = page.getByRole("button", { name: "Recover app…" });
+    await recover.waitFor();
+    await page.goto(baseUrl + "/#/apps/notes?tab=backups");
+    await page.getByRole("button", { name: "Create backup" }).click();
+    await dialog.getByLabel("Download when done").uncheck();
+    await dialog.getByRole("button", { name: "Create backup" }).click();
+    await page.locator(".backup-table").getByText("Remote Restic").waitFor();
+    await page.goto(baseUrl + "/#/backups");
+    await change.click();
+    assert.equal(await storage.inputValue(), "remote_restic");
+    assert.equal(await dialog.getByLabel(/^Repository URL/).inputValue(), "");
+    assert.equal(await dialog.getByLabel(/^Repository password/).inputValue(), "");
+    await storage.selectOption("local_zip");
+    await dialog.getByRole("button", { name: "Save destination" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const rows = page.locator(".backup-table tbody tr");
+    const remote = rows.filter({ hasText: "Remote Restic" });
+    await remote.waitFor();
+    assert.match(await remote.innerText(), /Manual/);
+    assert.match(await rows.filter({ hasText: "Local ZIP" }).first().innerText(), /Scheduled/);
+    for (const width of [1920, 390, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    }
+    await page.screenshot({ path: path.join(evidenceDir, "mixed-backups.png"), fullPage: true });
+    const download = page.waitForEvent("download");
+    await remote.getByRole("button", { name: "Download" }).click();
+    assert.equal(await (await download).failure(), null);
+    await recover.click();
+    await dialog.getByLabel("Snapshot").waitFor();
+    assert.match(await dialog.getByLabel("Snapshot").innerText(), /notes/);
+    await dialog.getByPlaceholder(/optional new ID/).fill("notes-recovered");
+    await dialog.getByRole("button", { name: "Import app" }).click();
+    await page.getByRole("link", { name: "notes-recovered", exact: true }).waitFor();
+    assert.match(await page.locator("body").innerText(), /undeployed/);
+    await page.goto(baseUrl + "/#/apps/notes-recovered?tab=settings");
+    await page.locator(".danger-zone input[type=text]").first().fill("notes-recovered");
+    await page.getByRole("button", { name: "Arm deletion" }).click();
+    await page.locator(".modal .button.danger").click();
+    await page.getByRole("heading", { name: "Apps", exact: true }).waitFor();
+    await assertNoPersistentCredentials();
+  });
+
   await step("a form dialog with unsaved edits asks before discarding them", async () => {
     await page.goto(baseUrl + "/#/backups");
     await page.getByRole("heading", { name: "Scheduled backups" }).waitFor();

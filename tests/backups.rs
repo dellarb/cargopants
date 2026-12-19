@@ -317,6 +317,22 @@ async fn policy_defaults_validation_and_host_only_configuration() {
     h.create_app("alpha").await;
     h.create_app("beta").await;
 
+    let path = "/api/v1/backup-destination";
+    assert_eq!(
+        host(&h, "GET", path, json!(null)).await.1,
+        json!({"storage":"local_zip","configured":false})
+    );
+    for invalid in [
+        json!({"storage":"local_restic"}),
+        json!({"storage":"remote_restic"}),
+        json!({"storage":"remote_restic","repository_url":"file:///data","repository_password":"private"}),
+        json!({"storage":"remote_restic","repository_url":"https://user:private@example.test","repository_password":"private"}),
+        json!({"storage":"remote_restic","repository_url":"https://example.test","repository_password":"private","username":"user"}),
+    ] {
+        let (status, err) = host(&h, "PATCH", path, invalid).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!err.to_string().contains("private"));
+    }
     // Deploy policy defaults: on, every app, three kept. No schedule exists.
     let (s, d) = host(&h, "GET", "/api/v1/backup-deploy", json!(null)).await;
     assert_eq!(s, StatusCode::OK, "{d}");
@@ -571,6 +587,30 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
         ),
         (
             "GET",
+            "/api/v1/backup-destination",
+            "/api/v1/backup-destination".to_string(),
+            json!(null),
+        ),
+        (
+            "PATCH",
+            "/api/v1/backup-destination",
+            "/api/v1/backup-destination".to_string(),
+            json!({"storage":"local_zip"}),
+        ),
+        (
+            "GET",
+            "/api/v1/backup-snapshots",
+            "/api/v1/backup-snapshots".to_string(),
+            json!(null),
+        ),
+        (
+            "POST",
+            "/api/v1/backup-snapshots/{backup}/import",
+            format!("/api/v1/backup-snapshots/{}/import", "a".repeat(64)),
+            json!({}),
+        ),
+        (
+            "GET",
             "/api/v1/backup-deploy",
             "/api/v1/backup-deploy".to_string(),
             json!(null),
@@ -766,6 +806,7 @@ async fn overlapping_schedules_keep_their_own_backups_and_new_apps_are_included(
             platform_gateway::db::insert_backup(
                 c,
                 &platform_gateway::db::BackupRow {
+                    repository: None,
                     app_id: idc,
                     snapshot: stored,
                     trigger: "scheduled".into(),
@@ -2172,7 +2213,7 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
     assert_eq!(rows.len(), 3);
     assert!(
         rows.iter()
-            .all(|r| r.schedule_id.is_none() && r.notes.is_none())
+            .all(|r| r.schedule_id.is_none() && r.notes.is_none() && r.repository.is_none())
     );
     assert!(
         rows.iter()
@@ -2182,12 +2223,12 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
     assert_eq!(db::backup_bytes(&c).unwrap(), 60);
     // Only Deploy retention reaches a legacy pre-activation archive; a schedule's reaches none.
     assert!(
-        db::backups_beyond(&c, "alpha", "scheduled", Some("bs_x"), 0)
+        db::backups_beyond(&c, "alpha", "scheduled", Some("bs_x"), 0, None)
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        db::backups_beyond(&c, "alpha", "pre_activation", None, 0)
+        db::backups_beyond(&c, "alpha", "pre_activation", None, 0, None)
             .unwrap()
             .len(),
         1

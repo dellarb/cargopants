@@ -1617,6 +1617,116 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
+  /api/v1/backup-snapshots:
+    get:
+      tags: [backups]
+      operationId: listBackupSnapshots
+      summary: Discover app snapshots in the saved REST repository for recovery (D106). Host only.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: Newest first, independent of local history.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshots]
+                properties:
+                  snapshots:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, app_id, created_at]
+                      properties:
+                        id: {type: string, pattern: "^[0-9a-f]{64}$"}
+                        app_id: {$ref: "#/components/schemas/AppId"}
+                        created_at: {type: string, format: date-time}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/backup-snapshots/{backup}/import:
+    parameters:
+      - $ref: "#/components/parameters/BackupIdPath"
+    post:
+      tags: [backups]
+      operationId: importBackupSnapshot
+      summary: Recover a discovered remote snapshot as a new app (D106). Host only.
+      description: Requires no local history. Uses the same import validation and options as a ZIP.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ImportOptions"}
+      responses:
+        "201":
+          description: App imported, `undeployed` with its release stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/backup-destination:
+    get:
+      tags: [backups]
+      operationId: getBackupDestination
+      summary: The backup destination (D106). Host only.
+      description: |
+        Local ZIP by default. Only the storage type and presence of saved settings
+        are returned. PATCH can select saved settings or replace all remote fields.
+        The host verifies the repository and initializes a missing repository on
+        first configuration. Local ZIP retains the settings unless clear is true.
+        There is no automatic fallback. Retention is independent per repository.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: The destination.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BackupDestination"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    patch:
+      tags: [backups]
+      operationId: updateBackupDestination
+      summary: Change the backup destination (D106). Host only.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BackupDestinationPatch"}
+      responses:
+        "200":
+          description: The stored destination.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BackupDestination"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
   /api/v1/backup-deploy:
     get:
       tags: [backups]
@@ -1700,7 +1810,7 @@ paths:
         backup does. The archive always holds the active release, app settings
         and optional notes. The variables part includes every ordinary and secret value.
         Data includes unmodified pb_data and managed credentials if present.
-        The ZIP is plaintext. Both default to true. An app
+        Local ZIP is plaintext. Remote Restic captures the staged files directly (D106). Both parts default to true. An app
         another operation holds is `409 operation_in_progress` and nothing is
         touched; an app without an active release is `409 app_undeployed`.
       x-status: implemented
@@ -1816,7 +1926,7 @@ paths:
       operationId: deleteAppBackup
       summary: Delete one archive of any type (D80). Host, or an app key with Administer.
       description: |
-        Removes the history row, then the file, of the exact 64-character ID
+        Removes the local file or forgets the remote snapshot and removes the history row of the exact 64-character ID
         recorded for **this** app, whatever its type. The app is not touched.
       x-status: implemented
       x-phase: 11
@@ -1830,6 +1940,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
   /api/v1/apps/{id}/backups/{backup}/download:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -1837,9 +1948,9 @@ paths:
     get:
       tags: [backups]
       operationId: downloadAppBackup
-      summary: Download one archive exactly as stored (D80). Host, or an app key with Administer.
+      summary: Download one backup as a ZIP (D80). Host, or an app key with Administer.
       description: |
-        Streams the stored ZIP. No worker is touched and no operation lock is
+        Streams the stored ZIP or a temporary ZIP from the configured Restic repository. No worker is touched and no operation lock is
         taken: an archive is a finished file. The ZIP is **not encrypted** and
         can expose all app credentials including the settings key and secrets.
         Protect every copy. Legacy ZIPs remain downloadable until normal rotation
@@ -1858,6 +1969,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
   /api/v1/apps/{id}/restores:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -3675,6 +3787,38 @@ components:
         schedules:
           type: array
           items: {$ref: "#/components/schemas/BackupSchedule"}
+    BackupDestination:
+      type: object
+      additionalProperties: false
+      required: [storage, configured]
+      properties:
+        configured: {type: boolean, description: Remote settings are saved.}
+        storage: {type: string, enum: [local_zip, remote_restic]}
+    BackupDestinationPatch:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [storage]
+          properties:
+            storage: {type: string, const: local_zip}
+            clear: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [storage]
+          properties:
+            storage: {type: string, const: remote_restic}
+        - type: object
+          additionalProperties: false
+          required: [storage, repository_url, repository_password]
+          dependentRequired:
+            username: [password]
+            password: [username]
+          properties:
+            storage: {type: string, const: remote_restic}
+            repository_url: {type: string, format: uri, pattern: "^https?://", maxLength: 4096, writeOnly: true, description: HTTP(S) URL without userinfo or query or fragment.}
+            repository_password: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+            username: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+            password: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
     BackupDeploy:
       type: object
       additionalProperties: false
@@ -3696,10 +3840,11 @@ components:
     BackupEntry:
       type: object
       additionalProperties: false
-      required: [id, short_id, app_id, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
+      required: [id, short_id, app_id, storage, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
       properties:
         pocketbase: {type: [string, "null"], description: "D84: the PocketBase version the archive was captured with (null for archives recorded before runtimes were pinned; the archive itself still names it). Restoring its data returns the app to this version; without its data it restores only onto the same version."}
-        id: {type: string, pattern: "^[0-9a-f]{64}$", description: The immutable backup ID; the archive is `<data>/backups/<app>/<stored type>/<id>.zip`.}
+        id: {type: string, pattern: "^[0-9a-f]{64}$", description: Full Restic snapshot ID or immutable local ZIP ID.}
+        storage: {type: string, enum: [local_zip, remote_restic], description: Destination at capture time (D106).}
         short_id: {type: string, description: The first eight characters, for display only; never accepted by restore.}
         app_id: {$ref: "#/components/schemas/AppId"}
         type: {$ref: "#/components/schemas/BackupType"}
@@ -3709,7 +3854,7 @@ components:
         data: {type: boolean, description: The archive holds pb_data.}
         release: {$ref: "#/components/schemas/Version"}
         created_at: {type: string, format: date-time}
-        size_bytes: {type: integer, minimum: 0, description: The complete ZIP on disk (full copy, no deduplication).}
+        size_bytes: {type: integer, minimum: 0, description: ZIP bytes or logical snapshot bytes before deduplication.}
         files: {type: integer, minimum: 0}
     BackupHistory:
       type: object
@@ -3718,7 +3863,7 @@ components:
       properties:
         timezone: {type: string}
         utc_offset_seconds: {type: integer}
-        total_bytes: {type: integer, minimum: 0, description: Storage used by every recorded backup on the host.}
+        total_bytes: {type: integer, minimum: 0, description: Total bytes of local ZIPs only. Remote logical sizes do not measure repository usage.}
         backups:
           type: array
           maxItems: 1000
@@ -3926,7 +4071,7 @@ components:
           description: "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
     NotificationEventKind:
       type: string
-      description: One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `backup_failed` reports a scheduled or manual backup that failed or was skipped (D91). `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.
+      description: One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `backup_failed` reports a failed deploy backup or a scheduled or manual backup that failed or was skipped (D91). `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.
       enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage, worker_started, worker_stopped, worker_restarted, scheduled_wake, scheduled_wake_late, scheduled_wake_missed, scheduled_wake_failed, app_created, app_updated, app_deployed, app_deleted, key_created, key_revoked, backup_failed]
     NotificationDelivery:
       type: object

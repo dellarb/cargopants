@@ -110,7 +110,7 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 restic \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
@@ -133,7 +133,7 @@ ENTRYPOINT ["/usr/local/bin/gateway"]
 
 FROM runtime AS test
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 restic-rest-server \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/test/ /usr/local/bin/
 # Give the gateway an alternate sibling launcher for the provisioning failure regression.

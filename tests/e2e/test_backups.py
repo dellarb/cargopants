@@ -312,3 +312,161 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
             releases = [r["release"] for r in self.settings(gw)["backups"]]
             self.assertEqual(releases[0], "2.0.0", "the newest deploy backup captures v2")
+
+    def test_remote_restic_and_clean_host_recovery(self):
+        """Real authenticated REST backend. The only surviving state is off-host."""
+        from concurrent.futures import ThreadPoolExecutor
+        from test_notifications import CaptureHTTP
+        with Workdir() as remote, Workdir() as root:
+            port = free_port()
+            (remote / ".htpasswd").write_text("operator:$2b$04$VuAy/hElM2t8s3lhYUJpCuDLhMdfSSZphsdnXw7ncbc605x3JSuxy\n")
+            server = subprocess.Popen(["restic-rest-server", "--path", str(remote),
+                                       "--listen", f"127.0.0.1:{port}"], stderr=subprocess.DEVNULL)
+            self.addCleanup(server.wait)
+            self.addCleanup(server.kill)
+            dest = "/api/v1/backup-destination"
+            history = "/api/v1/apps/notes/backups"
+            snapshots = "/api/v1/backup-snapshots"
+            url = f"http://127.0.0.1:{port}/private-repo/"
+            settings = dict(storage="remote_restic", repository_url=url, username="operator",
+                            password="synthetic-access", repository_password="separate-recovery-key")
+            gw = self.provision(self.gateway(root))
+            self.deploy(gw, "notes", "1.0.0")
+            data = gw.data / "apps/notes/pb_data"
+            secret = "app-value-for-disaster-recovery"
+            self.assertEqual(gw.set_vars("notes", {"NOTES_SECRET": {"value": secret, "secret": True}})[0], 200)
+            write_data(data, "recover-me")
+            (data / "storage/zeros").write_bytes(bytes(2 * 1024 * 1024))
+            self.assertEqual(gw.api("GET", dest)[2], {"storage": "local_zip", "configured": False})
+            local = gw.api("POST", history, {})[2]
+            self.assertEqual(local["storage"], "local_zip")
+            self.assertEqual(gw.api("PATCH", dest, dict(settings, password="wrong"))[0], 422)
+            self.assertFalse((remote / "private-repo/config").exists())
+            enabled = {"storage": "remote_restic", "configured": True}
+            self.assertEqual(gw.api("PATCH", dest, settings)[2], enabled)
+            config = remote / "private-repo/config"
+            original = config.read_bytes()
+            self.assertEqual(gw.api("PATCH", dest, dict(settings, repository_password="wrong"))[0], 422)
+            self.assertEqual(config.read_bytes(), original)
+            self.assertEqual(gw.api("GET", dest)[2], enabled)
+
+            # Block the backend until the worker is serving from the live tree again.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                server.send_signal(signal.SIGSTOP)
+                try:
+                    pending = pool.submit(gw.api, "POST", history, {})
+                    wait_for(lambda: list((gw.data / "backups").glob(".incoming-*/backup.json")),
+                             what="staged directory")
+                    wait_for(lambda: gw.host(HOST)[0] == 200, what="serving during upload")
+                    self.assertFalse(pending.done())
+                    (data / "storage/upload.bin").write_text("newer")
+                finally:
+                    server.send_signal(signal.SIGCONT)
+                status, _, row = pending.result()
+            self.assertEqual(status, 201, row)
+            self.assertEqual(row["storage"], "remote_restic")
+            self.assertEqual(list((gw.data / "backups").glob(".incoming-*")), [])
+            env = dict(os.environ, RESTIC_REPOSITORY="rest:" + url, RESTIC_PASSWORD=settings["repository_password"],
+                       RESTIC_REST_USERNAME=settings["username"], RESTIC_REST_PASSWORD=settings["password"],
+                       TMPDIR=str(root))
+
+            def restic(*args):
+                return subprocess.check_output(["restic", "--no-cache", *args], env=env, timeout=30)
+
+            tree = restic("ls", row["id"]).decode()
+            self.assertIn("/pb_data/data.db", tree)
+            self.assertIn("/release/manifest.json", tree)
+            self.assertNotIn(".zip", tree)
+            # Another tool can share this repository and use the same host and trigger.
+            unrelated = root / "unrelated"
+            unrelated.write_text("not managed by this gateway")
+            other = json.loads(restic("--json", "--quiet", "backup", "--host", "notes", "--tag",
+                                      "scheduled", str(unrelated)))["snapshot_id"]
+            schedule = self.schedule(gw, enabled=False, keep=1)
+            run = "/api/v1/backup-schedules/" + schedule["id"] + "/run"
+            for _ in range(2):
+                result = gw.api("POST", run)[2]
+                self.assertEqual(result["last_result"], "ok", result)
+            retained = json.loads(restic("--json", "snapshots"))
+            self.assertIn(other, [s["id"] for s in retained])
+            retained = [s for s in retained if s["id"] != other]
+            self.assertEqual(len(retained), 2)
+            scheduled = next(s for s in retained if "scheduled" in s["tags"])
+            self.assertLess(scheduled["summary"]["data_added"], scheduled["summary"]["total_bytes_processed"])
+            self.assertEqual(gw.api("PATCH", dest, {"storage": "local_zip"})[2],
+                             {"storage": "local_zip", "configured": True})
+            gw.stop()
+            gw.start()
+            rows = self.settings(gw)["backups"]
+            self.assertEqual([r["storage"] for r in rows], ["remote_restic", "remote_restic", "local_zip"])
+            for backup in (row, local):
+                s, _, blob = http(gw.port, "GET", history + "/" + backup["id"] + "/download",
+                                  MGMT_HOST, None, BOOTSTRAP, timeout=60, raw=True)
+                self.assertEqual(s, 200, blob[:200])
+                with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                    self.assertEqual(archive.read("pb_data/storage/upload.bin"), b"recover-me")
+            s, _, result = gw.api("POST", "/api/v1/apps/notes/restores", {"id": row["id"], "confirm": True})
+            self.assertEqual(s, 200, result)
+            self.assertEqual(read_data(data), ("recover-me", "recover-me"))
+            self.assertEqual(gw.api("DELETE", history + "/" + scheduled["id"])[0], 204)
+            self.assertEqual(gw.api("PATCH", dest, {"storage": "remote_restic"})[2], enabled)
+            self.deploy(gw, "notes", "2.0.0")
+            deploy = self.settings(gw)["backups"][0]
+            self.assertEqual((deploy["type"], deploy["storage"]), ("deploy", "remote_restic"))
+
+            alerts = CaptureHTTP()
+            self.addCleanup(alerts.close)
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/notifications", {
+                "events": ["backup_failed"], "webhook": {"url": f"http://127.0.0.1:{alerts.port}/hook",
+                    "preset": "custom", "body_template": ""}})[0], 200)
+            config.rename(remote / "offline")
+            self.assertEqual(gw.upload("notes", self.release("3.0.0"))[0], 201)
+            s, _, failure = gw.activate("notes", "3.0.0")
+            self.assertEqual(s, 422, failure)
+            self.assertEqual(failure["error"]["details"]["active_version"], "2.0.0")
+            self.assertEqual(gw.host(HOST)[0], 200)
+            wait_for(lambda: any('"type":"backup_failed"' in c["body"] for c in alerts.captured),
+                     what="backup failure webhook")
+            self.assertEqual(gw.api("POST", history, {})[0], 500)
+            self.assertEqual(gw.api("POST", run)[2]["last_result"], "failed")
+            self.assertFalse(config.exists())
+            self.assertEqual(len(list((gw.data / "backups").rglob("*.zip"))), 1)
+            self.assertEqual(len(self.settings(gw)["backups"]), 3)
+            (remote / "offline").rename(config)
+            gw.stop()
+            for credential in (url, settings["password"], settings["repository_password"]):
+                self.assertNotIn(credential, gw.log.read_text())
+                self.assertNotIn(credential.encode(), (gw.data / NAMES["PLATFORM_DB_FILE"]).read_bytes())
+                self.assertNotIn(credential, json.dumps(alerts.captured))
+            shutil.rmtree(gw.data)
+
+            # No host metadata or snapshot ID supplied to the replacement host.
+            fresh = self.gateway(root)
+            self.assertEqual(fresh.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+            self.assertEqual(fresh.api("PATCH", dest, settings)[2], enabled)
+            found = fresh.api("GET", snapshots)[2]["snapshots"]
+            self.assertEqual(len(found), 2)
+            self.assertEqual(found[-1]["app_id"], "notes")
+            s, _, imported = fresh.api("POST", snapshots + "/" + found[-1]["id"] + "/import", {})
+            self.assertEqual(s, 201, imported)
+            self.assertEqual(fresh.activate("notes", "1.0.0")[0], 200)
+            info = fresh.host(HOST, path="/api/notes/info")[2]
+            self.assertEqual((info["version"], info["greeting"], info["secret_sha256"]),
+                             ("1.0.0", "hello", hashlib.sha256(secret.encode()).hexdigest()))
+            self.assertEqual(read_data(fresh.data / "apps/notes/pb_data"), ("recover-me", "recover-me"))
+            # Rehearse the documented CLI route too, independently of the gateway connection.
+            recovered = root / "from-cli"
+            restic("restore", found[-1]["id"], "--target", str(recovered), "--verify")
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+                for path in recovered.rglob("*"):
+                    self.assertFalse(path.is_symlink())
+                    archive.write(path, path.relative_to(recovered))
+            from test_phase5 import import_body
+            body, media = import_body(buf.getvalue(), id="from-cli")
+            status, _, result = fresh.api("POST", "/api/v1/imports", body, headers={"Content-Type": media})
+            self.assertEqual(status, 201, result)
+            self.assertEqual(fresh.activate("from-cli", "1.0.0")[0], 200)
+            self.assertEqual(read_data(fresh.data / "apps/from-cli/pb_data"), ("recover-me", "recover-me"))
+            self.assertEqual(fresh.api("PATCH", dest, {"storage": "local_zip", "clear": True})[2],
+                             {"storage": "local_zip", "configured": False})

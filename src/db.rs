@@ -420,6 +420,8 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS legacy_release_extensions;
     DELETE FROM app_variables WHERE name = 'PLATFORM_ADDON_PDF_READER';
     ",
+    // 23: D106. Existing and imported ZIPs have no Restic repository ID.
+    "ALTER TABLE app_backups ADD COLUMN repository TEXT;",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -2945,6 +2947,7 @@ pub fn put_deploy_policy(c: &Connection, p: &DeployPolicy) -> rusqlite::Result<(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupRow {
+    pub repository: Option<String>,
     pub app_id: String,
     pub snapshot: String,
     /// `manual`, `scheduled` or `pre_activation` (the Deploy type; the stored name is part
@@ -2965,7 +2968,7 @@ pub struct BackupRow {
     pub pocketbase: Option<String>,
 }
 
-const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase";
+const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -2981,14 +2984,15 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         schedule_id: r.get(9)?,
         notes: r.get(10)?,
         pocketbase: r.get(11)?,
+        repository: r.get(12)?,
     })
 }
 
 /// Record one successful snapshot. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(app_id,snapshot) DO NOTHING",
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
             row.snapshot,
@@ -3001,7 +3005,8 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             i64::from(row.data),
             row.schedule_id,
             row.notes,
-            row.pocketbase
+            row.pocketbase,
+            row.repository
         ],
     )?;
     Ok(())
@@ -3026,7 +3031,7 @@ pub fn list_backups(
 /// Bytes of every recorded archive on the host.
 pub fn backup_bytes(c: &Connection) -> rusqlite::Result<i64> {
     c.query_row(
-        "SELECT COALESCE(SUM(size_bytes),0) FROM app_backups",
+        "SELECT COALESCE(SUM(size_bytes),0) FROM app_backups WHERE repository IS NULL",
         [],
         |r| r.get(0),
     )
@@ -3068,14 +3073,18 @@ pub fn backups_beyond(
     trigger: &str,
     schedule_id: Option<&str>,
     keep: u32,
+    repository: Option<&str>,
 ) -> rusqlite::Result<Vec<BackupRow>> {
     let mut stmt = c.prepare(&format!(
         "SELECT {BACKUP_COLS} FROM app_backups
-         WHERE app_id = ?1 AND trigger = ?2 AND (?3 IS NULL OR schedule_id = ?3)
+         WHERE app_id = ?1 AND trigger = ?2 AND (?3 IS NULL OR schedule_id = ?3) AND repository IS ?5
          ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?4"
     ))?;
-    stmt.query_map(params![app_id, trigger, schedule_id, keep], backup_row)?
-        .collect()
+    stmt.query_map(
+        params![app_id, trigger, schedule_id, keep, repository],
+        backup_row,
+    )?
+    .collect()
 }
 
 /// Forget history rows for snapshots a retention pass removed.
