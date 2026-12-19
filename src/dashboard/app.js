@@ -2232,8 +2232,7 @@
     var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/backups";
     var createBtn = el("button", { type: "button", class: "button primary small" }, "Create backup");
     var importBtn = el("button", { type: "button", class: "button small" }, "Import");
-    var checkBtn = el("button", { type: "button", class: "button small" }, "Check limits");
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backups"), el("div", { class: "card-head-actions" }, checkBtn, createBtn, importBtn)));
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backups"), el("div", { class: "card-head-actions" }, createBtn, importBtn)));
     var alertSlot = el("div", null);
     var policySlot = el("div", null);
     var tableSlot = el("div", null);
@@ -2308,20 +2307,6 @@
       });
     }
 
-    checkBtn.addEventListener("click", async function () {
-      setBusy(checkBtn, true, "Checking…");
-      alertSlot.replaceChildren();
-      try {
-        var scan = await transport.request(base + "/check", { method: "POST" });
-        alertSlot.replaceChildren(alertBox("success", "Current files fit the backup limits and available space.",
-          scan.files + " files · " + scan.entries + " entries · " + api.formatBytes(scan.total_bytes) +
-          " total · " + api.formatBytes(scan.largest_file_bytes) + " largest file"));
-      } catch (err) {
-        alertSlot.replaceChildren(errorAlert(err));
-      } finally {
-        setBusy(checkBtn, false);
-      }
-    });
     createBtn.addEventListener("click", openCreate);
     importBtn.addEventListener("click", function () { openAppImportDialog(app, load); });
     load();

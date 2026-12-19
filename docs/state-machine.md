@@ -232,8 +232,6 @@ and is never reported as an activation.
 - **Client disconnect during a variable patch**: an accepted patch and its
   restart continue under the operation lock. `GET /active` reads the intent,
   outcome, selection and persisted app state from the same database view.
-- **Backup check (D106)** holds the deployed app's operation lock without
-  entering maintenance or changing the worker state.
 - **Crash mid-deletion**: the `deleting` row is resumed (D16).
 - **Egress broker exit after readiness** (D39): outbound fails closed, the
   worker keeps serving inbound traffic without an automatic restart, served

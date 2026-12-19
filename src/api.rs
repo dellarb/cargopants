@@ -552,11 +552,6 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         ),
         (
             "POST",
-            "/api/v1/apps/{id}/backups/check",
-            post(crate::backup::check).with_state(p.clone()),
-        ),
-        (
-            "POST",
             "/api/v1/apps/{id}/backups/import",
             post(crate::backup::import).with_state(p.clone()),
         ),

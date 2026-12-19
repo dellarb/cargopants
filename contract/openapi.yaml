@@ -1729,46 +1729,6 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "500": {$ref: "#/components/responses/Internal"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
-  /api/v1/apps/{id}/backups/check:
-    parameters:
-      - $ref: "#/components/parameters/AppIdPath"
-    post:
-      tags: [backups]
-      operationId: checkAppBackup
-      summary: Check full backup size limits and disk space without stopping the app (D106).
-      description: |
-        Scans the active release and live pb_data on request. No request body.
-        Estimates exclude generated metadata and credentials. A successful check
-        reserves no space and cannot guarantee a later backup. Returns 413 for
-        an unsupported tree or size limit and 507 for insufficient space.
-      x-status: implemented
-      x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
-      parameters:
-        - $ref: "#/components/parameters/CsrfToken"
-      responses:
-        "200":
-          description: The current files fit the archive limits and disk space check.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [files, entries, total_bytes, largest_file_bytes]
-                properties:
-                  files: {type: integer, minimum: 0}
-                  entries: {type: integer, minimum: 0}
-                  total_bytes: {type: integer, minimum: 0}
-                  largest_file_bytes: {type: integer, minimum: 0}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "413": {$ref: "#/components/responses/TooLarge"}
-        "500": {$ref: "#/components/responses/Internal"}
-        "503": {$ref: "#/components/responses/Unavailable"}
-        "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/backups/import:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"

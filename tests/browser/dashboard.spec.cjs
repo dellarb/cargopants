@@ -1329,8 +1329,6 @@ async function main() {
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("link", { name: "notes", exact: true }).waitFor();
     const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
-    await card.getByRole("button", { name: "Check limits" }).click();
-    await card.getByText(/Current files fit the backup limits/).waitFor();
     await card.getByRole("button", { name: "Create backup" }).click();
     const dialog = page.getByRole("dialog");
     assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");

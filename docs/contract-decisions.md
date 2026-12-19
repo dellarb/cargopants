@@ -3854,12 +3854,3 @@ available. Managing or injecting superusers beyond what is below is deliberately
   `auth-refresh`) as an empty chunked stream, which PocketBase answers `400`. It is now forwarded
   as a known-empty body; nonempty and streamed bodies, GET/HEAD handling and the rule that a
   write is never replayed are unchanged (D89).
-
-### D106 — On-demand backup check
-
-A host or app administrator can POST to `/api/v1/apps/{id}/backups/check`
-without a body. Use the same tree limits and initial free-space check as a full
-backup, under the app operation lock and a shared upload slot. Inspect file
-metadata only. A live tree can change and generated archive contents add
-overhead. This estimate never replaces validation during backup. No worker
-transition, archive, history row or automatic scan is introduced.
