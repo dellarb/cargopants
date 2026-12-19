@@ -10,7 +10,7 @@ The product name is a working title; see [naming.md](naming.md).
 | [../CHANGELOG.md](../CHANGELOG.md) | Release and upgrade notes. |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | How to build, test and send a change; project layout. |
 | [../SECURITY.md](../SECURITY.md) | Private vulnerability reporting and supported versions. |
-| [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party components and licences, and the pending project-licence decision. |
+| [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Third-party components and licences, and the project licence. |
 
 ## Governing (authoritative, single copy)
 

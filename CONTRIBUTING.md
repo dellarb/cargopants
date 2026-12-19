@@ -62,4 +62,4 @@ Every run writes `failures.txt`, per-test `detail/` logs and `raw.log` under `bu
 
 ## License
 
-No licence for this project's own code has been chosen yet. By contributing you agree that your contributions may be licensed under the licence the project owner eventually adopts. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Contributions to this project are licensed under [AGPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for upstream licences.

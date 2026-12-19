@@ -74,8 +74,8 @@ info:
     Operations are synchronous and bounded (D23); there are no operation IDs
     to poll.
   license:
-    name: Proprietary (unreleased)
-    identifier: LicenseRef-Proprietary
+    name: GNU Affero General Public License v3.0 only
+    identifier: AGPL-3.0-only
 servers:
   - url: https://{management_host}
     description: The dedicated management hostname behind the TLS proxy.

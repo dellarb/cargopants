@@ -1,7 +1,6 @@
 # Third-party software
 
-The platform is built on open-source software. The project's own licence has not been
-chosen yet (see "Project licence" below). The components below retain their
+The platform is built on open-source software. The components below retain their
 respective upstream licences and copyright notices.
 
 | Component | Licence | Source |
@@ -24,18 +23,13 @@ not part of the runtime image.
 
 ## Project licence
 
-The project's own code (gateway, dashboard, launcher, scripts, docs) carries no
-`LICENSE` file yet, `Cargo.toml` declares no licence, and
-`contract/openapi.yaml` currently marks it `LicenseRef-Proprietary`.
-**AGPL-3.0-only is proposed** as the project licence and awaits the owner's
-confirmation. Nothing in this repository assigns or grants a licence for the
-project code until that is recorded; do not read this file as the licence.
+The gateway, dashboard, launcher, scripts and documentation are licensed
+under [AGPL-3.0-only](LICENSE). Upstream components keep their own licences.
 
 ## Notices and source in the container
 
 Not shipped yet: the runtime image currently contains only the binaries, the
-CA certificate bundle and the PocketBase runtimes. Once the licence is
-confirmed, the intended layout is `/usr/share/doc/<binary>/` (the gateway's
+CA certificate bundle and the PocketBase runtimes. The intended layout is `/usr/share/doc/<binary>/` (the gateway's
 `BINARY_NAME`, see `docs/naming.md`) holding this
 document, the project's `LICENSE`, PocketBase's `LICENSE.md` and the licence
 texts of the crates linked into the gateway; the Debian base packages already
@@ -48,9 +42,6 @@ crates.io and `ganigeorgiev.com`.
 
 Known gaps to close before a public release:
 
-- **The project licence is unassigned.** No `LICENSE` file, no `license` field
-  in `Cargo.toml`, and `LicenseRef-Proprietary` in the contract. AGPL-3.0-only
-  is proposed for the owner to confirm.
 - **No third-party licence or notice files are copied into the runtime image.**
   The `Dockerfile` copies binaries, the CA bundle and the runtimes only; it
   does not fetch PocketBase's `LICENSE.md`, collect the Rust crates' licence

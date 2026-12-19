@@ -3,6 +3,7 @@ name = "platform-gateway"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
+license = "AGPL-3.0-only"
 publish = false
 description = "Gateway, management API and control plane for the PocketBase hosting platform"
 

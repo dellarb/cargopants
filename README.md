@@ -454,4 +454,4 @@ Contributions welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report
 vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
 Built on stock PocketBase and other open-source software; their licences
 and notices are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-The project's own licence has not been chosen yet; see that file.
+The project is licensed under [AGPL-3.0-only](LICENSE).
