@@ -21,13 +21,15 @@ product name is a working title (see `docs/naming.md`).
   box adds a **Copy agent instructions** action with the exact management URL, guide URL and
   intended scope, never the token. No API or MCP change.
 
-- **Admin handoff spike (opt-in, off by default; no rollout).** `<ENV>_ADMIN_HANDOFF=on` makes a
-  D76 host grant land on a gateway bootstrap page that opens the stock PocketBase dashboard
-  signed in with a short-lived, non-refreshable native superuser token (minted by a host-owned
-  PocketBase hook for the app's managed identity). Off, D76 is unchanged; the named-superuser
-  password sign-in remains the fallback. Feasibility verdict: the token mechanism works, but
-  delivering it needs the bundle's private storage key, so the strict one-click goal is a
-  no-go (operator-held report: `docs/handoffs/admin-handoff-spike.md`).
+- **One-click PocketBase admin (D105, default for eligible apps; no flag).** **Open PocketBase
+  Admin** lands in the stock dashboard already signed in as the app's named superuser: the
+  gateway uses PocketBase's own password sign-in (so MFA and every stock rule apply), hands the
+  browser the ordinary refreshable session, and the stock bundle renews it natively. Needs the
+  D76 host grant plus a single-use, 30-second, app- and grant-bound ticket. An app is eligible
+  with a stored named superuser (from `create app` or `POST /superusers`) on a tested PocketBase
+  version; everything else, and MFA or any failure, uses the normal PocketBase login. The sealed
+  password is deleted with the app, on native superuser edit/delete and when PocketBase refuses
+  it. A session PocketBase already issued outlives dashboard sign-out until it expires (D105).
 
 - **Bundled extension runtime removed (D103).** The platform no longer ships or runs the bundled
   trusted extension runtime introduced earlier (the catalogue, host enablement, per-app

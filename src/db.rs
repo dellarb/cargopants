@@ -567,6 +567,17 @@ pub fn meta_set(c: &Connection, key: &str, value: &[u8]) -> rusqlite::Result<()>
     Ok(())
 }
 
+/// D105: the `meta` key of an app's sealed named-superuser handoff credential.
+pub fn handoff_key(app: &str) -> String {
+    format!("{HANDOFF_PREFIX}{app}")
+}
+const HANDOFF_PREFIX: &str = "admin_handoff:";
+
+pub fn handoff_forget(c: &Connection, app: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(app)])?;
+    Ok(())
+}
+
 /// True when the DB holds anything the encryption key protects.
 pub fn secrets_exist(c: &Connection) -> rusqlite::Result<bool> {
     if meta_get(c, "key_check")?.is_some() {
@@ -2245,6 +2256,7 @@ pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> 
     tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_hostnames WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM releases WHERE app_id = ?1", [id])?;
+    tx.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(id)])?;
     tx.execute("DELETE FROM apps WHERE id = ?1", [id])?;
     tx.commit()?;
     Ok(keys)

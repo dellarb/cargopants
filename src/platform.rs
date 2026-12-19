@@ -488,7 +488,7 @@ pub struct Platform {
     pub net: Arc<crate::egress::Net>,
     pub openapi: String,
     pub skill: String,
-    /// Spike only (opt-in `ADMIN_HANDOFF`): per-start hook nonces and minted native sessions.
+    /// D105: single-use handoff tickets.
     pub handoff: crate::admin_handoff::Handoff,
     pub _lock: File,
 }

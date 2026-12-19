@@ -3785,3 +3785,69 @@ permissions and field restrictions. Discovery returns names, IDs and editable
 field descriptors only. PocketBase enforces native constraints. A PATCH with
 only `{"@revokeTokens":true}` rotates the token key internally. The prefix
 cannot collide with an allowed custom field. Passwords remain write-only.
+
+
+### D105 — One-click stock admin as the named superuser, the default for eligible apps (extends D76, D72, D29)
+
+**Choice.** For an **eligible app**, **Open PocketBase Admin** lands on the stock dashboard
+already signed in as the app's **named superuser**, through PocketBase's own sign-in. There is
+no flag, setting or toggle. An app is eligible when it has a stored named-superuser credential
+(below) and runs a PocketBase version the handoff was tested against; any other app gets D76
+exactly as before. The shipped dashboard is stock and untouched; its normal login stays
+available. Managing or injecting superusers beyond what is below is deliberately deferred.
+
+- **Who can start it.** Exactly who can open the admin under D76: a host dashboard session
+  mints a code (CSRF + `Origin`), the code redeems once within 60 seconds for that app, and the
+  grant cookie (30 minutes, never past the session) gates every `/_` path. Nothing widens it.
+- **The handoff.** Redeeming the code for an eligible app also issues a **ticket** held in
+  gateway memory: bound to the app and to that grant cookie's hash, valid 30 seconds, consumed
+  by its first use. It sends the browser to `/_/handoff/start`, which sits inside the reserved
+  `/_` (the D29 gate and the D76 grant apply). The gateway then consumes the ticket, checks the
+  app's PocketBase version is one the handoff was tested against (`TESTED_VERSIONS`; 0.43.1),
+  opens the stored credential and posts it to the worker's own
+  `/api/collections/_superusers/auth-with-password` over the worker loopback. The answer is
+  PocketBase's ordinary one: its password and **MFA** policy decide, and it issues its ordinary
+  **refreshable** `auth` token and record. The gateway returns a small page (`no-store`,
+  `no-referrer`, `nosniff`, a nonce-only CSP) that writes that session into the stock bundle's
+  own auth-store entry and goes to `/_/`. From there the bundle's native `auth-refresh`
+  renews it. Writing that entry is the one integration point and is bundle-version-specific,
+  which is why the version is gated. No MFA step, password policy or token rule is bypassed or
+  imitated.
+- **Fallback.** Anything else — an ineligible app, no stored credential, an untested PocketBase
+  version, MFA required, the sign-in refused, a spent, expired, wrong-app or missing ticket, the
+  worker not answering — is `303` to the stock `/_/` sign-in. Nothing is revealed about why.
+- **The credential.** Kept for the named superuser the host
+  provisioned through the API (`create app` with `superuser`, or `POST
+  /api/v1/apps/{id}/superusers`): one per app, the most recent winning. It is sealed with the
+  platform key (AES-GCM, bound to the app id) in the platform database's `meta` table and
+  is read only inside `/_/handoff/start`, held in memory for that one request and zeroized.
+  It is never returned by any API, never an app variable or part of a worker's environment,
+  never in a log, a URL, an export, a backup (host state is never captured, D80/D83) or a
+  response to the browser; the only thing the browser receives is the token PocketBase issued.
+  The managed identity is not used (D72).
+- **Retention and reset.** It is deleted when: the app is deleted; a native superuser of the
+  app is edited or deleted through the platform API (`PATCH`/`DELETE
+  …/pocketbase/superusers/{record}`, D69), whichever account it was; PocketBase refuses it
+  (`400`: password changed, data restored or imported, account removed). Apps created before
+  this decision have none and use the normal login. To restore one-click for an app after any
+  of these, provision a named
+  superuser again with `POST /api/v1/apps/{id}/superusers` (a new email: an existing email is
+  `409`). There is no endpoint that reads it or sets it directly.
+- **Logout and session lifetime, stated honestly.** The session in the browser is a
+  PocketBase token with PocketBase's own lifetime (its default is one day) and it renews
+  natively. Signing out of the platform dashboard, revoking or demoting the key, expiry, disabling or
+  deleting the app end the D76 grant at once, so `/_` is blocked again for that browser — but a
+  token PocketBase already issued is not revoked by that; PocketBase has no per-token
+  revocation, and it stays valid for direct API calls it can answer until it expires or the
+  account's token key rotates (a password change, or deleting the account). The stock UI's own
+  logout only clears the browser's copy. A host who needs the end of a session immediately
+  rotates that superuser's password or deletes it.
+- **Trusted-operator model.** This does not widen who may administer an app: a host already
+  can open the native admin (D76) and read, create and change superusers (D69). It does mean
+  that the platform holds one app superuser password per app that it would otherwise never see,
+  sealed under the platform key like the other secrets it stores (D12). That is the price of
+  one click, and the retention rules above keep it to the minimum.
+- **Also fixed here.** The gateway used to forward a request with no body (the stock dashboard's
+  `auth-refresh`) as an empty chunked stream, which PocketBase answers `400`. It is now forwarded
+  as a known-empty body; nonempty and streamed bodies, GET/HEAD handling and the rule that a
+  write is never replayed are unchanged (D89).

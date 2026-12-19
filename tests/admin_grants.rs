@@ -134,7 +134,12 @@ async fn redeem(h: &Harness, host: &str, path: &str) -> Option<String> {
     if st != StatusCode::SEE_OTHER {
         return None;
     }
-    assert_eq!(headers["location"], "/_/");
+    // D105: an app with a stored named superuser goes through the handoff path first.
+    assert!(
+        ["/_/", naming::ADMIN_HANDOFF_PATH].contains(&headers["location"].to_str().unwrap()),
+        "{:?}",
+        headers["location"]
+    );
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["referrer-policy"], "no-referrer");
     let set = headers["set-cookie"].to_str().unwrap();

@@ -354,9 +354,11 @@ async fn redeem_grant(p: &Platform, route: &AppRoute, code: Option<String>) -> O
     let mut r = Response::new(Body::empty());
     *r.status_mut() = StatusCode::SEE_OTHER;
     let h = r.headers_mut();
-    // Spike only: with the opt-in handoff the grant lands on the bootstrap page; otherwise
-    // the stock admin exactly as before.
-    let target = if p.cfg.admin_handoff {
+    // D105: an eligible app (stored named superuser, tested PocketBase version) lands on the
+    // bootstrap path with one single-use ticket for this app and this cookie; any other app
+    // gets the stock admin exactly as before.
+    let target = if crate::admin_handoff::eligible(p, &route.id).await {
+        p.handoff.issue(&crate::sessions::hash(&token), &route.id);
         crate::naming::ADMIN_HANDOFF_PATH
     } else {
         "/_/"
@@ -550,14 +552,10 @@ pub async fn proxy(
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/");
-    // Spike only (opt-in ADMIN_HANDOFF): the grant-gated bootstrap page that primes the stock
-    // dashboard with a short-lived native superuser session. The worker is awake here (the
-    // lease above started it), so the host-owned hook can mint. Any failure falls back to the
-    // ordinary `/_/` sign-in.
-    if p.cfg.admin_handoff
-        && parts.method == Method::GET
-        && path == crate::naming::ADMIN_HANDOFF_PATH
-    {
+    // D105: the grant-gated bootstrap page that primes the stock
+    // dashboard with the named superuser's ordinary session. The worker is awake here (the
+    // lease above started it). Any failure falls back to the ordinary `/_/` sign-in.
+    if parts.method == Method::GET && path == crate::naming::ADMIN_HANDOFF_PATH {
         let hash = crate::sessions::grant_from_cookies(&parts.headers, p.cfg.cookie_secure)
             .map(|t| crate::sessions::hash(&t));
         if let Some(hash) = hash

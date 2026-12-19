@@ -16,18 +16,9 @@ pub const SESSION_COOKIE_INSECURE: &str = "esky_session";
 /// D76: the host's native-admin grant cookie on an app hostname.
 pub const ADMIN_GRANT_COOKIE_SECURE: &str = "__Host-esky_admin_grant";
 pub const ADMIN_GRANT_COOKIE_INSECURE: &str = "esky_admin_grant";
-/// Spike only (opt-in `ADMIN_HANDOFF`): gateway-only path on an app hostname where a live
-/// D76 grant is exchanged for a short-lived native superuser session in the stock UI.
+/// D105: gateway-only path on an app hostname where a live D76 grant
+/// is exchanged, once, for a normal refreshable native superuser session in the stock UI.
 pub const ADMIN_HANDOFF_PATH: &str = "/_/handoff/start";
-/// The worker environment names the gateway sets for the host-owned PocketBase handoff hook.
-/// `PB_ADMIN_HANDOFF_KEY` is a per-start random nonce; `PB_ADMIN_HANDOFF_SUBJECT` is the record
-/// id of the superuser the token is minted for. Neither can be set as an app variable.
-pub const ADMIN_HANDOFF_KEY_ENV: &str = "PB_ADMIN_HANDOFF_KEY";
-pub const ADMIN_HANDOFF_SUBJECT_ENV: &str = "PB_ADMIN_HANDOFF_SUBJECT";
-/// The header the gateway sends with its server-side call to the host-owned handoff hook.
-pub const ADMIN_HANDOFF_HEADER: &str = "X-PB-Handoff";
-/// The host-owned hook file composed next to the cron hooks (launcher/cron).
-pub const ADMIN_HANDOFF_HOOK: &str = "_platform_admin_handoff.pb.js";
 pub const SKILL_NAME: &str = "pocketbase-hosting";
 
 // Names fixed by the spec (not product-derived).

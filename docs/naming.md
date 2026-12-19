@@ -71,7 +71,6 @@ All are read once at start. Unknown `<ENV>_*` variables are a startup error
 | `<ENV>_ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
 | `<ENV>_TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
 | `<ENV>_COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
-| `<ENV>_ADMIN_HANDOFF` | `off` | **Spike only, no rollout.** `on` opens the stock dashboard for a host's D76 grant by priming it with a short-lived native superuser token from a host-owned hook (`/_/handoff/start`). Off: D76 exactly as before. |
 
 Host-level settings that may change at runtime (base domain, worker cap,
 storage floor, app request body limit D90, log retention, `scheduled_jobs_may_sleep` D36, and the unknown-host redirect URLs D88) live in

@@ -1,167 +1,216 @@
-//! Spike only (opt-in `<ENV>_ADMIN_HANDOFF=on`, default off; no production rollout).
+//! D105: one-click stock PocketBase admin for a trusted host administrator (native default for
+//! eligible apps; no flag).
 //!
-//! One-click stock PocketBase admin for a trusted host administrator, reusing the D76
-//! host-session, CSRF-protected, app-bound, one-use grant:
+//! The D76 host-session, CSRF-protected, app-bound, single-use grant is unchanged. For an
+//! eligible app, redeeming it additionally issues a **ticket** (in memory, bound to the app and to
+//! the new grant cookie, valid for [`TICKET_SECONDS`], consumed by its first use) and lands on
+//! `/_/handoff/start` instead of `/_/`. That path sits inside the reserved `/_`, so the D29
+//! gate and the D76 grant cover it like any other native-admin path. There the gateway:
 //!
-//! 1. The host opens the app's native admin from the dashboard (D76 mint → `GET /_/grant/<code>`).
-//!    The gateway redeems the code and sets the grant cookie exactly as D76 does.
-//! 2. With the flag on, the redemption redirects to `/_/handoff/start` instead of `/_/`.
-//! 3. `/_/handoff/start` sits inside the reserved `/_`: the D29 gate and the D76 grant cover it
-//!    like any other native-admin path. On a live grant the gateway asks the app's PocketBase —
-//!    through a host-owned hook composed next to the cron hooks — for a native superuser token
-//!    minted by PocketBase's own JS VM (`newStaticAuthToken`): short-lived and non-refreshable,
-//!    for the app's managed identity record. The token is held in memory only, never logged,
-//!    never put in a URL.
-//! 4. The gateway answers with a tiny bootstrap page whose script writes the stock bundle's own
-//!    auth store entry (`localStorage["__pb_superusers__/_"]`, the bundle's own key for the dashboard) and navigates to `/_/`.
-//!    The stock bundle is untouched; no auth call is rewritten or proxied. NOTE: this relies on
-//!    the bundle's private storage key — the constraint that decides the feasibility verdict.
-//! 5. Any failure (flag off, no managed identity, hook refuses, worker gone) falls back to the
-//!    ordinary `/_/` sign-in: the named superuser's password (D76 unchanged).
+//! 1. consumes the ticket (none, spent, expired or another app's: fall back);
+//! 2. requires the app's PocketBase to be a version this handoff was tested against;
+//! 3. opens the app's sealed named-superuser credential;
+//! 4. posts it to the worker's own `auth-with-password` over the worker loopback. That is
+//!    PocketBase's ordinary sign-in: its password and MFA policy decide, and it issues its
+//!    ordinary refreshable `auth` token for that named superuser;
+//! 5. answers with a tiny `no-store` page that writes the stock bundle's own auth-store entry
+//!    and goes to `/_/`. The bundle is untouched; from there its own `auth-refresh` renews the
+//!    session.
+//!
+//! Any other outcome (no stored credential, unsupported version, MFA required,
+//! sign-in refused, worker gone, spent ticket) falls back to the stock `/_/` sign-in. The
+//! credential is never returned, logged, put in a URL, passed into a worker's environment or
+//! exported (D105).
 
-use crate::naming;
 use crate::platform::Platform;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use zeroize::Zeroize;
 
-/// How long a minted native token is usable: short. The hook mints exactly this many seconds.
-pub const TOKEN_SECONDS: i64 = 120;
+/// How long a redeemed grant may take to reach `/_/handoff/start`.
+pub const TICKET_SECONDS: i64 = 30;
 
-/// One minted native session, keyed by the grant cookie's hash (the value that backs the D76
-/// grant). The token lives only in memory and dies with its grant or its own expiry.
-#[derive(Clone)]
-pub struct Session {
-    pub token: String,
-    pub record: Value,
-    pub expires_at: i64,
-    pub app: String,
+/// PocketBase versions whose stock dashboard bundle this handoff was verified against (the
+/// bundle's auth-store key and record shape are the one integration point). Any other
+/// runtime falls back to the stock sign-in.
+pub const TESTED_VERSIONS: &[&str] = &["0.43.1"];
+
+/// The stock dashboard's own auth-store key for the `_superusers` store at `/_` (0.43.1).
+const STORE_KEY: &str = "__pb_superusers__/_";
+
+/// The named superuser credential, sealed in the platform's own store. Zeroized on drop.
+pub struct Named {
+    pub email: String,
+    pub password: String,
 }
 
+impl Drop for Named {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+/// Single-use handoff tickets, keyed by the hash of the grant cookie they were issued with.
 #[derive(Default)]
 pub struct Handoff {
-    /// Per app: the random nonce of the latest worker start.
-    workers: Mutex<HashMap<String, String>>,
-    sessions: Mutex<HashMap<String, Session>>,
+    tickets: Mutex<HashMap<String, (String, i64)>>,
 }
 
 impl Handoff {
-    /// Registers the per-start nonce and subject for an app; returns the two environment entries
-    /// the launcher passes to the worker. A new start replaces the old nonce, so a worker from
-    /// an earlier generation can no longer mint through the current nonce.
-    pub fn note_start(&self, app: &str, subject: &str) -> [(String, String); 2] {
-        let nonce = crate::crypto::random_hex::<32>();
-        self.workers
-            .lock()
-            .expect("handoff workers")
-            .insert(app.to_string(), nonce.clone());
-        [
-            (naming::ADMIN_HANDOFF_KEY_ENV.to_string(), nonce),
-            (
-                naming::ADMIN_HANDOFF_SUBJECT_ENV.to_string(),
-                subject.to_string(),
-            ),
-        ]
-    }
-
-    /// Forgets the app's worker nonce (worker stopped or replaced) and its minted sessions.
-    pub fn forget(&self, app: &str) {
-        self.workers.lock().expect("handoff workers").remove(app);
-        let now = db_now();
-        let mut s = self.sessions.lock().expect("handoff sessions");
-        s.retain(|_, v| v.expires_at > now && v.app != app);
-    }
-
-    fn worker(&self, app: &str) -> Option<String> {
-        self.workers
-            .lock()
-            .expect("handoff workers")
-            .get(app)
-            .cloned()
-    }
-
-    fn put(&self, app: &str, hash: &str, session: Session) {
-        let now = db_now();
-        let mut s = self.sessions.lock().expect("handoff sessions");
-        s.retain(|_, v| v.expires_at > now);
-        s.insert(
-            hash.to_string(),
-            Session {
-                app: app.to_string(),
-                ..session
-            },
+    /// Issued when a grant is redeemed; dies by use, by expiry, or with the gateway.
+    pub fn issue(&self, grant_hash: &str, app: &str) {
+        let now = now();
+        let mut t = self.tickets.lock().expect("handoff tickets");
+        t.retain(|_, (_, exp)| *exp > now);
+        t.insert(
+            grant_hash.to_string(),
+            (app.to_string(), now + TICKET_SECONDS),
         );
     }
 
-    fn get(&self, hash: &str) -> Option<Session> {
-        let now = db_now();
-        let mut s = self.sessions.lock().expect("handoff sessions");
-        s.retain(|_, v| v.expires_at > now);
-        s.get(hash).cloned()
+    /// True once, for the app and grant the ticket was issued for, before it expires.
+    fn take(&self, grant_hash: &str, app: &str) -> bool {
+        let now = now();
+        let mut t = self.tickets.lock().expect("handoff tickets");
+        t.retain(|_, (_, exp)| *exp > now);
+        matches!(t.remove(grant_hash), Some((a, _)) if a == app)
     }
 }
 
-fn db_now() -> i64 {
+fn now() -> i64 {
     crate::db::now().unix_timestamp()
 }
 
-/// The page served for a live grant: it primes the stock dashboard's own auth store and goes
-/// to `/_/`. The storage key and record shape are what the pinned bundle (0.43.1) reads:
-/// `__pb_superusers__/_` (the `_superusers` store for the dashboard path `/_`) and an auth record.
-fn bootstrap_page(session: &Session) -> String {
-    let token = serde_json::to_string(&session.token).expect("token is a string");
-    let record = serde_json::to_string(&session.record).expect("record is JSON");
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n\
-         <meta name=\"referrer\" content=\"no-referrer\">\n\
-         <title>Opening PocketBase</title></head><body>\n\
-         <script>\n\
-         (function(){{\n\
-         try {{\n\
-         localStorage.setItem('__pb_superusers__/_', JSON.stringify({{token: {token}, record: {record}}}));\n\
-         }} catch (e) {{}}\n\
-         location.replace('/_/');\n\
-         }})();\n\
-         </script>\n\
-         <noscript><a href=\"/_/\">Open PocketBase</a></noscript>\n\
-         </body></html>\n"
+/// Remembers the named superuser just provisioned for the app (one credential per app; the
+/// latest wins). The password is sealed and bound to the app.
+pub async fn remember(p: &Platform, app: &str, email: &str, password: &str) {
+    let mut plain = serde_json::json!({"email": email, "password": password}).to_string();
+    let sealed = p
+        .crypto
+        .seal(plain.as_bytes(), &crate::crypto::aad(app, "admin-handoff"));
+    plain.zeroize();
+    let key = crate::db::handoff_key(app);
+    let _ =
+        p.db.run(move |c| crate::db::meta_set(c, &key, &sealed))
+            .await;
+}
+
+/// True when a click can start a session: a stored credential and a tested PocketBase version.
+/// Anything else keeps the stock `/_/` sign-in without waking the worker for the handoff.
+pub async fn eligible(p: &Platform, app: &str) -> bool {
+    let Ok(row) = p.app_row(app).await else {
+        return false;
+    };
+    if !TESTED_VERSIONS.contains(&row.pocketbase.as_str()) {
+        return false;
+    }
+    let key = crate::db::handoff_key(app);
+    matches!(
+        p.db.run(move |c| crate::db::meta_get(c, &key)).await,
+        Ok(Some(_))
     )
 }
 
-/// Serves `/_/handoff/start` for a live D76 grant (the caller has already checked the gate and
-/// the grant): mints a native token through the host-owned hook, holds it for this grant
-/// cookie only, and answers with the bootstrap page. `None` means no token could be minted;
-/// the caller then redirects to the ordinary `/_/` sign-in.
-pub async fn start(p: &Platform, app: &str, port: u16, grant_hash: &str) -> Option<Response> {
-    if let Some(session) = p.handoff.get(grant_hash) {
-        return Some(page(&session));
-    }
-    let nonce = p.handoff.worker(app)?;
-    let minted = request_token(p, port, &nonce).await?;
-    let token = minted.get("token")?.as_str()?.to_string();
-    let record = minted.get("record")?.clone();
-    let seconds = minted
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .unwrap_or(TOKEN_SECONDS)
-        .clamp(1, TOKEN_SECONDS);
-    let session = Session {
-        token,
-        record,
-        expires_at: db_now() + seconds,
-        app: app.to_string(),
-    };
-    p.handoff.put(app, grant_hash, session.clone());
-    eprintln!("app {app}: native admin handoff session minted ({seconds} s)");
-    Some(page(&session))
+/// Drops the app's stored credential (superuser edited or deleted, sign-in refused, app deleted).
+pub async fn forget(p: &Platform, app: &str) {
+    let app = app.to_string();
+    let _ = p.db.run(move |c| crate::db::handoff_forget(c, &app)).await;
 }
 
-fn page(session: &Session) -> Response {
-    let body = bootstrap_page(session);
+async fn credential(p: &Platform, app: &str) -> Option<Named> {
+    let key = crate::db::handoff_key(app);
+    let sealed =
+        p.db.run(move |c| crate::db::meta_get(c, &key))
+            .await
+            .ok()
+            .flatten()?;
+    let mut plain = p
+        .crypto
+        .open(&sealed, &crate::crypto::aad(app, "admin-handoff"))
+        .ok()?;
+    let parsed = serde_json::from_slice::<Value>(&plain).ok();
+    plain.zeroize();
+    let v = parsed?;
+    Some(Named {
+        email: v.get("email")?.as_str()?.to_string(),
+        password: v.get("password")?.as_str()?.to_string(),
+    })
+}
+
+/// Serves `/_/handoff/start` for a live D76 grant (the caller has checked the gate and has the
+/// grant cookie's hash). `None`: nothing was started and the caller falls back to `/_/`.
+pub async fn start(p: &Platform, app: &str, port: u16, grant_hash: &str) -> Option<Response> {
+    if !p.handoff.take(grant_hash, app) {
+        return None;
+    }
+    let row = p.app_row(app).await.ok()?;
+    if !TESTED_VERSIONS.contains(&row.pocketbase.as_str()) {
+        eprintln!("app {app}: handoff fallback: PocketBase version not tested for it");
+        return None;
+    }
+    let Some(named) = credential(p, app).await else {
+        eprintln!("app {app}: handoff fallback: no stored named superuser");
+        return None;
+    };
+    let url = format!("http://127.0.0.1:{port}/api/collections/_superusers/auth-with-password");
+    let sent = p
+        .client
+        .post(url)
+        .json(&serde_json::json!({"identity": named.email, "password": named.password}))
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await;
+    drop(named);
+    let resp = match sent {
+        Ok(r) => r,
+        Err(_) => {
+            eprintln!("app {app}: handoff fallback: the sign-in request failed");
+            return None;
+        }
+    };
+    let status = resp.status();
+    if status == StatusCode::BAD_REQUEST {
+        // PocketBase refused the credential itself: stale (password changed, data restored,
+        // account removed). Keep nothing that can no longer work.
+        forget(p, app).await;
+    }
+    if status != StatusCode::OK {
+        // 401 with an MFA id is PocketBase asking for a second factor: the stock sign-in does.
+        eprintln!("app {app}: handoff fallback: sign-in answered {status}");
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let token = body.get("token")?.as_str()?;
+    let record = body.get("record")?;
+    if token.is_empty() || record.get("collectionName")?.as_str()? != "_superusers" {
+        return None;
+    }
+    eprintln!("app {app}: native admin session started through the normal superuser sign-in");
+    Some(page(token, record))
+}
+
+/// JSON safe to embed in a script element.
+fn embed(v: &Value) -> String {
+    v.to_string().replace('<', "\\u003c")
+}
+
+fn page(token: &str, record: &Value) -> Response {
+    let nonce = crate::crypto::random_hex::<16>();
+    let session = embed(&serde_json::json!({"token": token, "record": record}));
+    let body = format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n\
+         <title>Opening PocketBase</title></head><body>\n\
+         <script nonce=\"{nonce}\">\n\
+         try {{ localStorage.setItem('{STORE_KEY}', JSON.stringify({session})); }} catch (e) {{}}\n\
+         location.replace('/_/');\n\
+         </script>\n\
+         <noscript><a href=\"/_/\">Open PocketBase</a></noscript>\n\
+         </body></html>\n"
+    );
     let mut r = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -178,29 +227,17 @@ fn page(session: &Session) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
+        ))
+        .expect("nonce is hex"),
+    );
     r
 }
 
-/// Asks the app's worker (the host-owned hook) for a native superuser token. The nonce is the
-/// gateway's per-start secret and the subject comes from the worker's own environment; the
-/// request carries no app input.
-async fn request_token(p: &Platform, port: u16, nonce: &str) -> Option<Value> {
-    let url = format!("http://127.0.0.1:{port}/_/handoff/token");
-    let resp = p
-        .client
-        .post(url)
-        .header(naming::ADMIN_HANDOFF_HEADER, nonce)
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await
-        .ok()?;
-    if resp.status() != StatusCode::OK {
-        return None;
-    }
-    resp.json::<Value>().await.ok()
-}
-
-/// The fallback `Location` when no handoff page can be served: the stock admin sign-in (D76).
+/// The fallback when no session can be started: the stock admin sign-in (D76).
 pub fn fallback_redirect() -> Response {
     let mut r = Response::new(axum::body::Body::empty());
     *r.status_mut() = StatusCode::SEE_OTHER;
@@ -214,70 +251,72 @@ pub fn fallback_redirect() -> Response {
     r
 }
 
-/// The record shape the hook returns for the dashboard's auth store.
-#[cfg(test)]
-pub(crate) fn test_record(id: &str) -> Value {
-    json!({"id": id, "collectionId": "pbc_3142635823", "collectionName": "_superusers", "email": "x@example.test", "verified": true})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    #[test]
-    fn the_bootstrap_page_carries_the_token_and_the_bundle_key_only() {
-        let s = Session {
-            token: "tok.en.value".into(),
-            record: test_record("r1"),
-            expires_at: db_now() + 60,
-            app: "notes".into(),
-        };
-        let page = bootstrap_page(&s);
-        assert!(page.contains("localStorage.setItem('__pb_superusers__/_'"));
-        assert!(page.contains("\"tok.en.value\""));
-        assert!(page.contains("location.replace('/_/')"));
-        assert!(!page.contains("href=\"/_/?"), "no token in a link");
+    fn record() -> Value {
+        json!({"id": "r1", "collectionName": "_superusers", "email": "a<b>@example.test"})
     }
 
     #[test]
-    fn a_new_start_replaces_the_nonce_and_forget_clears_it() {
-        let h = Handoff::default();
-        let [k1, s1] = h.note_start("notes", "rec1");
-        assert_eq!(k1.0, naming::ADMIN_HANDOFF_KEY_ENV);
-        assert_eq!(s1.1, "rec1");
-        let [k2, _] = h.note_start("notes", "rec1");
-        assert_ne!(k1.1, k2.1);
-        assert_eq!(h.worker("notes").unwrap(), k2.1);
-        h.forget("notes");
-        assert!(h.worker("notes").is_none());
+    fn the_page_carries_the_token_and_the_bundle_key_only() {
+        let r = page("tok.en.value", &record());
+        let csp = r.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+        let body =
+            futures_util::FutureExt::now_or_never(axum::body::to_bytes(r.into_body(), 1 << 20))
+                .unwrap()
+                .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains(&format!("localStorage.setItem('{STORE_KEY}'")));
+        assert!(body.contains("\"tok.en.value\""));
+        assert!(body.contains("location.replace('/_/')"));
+        assert!(
+            !body.contains("a<b>"),
+            "script-embedded JSON never carries a raw <"
+        );
+        let nonce = csp
+            .split("'nonce-")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        assert!(body.contains(&format!("<script nonce=\"{nonce}\">")));
     }
 
     #[test]
-    fn minted_sessions_expire_and_are_dropped() {
+    fn a_ticket_is_single_use_app_bound_and_expires() {
         let h = Handoff::default();
-        h.put(
-            "notes",
-            "hash1",
-            Session {
-                token: "t".into(),
-                record: test_record("r1"),
-                expires_at: db_now() - 1,
-                app: "notes".into(),
-            },
+        h.issue("g1", "notes");
+        assert!(
+            !h.take("g1", "other"),
+            "another app cannot use it (and it is spent)"
         );
-        assert!(h.get("hash1").is_none());
-        h.put(
-            "notes",
-            "hash1",
-            Session {
-                token: "t".into(),
-                record: test_record("r1"),
-                expires_at: db_now() + 60,
-                app: "notes".into(),
-            },
-        );
-        assert!(h.get("hash1").is_some());
-        h.forget("notes");
-        assert!(h.get("hash1").is_none());
+        assert!(!h.take("g1", "notes"), "a wrong-app attempt spent it");
+        h.issue("g1", "notes");
+        assert!(!h.take("g2", "notes"), "another grant has no ticket");
+        assert!(h.take("g1", "notes"));
+        assert!(!h.take("g1", "notes"), "single use");
+        h.tickets
+            .lock()
+            .unwrap()
+            .insert("g3".into(), ("notes".into(), now() - 1));
+        assert!(!h.take("g3", "notes"), "expired");
+    }
+
+    #[test]
+    fn only_catalogued_versions_are_listed_as_tested() {
+        for v in TESTED_VERSIONS {
+            assert!(
+                crate::runtime::is_supported(v),
+                "{v} is not a supported runtime"
+            );
+        }
     }
 }

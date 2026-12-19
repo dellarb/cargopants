@@ -191,16 +191,6 @@ pub(crate) fn insert_stored_identity(
     Ok(())
 }
 
-/// Spike only: the record id of an app's managed superuser, when the app has one enrolled.
-/// Never returns the password or any credential; only the subject id the handoff hook mints for.
-pub(crate) async fn managed_subject(p: &Platform, app: &str) -> Option<String> {
-    enrollment(p, app)
-        .await
-        .ok()
-        .flatten()
-        .map(|e| e.identity.id.clone())
-}
-
 /// Identity existence is separate from policy. An app that predates default provisioning
 /// gets its identity (no policy, no access) the first time an authorized operation that
 /// already stops its worker needs it; an existing identity is never replaced. The sealed
@@ -602,6 +592,10 @@ pub async fn handle(
     };
     let mut detail = None;
     let result = execute(&p, id, &caller, target, &params, req, &mut detail).await;
+    // D105: an edited or deleted native superuser may be the stored handoff credential.
+    if matches!(target, Target::Superusers) && matches!(method, Method::PATCH | Method::DELETE) {
+        crate::admin_handoff::forget(&p, id).await;
+    }
     audit(
         &p,
         id,

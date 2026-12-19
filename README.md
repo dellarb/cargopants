@@ -45,7 +45,7 @@ The dashboard, CLI output and API use these words for the same things:
 | **backup** | A plaintext ZIP archive of an app (release, settings, optionally variables and `pb_data`). Manual, scheduled and deploy backups appear in one **Backup history** per app and on the host **Backups** page. |
 | **restore** | `POST /api/v1/apps/{id}/restores` with a backup ID: puts that archive back on the same app. The dashboard action is **Restore**. |
 | **mode** (`PLATFORM_MODE`) | `on-demand` (default), `always-on` or `disabled`, set in the **Platform settings** card under **Ordinary variables** on the **Variables** tab. |
-| **PocketBase Admin** | The app's stock PocketBase admin (`/_/`). Blocked on an app hostname until a host key sets `PLATFORM_ADMIN_UI`; a signed-in dashboard session can always open it with **Open PocketBase Admin**. |
+| **PocketBase Admin** | The app's stock PocketBase admin (`/_/`). Blocked on an app hostname until a host key sets `PLATFORM_ADMIN_UI`; a signed-in dashboard session can always open it with **Open PocketBase Admin**; for an app with a stored named superuser the same click also signs in as that superuser, falling back to the normal login (D105). |
 
 The CLI is the gateway binary inside the image:
 

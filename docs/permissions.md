@@ -60,7 +60,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6) | |
-| POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76) | |
+| POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an eligible app the same click also signs in as the named superuser (D105) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16); an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | ✓ | 11 | add an external custom hostname (D51); app key with Deploy on this app only, never a name in the host's range (D92) | deploy |

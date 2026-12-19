@@ -2964,8 +2964,8 @@ async fn create_app_inner(
                 },
             )
             .await;
-        drop(su.password);
         if let Err(e) = result {
+            drop(su.password);
             p.discard_app_dir(&id);
             return Err(match e {
                 ProvisionError::Rejected(m) => {
@@ -2980,7 +2980,7 @@ async fn create_app_inner(
                 }
             });
         }
-        Some(su.email)
+        Some((su.email, su.password))
     } else {
         None
     };
@@ -3017,6 +3017,15 @@ async fn create_app_inner(
         p.discard_app_dir(&id);
         return Err(e);
     }
+    // D105: the committed app keeps its named superuser sealed.
+    let human_email = match human_email {
+        Some((email, mut password)) => {
+            crate::admin_handoff::remember(&p, &id, &email, &password).await;
+            zeroize::Zeroize::zeroize(&mut password);
+            Some(email)
+        }
+        None => None,
+    };
     p.reload_routes().await?;
     let mut v = p
         .load_app_json(&id)
@@ -3125,6 +3134,10 @@ async fn create_superuser(
             settings_key.as_deref().map(String::as_str),
         )
         .await;
+        if result.is_ok() {
+            // D105: the latest named superuser is kept sealed.
+            crate::admin_handoff::remember(&p, &id, &su.email, &su.password).await;
+        }
         su.password.zeroize();
         result.map_err(|e| match e {
             ProvisionError::Exists => ApiError::new(

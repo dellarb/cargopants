@@ -35,7 +35,7 @@ Each must be backed by a test.
 
 | # | Invariant |
 | --- | --- |
-| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase except the redemption path `/_/grant/<code>` inside the reserved `/_` (D76); unknown hosts wake nothing. |
+| I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase except the redemption path `/_/grant/<code>` and `/_/handoff/start`, both inside the reserved `/_` (D76, D105); unknown hosts wake nothing. |
 | I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. |
 | I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. |
 | I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. |
