@@ -651,11 +651,6 @@
     }, hostname);
   }
 
-  /* The app's stock PocketBase admin path, on the name the app answers to. */
-  function adminUrl(app) {
-    return appUrl(app.hostname) + "_/";
-  }
-
   /* D76: Open PocketBase Admin. A tab is opened synchronously (a popup blocker only
    * allows that inside the click), then pointed at the one-time grant path the server
    * mints; the grant opens the app's own /_/ on its hostname. The password prompt is
@@ -680,17 +675,6 @@
     var button = el("button", { type: "button", class: className, title: label, "aria-label": label }, children);
     button.addEventListener("click", function () { openAdmin(app); });
     return button;
-  }
-
-  /* The app's current native-admin policy, read from the effective settings (host-only
-   * platform settings). Returns a short phrase for the operator; never changes anything. */
-  async function adminUiPolicy(appId) {
-    try {
-      var data = await transport.request("/api/v1/apps/" + encodeURIComponent(appId) + "/variables");
-      return api.adminUiPolicyKind(data && data.variables);
-    } catch (err) {
-      return null;
-    }
   }
 
   /* Start/Stop run immediately, shared by the apps-table toggle and the detail
@@ -1379,103 +1363,6 @@
 
   /* ---------- App detail ---------- */
 
-  /* D71: create a separate human PocketBase superuser for one app, through the host-only
-   * route. The password is held only in the local variables of this dialog: both fields
-   * are cleared before the request is sent, nothing is stored, and the result never
-   * repeats it. An email that already exists is refused by the server (409
-   * superuser_exists) and this dialog never offers to reset it. */
-  function openCreateLoginDialog(app, onDone) {
-    var alertSlot = el("div", null);
-    var emailInput = textInput({ type: "email", autocomplete: "off", placeholder: "you@example.com", required: true });
-    var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
-    var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
-    formDialog({
-      title: "Create a PocketBase login for " + app.id,
-      saveLabel: "Create login",
-      busyLabel: "Creating…",
-      nodes: [
-        el("p", { class: "muted small" }, "Create a PocketBase superuser for this app with an unused email address."),
-        alertSlot,
-        el("div", { class: "form-grid" },
-          el("div", { class: "full" }, field("Email", emailInput)),
-          field("Password", pwInput),
-          field("Repeat password", pw2Input)),
-      ],
-      action: async function () {
-        var email = emailInput.value.trim();
-        var password = pwInput.value;
-        var confirmPw = pw2Input.value;
-        // Discarded whatever happens next: nothing below can log or re-read them.
-        pwInput.value = "";
-        pw2Input.value = "";
-        while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-        if (!email) {
-          alertSlot.appendChild(alertBox("error", null, "Enter the email for the new login."));
-          return false;
-        }
-        if (password.length < 8) {
-          alertSlot.appendChild(alertBox("error", null, "The password must be at least 8 characters."));
-          return false;
-        }
-        if (password !== confirmPw) {
-          alertSlot.appendChild(alertBox("error", null, "Passwords do not match."));
-          return false;
-        }
-        var created;
-        try {
-          created = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/superusers", {
-            method: "POST",
-            body: { email: email, password: password },
-          });
-        } catch (err) {
-          alertSlot.appendChild(errorAlert(err));
-          return false;
-        }
-        password = "";
-        confirmPw = "";
-        toast("success", "PocketBase login created for " + ((created && created.email) || email) + ".");
-        await showLoginCreated(app, (created && created.email) || email);
-        if (onDone) onDone();
-      },
-    });
-    var first = document.querySelector(".modal input[type=email]");
-    if (first) first.focus();
-  }
-
-  /* After success: offer the app's stock admin (D76: a host can always open it from here)
-   * and say what its policy is for everyone else. Nothing here changes the policy. */
-  async function showLoginCreated(app, email) {
-    var nodes = [el("p", null, "Sign in at the app's PocketBase admin with " + email + " and the password you chose. The password is not stored anywhere by the platform; if you lose it, reset it on the Users tab.")];
-    var policy = await adminUiPolicy(app.id);
-    var url = adminUrl(app);
-    var actions = [el("a", { href: "#/apps/" + encodeURIComponent(app.id), class: "button" }, "Close")];
-    var open = adminButton(app, "Open PocketBase Admin", "button primary", "Open PocketBase Admin");
-    actions.unshift(open);
-    var forOthers = policy === "on" ? "on for this app."
-      : policy === "off" ? "off for other visitors of this app (they get 403)."
-      : policy === "allow-list" ? "restricted to an IP allow-list for other visitors of this app."
-      : "governed by PLATFORM_ADMIN_UI (it could not be read just now).";
-    nodes.push(el("p", { class: "small muted" }, "Native admin (/_/) is " + forOthers + (policy === "on" ? "" : " Open PocketBase Admin opens it for you from this dashboard session for a short time; the setting is not changed.")));
-    nodes.push(el("p", { class: "small muted mono" }, url));
-    var closeBtn = actions[0];
-    var modal = el("div", { class: "modal modal-wide", role: "dialog", "aria-modal": "true" });
-    modal.appendChild(el("h2", null, "Login created"));
-    nodes.forEach(function (n) { modal.appendChild(n); });
-    var actionRow = el("div", { class: "modal-actions" });
-    actions.forEach(function (a) { actionRow.appendChild(a); });
-    modal.appendChild(actionRow);
-    closeModal();
-    var backdrop = el("div", { class: "modal-backdrop" }, modal);
-    backdrop.addEventListener("click", function (event) { if (event.target === backdrop) closeModal(); });
-    actionRow.querySelectorAll("a").forEach(function (a) {
-      if (!a.classList.contains("button")) return;
-      a.addEventListener("click", function () { if (a.getAttribute("href") === "#/apps/" + encodeURIComponent(app.id)) closeModal(); });
-    });
-    document.addEventListener("keydown", modalEscape, true);
-    modalRoot.appendChild(backdrop);
-    if (closeBtn) closeBtn.focus();
-  }
-
   function canManageSuperusers(id) {
     var caller = state.caller || {};
     return isHostCaller() ||
@@ -1934,11 +1821,9 @@
       enableBtn);
     head.firstChild.appendChild(actions);
     /* Open PocketBase Admin (D76): offered to every host caller, whatever
-     * PLATFORM_ADMIN_UI says; the click mints a short grant for this browser. */
+     * PLATFORM_ADMIN_UI says; the click mints a short grant for this browser.
+     * Creating a superuser lives only on the Users tab, never here. */
     if (isHostCaller()) {
-      var loginBtn = el("button", { type: "button", class: "button" }, "Create PocketBase login");
-      loginBtn.addEventListener("click", function () { openCreateLoginDialog(app); });
-      actions.appendChild(loginBtn);
       actions.appendChild(adminButton(app, "Open PocketBase Admin", "button primary", "Open PocketBase Admin"));
     }
 

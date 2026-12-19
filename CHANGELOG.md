@@ -183,13 +183,13 @@ product name is a working title (see `docs/naming.md`).
   restarting anything, and is left unset if no valid primary is found. Existing variables
   are untouched. The launcher takes one more argument for it.
 
-- A host can create a separate human PocketBase superuser for one app from its page
-  ("Create PocketBase login"): they choose the email and password, both are discarded
-  once submitted, and only PocketBase's own hash keeps it. The platform's private
-  managed account is never shown, never used for that sign-in and never changed. An
-  email that already exists stays `409 superuser_exists`, never a silent reset. After
-  success the page offers the app's stock admin at `/_/` when its policy allows it,
-  explains a policy that is off or IP-restricted, and never changes it (D71).
+- A host can create a separate human PocketBase superuser for one app from the app's
+  Users tab ("Create superuser"), the one place in the dashboard that creates a
+  superuser; the app header no longer carries a second create action. They choose the
+  email and password, both are discarded once submitted, and only PocketBase's own hash
+  keeps it. The platform's private managed account is never shown, never used for that
+  sign-in and never changed. An email that already exists stays `409 superuser_exists`,
+  never a silent reset (D71).
 - That action is authorized on its own (D71). Verified drift of the app's managed
   identity — its native record no longer matches the stored credential — is logged
   with the repair (rotate) and no longer refuses the request; the stored identity is

@@ -699,6 +699,24 @@ async function main() {
     await page.getByRole("link", { name: "notes", exact: true }).waitFor();
   });
 
+  await step("creating a superuser is offered only on the Users tab, never in the app header", async () => {
+    // Arrived here on the notes app page: the header offers Open PocketBase Admin, not a second
+    // way to create a superuser. Every tab but Users has no create-superuser control at all.
+    for (const label of ["Releases", "Settings", "Variables", "Backups", "Scheduled jobs"]) {
+      await page.locator(".tabs a").filter({ hasText: new RegExp("^" + label + "$") }).click();
+      await page.locator('.tabs a[aria-current="page"]').filter({ hasText: label }).waitFor();
+      assert.equal(await page.getByRole("button", { name: /create.*superuser/i }).count(), 0, label + " offers no create-superuser button");
+      assert.equal(await page.getByRole("button", { name: /Create PocketBase login/i }).count(), 0, label + " header has no second create action");
+    }
+    await page.getByRole("button", { name: "Open PocketBase Admin", exact: true }).waitFor();
+    // Logs is the last tab that is not Users: it has no create control either.
+    await page.locator('.tabs a').filter({ hasText: /^Logs$/ }).click();
+    await page.getByRole("button", { name: "Fetch logs" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /create.*superuser/i }).count(), 0, "Logs offers no create-superuser button");
+    await page.locator('.tabs a[href*="tab=releases"]').click();
+    await page.getByRole("button", { name: "Open PocketBase Admin", exact: true }).waitFor();
+  });
+
   await step("manage superusers and regular users while public admin access is off", async () => {
     await page.getByRole("link", { name: "Users", exact: true }).click();
     const managed = page.getByRole("row").filter({ hasText: "Platform managed" });
