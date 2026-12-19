@@ -4,7 +4,7 @@
 
 use crate::{error::ApiError, platform::*};
 use axum::{
-    body::{Body, to_bytes},
+    body::{Body, HttpBody, to_bytes},
     http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -477,12 +477,18 @@ pub async fn proxy(
     {
         return too_large();
     }
-    let (buffered, streamed) = if matches!(parts.method, Method::GET | Method::HEAD) {
+    let reads_only = matches!(parts.method, Method::GET | Method::HEAD);
+    let (buffered, streamed) = if reads_only {
         match timeout(REQUEST_TIMEOUT, to_bytes(body, BUFFERED_MAX)).await {
             Ok(Ok(b)) => (b, None),
             Ok(Err(_)) => return too_large(),
             Err(_) => return body_timeout(),
         }
+    } else if body.is_end_stream() {
+        // A bodyless POST/PUT/PATCH/DELETE (the stock dashboard's `auth-refresh`) is forwarded
+        // as a known-empty body: wrapping it as a stream makes the client re-frame it as an
+        // empty chunked body, which PocketBase refuses with 400. It is still never retried.
+        (axum::body::Bytes::new(), None)
     } else {
         (axum::body::Bytes::new(), Some(body))
     };
@@ -581,7 +587,7 @@ pub async fn proxy(
         );
     }
     let method = parts.method;
-    let retryable = streamed.is_none() && buffered.is_empty();
+    let retryable = reads_only && buffered.is_empty();
     let exec = route.exec_timeout;
     let failure = Arc::new(AtomicU8::new(0));
     // D30/D89: the response deadline starts once the whole body has been sent.

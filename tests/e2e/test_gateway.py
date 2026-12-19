@@ -6,6 +6,7 @@ import concurrent.futures
 import http.client as httpc
 import json
 import os
+import socket
 import statistics
 import subprocess
 import time
@@ -385,6 +386,62 @@ class GatewayCapacityAndEviction(unittest.TestCase):
                 finally:
                     for conn, _ in streams:
                         conn.close()
+            finally:
+                gw.stop()
+
+    def test_bodyless_and_bodied_posts_reach_pocketbase_intact(self):
+        """A bodyless POST (the stock dashboard's `auth-refresh`) must reach PocketBase as an
+        empty body with `Content-Length: 0`, not re-framed as an empty chunked body that its JSON
+        handler refuses with 400. Nonempty and chunked-streamed bodies still pass unchanged."""
+        with Workdir() as root:
+            gw = Gateway(root / "data")
+            gw.start()
+            try:
+                gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+                gw.create_app("app-0")
+                gw.stop()
+                seed_release(root / "data", "app-0", "1")
+                gw.start()
+                host = host_of(0)
+                token = member_token(gw, host)
+                # http.client states `Content-Length: 0` for a bodyless POST.
+                s, _, b = gw.host(host, "POST", "/api/collections/members/auth-refresh",
+                                  headers={"Authorization": token})
+                self.assertEqual(s, 200, b)
+                self.assertTrue(b["token"])
+
+                def raw(head, tail=b""):
+                    sock = socket.create_connection(("127.0.0.1", gw.port), timeout=15)
+                    try:
+                        sock.sendall(head.encode() + b"\r\n\r\n" + tail)
+                        data = b""
+                        while b"\r\n\r\n" not in data:
+                            data += sock.recv(65536)
+                        return int(data.split(b" ", 2)[1]), data
+                    finally:
+                        sock.close()
+
+                base = (f"POST /api/collections/members/auth-refresh HTTP/1.1\r\nHost: {host}\r\n"
+                        f"Authorization: {token}")
+                # No framing header at all: also a known-empty body.
+                self.assertEqual(raw(base)[0], 200)
+                self.assertEqual(raw(base + "\r\nContent-Length: 0")[0], 200)
+                # A nonempty JSON body is still delivered whole.
+                body = json.dumps({"email": "kept@example.test", "password": PASSWORD,
+                                   "passwordConfirm": PASSWORD}).encode()
+                s, _, b = gw.host(host, "POST", "/api/collections/members/records", body=body,
+                                  headers={"Content-Type": "application/json"})
+                self.assertEqual(s, 200, b)
+                # A chunked (streamed) body is still streamed, not replaced by an empty one.
+                chunked = (f"POST /api/collections/members/records HTTP/1.1\r\nHost: {host}\r\n"
+                           "Content-Type: application/json\r\nTransfer-Encoding: chunked")
+                payload = json.dumps({"email": "chunked@example.test", "password": PASSWORD,
+                                      "passwordConfirm": PASSWORD}).encode()
+                status, _ = raw(chunked, f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
+                self.assertEqual(status, 200)
+                s, _, b = gw.host(host, "POST", "/api/collections/members/auth-with-password",
+                                  body={"identity": "chunked@example.test", "password": PASSWORD})
+                self.assertEqual(s, 200, b)
             finally:
                 gw.stop()
 

@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Gateway fix: bodyless POST/PUT/PATCH/DELETE reach PocketBase as an empty body.** A request
+  with no body (the stock dashboard's `auth-refresh`) was re-framed as an empty chunked stream,
+  which PocketBase's JSON handler refuses with 400, so the dashboard's session renewal failed
+  through the gateway. It is now forwarded as a known-empty body (`Content-Length: 0`); nonempty
+  and streamed bodies, GET/HEAD handling and the no-replay rule for writes are unchanged.
+
 - **Agent onboarding: the first five minutes from a management URL and a scoped key.** `/SKILL.md`
   now opens with two short first-run paths (Deploy to an existing app; Create an app, then deploy
   when the key holds the Create apps duty), starting at `GET /api/v1/info` to read the key's
