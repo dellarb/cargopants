@@ -75,6 +75,25 @@ pub async fn build(
         !data.join("gateway.json").exists(),
         "gateway.json found in the data dir: the JSON fixture configuration is gone; the platform DB is the only configuration"
     );
+    // D12: reject a bad or missing key before changing permissions, migrating
+    // the database or assigning app identities. Reuse the verified key.
+    let db_path = data.join(naming::PLATFORM_DB_FILE);
+    let key_file = data.join(naming::ENCRYPTION_KEY_FILE);
+    let verified = if let Some(check) = db::existing_key_check(&db_path)? {
+        let (key, source) = crypto::load_or_create_key(cfg.encryption_key, &key_file, true)?;
+        let crypto = Crypto::new(&key);
+        ensure!(
+            crypto.verify_check_value(&check),
+            "{} does not match this platform DB (wrong key), which holds encrypted values; \
+             refusing to start. Restore the key that encrypted this data or start the image \
+             that produced it. Setting a different key is not a rotation and nothing was \
+             changed; see docs/credentials.md.",
+            source.describe(&key_file)
+        );
+        Some(crypto)
+    } else {
+        None
+    };
     std::fs::create_dir_all(&paths.apps)?;
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,38 +113,27 @@ pub async fn build(
         crate::isolation::check_ancestors(&data)?;
         crate::isolation::check_port_range(&db::PORT_RANGE)?;
     }
-    let mut conn =
-        db::open(&data.join(naming::PLATFORM_DB_FILE)).context("opening the platform DB")?;
+    let mut conn = db::open(&db_path).context("opening the platform DB")?;
     // D49 upgrade: every app gets its persistent identity (idempotent; creation order).
     for (id, uid) in db::assign_missing_uids(&mut conn).context("assigning app identities")? {
         eprintln!("isolation: app {id} assigned identity {uid}");
     }
     let db = Db::new(conn);
 
-    // Encryption key (D12): a wrong or missing key must fail before anything is written.
-    let key_file = data.join(naming::ENCRYPTION_KEY_FILE);
-    let exist = db.with(|c| db::secrets_exist(c))?;
-    let (key, source) = crypto::load_or_create_key(cfg.encryption_key, &key_file, exist)?;
-    let crypto = Arc::new(Crypto::new(&key));
-    let stored = db.with(|c| db::meta_get(c, "key_check"))?;
-    match stored {
-        Some(check) => ensure!(
-            crypto.verify_check_value(&check),
-            "{} does not match this platform DB (wrong key), which holds encrypted values; \
-             refusing to start. Restore the key that encrypted this data or start the image \
-             that produced it. Setting a different key is not a rotation and nothing was \
-             changed; see docs/credentials.md.",
-            source.describe(&key_file)
-        ),
+    let crypto = match verified {
+        Some(crypto) => crypto,
         None => {
             ensure!(
-                !exist,
+                !db.with(|c| db::secrets_exist(c))?,
                 "the platform DB holds encrypted values but no key check value"
             );
-            let check = crypto.check_value();
-            db.with(|c| db::meta_set(c, "key_check", &check))?;
+            let (key, _) = crypto::load_or_create_key(cfg.encryption_key, &key_file, false)?;
+            let crypto = Crypto::new(&key);
+            db.with(|c| db::meta_set(c, "key_check", &crypto.check_value()))?;
+            crypto
         }
-    }
+    };
+    let crypto = Arc::new(crypto);
 
     // Configured management key (D45): applied on every start, never a one-time seed.
     // It owns exactly one key row; unrelated host and app keys are left alone.
@@ -234,7 +242,7 @@ pub async fn build(
     ensure!(
         unbundled.is_empty(),
         "this image does not bundle the PocketBase runtime these apps are pinned to: {}; \
-         start an image that bundles it (supported here: {}). Nothing was changed.",
+         use a compatible image that bundles it (supported here: {}). The platform DB may already have been upgraded.",
         unbundled.join(", "),
         crate::runtime::supported().join(", ")
     );

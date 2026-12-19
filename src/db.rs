@@ -437,6 +437,20 @@ fn is_rebuild(i: usize) -> bool {
 /// `user_version` to 7) reaches the same release schema instead of failing.
 const RELEASES_HAVE_NOTES: &str = "ALTER TABLE releases ADD COLUMN notes TEXT CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 1000);";
 
+/// D12: inspect the check value under the gateway lock, before open() migrates.
+/// The meta table exists from schema 1. An interrupted first boot can leave
+/// an empty database without that table.
+pub fn existing_key_check(path: &Path) -> Result<Option<Vec<u8>>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !c.table_exists(None, c"meta")? {
+        return Ok(None);
+    }
+    Ok(meta_get(&c, "key_check")?)
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let mut c = Connection::open(path)?;
     c.pragma_update(None, "journal_mode", "WAL")?;

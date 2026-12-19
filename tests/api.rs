@@ -2050,6 +2050,43 @@ async fn deletion_is_confirmed_exact_and_complete() {
 }
 
 #[tokio::test]
+async fn deletion_reports_failed_archive_cleanup_and_startup_retries() {
+    let h = Harness::new().await;
+    h.create_app("alpha").await;
+    let root = h.dir.path().join("backups");
+    let archive = root.join("alpha/manual/test.zip");
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::write(&archive, b"synthetic").unwrap();
+    let saved = root.with_file_name("saved");
+    std::fs::rename(&root, &saved).unwrap();
+    std::fs::write(&root, b"not a directory").unwrap();
+    let (status, _, body) = h
+        .api(
+            "DELETE",
+            "/api/v1/apps/{id}",
+            "/api/v1/apps/alpha?confirm=alpha",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(code(&body), "deletion_incomplete");
+    assert_eq!(body["error"]["details"]["remaining"][0], "backup_archives");
+    let dir = h.close();
+    std::fs::remove_file(&root).unwrap();
+    std::fs::rename(saved, root).unwrap();
+    assert!(archive.exists());
+    let _again = start(
+        dir.path(),
+        &[],
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    assert!(!archive.exists());
+}
+
+#[tokio::test]
 async fn deletion_resumes_after_a_crash() {
     let h = Harness::new().await;
     h.set_base_domain("example.test").await;
@@ -2916,7 +2953,13 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
         StatusCode::OK
     );
     drop((p, router));
-    let before = std::fs::read(dir.path().join("platform.db")).unwrap();
+    // Simulate the preceding schema. Migration 22 would drop this table.
+    let db_path = dir.path().join("platform.db");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("CREATE TABLE extension_declines (id TEXT); PRAGMA user_version = 21;")
+        .unwrap();
+    let before = std::fs::read(&db_path).unwrap();
     let err = start(dir.path(), &[("ENCRYPTION_KEY", key_b)], prov())
         .await
         .err()
@@ -2936,7 +2979,16 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
         "no key generated over existing secrets"
     );
     // Neither failure modified the DB.
-    let _ = before;
+    assert!(std::fs::read(&db_path).unwrap() == before);
+    {
+        let c = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            21
+        );
+        assert!(c.table_exists(None, c"extension_declines").unwrap());
+    }
     let ok = start(dir.path(), &[("ENCRYPTION_KEY", key_a)], prov())
         .await
         .unwrap();

@@ -2206,6 +2206,9 @@ impl Platform {
         .expect("backup removal")
         {
             eprintln!("deletion of {id}: backup archives: {e}");
+            // D16: report incomplete file cleanup. Keep retiring the app so
+            // the startup archive sweep can retry without blocking other apps.
+            remaining.push("backup_archives");
         }
         let idc = id.to_string();
         // No reuse until the writer closes the old directory's handles.
@@ -2233,6 +2236,8 @@ impl Platform {
         {
             eprintln!("deletion of {id}: filesystem: {e}");
             remaining.push("files");
+        }
+        if !remaining.is_empty() {
             return Err(self.incomplete(id, remaining));
         }
         if let Some((mode, notify)) = captured_deleted {
