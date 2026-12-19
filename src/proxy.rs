@@ -505,12 +505,16 @@ pub async fn proxy(
                 return r;
             }
             let capacity = e.to_string().contains("cap reached");
-            // The request passed the route check just before an operation began: answer
-            // like every other request during maintenance.
-            if p.route_snapshot()
-                .get(&host)
-                .is_some_and(|r| r.lifecycle == "maintenance")
-            {
+            // The request passed the route check just before an operation began, or an
+            // activation began and *completed* while the request was in acquire: it
+            // replaced the route (a new active_version) before this arm re-read the
+            // snapshot, so the maintenance check below no longer matches. Both are
+            // the request being refused by a maintenance window (D30): answer like
+            // every other request during maintenance, never an un-retryable start
+            // failure, so a retry honours the one documented 503 shape.
+            if p.route_snapshot().get(&host).is_some_and(|r| {
+                r.lifecycle == "maintenance" || r.active_version != route.active_version
+            }) {
                 return maintenance();
             }
             return if capacity {

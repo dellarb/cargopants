@@ -72,6 +72,13 @@ class Runtimes(unittest.TestCase):
         s, _, b = gw.host(f"{app}.{BASE}", path="/api/health")
         self.assertEqual(s, 200, b)
         pid = wait_for(lambda: worker_pid(gw.app_port(app)), 10, f"{app} worker")
+        # The process exists before the start operation has finished; until the
+        # runtime is `running` the start still holds the app's operation lock,
+        # and an immediately following operation (a policy PUT) is answered
+        # 409 operation_in_progress. Wait for the start to settle first — under
+        # e2e fan-out load the start takes longer than the caller's next line.
+        wait_for(lambda: gw.api("GET", f"/api/v1/apps/{app}")[2]["state"]["runtime"] == "running",
+                 10, f"{app} worker running")
         return pid, binary_of(pid)
 
     def note(self, gw, app, title):

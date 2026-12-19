@@ -333,7 +333,7 @@ migrations, Dockerfile, compose, shared harnesses), not routine edits.
 scripts/test.sh                       # full gate: fmt, clippy, rust tests, contract, e2e (release / blast-radius only)
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
-scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4 out as its shards; see tests/e2e/run.py)
+scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4, gateway, notifications, phase3, releases and backups out as their shards; see tests/e2e/run.py)
 scripts/test.sh --last                # reprint newest summary (no run)
 scripts/test.sh --full <test-id>      # one test's detail log (or <suite>:<test-id>)
 scripts/test-ui.sh                    # dashboard client unit tests (mock; needs node)
@@ -354,8 +354,15 @@ serial inside the lane because they share the target dir) starts once the
 image build finishes so a cold compile never competes with container CPU.
 The cargo lane is capped to the cores the e2e fan-out leaves over; e2e
 concurrency is detected from the host or set with `TEST_E2E_JOBS`, and
-`TEST_CARGO_JOBS` caps the lane. Set `TEST_PARALLEL=0` for the previous
-fully-sequential behaviour. Each suite is bounded by `TEST_TIMEOUT`
+`TEST_CARGO_JOBS` caps the lane. The Rust suite itself runs one test
+binary per core group: cargo builds every test binary once
+(`cargo test --no-run`) and the built binaries are executed concurrently
+up to `TEST_RUST_BIN_JOBS` (default detected cores / 2, at most 4) with
+`TEST_RUST_TEST_THREADS` per binary (default detected cores / 4) — cargo
+itself runs integration binaries one after another, so the serial run was
+the sum of one slow test per binary. Set `TEST_RUST_BIN_JOBS=1` for the
+previous single-cargo-invocation behaviour, or `TEST_PARALLEL=0` for the
+previous fully-sequential behaviour. Each suite is bounded by `TEST_TIMEOUT`
 seconds (default 1800); e2e also inherits `e2e.sh`'s container limits.
 The e2e image build uses persistent BuildKit cache mounts for the crate
 registry and Cargo target directory (keyed by `TARGETARCH`): a fresh

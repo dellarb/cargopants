@@ -933,6 +933,14 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
   validate and stop it again. A failed start answers `422 restart_failed`
   (`health: start_failed`, mode and code unchanged, no revert) with `errors`.
   An explicit restart clears the cooldown.
+- **Requests racing maintenance.** A request that passed the route check
+  just before an operation began, or while an activation ran, is refused by
+  that operation and answers like the maintenance window it hit (`503` +
+  `Retry-After: 5`), even if the activation has already replaced the route
+  and returned to `deployed` before the request's own start check finished.
+  It never answers the un-retryable `503 app_unavailable` start failure for
+  what was a maintenance refusal, so every 503 during an activation carries
+  `Retry-After`.
 - **Eviction.** A wake that finds the host cap full evicts one worker when
   the app is `on-demand`, `deployed`, `running`, not holding an operation
   lock, has no in-flight request and no SSE stream, and was last active at

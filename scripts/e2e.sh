@@ -10,7 +10,8 @@
 #                       phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log
 #                       phase4-memory, and
 #                       gateway-pb2 gateway-rest notifications-delivery notifications-rest
-#                       phase3-eviction phase3-rest releases-interrupted releases-rest)
+#                       phase3-eviction phase3-rest releases-interrupted releases-rest
+#                       backups-scheduled backups-restore backups-rest)
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
 #   E2E_SKIP_BUILD=1   skip fetch+build when the image already exists (the
 #                      runner builds once, then fans groups out to containers)

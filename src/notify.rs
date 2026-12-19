@@ -51,6 +51,26 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 /// single-attempt (D41). HTTP retries can duplicate webhook effects
 /// if the receiver acted before returning an error.
 const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+
+/// The backoff chain a delivery uses. A value rather than the constant so the
+/// integration tests can substitute a short chain through the same seam as
+/// `Transport` without changing the production schedule: the retry *count*
+/// (the cap `RETRY_BACKOFFS.len()` enforces) and the retryable classification
+/// are what the tests prove, and they stay the same; only the real sleep is
+/// shortened. Production always uses `RETRY_BACKOFFS`.
+fn backoffs() -> &'static [Duration] {
+    BACKOFFS.get_or_init(|| RETRY_BACKOFFS.to_vec()).as_slice()
+}
+
+/// Test seam: install a shorter backoff chain for this process (the
+/// `set_transport` equivalent for the retry schedule). Ignored when called
+/// after the first delivery has read the chain.
+#[doc(hidden)]
+pub fn test_set_retry_backoffs(chain: &[Duration]) -> bool {
+    BACKOFFS.set(chain.to_vec()).is_ok()
+}
+
+static BACKOFFS: std::sync::OnceLock<Vec<Duration>> = std::sync::OnceLock::new();
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_WEBHOOK_BODY: usize = 16 * 1024;
 const MAX_SMTP_DATA: usize = 32 * 1024;
@@ -2312,7 +2332,7 @@ impl NotifyService {
                     return;
                 }
                 Err(e) => {
-                    let backoff = RETRY_BACKOFFS.get((attempts - 1) as usize);
+                    let backoff = backoffs().get((attempts - 1) as usize);
                     match backoff {
                         Some(d) if e.retryable() => {
                             self.handle.retried.fetch_add(1, Ordering::Relaxed);

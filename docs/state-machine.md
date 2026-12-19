@@ -47,6 +47,13 @@ What a request to the app's hostname gets:
 | `deployed` | `on-demand` | proxied; wakes a worker if none (cap permitting, else `503 capacity`) |
 | `deployed` | `always-on` | proxied, automatic recovery unless manually stopped (D53) |
 
+A request that passed the route check just before an operation began, or
+while an activation was running, is refused by that operation and answers
+like the maintenance window it hit (`503` + `Retry-After: 5`) — even when a
+fast activation has already replaced the route and returned to `deployed`
+before the request's own start check finished; it never leaks the
+un-retryable `503 app_unavailable` start failure for what was maintenance.
+
 A worker start failure on wake returns `503 app_unavailable`, sets `health:
 start_failed`, and does not change `mode`. Consecutive failures (and a worker
 that dies within 60 s of starting) begin a **cooldown** (D30): `min(5 s ·

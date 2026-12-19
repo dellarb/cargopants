@@ -69,6 +69,18 @@ SHARDS = {
         "ReleaseFlows.test_activation_stops_sse_without_waiting_for_the_drain_deadline",
         "ReleaseFlows.test_gateway_crash_mid_activation_and_restarts_keep_state",
     ]),
+    # The backups group's two minute-boundary tests (scheduled archive then
+    # rotation ~120 s; the restore rebuild waits for a schedule too ~60 s) are
+    # serial in one container and alone set the group's wall. As separate
+    # containers those waits overlap; the cheap remainder packs into a slot
+    # the waits leave idle. They partition the module exactly once, like the
+    # other module shards (the whole `backups` group stays selectable).
+    "backups-scheduled": ("test_backups", ["LocalBackups.test_scheduled_backup_and_restore_round_trip"]),
+    "backups-restore": ("test_backups", ["LocalBackups.test_restore_rebuilds_a_missing_or_damaged_release"]),
+    "backups-rest": ("test_backups", [
+        "LocalBackups.test_importing_an_archive_on_an_app_attaches_it_to_that_app",
+        "LocalBackups.test_pre_activation_backup_and_a_failed_one_blocks_activation",
+    ]),
 }
 
 SELECTABLE = {**GROUPS, **SHARDS}

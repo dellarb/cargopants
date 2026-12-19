@@ -389,6 +389,13 @@ fn log_crash(h: &Harness, app: &str) {
 
 #[tokio::test]
 async fn consumer_filters_toggles_cooldowns_and_logs_failures() {
+    // Same short retry chain as transient_failures_are_retried_with_a_bounded_cap
+    // (the retry sleeps are wall time, the count and classification are the
+    // claim); whichever of the two runs first installs it for the process.
+    let _ = platform_gateway::notify::test_set_retry_backoffs(&[
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    ]);
     let h = Harness::new().await;
     h.set_base_domain("example.test").await;
     h.create_app("notes").await;
@@ -750,6 +757,17 @@ async fn wait_for(pred: impl Fn() -> bool) -> bool {
 #[tokio::test]
 async fn transient_failures_are_retried_with_a_bounded_cap() {
     use DeliveryError::{Connect, TransientRejected};
+    // The retry chain's real sleeps (1 s + 4 s per delivery, twice here) are
+    // the only slow part; the retry count, cap and classification are the
+    // claim, so install a 1 ms chain through the same process-wide seam as
+    // the transport. Production keeps RETRY_BACKOFFS (the fallback when no
+    // test installed one); one process runs one test binary, so the first
+    // test to run sets it. `consumer_filters_toggles_cooldowns_and_logs_failures`
+    // also waits out retries and sets the same short chain.
+    let _ = platform_gateway::notify::test_set_retry_backoffs(&[
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    ]);
     let script = Scripted::new(vec![
         Err(Connect),
         Err(TransientRejected("server replied 421".into())),
