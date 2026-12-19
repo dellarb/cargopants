@@ -437,16 +437,41 @@ fn is_rebuild(i: usize) -> bool {
 /// `user_version` to 7) reaches the same release schema instead of failing.
 const RELEASES_HAVE_NOTES: &str = "ALTER TABLE releases ADD COLUMN notes TEXT CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 1000);";
 
-/// D12: inspect the check value under the gateway lock, before open() migrates.
+/// D12/D84: check runtime pins and read the key check value under the gateway lock, before open() migrates.
 /// The meta table exists from schema 1. An interrupted first boot can leave
 /// an empty database without that table.
-pub fn existing_key_check(path: &Path) -> Result<Option<Vec<u8>>> {
+pub fn startup_check(path: &Path) -> Result<Option<Vec<u8>>> {
     if !path.try_exists()? {
         return Ok(None);
     }
     let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if !c.table_exists(None, c"meta")? {
         return Ok(None);
+    }
+    // Earlier schemas get the legacy runtime when migration 18 adds the pin.
+    let sql = if has_column(&c, "apps", "pocketbase")? {
+        "SELECT id, pocketbase FROM apps ORDER BY id"
+    } else {
+        "SELECT id, NULL FROM apps ORDER BY id"
+    };
+    let mut stmt = c.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    let mut missing = Vec::new();
+    while let Some(row) = rows.next()? {
+        let pin: Option<String> = row.get(1)?;
+        let pin = pin.as_deref().unwrap_or(crate::runtime::LEGACY);
+        if !crate::runtime::is_supported(pin) {
+            let id: String = row.get(0)?;
+            missing.push(format!("{id} (PocketBase {pin})"));
+        }
+    }
+    if !missing.is_empty() {
+        bail!(
+            "this image does not bundle the PocketBase runtime these apps are pinned to: {}; \
+             use a compatible image that bundles it (supported here: {}). No migrations ran.",
+            missing.join(", "),
+            crate::runtime::supported().join(", ")
+        );
     }
     Ok(meta_get(&c, "key_check")?)
 }

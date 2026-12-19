@@ -320,8 +320,7 @@ missing-default case, plus an image-only `docker run` cold boot.
   protect; the backup, upgrade and rollback procedure is in the operator-held
   release checklist. An image upgrade never changes an app's PocketBase
   version (D84): each app keeps its pin, and an image that no longer bundles a
-  pinned version refuses to start (naming the apps) instead of running them on
-  another one. Move an app to a newer PocketBase explicitly, per app, with
+  pinned version names the affected apps and stops before database migrations. Move an app to a newer PocketBase explicitly, per app, with
   Upgrade PocketBase on its page (`POST /api/v1/apps/{id}/runtime-upgrade`). The encryption key
   (`<data>/platform.key`, or the `<ENV>_ENCRYPTION_KEY` value you supplied) is
   deliberately not in `platform.db`, so keep the key itself in your credential
@@ -331,6 +330,17 @@ missing-default case, plus an image-only `docker run` cold boot.
   a rollback is always the previous image plus the matching data backup. Never print the resolved
   Compose configuration of a live deployment (`docker compose config`
   includes env-file values) in bug reports or logs.
+
+## PocketBase compatibility
+
+| Runtime | Deploy, sleep and wake | Archive import | Upgrade | Open PocketBase Admin |
+| --- | --- | --- | --- | --- |
+| 0.42.3 | Verified | Verified | To 0.43.1 | Normal login |
+| 0.43.1 | Verified | Verified | Newest bundled version | One click for eligible apps, otherwise normal login |
+
+The [runtime lock](../pocketbase.lock) identifies the bundled binaries.
+One-click sign-in requires a saved named superuser and a tested dashboard
+version. PocketBase can still require normal login, including for MFA.
 
 ## Local backups (D59)
 
@@ -448,6 +458,12 @@ PocketBase sees as its client (D43). Set it to the proxy's own address
 it unset, an app's PocketBase sees the proxy for every client.
 
 ## Resource and PID limits
+
+For example, eight active workers at 256 MiB each plus 512 MiB for the
+gateway need about 2.5 GiB and a budget of 384 threads. The default 3 GiB
+and 512 threads leave some headroom. Measure peak usage during uploads
+and backups before increasing the worker count. Set **Max apps running**
+in Host settings if you need a cap. The default is uncapped.
 
 The Compose file sets conservative outer bounds for the single
 container (gateway plus every worker it supervises). They are starting

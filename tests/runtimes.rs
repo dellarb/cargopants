@@ -546,6 +546,12 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
         .await
         .unwrap();
     let dir = h.close();
+    let file = dir.path().join(platform_gateway::naming::PLATFORM_DB_FILE);
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=21; CREATE TABLE extension_declines(id TEXT);")
+        .unwrap();
+    let before = std::fs::read(&file).unwrap();
     let err = start(
         dir.path(),
         &[],
@@ -556,6 +562,8 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
     .expect("refuses to start")
     .to_string();
     assert!(err.contains("alpha (PocketBase 0.40.6)"), "{err}");
+    assert!(std::fs::read(&file).unwrap() == before);
+    assert!(err.contains("No migrations ran"));
     let c = rusqlite::Connection::open(dir.path().join(platform_gateway::naming::PLATFORM_DB_FILE))
         .unwrap();
     let pinned: String = c

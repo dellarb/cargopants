@@ -23,7 +23,8 @@ T=$(mktemp -d /tmp/p10-uat.XXXXXX)
 PORT=18099
 MH="manage.example.test"
 API="http://127.0.0.1:$PORT"
-compose() { PLATFORM_DATA_PATH="$T/data" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
+DATA="$T/data"
+compose() { PLATFORM_DATA_PATH="$DATA" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
   docker compose -p p10uat "$@"; }
 cleanup() {
   compose down >/dev/null 2>&1 || true
@@ -47,9 +48,8 @@ wait_mgmt() {
   return 1
 }
 
-mkdir -p "$T/data"
-docker run --rm --user root -v "$T/data:/data" --entrypoint /bin/sh caddy:2-alpine \
-  -c 'chown 10001:10001 /data && chmod 0700 /data' >/dev/null
+# Start with the same missing bind source as a new installation.
+# The optional env file may be absent while discovering the prefix.
 compose build >/dev/null 2>&1
 prefix=$(compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
   | sed -n 's/^ENV_PREFIX=//p')
@@ -64,15 +64,18 @@ echo "PASS up: /api/v1/info 200 on the plain HTTP normal port with no proxy/trus
 # 1. Documented agent flow: app -> variables -> release -> activation.
 [ "$(api PATCH /api/v1/host/settings '{"base_domain":"apps.example.test"}')" = 200 ] || die "host settings"
 [ "$(api POST /api/v1/apps '{"id":"uat","hostnames":["uat.example.test"],"superuser":{"email":"admin@example.test","password":"uat-synthetic-password-123"}}')" = 201 ] || die "create app"
-[ "$(api PATCH /api/v1/apps/uat/variables '{"variables":{"EXAMPLE_GREETING":{"value":"uat-hello"},"UAT_SECRET":{"value":"uat-secret-marker-xyz","secret":true}}}')" = 200 ] || die "variables"
+DEPLOY=$(curl -fsS -H "Authorization: Bearer $BOOT" -H "Host: $MH" -H "Content-Type: application/json" \
+  -d '{"name":"uat deploy","scope":{"type":"app","app":"uat","permissions":{"upload_releases":true,"deploy":true}}}' \
+  "$API/api/v1/keys" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+[ "$(BOOT="$DEPLOY" api PATCH /api/v1/apps/uat/variables '{"variables":{"EXAMPLE_GREETING":{"value":"uat-hello"},"UAT_SECRET":{"value":"uat-secret-marker-xyz","secret":true}}}')" = 200 ] || die "variables"
 examples/package-release.sh "$T/release.zip" >/dev/null
-up=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+up=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEPLOY" -H "Host: $MH" \
   -H "Content-Type: application/zip" --data-binary "@$T/release.zip" "$API/api/v1/apps/uat/releases")
 [ "$up" = 201 ] || die "upload release ($up)"
-act=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+act=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $DEPLOY" -H "Host: $MH" \
   -H "Content-Type: application/json" -d '{"version":"1.0.0"}' "$API/api/v1/apps/uat/active")
 [ "$act" = 200 ] || die "activate release ($act)"
-echo "PASS flow: app, write-only secret, release upload and activation via documented API"
+echo "PASS onboarding: app, scoped deploy key, write-only secret, release upload and activation via documented API"
 
 # 2. App hostname through the gateway serves the active release.
 ok=0
@@ -100,12 +103,11 @@ dl=$(curl -s -o "$T/uat.zip" -w '%{http_code}' -H "Authorization: Bearer $BOOT" 
   "$API/api/v1/apps/uat/backups/$bid/download")
 [ "$dl" = 200 ] || die "download backup ($dl)"
 python3 - "$T/uat.zip" "$T/body.multipart" <<'PY'
-# POST /api/v1/imports (D18, D80): multipart archive + options (id, hostnames, superuser).
+# D80: the full backup already contains its original PocketBase accounts.
 import json, sys
 blob = open(sys.argv[1], "rb").read()
 b = "local-uat-boundary"
-opts = {"id": "uat2", "hostnames": ["uat2.example.test"],
-        "superuser": {"email": "admin2@example.test", "password": "uat-synthetic-password-456"}}
+opts = {"id": "uat2", "hostnames": ["uat2.example.test"]}
 parts = [f'--{b}\r\nContent-Disposition: form-data; name="archive"; filename="app.zip"\r\n'
          'Content-Type: application/zip\r\n\r\n'.encode(), blob,
          f'\r\n--{b}\r\nContent-Disposition: form-data; name="options"\r\n'
@@ -171,9 +173,30 @@ printf '%s' "$after" | grep -q 'uat-hello' || die "failed activation did not rev
 echo "PASS negative path: upload 201, activation 422 activation_failed/reverted; 1.0.0 stays active and served"
 
 # 6. Native secrets absent from the platform DB rows that are text-scannable.
-for marker in uat-secret-marker-xyz uat-synthetic-password-123; do
-  hits=$(grep -c -- "$marker" "$T/data/platform.db" 2>/dev/null || true)
-  [ "${hits:-0}" = 0 ] || die "secret marker found in platform.db"
-done
+docker run --rm --network none --user root -v "$DATA:/data:ro" --entrypoint /bin/sh caddy:2-alpine -ec '
+  test -s /data/platform.db
+  for marker in uat-secret-marker-xyz uat-synthetic-password-123; do
+    grep -qF "$marker" /data/platform.db && exit 1 || test "$?" = 1
+  done
+' || die "secret marker found or platform DB unreadable"
 echo "PASS secrets: synthetic secret and superuser password absent from platform.db"
+# 7. Restore the stopped host into an empty directory with no bootstrap key.
+compose down >/dev/null
+mkdir "$T/recovered"
+docker run --rm --network none --user root -v "$T:/t" --entrypoint /bin/sh caddy:2-alpine -ec '
+  cd /t
+  tar -cpf host.tar data
+  tar -C recovered -xpf host.tar
+'
+DATA="$T/recovered/data"
+printf '%s_MANAGEMENT_HOST=%s\n' "$prefix" "$MH" > "$T/platform.env"
+compose up -d >/dev/null
+wait_mgmt || die "restored gateway not ready"
+[ "$(api GET /api/v1/apps/uat)" = 200 ] || die "original host key or app missing after restore"
+[ "$(BOOT="$DEPLOY" api GET /api/v1/apps/uat)" = 200 ] || die "scoped key missing after restore"
+curl -fsS -H "Host: uat.example.test" "$API/api/hello" | grep -q 'uat-hello' || die "restored release or variables missing"
+curl -fsS -H "Authorization: Bearer $BOOT" -H "Host: $MH" \
+  "$API/api/v1/apps/uat/backups/$bid/download" -o "$T/restored.zip"
+cmp "$T/uat.zip" "$T/restored.zip" || die "restored backup differs"
+echo "PASS recovery: fresh mount restored keys, app hostname, release, variables and backup"
 echo "COMPOSE UAT PASS commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean)"

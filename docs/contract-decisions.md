@@ -3454,7 +3454,7 @@ curated catalogue and each app is pinned to one exact version of it.
   missing file, a symlink or a binary writable by anyone but its root owner is refused
   (fail closed). No runtime is downloaded, uploaded or taken from an
   app-controlled path. A version is removed from the catalogue only when no app can need
-  it: a gateway whose image lacks a version some app is pinned to refuses to start, naming
+  it: a read-only check rejects missing pins before migrations, naming
   the apps, and changes nothing.
 - **Pin.** `apps.pocketbase` holds the exact version. A new app gets the caller's
   `pocketbase` (any caller that may create apps, scoped app-creating keys included) or the

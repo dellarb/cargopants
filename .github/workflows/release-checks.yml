@@ -19,7 +19,7 @@ jobs:
           scripts/test-ui.sh
       - name: Check static review inputs and findings
         run: scripts/evidence/phase10-static-scan.sh
-      - name: Exercise disposable Compose installation
+      - name: Rehearse onboarding, scoped deployment and host recovery on a fresh mount
         run: scripts/evidence/phase10-compose-uat.sh
       - name: Verify clean data mount initialization
         run: scripts/evidence/compose-first-boot-uat.sh

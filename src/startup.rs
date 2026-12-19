@@ -79,7 +79,7 @@ pub async fn build(
     // the database or assigning app identities. Reuse the verified key.
     let db_path = data.join(naming::PLATFORM_DB_FILE);
     let key_file = data.join(naming::ENCRYPTION_KEY_FILE);
-    let verified = if let Some(check) = db::existing_key_check(&db_path)? {
+    let verified = if let Some(check) = db::startup_check(&db_path)? {
         let (key, source) = crypto::load_or_create_key(cfg.encryption_key, &key_file, true)?;
         let crypto = Crypto::new(&key);
         ensure!(
@@ -231,21 +231,6 @@ pub async fn build(
             h.hostname
         );
     }
-    // D84: an app is never silently moved to another runtime. An image that no longer bundles
-    // a version some app is pinned to refuses to start, so nothing runs that app's data with
-    // a different PocketBase; start the image that bundles it.
-    let unbundled: Vec<String> = apps
-        .iter()
-        .filter(|a| !crate::runtime::is_supported(&a.pocketbase))
-        .map(|a| format!("{} (PocketBase {})", a.id, a.pocketbase))
-        .collect();
-    ensure!(
-        unbundled.is_empty(),
-        "this image does not bundle the PocketBase runtime these apps are pinned to: {}; \
-         use a compatible image that bundles it (supported here: {}). The platform DB may already have been upgraded.",
-        unbundled.join(", "),
-        crate::runtime::supported().join(", ")
-    );
     let host = db.with(|c| db::host_settings(c))?;
     // D49 layout: before any worker can start (none runs yet: this gateway just started and
     // holds the singleton lock; workers of a previous gateway died with it, PDEATHSIG).
