@@ -1,21 +1,16 @@
-# Production deployment (single-container Compose example)
+# Production deployment
 
-This guide describes the production-shaped deployment of the platform: the
-same one long-running platform container and one `./data` bind mount as
-the local example in [`../compose.yaml`](../compose.yaml), hardened in
-[`../compose.production.yaml`](../compose.production.yaml) and started by
-[`../scripts/quickstart-production.sh`](../scripts/quickstart-production.sh).
-There is no second service and no manual data-directory setup: on
-ordinary rootful Docker the daemon may create a missing `./data`
-root-owned and empty, and the gateway binary itself initializes that
-verified-empty directory during a strictly local early bootstrap —
-before it binds any listener or launches any worker — then drops to the
-non-root supervisor with the verified capabilities below. Workers use
-separate app identities. See [data ownership](#data-directory-ownership-and-user-namespaces).
+Run [the production Compose file](../compose.production.yaml) with the
+[quickstart script](../scripts/quickstart-production.sh). It builds the image
+locally and starts one container. Compared with the [local setup](../compose.yaml),
+the production configuration adds resource limits, a health check and a restart policy.
 
-Operator variables are written `<ENV>_NAME` below (see
-[naming.md](naming.md)); the quickstart derives the real prefix from the
-built binary, exactly like the local bootstrap in the top-level README.
+On first start, Docker can create the `./data` directory. The gateway initializes
+empty storage as root and drops to the supervisor user before listening.
+Each app runs under a separate user. See [data ownership](#data-directory-ownership-and-user-namespaces).
+
+The script reads the [environment prefix](naming.md) from the built image.
+This guide uses `<ENV>` for that prefix.
 
 ## Prerequisites
 
@@ -23,13 +18,13 @@ built binary, exactly like the local bootstrap in the top-level README.
   SETFD support, proc access for the parent broker, and an ephemeral
   port range disjoint from 20000–29999. The launcher and gateway enforce
   these requirements at runtime. Test worker startup before taking traffic.
-- Docker with Compose v2, reachable daemon, and build-time access to Cargo's
+- Docker with Compose 2.24 or later, reachable daemon, and build-time access to Cargo's
   registry (or its cache) and, for any PocketBase runtime not already present
   under `build/<arch>/runtimes/` with the lock's SHA-256, to the upstream
   download host. `scripts/fetch-pocketbase.sh` can pre-fetch and verify every
   runtime first for an offline build. Nothing is downloaded at run time.
 - AMD64 is the supported target; native ARM64 packaging is code-ready
-  but ARM64 support is not claimed (see the top-level README).
+  but ARM64 support is not claimed.
 - A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`
   (for example `manage.example.com`).
 
@@ -51,15 +46,10 @@ without Landlock (the `landlock.reason` on the status reports why), choose
 `auto` unless you want a definite answer either way: `auto` serves with the
 base controls and reports Landlock `unavailable`, `standard` reports it
 `disabled`, and `strict` refuses to start at all. Prefer `strict` whenever
-the host does offer ABI ≥ 6 or newer. Without the layer, workers can see
-each other's process metadata and share `/dev/shm`; see
-[threat model](threat-model.md#deep-inspection-without-landlock) for what
-was tested and what remains exposed. `/dev/shm` matters only if app code
-puts files there — the platform keeps `HOME` and `TMPDIR` in the app's own
-`tmp/worker` — and the platform does not change its mode (D52, below). Enable
-Landlock, or keep secrets and inter-app signals out of `/dev/shm`, on hosts
-that report it unavailable. See
-[threat model](threat-model.md) for shared kernel, network and image exposure.
+the host does offer ABI ≥ 6 or newer. Without Landlock, workers can see
+each other's process metadata. Both shipped Compose files restrict `/dev/shm`
+to root. See [shared memory](#devshm-isolation) and the
+[threat model](threat-model.md#deep-inspection-without-landlock) for details.
 Only native AMD64 is supported. A successful host probe alone does not
 establish compatibility with all container profiles.
 
@@ -221,6 +211,8 @@ it. If apps on one instance must not learn of each other, use `isolation:
 strict` on a Landlock-capable kernel and separate instances per trust group
 (D68, [threat model](threat-model.md#residual-exposure)).
 
+<a id="devshm-isolation"></a>
+
 ### `/dev/shm` without Landlock
 
 Docker mounts the container's `/dev/shm` as a root-owned tmpfs at mode `1777`.
@@ -368,10 +360,6 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   own count, and manual archives are never pruned; older ones are deleted only
   after a new archive has been written and verified. Deleting or disabling a
   schedule keeps what it made. The Backups page shows the total storage used.
-- **Check limits.** On an app’s Backups tab, choose **Check limits** to
-  estimate the full backup from live data and release files. This checks
-  available disk space without stopping the app. Generated metadata and
-  credentials add overhead. Files can change before the actual backup.
 - **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
   1 GiB per file, and every write must leave the host free-space floor
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the

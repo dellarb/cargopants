@@ -12,7 +12,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 
 1. Fork the repository and create a branch from `main`.
 2. Make your change. Keep it focused: one fix or feature per pull request.
-3. Run only the suites your change touches through the layered runner (full gate details in the [README](README.md#checks-and-development)). For an ordinary Rust change:
+3. Run only the suites your change touches through the layered runner. For an ordinary Rust change:
 
    ```bash
    scripts/cargo.sh fmt --check
@@ -45,12 +45,17 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 ```bash
 scripts/test.sh --suite rust dashboard   # Rust integration tests for the dashboard
 scripts/test-ui.sh                       # dashboard client unit tests (mock; needs node)
-scripts/test.sh --suite e2e <group>      # one end-to-end group in a container (see README)
+scripts/test.sh --suite e2e <group>      # one end-to-end group in a container (groups in tests/e2e/run.py)
+scripts/browser-test.sh                 # rendered dashboard and dialogs (Node, Chromium and Docker)
 scripts/test.sh --last                   # reprint the newest summary
 scripts/test.sh --full <test-id>         # one test's detail log
 ```
 
 Every run writes `failures.txt`, per-test `detail/` logs and `raw.log` under `build/test-logs/run-<id>/` (newest linked as `build/test-logs/latest`). Read `failures.txt` first, then the named detail log. Do not rerun a test just to see more detail. The wrapper tools run in pinned containers: never bare `cargo`.
+
+For dashboard changes, run the client unit tests first, then the Rust dashboard tests. Run the browser tests for rendered markup, layout or dialogs. The default browser run covers local HTTP, HTTPS behind Caddy and client addresses behind a trusted proxy.
+
+After editing the test runner or report parser, run `tests/runner/harness.sh` to check the reports against offline fixtures.
 
 ## Guidelines
 

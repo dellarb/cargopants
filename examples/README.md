@@ -1,40 +1,57 @@
-# Examples
+# Deploy a PocketBase app
 
-Runnable, synthetic-only examples for the management API and the dashboard.
-You need only the management URL and a host key — no CLI or MCP.
-
-| File | What it shows |
-| --- | --- |
-| [`curl-workflow.sh`](curl-workflow.sh) | The full agent flow: identity check, optional base domain, app provisioning, variables (including a write-only secret), release upload, activation, status and logs, plus export and delete commands to run deliberately. |
-| [`package-release.sh`](package-release.sh) | Packages [`example-app/`](example-app/) into a release ZIP, tar.gz or tar with `manifest.json` at the root (output suffix chooses the format). |
-| [`example-app/`](example-app/) | A minimal stock PocketBase app: manifest, one hook (`/api/hello` reads `EXAMPLE_GREETING`), one static page. |
-| [`github-actions/`](github-actions/README.md) | Inert, copyable GitHub Actions templates: deploy on a `v*` release tag (recommended for live) or on every green push to `main`, using a deploy-only app key. |
-| [`github-actions/` §4 note snippet](github-actions/README.md#optional-attach-a-release-note-from-ci-d58) | One opt-in snippet that attaches a release note from CI (`X-Release-Notes`), taking a commit tag message or commit subject as **data**, never as shell. |
-
-## Try it
+The [sample app](example-app/) serves a page from `pb_public/` and a hook
+at `/api/hello`. From the repository root, run the [packaging script](package-release.sh)
+with Python 3 installed.
 
 ```sh
-examples/package-release.sh            # writes examples/release.zip
-export API=https://manage.example.com  # your management URL (behind your TLS proxy)
-export KEY=...                         # a host key, from your credential store
-export SUPERUSER_PASSWORD=...          # 8-71 chars; sent once, never stored by the platform
+examples/package-release.sh
+```
+
+This creates `examples/release.zip` with `manifest.json` at the archive root.
+The manifest's `pocketbase` version must match the app's runtime.
+
+## Deploy from the dashboard
+
+1. Follow the [local quick start](../README.md#quick-start) and open the
+   `notes` app. Use the default PocketBase version for the sample.
+2. Under **Variables**, add an ordinary variable named `EXAMPLE_GREETING`
+   with the value `hello` and save it. The manifest requires this variable.
+3. Under **Releases**, choose **Upload release**, select `examples/release.zip`
+   and choose **Upload archive**. Choose **Deploy** on the staged version.
+4. Open [the sample page](http://notes.manage.example.test:8080/) and
+   [the hook](http://notes.manage.example.test:8080/api/hello).
+   The hook should return `{"ok":true,"greeting":"hello"}`.
+
+By default each app lives at `<app ID>.<management hostname>`. To change
+the base domain or use custom names, see [hostnames and DNS](../docs/reverse-proxy.md#hostnames-and-wildcard-dns).
+
+## Deploy with curl
+
+The [curl workflow](curl-workflow.sh) creates a separate app named `example`,
+sets its variables, uploads the archive, activates it and reads the logs.
+Use curl, Python 3 and a **host key** on a host with HTTPS. Set `KEY` and
+`SUPERUSER_PASSWORD` privately in your environment before running it.
+
+```sh
+export API=https://manage.example.com
 ./examples/curl-workflow.sh
 ```
 
-The app is served at `<id>.<app base>` (the management hostname is the base
-unless you set `BASE_DOMAIN`, the optional app base).
-The manifest's `pocketbase` field must equal the app's pinned runtime
-version (check `GET /api/v1/info` → `pocketbase_version`); a contract test
-keeps the example in step with the newest version in `pocketbase.lock`.
+The platform encrypts the named superuser password for **Open PocketBase Admin**.
+When automatic sign-in is unavailable, use the normal PocketBase login.
+Signing out of the host dashboard can leave the PocketBase session active.
+See [native superusers](../docs/credentials.md#native-pocketbase-superusers).
 
-## Dashboard equivalent
+## Update or roll back
 
-Everything above also works in the browser dashboard served at the
-management URL root (`/`): sign in with a host key, then use **Apps** (New
-app; an app page with **Releases**, **Settings**, **Variables**, **Backups**,
-**Scheduled jobs**, **Superusers** and **Logs** tabs, and a danger zone to
-delete), **Host** (host settings, live status with each limit's true
-enforcement kind, notifications) and **Keys** (App keys and Host Admin Keys:
-create with the token shown once, edit, rotate, revoke). The authoritative API
-behaviour is the served agent guide — `GET /SKILL.md` on your management host
-— and the contract at `/openapi.json`.
+For a new release, bump `version` in the manifest, repackage and upload.
+The current release keeps serving until you deploy the new one. For CI,
+create an app key with **Upload Releases** and **Deploy** under **Keys**.
+The [GitHub Actions templates](github-actions/README.md) use this key.
+Only host keys can sign in to the dashboard.
+
+To roll back code, select an earlier release under **Releases**. This leaves
+data and migrations in place. To recover data too, restore a backup that
+includes it from **Backup history**. Download any archives you need before
+deleting the app. Deletion removes its [local backups](../docs/production.md#local-backups-d59).
