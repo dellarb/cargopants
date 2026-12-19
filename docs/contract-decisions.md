@@ -3442,12 +3442,14 @@ curated catalogue and each app is pinned to one exact version of it.
 
 - **Catalogue.** `pocketbase.lock` lists every supported stock release (0.42.0 onwards,
   each line validated before it is added; today 0.42.3 and 0.43.1) with the upstream
-  SHA-256 per architecture. `scripts/fetch-pocketbase.sh` verifies each download against
-  it; the image installs them root-owned and read-only at
-  `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version. The
-  gateway compiles the same lock in and resolves a binary only through `runtime::binary`:
-  an unsupported version, a missing file, a symlink or a binary writable by anyone but its
-  root owner is refused (fail closed). No runtime is downloaded, uploaded or taken from an
+  SHA-256 per architecture. The image build installs them root-owned and read-only at
+  `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version: it
+  reuses a verified copy already under the build context's `build/<arch>/runtimes/` (which
+  `scripts/fetch-pocketbase.sh` can pre-fetch for an offline build) and downloads,
+  against the same lock, only a missing or mismatched one. The gateway compiles the same
+  lock in and resolves a binary only through `runtime::binary`: an unsupported version, a
+  missing file, a symlink or a binary writable by anyone but its root owner is refused
+  (fail closed). No runtime is downloaded, uploaded or taken from an
   app-controlled path. A version is removed from the catalogue only when no app can need
   it: a gateway whose image lacks a version some app is pinned to refuses to start, naming
   the apps, and changes nothing.

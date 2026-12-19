@@ -34,15 +34,16 @@ platform=()
 arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
 tag="platform-test"
 if [ "${1:-}" = "--platform" ]; then platform=(--platform "$2"); arch="${2#linux/}"; tag="platform-test-$arch"; shift 2; fi
-# Fetch + build are serialised with flock (when available) so parallel
-# invocations cannot race the PocketBase download or the shared image tag;
-# the lock is released before the test container starts, so runs still
-# proceed concurrently. Direct sequential invocations are unaffected.
+# Builds are serialised with flock (when available) so parallel invocations
+# cannot race the shared image tag; the lock is released before the test
+# container starts, so runs still proceed concurrently. Direct sequential
+# invocations are unaffected. The image build itself reuses any PocketBase
+# runtime already fetched into build/<arch>/runtimes (D84) and downloads only
+# a missing or mismatched one.
 if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
   mkdir -p build
   exec 9>"$PWD/build/.e2e-build.lock"
   if command -v flock >/dev/null 2>&1; then flock 9; fi
-  scripts/fetch-pocketbase.sh "$arch"
   docker build -q "${platform[@]}" --target test -t "$tag" . >/dev/null
   exec 9>&-
 fi

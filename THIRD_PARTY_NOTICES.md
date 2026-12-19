@@ -14,9 +14,10 @@ respective upstream licences and copyright notices.
 
 The PocketBase binaries are the unmodified upstream release executables from
 `ganigeorgiev.com/meta/pocketbase/pocketbase/download/v{version}/pocketbase_{version}_linux_{arch}.zip`,
-pulled by `scripts/fetch-pocketbase.sh` and SHA-256 verified against
-`pocketbase.lock`. No extension worker, shared library or Python package is
-shipped; the bundled extension runtime was removed (D103).
+pulled by the image build (or by `scripts/fetch-pocketbase.sh` for an offline
+build) and SHA-256 verified against `pocketbase.lock`. No extension worker,
+shared library or Python package is shipped; the bundled extension runtime
+was removed (D103).
 
 The Rust toolchain image (`rust:1.90-slim-trixie`) is a build stage only and is
 not part of the runtime image.

@@ -2,6 +2,9 @@
 # Download every PocketBase runtime in the catalogue (pocketbase.lock) for this architecture
 # into build/<arch>/runtimes/<version>/pocketbase, verifying each SHA-256 from the lock.
 # Fails on any mismatch. Nothing else is ever fetched: the lock is the whole catalogue (D84).
+# Optional: the image build (Dockerfile `runtimes` stage) reuses a verified copy from
+# build/<arch>/runtimes/ and downloads only what is missing, so run this beforehand for an
+# offline build or to pre-warm.
 # Usage: scripts/fetch-pocketbase.sh [amd64|arm64]   (default: host arch)
 set -euo pipefail
 cd "$(dirname "$0")/.."

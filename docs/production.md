@@ -23,10 +23,11 @@ built binary, exactly like the local bootstrap in the top-level README.
   SETFD support, proc access for the parent broker, and an ephemeral
   port range disjoint from 20000–29999. The launcher and gateway enforce
   these requirements at runtime. Test worker startup before taking traffic.
-- Docker with Compose v2, reachable daemon, and the pinned PocketBase
-  runtimes already fetched (`scripts/fetch-pocketbase.sh`). The image builds
-  from Cargo's registry cache (or registry access) at build time; nothing is
-  downloaded at run time.
+- Docker with Compose v2, reachable daemon, and build-time access to Cargo's
+  registry (or its cache) and, for any PocketBase runtime not already present
+  under `build/<arch>/runtimes/` with the lock's SHA-256, to the upstream
+  download host. `scripts/fetch-pocketbase.sh` can pre-fetch and verify every
+  runtime first for an offline build. Nothing is downloaded at run time.
 - AMD64 is the supported target; native ARM64 packaging is code-ready
   but ARM64 support is not claimed (see the top-level README).
 - A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`
@@ -108,7 +109,6 @@ establish compatibility with all container profiles.
 ## Quickstart
 
 ```sh
-scripts/fetch-pocketbase.sh
 MANAGEMENT_HOST=manage.example.com scripts/quickstart-production.sh
 ```
 

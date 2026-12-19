@@ -1,16 +1,78 @@
 # syntax=docker/dockerfile:1
 # Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook.
 # D103: no bundled extension workers, runtime libraries or their licences are in the image
-# (the bundled extension runtime was removed); the build context needs only the pinned
-# PocketBase runtimes below. Root entry for the
+# (the bundled extension runtime was removed). Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
-# own uid (D49) and every worker has none; default seccomp; Landlock optional. Build context must contain
-# build/<arch>/runtimes/<version>/pocketbase for every version in pocketbase.lock (D84;
-# scripts/fetch-pocketbase.sh verifies each against the lock). All pinned base images
-# are multi-arch indexes containing linux/arm64, and TARGETARCH (provided by BuildKit) selects
-# the matching PocketBase, so the same Dockerfile builds natively on AMD64 and ARM64 hosts;
-# cross-building an ARM64 image from an AMD64 host needs `docker buildx build --platform
-# linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
+# own uid (D49) and every worker has none; default seccomp; Landlock optional. The runtimes
+# stage below supplies every version in pocketbase.lock (D84): a runtime already present at
+# build/<arch>/runtimes/<version>/pocketbase with the lock's SHA-256 (scripts/fetch-pocketbase.sh)
+# is reused with no network, and only a missing or mismatched one is downloaded and verified.
+# All pinned base images are multi-arch indexes containing linux/arm64, and TARGETARCH
+# (provided by BuildKit) selects the matching PocketBase, so the same Dockerfile builds
+# natively on AMD64 and ARM64 hosts; cross-building an ARM64 image from an AMD64 host needs
+# `docker buildx build --platform linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
+
+# D84: the PocketBase runtime catalogue, built from pocketbase.lock alone. A runtime already
+# fetched into the build context (build/<arch>/runtimes/<version>/pocketbase) and matching the
+# lock's SHA-256 is reused without touching the network; anything missing or mismatched is
+# downloaded, SHA-256 checked against the same lock, and fails the build on any mismatch.
+# The download is a BuildKit cache mount so a cold-context rebuild reuses the zip.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtimes
+ARG TARGETARCH
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY pocketbase.lock build /ctx/
+RUN --mount=type=cache,id=pocketbase-downloads-${TARGETARCH},target=/pb-cache \
+    set -eu; \
+    mkdir -p /out; \
+    python3 -I - <<'PY'
+import hashlib, json, os, subprocess, sys, tempfile, zipfile
+arch = os.environ["TARGETARCH"]
+lock = json.load(open("/ctx/pocketbase.lock"))
+
+def sha_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+# pocketbase.lock pins the upstream release SHA-256, which is the digest of the release zip
+# (the same value upstream's checksums.txt publishes), not of the extracted binary.
+for version, digests in lock["versions"].items():
+    digest = digests[arch]
+    cached = f"/ctx/build/{arch}/runtimes/{version}/pocketbase"
+    out = f"/out/{version}/pocketbase"
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if os.path.isfile(cached) and sha_file(cached) == digest:
+        with open(cached, "rb") as src, open(out, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                dst.write(chunk)
+        print(f"pocketbase {version} ({arch}): local build context, SHA-256 verified")
+        continue
+    url = lock["url"].replace("{version}", version).replace("{arch}", arch)
+    dirs = [d for d in ("/pb-cache", tempfile.gettempdir()) if os.path.isdir(d) and os.access(d, os.W_OK)]
+    if not dirs:
+        sys.exit("no writable directory for the PocketBase download")
+    name = url.rsplit("/", 1)[-1]
+    zip_path = next((os.path.join(d, name) for d in dirs
+                     if os.path.isfile(os.path.join(d, name)) and sha_file(os.path.join(d, name)) == digest), None)
+    if zip_path is None:
+        partial = os.path.join(dirs[0], name + ".part")
+        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", url, "-o", partial], check=True)
+        actual = sha_file(partial)
+        if actual != digest:
+            sys.exit(f"pocketbase {version} ({arch}): SHA-256 mismatch for {url} ({actual} != {digest})")
+        zip_path = os.path.join(dirs[0], name)
+        os.replace(partial, zip_path)
+    with zipfile.ZipFile(zip_path) as z, z.open("pocketbase") as src, open(out, "wb") as dst:
+        while chunk := src.read(1 << 20):
+            dst.write(chunk)
+    os.chmod(out, 0o755)
+    print(f"pocketbase {version} ({arch}): downloaded, SHA-256 verified")
+
+PY
 
 FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789086676bdf0c19db39e AS build
 # TARGETARCH (automatic under BuildKit) keys the cargo cache mounts below, so
@@ -57,7 +119,7 @@ COPY --from=build /out/libexec/ /usr/local/libexec/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway
 # refuses to start if one is missing or writable by anyone but root.
-COPY --chmod=0755 build/${TARGETARCH}/runtimes/ /usr/local/libexec/pocketbase/
+COPY --from=runtimes --chmod=0755 /out/ /usr/local/libexec/pocketbase/
 # The entry point starts as root ONLY for the gateway's early bootstrap
 # (src/bootstrap.rs): it initializes a fresh empty /data, drops to
 # 10001:10001 keeping only the supervisor capabilities (CHOWN, DAC_OVERRIDE,

@@ -71,7 +71,6 @@ script instead: [`docs/production.md`](docs/production.md).
 ### 1. Install
 
 ```sh
-scripts/fetch-pocketbase.sh   # downloads and SHA-256 verifies the pinned PocketBase runtimes
 docker compose build
 prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
   | sed -n 's/^ENV_PREFIX=//p')
@@ -81,9 +80,13 @@ prefix=$(docker compose run --rm --no-deps --entrypoint /usr/local/bin/gateway p
 docker compose up -d
 ```
 
-`fetch-pocketbase.sh` puts every runtime pinned in
-[`pocketbase.lock`](pocketbase.lock) under `build/<arch>/runtimes/`; the image
-ships them and refuses to start if one is missing or writable. The data
+The image build supplies every runtime pinned in
+[`pocketbase.lock`](pocketbase.lock) — a copy already under
+`build/<arch>/runtimes/` (put there by `scripts/fetch-pocketbase.sh`, which
+you may run beforehand for an offline build) is reused when its SHA-256
+matches the lock, and a missing or mismatched one is downloaded and verified
+during the build. The image ships them and refuses to start if one is missing
+or writable. The data
 directory needs no manual setup: on first start the gateway container runs
 an early bootstrap that initializes a missing or empty `./data` to the
 container UID/GID (`10001:10001`, mode `0711`), then drops to that user

@@ -44,15 +44,13 @@ DATA_GID="${PLATFORM_DATA_GID:-10001}"
 # --- Kernel prerequisites (fail fast, before Docker is asked to run) -----
 [ "$(uname -s)" = "Linux" ] || die "a Linux host is required (got $(uname -s))"
 case "$(uname -m)" in
-  x86_64|amd64) pb_arch=amd64 ;;
-  aarch64|arm64) pb_arch=arm64 ;;
+  x86_64|amd64) ;;
+  aarch64|arm64) ;;
   *) die "unsupported machine architecture $(uname -m); AMD64 is the supported V1 target" ;;
 esac
 
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable (is the daemon running and are you allowed to use it?)"
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not available ('docker compose version' failed)"
-[ -d "$ROOT/build/$pb_arch/runtimes" ] && [ -n "$(ls -A "$ROOT/build/$pb_arch/runtimes" 2>/dev/null)" ] \
-  || die "pinned PocketBase runtimes not found under build/$pb_arch/runtimes; run scripts/fetch-pocketbase.sh first"
 
 # --- Management hostname (the container env var is derived after build) --
 : "${MANAGEMENT_HOST:?set MANAGEMENT_HOST to the dedicated management hostname, e.g. MANAGEMENT_HOST=manage.example.com}"
