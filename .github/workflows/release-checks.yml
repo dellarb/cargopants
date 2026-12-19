@@ -15,6 +15,7 @@ jobs:
           docker run --rm --entrypoint cat caddy:2-alpine /usr/bin/caddy > "$E2E_CADDY_BIN"
           chmod +x "$E2E_CADDY_BIN"
           scripts/test.sh
+          scripts/test.sh --suite slow
           scripts/test-ui.sh
       - name: Check static review inputs and findings
         run: scripts/evidence/phase10-static-scan.sh

@@ -12,6 +12,9 @@
 #                       gateway-pb2 gateway-rest notifications-delivery notifications-rest
 #                       phase3-eviction phase3-rest releases-interrupted releases-rest
 #                       backups-scheduled backups-restore backups-rest)
+#   The scheduled shards (phase4-scheduled-*, backups-scheduled, backups-restore)
+#   are the minute-boundary tier: scripts/test.sh runs them only via
+#   --suite slow (or by shard name), never in the default full run.
 # Environment hooks used by scripts/test.sh's parallel e2e lane:
 #   E2E_SKIP_BUILD=1   skip fetch+build when the image already exists (the
 #                      runner builds once, then fans groups out to containers)

@@ -330,7 +330,8 @@ or a blast-radius change (startup, isolation, naming, config, DB
 migrations, Dockerfile, compose, shared harnesses), not routine edits.
 
 ```sh
-scripts/test.sh                       # full gate: fmt, clippy, rust tests, contract, e2e (release / blast-radius only)
+scripts/test.sh                       # fast gate: fmt, clippy, rust tests, contract, e2e (release / blast-radius only)
+scripts/test.sh --suite slow          # minute-boundary tier: the scheduled-job and scheduled-backup e2e tests (see below)
 scripts/test.sh --suite rust <filter> # one suite; filter passed verbatim
 scripts/test.sh --suite rust --exact <name>
 scripts/test.sh --suite e2e <group>   # groups: launcher gateway platform releases phase3 phase4 phase5 dashboard notifications phase10 clientaddress stockcompat hostnames backups (a full run fans phase4, gateway, notifications, phase3, releases and backups out as their shards; see tests/e2e/run.py)
@@ -340,6 +341,26 @@ scripts/test-ui.sh                    # dashboard client unit tests (mock; needs
 scripts/test.sh --prune --keep N      # keep only the newest N runs
 tests/runner/harness.sh               # offline check of the runner/parser (no suite runs)
 ```
+
+The **slow tier** (`--suite slow`) holds the e2e tests that wait out a real
+UTC minute: the phase4 scheduled-job tests (a `* * * * *` job's 30 s wake
+lead) and the backups tests that schedule a `* * * * *` archive and wait for
+its rotation. They are the only e2e tests driven by the host clock, so they
+alone used to set the suite's wall at ~120–180 s while everything else
+finished in under a minute. The default `scripts/test.sh` and `--suite e2e`
+run every other test exactly once; the slow tier is selected explicitly
+(`scripts/test.sh --suite slow`, or by shard name via `--suite e2e`).
+
+Run `--suite slow` when the change touches the cron/scheduler seam:
+`src/cron.rs`, `src/backup.rs`, the reconciler/wake logic in
+`src/lifecycle.rs`, the `scheduled_jobs`/`next_wake_at` status in
+`src/resources.rs`, the e2e harness/runner (`tests/e2e/harness.py`,
+`tests/e2e/run.py`, `scripts/test.sh`, `scripts/e2e.sh`), the backup
+scheduler or activation/restore flows, or the job-running fixtures in
+`tests/fixtures/apps/`. UI/dashboard-only and deploy-routing changes do not
+need it. `tests/runner/harness.sh` asserts the tier is exactly the
+minute-aligned tests, so a new wall-clock test cannot land in the default
+run by accident, and the manual release checks run it before a release.
 
 Each run lands in `build/test-logs/run-<id>/` (gitignored, newest linked as
 `build/test-logs/latest`): `summary.txt` (the stdout summary),

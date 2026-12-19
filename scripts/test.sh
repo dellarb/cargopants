@@ -13,7 +13,7 @@
 #   e2e      scripts/e2e.sh [group ...]
 #
 # Usage:
-#   scripts/test.sh                          full required suite (all suites)
+#   scripts/test.sh                          fast required suite (all suites; the slow tier is --suite slow)
 #   scripts/test.sh --suite rust [filter]    rust tests; filter passed verbatim
 #                                            to cargo test (substring match)
 #   scripts/test.sh --suite rust --exact <name>
@@ -22,6 +22,9 @@
 #   scripts/test.sh --suite e2e [group ...]  groups passed verbatim to e2e.sh
 #                                            (group names are already exact
 #                                            selections; --exact is rust-only)
+#   scripts/test.sh --suite slow [shard ...]  the minute-boundary tier (see below);
+#                                            a shard name narrows it (default: all
+#                                            the slow shards)
 #   scripts/test.sh --last                   reprint newest summary, no run
 #   scripts/test.sh --full <test-id>         show one test's detail log
 #   scripts/test.sh --prune --keep N         delete all but newest N runs
@@ -58,8 +61,11 @@
 # its four scheduled-job tests each wait out a wall-clock minute boundary,
 # so serially they cost ~300 s of e2e wall; as separate containers those
 # waits overlap and the group's cost becomes its longest single test.
+# Those minute-boundary shards (and the backups scheduled/restore ones) are
+# the slow tier, selected by --suite slow and left out of the default full
+# run so a routine run is not bounded by a real UTC minute (see E2E_GROUPS_SLOW).
 # The gateway, notifications, phase3, releases and backups groups are
-# likewise fanned out as long-test + remainder shards (see E2E_GROUPS_ALL).
+# likewise fanned out as long-test + remainder shards (see E2E_GROUPS_FAST).
 # Every test still runs exactly once. Groups/shards are launched
 # longest-first (the due-minute shards and the long backups group first)
 # so the semaphore fan-out approximates longest-processing-time scheduling
@@ -173,8 +179,8 @@ case "$MODE" in
 esac
 
 case "$SUITE" in
-  all|rust|contract|e2e) ;;
-  *) fail_usage "--suite must be all, rust, contract or e2e (got $SUITE)" ;;
+  all|rust|contract|e2e|slow) ;;
+  *) fail_usage "--suite must be all, rust, contract, e2e or slow (got $SUITE)" ;;
 esac
 if [ "$EXACT" -eq 1 ]; then
   [ "$SUITE" = rust ] || fail_usage "--exact is only for --suite rust (e2e groups and contract arch are already exact)"
@@ -448,15 +454,30 @@ run_one() {
 # into raw.log; the parser is order-insensitive within the segment).
 # Longest predicted groups/shards first (longest-processing-time packing
 # against the E2E_JOBS semaphore), from the measured group seconds in
-# run-20261219T010800-1487032: the backups shards lead (scheduled ~120 s,
-# restore ~60 s), then the three minute-boundary phase4 shards (~105 s,
-# ~104 s, ~90 s), then the ~15-32 s groups/shards, then the seconds-long
-# tail. A minute-boundary shard that starts late alone sets the makespan,
-# so the waits must start first and overlap everything else.
+# run-20261219T010800-1487032: the backup remainder, the ~15-32 s
+# groups/shards, then the seconds-long tail. A minute-boundary shard that
+# starts late alone sets the makespan, so the waits must start first and
+# overlap everything else.
 # Shard names are from run.py SHARDS; the shards of each module (phase4,
 # gateway, notifications, phase3, releases, backups) partition that module
 # exactly once, which the per-run test count in summary.txt verifies.
-E2E_GROUPS_ALL=(phase4-scheduled-gated phase4-scheduled-close phase4-scheduled-native-log backups-scheduled backups-restore backups-rest runtimes notifications-delivery phase4-scheduled-default gateway-pb2 phase4-scheduled-monitor phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
+#
+# The minute-boundary shards are deliberately NOT in the default full run:
+# they each wait out a real UTC minute (a `* * * * *` schedule, or a
+# scheduled job's 30 s wake lead), so they alone set the run's wall at
+# ~120-180 s while everything else finishes in under a minute. They are the
+# `slow` suite (`scripts/test.sh --suite slow`), run when a change touches
+# the cron/scheduler seam (src/cron.rs, src/backup.rs, src/lifecycle.rs's
+# reconciler/wake logic, src/resources.rs's scheduled_jobs/next_wake_at, the
+# e2e harness/runner, or the release/backups flow) — see the README and
+# CONTRIBUTING for the rule. The fast full run still runs every other test
+# exactly once; `--suite e2e <name>` still selects any slow shard by name.
+# tests/runner/harness.sh's slow-tier guard asserts this partition equals the
+# minute-aligned tests (a new wall-clock test cannot land in the default run
+# by accident, nor a slow test be promoted out of the tier unnoticed).
+E2E_GROUPS_SLOW=(backups-scheduled phase4-scheduled-gated phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
+E2E_GROUPS_FAST=(backups-rest runtimes notifications-delivery gateway-pb2 phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
+E2E_GROUPS_ALL=("${E2E_GROUPS_SLOW[@]}" "${E2E_GROUPS_FAST[@]}")
 
 run_e2e_to() {
   # run_e2e_to <outfile> [group ...]: the e2e suite as one @@ segment.
@@ -469,7 +490,7 @@ run_e2e_to() {
   # Group outputs are concatenated in canonical order into <outfile>.
   local out=$1; shift
   local groups=("$@")
-  [ "${#groups[@]}" -gt 0 ] || groups=("${E2E_GROUPS_ALL[@]}")
+  [ "${#groups[@]}" -gt 0 ] || groups=("${E2E_GROUPS_FAST[@]}")
   local jobs=$E2E_JOBS
   [ "$jobs" -le "${#groups[@]}" ] || jobs=${#groups[@]}
   printf '@@SUITE-BEGIN@@ e2e\n' >> "$out"
@@ -592,13 +613,25 @@ run_suites() {
   case "$SUITE" in
     all|e2e)
       local n_groups=${#FILTER[@]}
-      [ "$n_groups" -gt 0 ] || n_groups=${#E2E_GROUPS_ALL[@]}
+      [ "$n_groups" -gt 0 ] || n_groups=${#E2E_GROUPS_FAST[@]}
       if [ "$PARALLEL" -eq 1 ] && [ "$E2E_JOBS" -gt 1 ] && [ "$n_groups" -gt 1 ]; then
         run_e2e_to "$RAW_LOG" "${FILTER[@]}"
       elif [ "${#FILTER[@]}" -gt 0 ] && [ "$SUITE" = e2e ]; then
         run_one e2e scripts/e2e.sh "${FILTER[@]}"
       else
         run_one e2e scripts/e2e.sh
+      fi ;;
+    slow)
+      # The minute-boundary tier: the same e2e fan-out, restricted to the
+      # shards whose tests wait on a real UTC minute (E2E_GROUPS_SLOW). A
+      # filter narrows the tier by shard name; with none the whole tier runs.
+      local slow_groups=("${E2E_GROUPS_SLOW[@]}")
+      [ "${#FILTER[@]}" -gt 0 ] && slow_groups=("${FILTER[@]}")
+      local n_slow=${#slow_groups[@]}
+      if [ "$PARALLEL" -eq 1 ] && [ "$E2E_JOBS" -gt 1 ] && [ "$n_slow" -gt 1 ]; then
+        run_e2e_to "$RAW_LOG" "${slow_groups[@]}"
+      else
+        run_one e2e scripts/e2e.sh "${slow_groups[@]}"
       fi ;;
   esac
 }

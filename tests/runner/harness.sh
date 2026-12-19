@@ -251,8 +251,68 @@ check_prune() {
   assert_contains "$d/prune2.txt" '--keep' "--prune without --keep is a usage error"
 }
 
+# The slow tier must be exactly the minute-aligned e2e tests, and the
+# fast/slow partition must cover every run.py shard once: a new wall-clock
+# test cannot land in the default run by accident, and a slow test cannot be
+# promoted out of the tier unnoticed. Pure bash/awk: the harness stays
+# offline and dependency-free.
+check_tier() {
+  local d=$1
+  echo "slow tier:"
+  local script=$REPO/scripts/test.sh
+  local slow fast all_shards want dupes missing s
+  slow=$(sed -n 's/^E2E_GROUPS_SLOW=(\(.*\))$/\1/p' "$script")
+  fast=$(sed -n 's/^E2E_GROUPS_FAST=(\(.*\))$/\1/p' "$script")
+  [ -n "$slow" ] && [ -n "$fast" ] \
+    && echo "  ok   E2E_GROUPS_SLOW/FAST are defined" \
+    || { echo "  FAIL E2E_GROUPS_SLOW/FAST missing"; FAILS=$((FAILS + 1)); }
+  # Every shard named in run.py SHARDS (the fan-out names, quoted keys at
+  # four-space indent inside the SHARDS block) is in exactly one tier.
+  all_shards=$(sed -n '/^SHARDS = {/,/^}/s/^    "\([a-z0-9-]*\)":.*/\1/p' "$REPO/tests/e2e/run.py")
+  [ -n "$all_shards" ] \
+    && echo "  ok   run.py SHARDS names are readable" \
+    || { echo "  FAIL could not read run.py SHARDS"; FAILS=$((FAILS + 1)); }
+  dupes=$(printf '%s\n' $slow $fast | sort | uniq -d)
+  [ -z "$dupes" ] \
+    && echo "  ok   no shard appears in both tiers" \
+    || { echo "  FAIL shard in both tiers: $dupes"; FAILS=$((FAILS + 1)); }
+  missing=$(for s in $all_shards; do case " $slow $fast " in *" $s "*) ;; *) echo "$s";; esac; done)
+  [ -z "$missing" ] \
+    && echo "  ok   every run.py shard is in a tier" \
+    || { echo "  FAIL shard in no tier: $missing"; FAILS=$((FAILS + 1)); }
+  # The slow tier is exactly the minute-aligned tests: the phase4
+  # ScheduledJobs tests calling due_after() and the backups tests that
+  # schedule a `* * * * *` archive (self.schedule()/wait_for_archive()).
+  want=$(awk '/^class ScheduledJobs/{inc=1} /^class /&&!/^class ScheduledJobs/{inc=0}
+      inc && /    def test_/{name=$0; sub(/^    def /,"",name); sub(/\(.*/,"",name)}
+      inc && /due_after\(/{
+        if (name ~ /^test_default_off/) print "phase4-scheduled-default";
+        else if (name ~ /^test_wake_monitor/) print "phase4-scheduled-monitor";
+        else if (name ~ /^test_sleep_allowed/) print "phase4-scheduled-gated";
+        else if (name ~ /^test_a_native_log/) print "phase4-scheduled-native-log";
+        else if (name ~ /^test_a_schedule_started/) print "phase4-scheduled-close";
+      }' "$REPO/tests/e2e/test_phase4.py"; \
+    awk '/^class LocalBackups/{inc=1} /^class /&&!/^class LocalBackups/{inc=0}
+      inc && /    def test_/{name=$0; sub(/^    def /,"",name); sub(/\(.*/,"",name)}
+      inc && /^            .*(self\.schedule\(|wait_for_archive\()/ && !(name in seen){
+        seen[name] = 1;
+        print (name == "test_scheduled_backup_and_restore_round_trip" ? "backups-scheduled" : "backups-restore")
+      }' "$REPO/tests/e2e/test_backups.py")
+  [ "$(printf '%s\n' $slow | sort)" = "$(printf '%s\n' $want | sort)" ] \
+    && echo "  ok   slow tier is exactly the minute-aligned tests" \
+    || { echo "  FAIL slow tier ($slow) != minute-aligned tests ($want)"; FAILS=$((FAILS + 1)); }
+  # --suite validation accepts `slow` and rejects an unknown name.
+  local rc=0
+  ( cd "$d" && TEST_LOG_DIR="$d/logs" "$REPO/scripts/test.sh" --suite nope ) > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && echo "  ok   --suite rejects an unknown name" \
+    || { echo "  FAIL --suite unknown name rc=$rc, expected 2"; FAILS=$((FAILS + 1)); }
+  grep -q 'all|rust|contract|e2e|slow' "$script" \
+    && echo "  ok   --suite accepts slow" \
+    || { echo "  FAIL --suite does not accept slow"; FAILS=$((FAILS + 1)); }
+}
+
 WANT=("$@")
-[ "${#WANT[@]}" -gt 0 ] || WANT=(clean crash death drift interleaved suiteerror readback prune)
+[ "${#WANT[@]}" -gt 0 ] || WANT=(clean crash death drift interleaved suiteerror readback prune tier)
 for w in "${WANT[@]}"; do
   case $w in
     clean) check_clean ;;
@@ -263,6 +323,7 @@ for w in "${WANT[@]}"; do
     suiteerror) check_suite_error ;;
     prune) check_prune ;;
     readback) check_readback ;;
+    tier) check_tier "$WORK" ;;
     *) echo "harness: unknown fixture $w" >&2; exit 2 ;;
   esac
 done
