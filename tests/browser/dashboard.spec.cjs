@@ -545,8 +545,8 @@ async function main() {
     const modal = page.locator(".modal");
     await modal.waitFor();
     const text = await modal.innerText();
-    assert.match(text, /Rollback does not undo data migrations and may fail/);
-    assert.match(text, /restore a deploy backup instead/);
+    assert.match(text, /Rollback changes code, not data/);
+    assert.match(text, /Restore a deploy backup to roll back data too/);
     const confirm = modal.getByRole("button", { name: "Roll back" });
     assert.match(await confirm.getAttribute("class"), /danger/);
     await page.waitForTimeout(400); // let the modal backdrop transition finish

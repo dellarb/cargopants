@@ -894,7 +894,7 @@
       updateText(countEl, loaded ? (q ? matches + " of " : "") + rows.size + (rows.size === 1 ? " app" : " apps") : "");
       table.hidden = !matches;
       empty.hidden = !loaded || matches > 0;
-      updateText(empty, rows.size ? "No apps match the filter." : "No apps yet. Create an app to get started.");
+      updateText(empty, rows.size ? "No apps match the filter." : "No apps yet.");
     }
 
     function updateRows(apps) {
@@ -1217,15 +1217,15 @@
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
-        el("p", { class: "muted small" }, "The app starts serving after you activate a release."),
+        el("p", { class: "muted small" }, "The app starts serving after its first release is activated."),
         alertSlot,
         el("div", { class: "form-grid" },
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
-          field("Custom hostnames (optional)", hostInput, "The app always routes {id}.<app base>, its primary name. Add FQDNs you have pointed DNS at, separated by commas."),
+          field("Custom hostnames (optional)", hostInput, "Enter hostnames with DNS pointed to this server, separated by commas."),
           el("div", { class: "full" }, field("Mode", modeSelect)),
           versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
           el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
-          field("Initial superuser password", pwInput, "The platform stores this login encrypted for one-click PocketBase Admin access."),
+          field("Initial superuser password", pwInput, "Stored encrypted for PocketBase Admin access."),
           field("Repeat password", pw2Input)),
       ],
       action: async function () {
@@ -1295,7 +1295,7 @@
       saveLabel: "Import app",
       busyLabel: "Importing…",
       nodes: [
-        el("p", { class: "muted small" }, "Creates a new, undeployed app from a backup archive; it never overwrites an existing app. To put a backup back over an existing app, use Restore on its row."),
+        el("p", { class: "muted small" }, "Creates a new app; use Restore to replace an existing app."),
         alertSlot,
         field("Archive (.zip)", fileInput),
         el("div", { class: "stack" }, data.label, variables.label),
@@ -1305,7 +1305,7 @@
           field("Custom hostnames (optional)", hostInput),
           field("Initial superuser email (optional)", suEmail),
           field("Initial superuser password (optional)", suPw)),
-        el("p", { class: "small muted" }, "Give both superuser fields or neither. Use these fields only when starting without data."),
+        el("p", { class: "small muted" }, "Enter both superuser fields, or leave both blank. Use them only when starting without data."),
       ],
       action: async function () {
         var file = fileInput.files && fileInput.files[0];
@@ -1354,7 +1354,7 @@
       saveLabel: "Import backup",
       busyLabel: "Importing…",
       nodes: [
-        el("p", { class: "muted small" }, "Adds an archive of this app to its backups. Nothing changes until you restore it."),
+        el("p", { class: "muted small" }, "Nothing changes until you restore the archive."),
         alertSlot,
         field("Archive (.zip)", fileInput),
         alertBox("warning", null, "Use only trusted ZIPs. Archives are not encrypted."),
@@ -2274,7 +2274,7 @@
       lines.push(el("li", null, el("strong", null, "Deploy"), d.enabled ? " — before each activation, keeps " + d.keep : " — off for this app"));
       policySlot.appendChild(
         el("div", { class: "backup-policies" },
-          el("p", { class: "muted small" }, "Automatic backups that apply to this app (times in " + tz + "). Set on the ", el("a", { href: "#/backups" }, "Backups page"), "."),
+          el("p", { class: "muted small" }, "Schedule times use " + tz + ". Manage schedules on the ", el("a", { href: "#/backups" }, "Backups page"), "."),
           el("ul", { class: "small" }, lines))
       );
     }
@@ -2289,10 +2289,10 @@
         saveLabel: "Create backup",
         busyLabel: "Backing up…",
         nodes: [
-          el("p", { class: "muted small" }, "Stops the app briefly and writes a verified archive on this host. Manual backups are kept until you delete them. The release and app settings are always included."),
+          el("p", { class: "muted small" }, "The app pauses briefly. The release and app settings are always included."),
           el("div", { class: "stack" }, variables.label, data.label),
           field("Notes", notes),
-          alertBox("warning", null, "Archives are not encrypted. Data includes credentials and the PocketBase settings key. Variables include every secret. Protect them yourself."),
+          alertBox("warning", null, "Archives are unencrypted and may contain credentials, the PocketBase settings key, and secrets. Protect downloaded copies."),
           el("div", { class: "stack" }, dl.label),
         ],
         action: async function () {
@@ -2467,7 +2467,7 @@
   async function renderBackups() {
     markNav("backups");
     var page = el("div", { class: "backups-page" });
-    page.appendChild(pageHeader("Backups", "Automatic backups for every app on this host."));
+    page.appendChild(pageHeader("Backups", null));
     var wrap = el("div", { class: "stack" });
     page.appendChild(wrap);
     replaceMain(page);
@@ -2496,7 +2496,7 @@
     var schedCard = el("div", { class: "card" });
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add schedule");
     schedCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Scheduled backups"), el("div", { class: "card-head-actions" }, addBtn)));
-    schedCard.appendChild(el("p", { class: "muted small" }, "Every time on this page is in the host timezone: " + tz + ". Apps created later join an all-apps schedule automatically."));
+    schedCard.appendChild(el("p", { class: "muted small" }, "Times use the host timezone: " + tz + ". New apps join all-apps schedules automatically."));
     var schedSlot = el("div", null);
     schedCard.appendChild(schedSlot);
     wrap.appendChild(schedCard);
@@ -2624,7 +2624,7 @@
     /* ----- Deploy backups ----- */
     var deployCard = el("div", { class: "card" });
     deployCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Deploy backups")));
-    deployCard.appendChild(el("p", { class: "muted small" }, "Backs up an app's current release, variables and data before a new one is activated. A first deployment is skipped, and a failed backup blocks the activation."));
+    deployCard.appendChild(el("p", { class: "muted small" }, "A failed backup blocks activation. First deployments are not backed up."));
     var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
     var deployPicker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
     var deployKeep = textInput({ type: "number", value: String(deploy.keep) });
@@ -2691,7 +2691,7 @@
     zone.appendChild(controls);
     copy.appendChild(el("h2", null, "Danger zone — delete this app"));
     copy.appendChild(
-      el("p", null, "Deletion removes the app's data, releases, logs, variables, keys and all local backups. Download a backup first if you may need to recover the app.")
+      el("p", null, "Deleting this app also deletes its local backups. Download a copy first if you may need to recover it.")
     );
     var alertSlot = el("div", null);
     copy.appendChild(alertSlot);
@@ -2837,7 +2837,7 @@
         var releases = (body && body.releases) || [];
         updateText(countNote, releases.length ? releases.length + (releases.length === 1 ? " release" : " releases") + ", newest first" : "");
         if (releases.length === 0) {
-          listSlot.appendChild(alertBox("warning", null, "No releases uploaded yet. Upload a ZIP with the Upload release button, then activate it."));
+          listSlot.appendChild(alertBox("warning", null, "No releases yet."));
           return;
         }
         var tableWrap = el("div", { class: "table-wrap releases" });
@@ -2958,12 +2958,9 @@
   async function activateReleaseFlow(app, version, alertSlot, reload, verb) {
     verb = verb || "Activate";
     var rollback = verb === "Rollback";
-    var current = (app.state && app.state.active_version) || null;
     var body = rollback
-      ? el("div", null,
-          alertBox("error", "Rollback does not undo data migrations and may fail.", "v" + version + " will start against the current data, including migrations run by newer releases. To undo a deploy including its data, restore a deploy backup instead."),
-          el("p", { class: "small" }, "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the release starts." + (current ? " If it fails to start, v" + current + " code is restarted once." : "") + " This can take up to about a minute."))
-      : "The app enters maintenance (503 + Retry-After), ordinary requests drain for up to 5 s, then the new release starts against the existing pb_data. If it fails to start, the previous code is restarted once — data and migrations are never rolled back. This can take up to about a minute.";
+      ? alertBox("error", "Rollback changes code, not data.", "v" + version + " will use the current data, including any migrations by newer releases. Restore a deploy backup to roll back data too.")
+      : "The app pauses briefly while the new release starts. If it fails, the previous code is restarted; data and migrations are not rolled back.";
     var confirmed = await confirmDialog({
       title: rollback ? "Roll back to v" + version + "?" : verb + " v" + version + "?",
       body: body,
@@ -2972,7 +2969,7 @@
     });
     if (!confirmed) return;
     while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-    var pending = alertBox("warning", "Activating v" + version + "…", "Waiting for the platform to validate the release. Do not navigate away if you want the result here.");
+    var pending = alertBox("warning", "Activating v" + version + "…", "Activation is running. You can leave this page; check Releases for the result.");
     alertSlot.appendChild(pending);
     try {
       var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/active", {
@@ -3031,7 +3028,7 @@
 
   async function pollActivation(app, version, timeoutError, alertSlot) {
     var attemptId = timeoutError.details && timeoutError.details.attempt_id;
-    var box = alertBox("warning", "Activation is still running on the platform", "The API response deadline passed (504 activation_timeout). Polling GET /active" + (attemptId ? " for attempt " + attemptId : "") + "…");
+    var box = alertBox("warning", "Activation is still running", "Checking for the final result…");
     alertSlot.appendChild(box);
     for (var i = 0; i < 45; i++) {
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
@@ -3053,12 +3050,12 @@
       }
       if (!view.in_progress) {
         box.remove();
-        alertSlot.appendChild(alertBox("warning", "No matching activation record", "The attempt finished without a matching record (it may have expired in preflight). Re-read the app state before retrying."));
+        alertSlot.appendChild(alertBox("warning", "No activation result found", "Check the app state before trying again."));
         return;
       }
     }
     box.remove();
-    alertSlot.appendChild(alertBox("warning", "Still in progress", "Polling stopped after about 90 s and the activation has not reported a final outcome yet. Re-open this app and check the Activation card."));
+    alertSlot.appendChild(alertBox("warning", "Activation is still running", "Check Releases again shortly for the result."));
   }
 
   /* ---------- PocketBase runtime upgrade (D84, host only) ---------- */
@@ -3263,7 +3260,7 @@
     var addVariableBtn = el("button", { type: "button", class: "button primary small" }, "Add variable");
     ordinaryCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Ordinary variables"), el("div", { class: "card-head-actions" }, addVariableBtn)));
     addVariableBtn.addEventListener("click", openAddVariableDialog);
-    ordinaryCard.appendChild(el("p", { class: "muted small" }, "Read by app code via the environment ($os.getenv). Secret values are write-only: reads always return null, so secrets show masked here and must be re-entered to change. Saving applies atomically; a running app restarts at most once and only if an ordinary value changed."));
+    ordinaryCard.appendChild(el("p", { class: "muted small" }, "Apps read variables from their environment. Secrets are write-only; re-enter them to change. Changing ordinary values restarts a running app once."));
     var dirty = new Map();
     var stagedDeletes = new Set();
     var adds = [];
@@ -4152,7 +4149,7 @@
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
     var actions = el("div", { class: "card-head-actions" }, addBtn);
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), actions));
-    card.appendChild(el("p", { class: "muted small" }, "Host-level event notifications, delivered in the background with timeouts and a cooldown — a failed destination never blocks app or API work. Credentials are write-only. Per-app suppression is the PLATFORM_NOTIFY setting on each app's Variables & settings tab (default on)."));
+    card.appendChild(el("p", { class: "muted small" }, "Host-level notifications run in the background. Credentials are write-only; apps can disable delivery in Variables & settings."));
     wrap.appendChild(card);
     var cfg;
     try {
@@ -4352,7 +4349,7 @@
   async function renderHost() {
     markNav("host");
     var page = el("div", null);
-    page.appendChild(pageHeader("Host", "Host-wide settings apply immediately to every app. Limits below are labelled exactly as the API reports them — nothing here is a hard quota unless it says so."));
+    page.appendChild(pageHeader("Host", "Host-wide settings apply to every app. Limits are warnings unless marked hard."));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -4854,9 +4851,9 @@
     listCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Host Admin Keys"), el("div", { class: "card-head-actions" }, newHostKey)));
     listCard.appendChild(el("p", { class: "muted small" }, liveHostKeys.length
       ? liveHostKeys.length + (liveHostKeys.length === 1 ? " key reaches the whole platform." : " keys reach the whole platform.")
-      : "No host key can authenticate right now."));
+      : "No host keys available."));
     if (liveHostKeys.length === 0) {
-      listCard.appendChild(el("p", { class: "muted" }, "No active host keys."));
+      listCard.appendChild(el("p", { class: "muted" }, "No host keys yet."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
       tableWrap.appendChild(buildKeysTable(liveHostKeys, false, canRotate, appOptions));
@@ -4877,11 +4874,11 @@
       appCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "App keys"), el("div", { class: "card-head-actions" }, newAppKey)));
       appCard.appendChild(el("p", { class: "muted small" }, liveAppKeys.length
         ? liveAppKeys.length + (liveAppKeys.length === 1 ? " key reaches only the apps listed." : " keys reach only the apps listed.")
-        : "No app key can authenticate right now."));
+        : "No app keys available."));
       if (liveAppKeys.length === 0) {
         appCard.appendChild(el("p", { class: "muted" }, canCreateApps
           ? "A key with Create apps can make its first app with the API; see the agent guide at /SKILL.md."
-          : "No active app keys."));
+          : "No app keys yet."));
       } else {
         var appTableWrap = el("div", { class: "table-wrap" });
         appTableWrap.appendChild(buildKeysTable(liveAppKeys, false, canRotate, appOptions));
@@ -4895,9 +4892,9 @@
       var deadCard = el("details", { class: "card", id: "revoked-keys" });
       deadCard.appendChild(el("summary", null, el("span", { class: "summary-text" },
         el("strong", null, "Revoked and expired keys (" + deadKeys.length + ")"),
-        el("span", null, "These keys cannot authenticate. Expand to delete a row permanently."))));
+        el("span", null, "These keys cannot authenticate."))));
       var deadBody = el("div", null,
-        el("p", { class: "muted small" }, "A revoked or expired row is kept as an audit stub. Deleting one removes it from this list for good; the key stays invalid either way. Deleting an app removes its keys too."));
+        el("p", { class: "muted small" }, "Deleting a row removes it from this list; it stays invalid either way."));
       var deadWrap = el("div", { class: "table-wrap" });
       deadWrap.appendChild(buildKeysTable(deadKeys, true, canRotate, appOptions));
       deadBody.appendChild(deadWrap);
@@ -5159,7 +5156,7 @@
       expiryWrap.hidden = expirySelect.value !== "at";
     });
     var expiryInput = textInput({ type: "datetime-local" });
-    var expiryWrap = el("div", null, field("Expiry date/time", expiryInput, "Must be in the future and at most 10 years out (the API validates)."));
+    var expiryWrap = el("div", null, field("Expiry date/time", expiryInput, "Choose a future date within 10 years."));
     expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
