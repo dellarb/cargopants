@@ -177,6 +177,14 @@ test("session transport sends CSRF on writes only and logs out via DELETE", asyn
   assert.equal(transport.isAuthenticated(), false);
 });
 
+test("logout clears local state but reports unconfirmed session deletion", async () => {
+  const transport = new api.SessionTransport(async () => { throw new Error("offline"); });
+  transport.csrfToken = "csrf";
+  await assert.rejects(transport.logout(), { code: "network_error" });
+  assert.equal(transport.isAuthenticated(), false);
+  await assert.rejects(transport.logout(), { code: "missing_csrf" });
+});
+
 test("session restore after a reload recovers the CSRF token from discovery", async () => {
   const withSession = () =>
     hostInfo({ via: "session", csrf_token: "csrf-restored", session_expires_at: "2999-01-01T00:00:00Z" });

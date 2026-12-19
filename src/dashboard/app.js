@@ -726,12 +726,13 @@
     try {
       await transport.logout();
     } catch (e) {
-      /* local sign-out proceeds */
+      message = "Sign-out could not be confirmed. Your browser session may still be active.";
     }
     state.authenticated = false;
     state.caller = null;
     updateShell();
-    if (location.hash !== "#/apps" && location.hash !== "") location.hash = "#/apps";
+    // Avoid a hashchange rerender that would immediately erase a logout warning.
+    if (location.hash !== "#/apps" && location.hash !== "") history.replaceState(null, "", "#/apps");
     renderLogin(message || "Signed out.");
   }
 
@@ -2677,7 +2678,7 @@
     zone.appendChild(controls);
     copy.appendChild(el("h2", null, "Danger zone — delete this app"));
     copy.appendChild(
-      el("p", null, "Permanent deletion removes the app's data, releases, logs, variables and keys. The worker is stopped first. This cannot be undone — create a backup first if you might need it. A soft disable (mode: disabled) is not a delete.")
+      el("p", null, "Deletion removes the app's data, releases, logs, variables, keys and all local backups. Download a backup first if you may need to recover the app.")
     );
     var alertSlot = el("div", null);
     copy.appendChild(alertSlot);
@@ -2694,7 +2695,7 @@
     deleteBtn.addEventListener("click", function () {
       confirmDialog({
         title: "Permanently delete " + app.id + "?",
-        body: el("div", null, el("p", null, "This is irreversible. The app directory, its platform rows and its keys will be removed. If anything fails part-way, the error stays visible here and the cleanup is finished at the next platform start.")) ,
+        body: el("div", null, el("p", null, "This permanently removes the app, its keys and all local backups. Only a copy saved elsewhere can be used for recovery.")) ,
         confirmLabel: "Delete permanently",
         danger: true,
         action: async function () {

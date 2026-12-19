@@ -431,11 +431,8 @@
 
   SessionTransport.prototype.logout = async function () {
     try {
-      if (this.csrfToken) {
-        await this.request(SESSION_CURRENT_PATH, { method: "DELETE" });
-      }
-    } catch (e) {
-      // Local sign-out proceeds even if the server already forgot the session.
+      if (!this.csrfToken) throw new ApiError(0, "missing_csrf", "Cannot confirm sign-out");
+      await this.request(SESSION_CURRENT_PATH, { method: "DELETE" });
     } finally {
       this.clear();
     }

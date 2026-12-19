@@ -499,9 +499,9 @@ async function main() {
     const response = await rejection;
     assert.equal(response.status(), 422);
     assert.equal((await response.json()).error.code, "missing_variables");
-    // Chromium logs this deliberate rejection. Account for exactly that line.
+    // Match exactly the rejected response. HTTP/2 has no reason phrase.
     assert.deepEqual(consoleErrors.slice(before), [
-      "Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)",
+      "Failed to load resource: the server responded with a status of 422 (" + response.statusText() + ")",
     ]);
     consoleErrors.pop();
     await page.getByRole("button", { name: "Create variables" }).click();
@@ -1452,10 +1452,12 @@ async function main() {
     const arm = page.getByRole("button", { name: "Arm deletion" });
     await typed.fill("notes");
     assert.equal(await arm.isDisabled(), true, "wrong ID must not arm deletion");
+    assert.match(await page.locator(".danger-zone").innerText(), /Download a backup first/);
     await typed.fill("notes-copy");
     assert.equal(await arm.isDisabled(), false);
     await arm.click();
     await page.locator(".modal").waitFor();
+    assert.match(await page.locator(".modal").innerText(), /all local backups/);
     await page.locator(".modal .button.danger").click();
     await page.locator(".app-row").filter({ hasText: "notes-copy" }).waitFor({ state: "detached", timeout: 30000 });
     await assertNoPersistentCredentials();
@@ -1804,6 +1806,22 @@ async function main() {
       await page.screenshot({ path: path.join(evidenceDir, "after-" + kind + "-expiry.png") });
     });
   }
+
+  await step("a refused logout warns that the browser session may still be active", async () => {
+    const path = "**/api/v1/sessions/current";
+    await page.route(path, route => route.fulfill({ status: 403, json: { error: { code: "forbidden" } } }));
+    allowHttpErrors = true;
+    try {
+      await page.locator("#logout-button").click();
+      await page.getByText(/Sign-out could not be confirmed/).waitFor();
+      assert.ok((await context.cookies()).some(c => c.name === cookieName));
+    } finally {
+      await page.unroute(path);
+      allowHttpErrors = false;
+    }
+    await page.reload();
+    await page.locator("#logout-button").waitFor();
+  });
 
   await step("sign out ends the session server-side: cookie cleared, replayed cookie refused", async () => {
     const before = (await context.cookies()).find((c) => c.name === cookieName);
