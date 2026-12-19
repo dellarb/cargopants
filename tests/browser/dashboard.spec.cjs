@@ -353,7 +353,7 @@ async function main() {
   await step("provision an empty app through the UI", async () => {
     assert.equal(await page.locator("#create-app, #import-app").count(), 0);
     await page.getByRole("button", { name: "New app" }).click();
-    await page.getByText(/stores this login encrypted/).waitFor();
+    await page.getByText(/Stored encrypted for PocketBase Admin access/).waitFor();
     const form = page.getByRole("dialog");
     await form.getByLabel(/App ID/).fill("notes");
     // A fresh install has no app base, so the generated name hangs off the management
@@ -533,7 +533,7 @@ async function main() {
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
     // v1.0.0 served before: Rollback, danger-styled, warning that migrations are not undone.
     const priorRow = page.getByRole("row").filter({ hasText: "v1.0.0" });
-    const rollbackBtn = priorRow.getByRole("button", { name: "Rollback" });
+    const rollbackBtn = priorRow.getByRole("button", { name: "Rollback v1.0.0", exact: true });
     await rollbackBtn.waitFor();
     const olderStagedRow = page.getByRole("row").filter({ hasText: "v1.0.5" });
     await olderStagedRow.getByRole("button", { name: "Rollback" }).waitFor();
@@ -1038,6 +1038,12 @@ async function main() {
     await tokenInput.waitFor();
     const token = await tokenInput.inputValue();
     assert.ok(token.length > 20, "token should be shown in the create response");
+    await dialog.getByRole("button", { name: "Copy key", exact: true }).click();
+    await dialog.getByRole("status").filter({ hasText: /^Key copied\.$/ }).waitFor();
+    assert.ok(await tokenInput.evaluate(async (input) => {
+      if (navigator.clipboard) return (await navigator.clipboard.readText()) === input.value;
+      return input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    }), "the copied key matches the issued token");
     // Copy agent instructions: the exact management URL and intended scope, never the token.
     const agentBtn = dialog.getByRole("button", { name: "Copy agent instructions" });
     await agentBtn.waitFor();
@@ -1334,7 +1340,7 @@ async function main() {
     assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");
     assert.equal(await dialog.getByLabel(/^Data/).isChecked(), true, "data default on");
     assert.equal(await dialog.getByLabel("Download when done").isChecked(), true);
-    assert.match(await dialog.innerText(), /not encrypted/);
+    assert.match(await dialog.innerText(), /Archives are unencrypted/);
     const downloadPromise = page.waitForEvent("download");
     await dialog.getByRole("button", { name: "Create backup" }).click();
     const download = await downloadPromise;
@@ -1453,7 +1459,7 @@ async function main() {
     const arm = page.getByRole("button", { name: "Arm deletion" });
     await typed.fill("notes");
     assert.equal(await arm.isDisabled(), true, "wrong ID must not arm deletion");
-    assert.match(await page.locator(".danger-zone").innerText(), /Download a backup first/);
+    assert.match(await page.locator(".danger-zone").innerText(), /deletes its local backups\. Download a copy first/);
     await typed.fill("notes-copy");
     assert.equal(await arm.isDisabled(), false);
     await arm.click();

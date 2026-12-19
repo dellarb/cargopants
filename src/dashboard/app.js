@@ -316,6 +316,10 @@
       /* fall through to the selection path */
     }
     try {
+      if (fallbackNode instanceof HTMLInputElement) {
+        fallbackNode.select();
+        return document.execCommand("copy");
+      }
       var range = document.createRange();
       range.selectNodeContents(fallbackNode);
       var selection = window.getSelection();
@@ -1199,7 +1203,7 @@
   function openCreateAppDialog(onCreated) {
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
-    var hostInput = textInput({ placeholder: "optional custom hostnames, comma-separated" });
+    var hostInput = textInput({ placeholder: "notes.example.org" });
     var modeSelect = selectInput([
       { value: "on-demand", label: "on-demand (wake on request, default)" },
       { value: "always-on", label: "always-on" },
@@ -1213,11 +1217,11 @@
     var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
     var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
     var modal = formDialog({
-      title: "Provision a new empty app",
+      title: "Create app",
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
-        el("p", { class: "muted small" }, "The app starts serving after its first release is activated."),
+        el("p", { class: "muted small" }, "Deploy the first release to start serving requests."),
         alertSlot,
         el("div", { class: "form-grid" },
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
@@ -1763,9 +1767,8 @@
         facts.appendChild(item);
         return item;
       }
-      fact("Release",
-        st.active_version ? el("span", { class: "mono" }, st.active_version) : el("span", { class: "muted" }, "no active release"),
-        "Active release");
+      fact("Active release",
+        st.active_version ? el("span", { class: "mono" }, st.active_version) : el("span", { class: "muted" }, "None"));
       var pb = el("span", { class: "fact-value" }, el("span", { class: "mono" }, a.pocketbase || "—"));
       if (isHostCaller() && api.newerRuntimes(state.pocketbaseVersions, a.pocketbase).length) {
         var upgradeBtn = el("button", { type: "button", class: "button small ghost fact-action" }, "Upgrade PocketBase");
@@ -2818,7 +2821,7 @@
             headers: note ? { "X-Release-Notes": note } : {},
           });
           var rel = uploaded && uploaded.release;
-          toast("success", uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet.");
+          alertSlot.replaceChildren(alertBox("success", null, uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet."));
           await loadReleases();
         },
       });
@@ -2923,6 +2926,7 @@
     if (verb) {
       var rollback = verb === "Rollback";
       var activateBtn = el("button", { type: "button", class: "button small " + (rollback ? "danger" : "primary") }, verb);
+      activateBtn.setAttribute("aria-label", verb + " v" + rel.version);
       if (rel.runnable === false) {
         activateBtn.disabled = true;
         activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
@@ -2947,8 +2951,6 @@
         });
       });
       actionRow.appendChild(deleteBtn);
-    } else {
-      actionRow.appendChild(badge("serving", "ok"));
     }
     actions.appendChild(actionRow);
     return el("tr", null, versionCell, details, runtime, variables, uploaded, sizeCell, actions);
@@ -2978,7 +2980,6 @@
       });
       pending.remove();
       alertSlot.appendChild(alertBox("success", "Outcome: " + (result && result.outcome), "Attempted v" + version + ", now active: " + (result && result.active_version ? "v" + result.active_version : "none") + "."));
-      toast("success", "Activation outcome: " + (result && result.outcome));
     } catch (err) {
       pending.remove();
       if (err && err.code === "activation_timeout") {
@@ -5256,24 +5257,16 @@
     function showTokenOnce(currentToken, keyScope) {
       var box = el("div", { class: "token-box" });
       box.appendChild(el("strong", null, "New key token — shown once"));
-      box.appendChild(el("p", { class: "small" }, "Copy it into your credential store now. It cannot be retrieved again (only its hash is stored)."));
+      box.appendChild(el("p", { class: "small" }, "Save this key now. You can’t retrieve it later."));
       var tokenInput = textInput({ value: currentToken });
       tokenInput.readOnly = true;
       tokenInput.setAttribute("aria-label", "New key token (shown once)");
-      var copyBtn = el("button", { type: "button", class: "button small" }, "Copy");
+      var copyStatus = el("div", { class: "small", role: "status" });
+      var copyBtn = el("button", { type: "button", class: "button small primary" }, "Copy key");
       copyBtn.addEventListener("click", async function () {
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(currentToken);
-            toast("success", "Token copied.");
-          } else {
-            tokenInput.select();
-            toast("error", "Clipboard unavailable — copy the selected token manually.");
-          }
-        } catch (e) {
-          tokenInput.select();
-          toast("error", "Copy failed — copy the selected token manually.");
-        }
+        copyStatus.textContent = await copyToClipboard(currentToken, tokenInput)
+          ? "Key copied."
+          : "Copy failed. Copy the selected key manually.";
       });
       var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
       dismissBtn.addEventListener("click", function () {
@@ -5282,19 +5275,20 @@
         dialog.close();
       });
       box.appendChild(tokenInput);
-      box.appendChild(el("div", { class: "row" }, copyBtn, dismissBtn));
+      box.appendChild(el("div", { class: "row" }, copyBtn, dismissBtn, copyStatus));
       // First-run instructions for an agent: the management URL and the scope this key
       // was just given, never the token. Shown after Create (an edit has no token and
       // nothing to hand over), with the text visible so it is easy to read or copy.
       if (!editing && isAppKey) {
-        var note = el("p", { class: "small" }, "Copy agent instructions — the management URL and this key's scope, never the key itself.");
+        var note = el("p", { class: "small" }, "Agent instructions include the management URL and scope, but no key.");
         var pre = el("pre", { class: "agent-instructions" });
         pre.textContent = api.agentInstructions(window.location.origin, keyScope);
         var copyAgentBtn = el("button", { type: "button", class: "button small" }, "Copy agent instructions");
         copyAgentBtn.addEventListener("click", async function () {
           // A failed copy leaves the text selected so it can be copied by hand.
-          if (await copyToClipboard(pre.textContent, pre)) toast("success", "Agent instructions copied (no key in them).");
-          else toast("error", "Copy failed — the instructions are selected; copy them manually.");
+          copyStatus.textContent = await copyToClipboard(pre.textContent, pre)
+            ? "Instructions copied without the key."
+            : "Copy failed. Copy the selected instructions manually.";
         });
         box.appendChild(el("div", { class: "agent-instructions-box" }, note,
           // A plain row: the generic .details-box is the JSON viewer's box.
