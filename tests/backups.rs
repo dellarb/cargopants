@@ -292,6 +292,43 @@ fn trusted_variable(c: &rusqlite::Connection, app: &str, name: &str) -> Option<S
     .flatten()
 }
 
+#[tokio::test]
+async fn check_limits_scans_only_on_request_without_creating_an_archive() {
+    let h = Harness::new().await;
+    let data = deployed(&h, "alpha", "1.0.0", "marker").await;
+    let key = admin_key(&h, &["alpha"]).await;
+    let check = || {
+        h.api(
+            "POST",
+            "/api/v1/apps/{id}/backups/check",
+            "/api/v1/apps/alpha/backups/check",
+            Some(&key),
+            None,
+        )
+    };
+    let before = view(&h, "alpha").await;
+    let (status, _, stats) = check().await;
+    assert_eq!(status, StatusCode::OK, "{stats}");
+    assert!(stats["files"].as_u64().unwrap() >= 3);
+    assert!(stats["entries"].as_u64() > stats["files"].as_u64());
+    assert!(stats["total_bytes"].as_u64() > stats["largest_file_bytes"].as_u64());
+    let large = data.join("large");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len((1 << 30) + 1)
+        .unwrap();
+    assert_eq!(check().await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    std::fs::remove_file(&large).unwrap();
+    std::os::unix::fs::symlink("/", &large).unwrap();
+    assert_eq!(check().await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    std::fs::remove_file(&large).unwrap();
+    h.p.storage_floor
+        .store(u64::MAX, std::sync::atomic::Ordering::Release);
+    assert_eq!(check().await.0, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(view(&h, "alpha").await["backups"], before["backups"]);
+    assert_eq!(read_data(&data).0, "marker");
+}
+
 async fn admin_key(h: &Harness, apps: &[&str]) -> String {
     let scoped: Vec<Value> = apps
         .iter()

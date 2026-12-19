@@ -666,6 +666,10 @@ operation on the same app is running: wait and re-read state.
   app shows `health: degraded`, outbound fails closed and the worker is not
   restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through
   their public hostnames like any internet site.
+- **Before a full backup**, optionally call `POST /api/v1/apps/{id}/backups/check`
+  without a body (host or Administer). A 200 reports current file and entry counts,
+  total and largest file bytes. 413 means a tree or size limit, 507 means low space.
+  This live estimate neither stops the app nor guarantees the archive will fit.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
   hostname (`403 forbidden`). The host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any

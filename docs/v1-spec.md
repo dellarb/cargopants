@@ -485,6 +485,8 @@ GET    /api/v1/apps/{id}/logs
 
 ## 7. Local backups and same-app restore (D59 extension, D83 policy)
 
+**Check limits** estimates full backup eligibility on request without stopping the worker (D106).
+
 This extension extends V1 with platform-owned local backups. It adds no second
 service, mount, package, daemon or remote backend, and it does not become a
 recovery engine.

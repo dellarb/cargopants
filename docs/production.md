@@ -368,6 +368,10 @@ archive is a plain ZIP under `/data/backups` on the existing bind mount.
   own count, and manual archives are never pruned; older ones are deleted only
   after a new archive has been written and verified. Deleting or disabling a
   schedule keeps what it made. The Backups page shows the total storage used.
+- **Check limits.** On an app’s Backups tab, choose **Check limits** to
+  estimate the full backup from live data and release files. This checks
+  available disk space without stopping the app. Generated metadata and
+  credentials add overhead. Files can change before the actual backup.
 - **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
   1 GiB per file, and every write must leave the host free-space floor
   (host setting `storage_floor_bytes`) plus the measured data size free. Data above the

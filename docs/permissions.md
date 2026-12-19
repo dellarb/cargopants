@@ -92,6 +92,7 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/backup-deploy | – | ✓ | – | 11 | change the deploy backup policy; host only (D83) | |
 | GET | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | this app's history and the read-only policies that apply to it (D83) | administer_app |
 | POST | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | manual archive now, variables, data and notes optional (D80, D83) | administer_app |
+| POST | /api/v1/apps/{id}/backups/check | – | ✓ | ✓ | 11 | live archive limits and space check (D106) | administer_app |
 | POST | /api/v1/apps/{id}/backups/import | – | ✓ | ✓ | 11 | attach an uploaded archive of this app to its backups; nothing restored (D93) | administer_app |
 | PATCH | /api/v1/apps/{id}/backups/{backup} | – | ✓ | ✓ | 11 | edit notes, database only (D83) | administer_app |
 | GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | ✓ | 11 | streams the private plaintext ZIP including selected credentials (D80) | administer_app |

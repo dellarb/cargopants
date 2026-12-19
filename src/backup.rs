@@ -979,24 +979,15 @@ fn archive_write_failed() -> Failure {
     Failure::new("the archive could not be written")
 }
 
-/// Stream the archive into a private incoming file and publish it atomically.
-/// Runs on the blocking pool: it reads `pb_data/` and `release/` straight from the (stopped)
-/// app tree without making a temporary data copy.
-#[allow(clippy::too_many_arguments)]
-fn build_archive(
+/// D106: share the writer's initial limits and space check. No file contents
+/// are read during a live check, and the writer always repeats it offline.
+fn scan_backup(
     p: &Platform,
-    app: &str,
-    release_version: &str,
-    trigger: Trigger,
-    scope: Scope,
-    capture: Capture,
     data: &Path,
     release_dir: &Path,
+    scope: Scope,
     deadline: Instant,
-) -> Result<Built, Failure> {
-    p.backups.create_root().map_err(io_error)?;
-    let dir = p.backups.dir(app, trigger);
-    p.backups.create_dir(&dir).map_err(io_error)?;
+) -> Result<Vec<archive::SnapshotEntry>, Failure> {
     // Enumerate first: the bound is checked before any byte is written.
     let mut entries = Vec::new();
     if scope.data {
@@ -1022,14 +1013,88 @@ fn build_archive(
             total
         )));
     }
-    let floor = |e: ApiError| {
-        Failure::space(format!(
-            "the backup would breach the host floor: {}",
-            e.message
-        ))
-    };
     p.check_physical_space(total.saturating_add((entries.len() as u64 + 8) * BLOCK))
-        .map_err(floor)?;
+        .map_err(space_failure)?;
+    Ok(entries)
+}
+
+fn space_failure(e: ApiError) -> Failure {
+    Failure::space(format!(
+        "the backup would breach the host floor: {}",
+        e.message
+    ))
+}
+
+pub async fn check(
+    State(p): State<Arc<Platform>>,
+    AppPath(id): AppPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let app = p.app_row(&id).await?;
+    let rt = p.runtime_for(&id, app.port);
+    let Ok(op) = rt.op_lock.clone().try_lock_owned() else {
+        return Err(p.busy(&id).await);
+    };
+    let app = p.app_row(&id).await?;
+    let Some(version) = app.active_version.filter(|_| app.lifecycle == "deployed") else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "app_undeployed",
+            "activate a release before checking a backup",
+        ));
+    };
+    let permit = p.upload_slots.clone().try_acquire_owned().map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capacity",
+            "all archive slots are busy",
+        )
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let _guards = (op, permit);
+        let release = p
+            .release_path(&id, &version)
+            .map_err(|e| ApiError::internal("active release", e))?;
+        let data = p.app_dir(&id).join("pb_data");
+        let entries = scan_backup(
+            &p,
+            &data,
+            &release,
+            FULL,
+            Instant::now() + Duration::from_secs(30),
+        )
+        .map_err(failure_error)?;
+        let sizes = entries.iter().filter_map(|entry| entry.size);
+        Ok(Json(json!({
+            "entries": entries.len(),
+            "files": sizes.clone().count(),
+            "total_bytes": sizes.clone().sum::<u64>(),
+            "largest_file_bytes": sizes.max().unwrap_or(0),
+        })))
+    })
+    .await
+    .map_err(|e| ApiError::internal("backup check", e))?
+}
+
+/// Stream the archive into a private incoming file and publish it atomically.
+/// Runs on the blocking pool: it reads `pb_data/` and `release/` straight from the (stopped)
+/// app tree without making a temporary data copy.
+#[allow(clippy::too_many_arguments)]
+fn build_archive(
+    p: &Platform,
+    app: &str,
+    release_version: &str,
+    trigger: Trigger,
+    scope: Scope,
+    capture: Capture,
+    data: &Path,
+    release_dir: &Path,
+    deadline: Instant,
+) -> Result<Built, Failure> {
+    p.backups.create_root().map_err(io_error)?;
+    let dir = p.backups.dir(app, trigger);
+    p.backups.create_dir(&dir).map_err(io_error)?;
+    let entries = scan_backup(p, data, release_dir, scope, deadline)?;
+    let count = entries.iter().filter(|e| e.size.is_some()).count() as i64;
     // 64 lowercase hex characters: the archive's immutable, unguessable identity.
     let id = crypto::random_hex::<32>();
     let incoming = Incoming(
@@ -1050,7 +1115,7 @@ fn build_archive(
         if Instant::now() >= deadline {
             return Err(Failure::new("the backup exceeded its time limit"));
         }
-        p.check_physical_space(BLOCK).map_err(floor)?;
+        p.check_physical_space(BLOCK).map_err(space_failure)?;
         match entry.size {
             Some(size) => {
                 zip.start_file(&entry.name, options)
@@ -1076,7 +1141,7 @@ fn build_archive(
     ] {
         let Some(bytes) = bytes else { continue };
         p.check_physical_space(bytes.len() as u64 + BLOCK)
-            .map_err(floor)?;
+            .map_err(space_failure)?;
         zip.start_file(name, options)
             .map_err(|_| archive_write_failed())?;
         zip.write_all(bytes).map_err(|_| archive_write_failed())?;
@@ -1106,7 +1171,7 @@ fn build_archive(
         return Err(Failure::too_large("the backup metadata exceeds its bound"));
     }
     p.check_physical_space(bytes.len() as u64 + BLOCK)
-        .map_err(floor)?;
+        .map_err(space_failure)?;
     zip.start_file(crate::naming::BACKUP_METADATA_FILE, options)
         .map_err(|_| archive_write_failed())?;
     zip.write_all(&bytes).map_err(|_| archive_write_failed())?;

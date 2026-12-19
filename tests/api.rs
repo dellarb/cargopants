@@ -666,6 +666,7 @@ async fn app_set_keys_keep_each_app_duty_separate() {
         ("POST", "/api/v1/apps", Some(json!({"id": "echo"}))),
         ("DELETE", "/api/v1/apps/alpha?confirm=alpha", None),
         ("POST", "/api/v1/apps/alpha/backups", Some(json!({}))),
+        ("POST", "/api/v1/apps/alpha/backups/check", None),
         ("GET", "/api/v1/apps/alpha/backups", None),
         (
             "GET",

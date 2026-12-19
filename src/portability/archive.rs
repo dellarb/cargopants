@@ -238,6 +238,20 @@ pub(crate) fn list_tree(
     name: String,
     deadline: Instant,
 ) -> Result<(), ApiError> {
+    visit(source, source, entries, name, deadline)
+}
+
+// A live check must never follow a directory swapped for a symlink after stat.
+// Pin each directory while visiting its children. Keep the original path for
+// the stopped-worker writer, which opens files only after enumeration.
+fn visit(
+    source: &Path,
+    original: &Path,
+    entries: &mut Vec<SnapshotEntry>,
+    name: String,
+    deadline: Instant,
+) -> Result<(), ApiError> {
+    use std::os::fd::AsRawFd;
     check_deadline(deadline)?;
     if entries.len() >= LIMITS.entries - 2 {
         return Err(limit("too many archive entries"));
@@ -261,17 +275,27 @@ pub(crate) fn list_tree(
     path(archive_name.as_bytes()).map_err(archive_issue)?;
     entries.push(SnapshotEntry {
         name: name.clone(),
-        source: source.into(),
+        source: original.into(),
         size,
     });
     if size.is_none() {
-        for entry in io(fs::read_dir(source))? {
+        let dir = io(File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(source))?;
+        for entry in io(fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())))? {
             let entry = io(entry)?;
             let child = entry.file_name();
             let child = child
                 .to_str()
                 .ok_or_else(|| invalid("a snapshot path is not UTF-8"))?;
-            list_tree(&entry.path(), entries, format!("{name}/{child}"), deadline)?;
+            visit(
+                &entry.path(),
+                &original.join(child),
+                entries,
+                format!("{name}/{child}"),
+                deadline,
+            )?;
         }
     }
     Ok(())

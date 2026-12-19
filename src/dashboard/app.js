@@ -722,30 +722,34 @@
     updateShell();
   }
 
-  async function signOut(message) {
+  async function signOut(retry) {
+    var failed = false;
     try {
-      await transport.logout();
+      // A failed DELETE clears the in-memory CSRF token. Recover it from
+      // the cookie on retry. A lost response may mean logout already won.
+      if (!retry || await transport.restore()) await transport.logout();
     } catch (e) {
-      message = "Sign-out could not be confirmed. Your browser session may still be active.";
+      failed = true;
+      transport.clear();
     }
     state.authenticated = false;
     state.caller = null;
     updateShell();
     // Avoid a hashchange rerender that would immediately erase a logout warning.
     if (location.hash !== "#/apps" && location.hash !== "") history.replaceState(null, "", "#/apps");
-    renderLogin(message || "Signed out.");
+    renderLogin(failed ? "Sign-out could not be confirmed. Your browser session may still be active." : "Signed out.", failed);
   }
 
   logoutBtn.addEventListener("click", function () {
     setBusy(logoutBtn, true, "Signing out…");
-    signOut("Signed out.").then(function () {
+    signOut(false).then(function () {
       setBusy(logoutBtn, false);
     });
   });
 
   /* ---------- Login ---------- */
 
-  function renderLogin(message) {
+  function renderLogin(message, retryLogout) {
     closeModal();
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
@@ -768,6 +772,15 @@
     var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "host key token" });
     keyInput.setAttribute("aria-label", "Host key");
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Sign in");
+    if (retryLogout) {
+      var retry = el("button", { type: "button", class: "button small" }, "Retry sign-out");
+      retry.addEventListener("click", function () {
+        setBusy(retry, true, "Signing out…");
+        submitBtn.disabled = true;
+        signOut(true);
+      });
+      errorSlot.firstChild.appendChild(retry);
+    }
     var form = el("form", null, field("Host key", keyInput), submitBtn);
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
@@ -1204,7 +1217,7 @@
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
-        el("p", { class: "muted small" }, "No worker runs afterwards; the hostname answers 503 until a release is activated. Optionally supply a PocketBase superuser for native dashboard access."),
+        el("p", { class: "muted small" }, "The app starts serving after you activate a release."),
         alertSlot,
         el("div", { class: "form-grid" },
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
@@ -1212,7 +1225,7 @@
           el("div", { class: "full" }, field("Mode", modeSelect)),
           versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
           el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
-          field("Initial superuser password", pwInput),
+          field("Initial superuser password", pwInput, "The platform stores this login encrypted for one-click PocketBase Admin access."),
           field("Repeat password", pw2Input)),
       ],
       action: async function () {
@@ -2219,7 +2232,8 @@
     var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/backups";
     var createBtn = el("button", { type: "button", class: "button primary small" }, "Create backup");
     var importBtn = el("button", { type: "button", class: "button small" }, "Import");
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backups"), el("div", { class: "card-head-actions" }, createBtn, importBtn)));
+    var checkBtn = el("button", { type: "button", class: "button small" }, "Check limits");
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backups"), el("div", { class: "card-head-actions" }, checkBtn, createBtn, importBtn)));
     var alertSlot = el("div", null);
     var policySlot = el("div", null);
     var tableSlot = el("div", null);
@@ -2294,6 +2308,20 @@
       });
     }
 
+    checkBtn.addEventListener("click", async function () {
+      setBusy(checkBtn, true, "Checking…");
+      alertSlot.replaceChildren();
+      try {
+        var scan = await transport.request(base + "/check", { method: "POST" });
+        alertSlot.replaceChildren(alertBox("success", "Current files fit the backup limits and available space.",
+          scan.files + " files · " + scan.entries + " entries · " + api.formatBytes(scan.total_bytes) +
+          " total · " + api.formatBytes(scan.largest_file_bytes) + " largest file"));
+      } catch (err) {
+        alertSlot.replaceChildren(errorAlert(err));
+      } finally {
+        setBusy(checkBtn, false);
+      }
+    });
     createBtn.addEventListener("click", openCreate);
     importBtn.addEventListener("click", function () { openAppImportDialog(app, load); });
     load();

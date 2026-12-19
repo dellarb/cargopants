@@ -353,6 +353,7 @@ async function main() {
   await step("provision an empty app through the UI", async () => {
     assert.equal(await page.locator("#create-app, #import-app").count(), 0);
     await page.getByRole("button", { name: "New app" }).click();
+    await page.getByText(/stores this login encrypted/).waitFor();
     const form = page.getByRole("dialog");
     await form.getByLabel(/App ID/).fill("notes");
     // A fresh install has no app base, so the generated name hangs off the management
@@ -1328,6 +1329,8 @@ async function main() {
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("link", { name: "notes", exact: true }).waitFor();
     const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
+    await card.getByRole("button", { name: "Check limits" }).click();
+    await card.getByText(/Current files fit the backup limits/).waitFor();
     await card.getByRole("button", { name: "Create backup" }).click();
     const dialog = page.getByRole("dialog");
     assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");
@@ -1819,6 +1822,12 @@ async function main() {
       await page.unroute(path);
       allowHttpErrors = false;
     }
+    await page.getByRole("button", { name: "Retry sign-out" }).click();
+    await page.getByText("Signed out.", { exact: true }).waitFor();
+    assert.equal((await context.cookies()).some(c => c.name === cookieName), false);
+    await page.locator('input[type="password"]').first().fill(hostKey);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.locator("#logout-button").waitFor();
     await page.reload();
     await page.locator("#logout-button").waitFor();
   });

@@ -138,6 +138,7 @@ class RealFilesPass(unittest.TestCase):
         # D83: no new permission; Administer (D69) covers every backup operation of the app.
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in [("GET", "/api/v1/apps/{id}/backups"), ("POST", "/api/v1/apps/{id}/backups"),
+                    ("POST", "/api/v1/apps/{id}/backups/check"),
                     ("POST", "/api/v1/apps/{id}/backups/import"),
                     ("PATCH", "/api/v1/apps/{id}/backups/{backup}"),
                     ("GET", "/api/v1/apps/{id}/backups/{backup}/download"),
