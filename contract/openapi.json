@@ -2765,7 +2765,7 @@
         ],
         "operationId": "getBackupDestination",
         "summary": "The backup destination (D106). Host only.",
-        "description": "Local ZIP by default. Only the storage type and presence of saved settings\nare returned. PATCH can select saved settings or replace all remote fields.\nThe host verifies the repository and initializes a missing repository on\nfirst configuration. Local ZIP retains the settings unless clear is true.\nThere is no automatic fallback. Retention is independent per repository.\n",
+        "description": "Local ZIP by default. Only the storage type and presence of saved settings\nare returned. PATCH can select saved settings or replace all remote fields.\nThe host verifies the repository and initializes a missing repository on\nfirst configuration. Local ZIP retains the settings unless clear is true.\nFast deploy with ZIP fallback (D107) is off by default. When enabled, a durable\ncapture gates activation and the upload runs afterwards. Only deploy backups\nfall back to a verified local ZIP. Retention is independent per repository.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -2852,7 +2852,7 @@
         ],
         "operationId": "getBackupDeployPolicy",
         "summary": "The deploy backup policy (D83). Host only.",
-        "description": "One host policy. Default: enabled, every app, three kept per app. Before\nan app that already has a release is activated, a backup of the pair about\nto be replaced (core, variables and data) is taken and activation is\nblocked if it fails. The first deployment is skipped.\n",
+        "description": "One host policy. Default: enabled, every app, three kept per app. Before\nan app that already has a release is activated, a backup of the pair about\nto be replaced (core, variables and data) is taken and activation is\nblocked if it fails. With fast deploy enabled, only staging must succeed\nbefore promotion (D107). The first deployment is skipped.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -7709,12 +7709,17 @@
         "additionalProperties": false,
         "required": [
           "storage",
-          "configured"
+          "configured",
+          "fast_deploy"
         ],
         "properties": {
           "configured": {
             "type": "boolean",
             "description": "Remote settings are saved."
+          },
+          "fast_deploy": {
+            "type": "boolean",
+            "description": "Saved Remote Restic preference. Effective only for remote deploy backups."
           },
           "storage": {
             "type": "string",
@@ -7753,6 +7758,10 @@
               "storage": {
                 "type": "string",
                 "const": "remote_restic"
+              },
+              "fast_deploy": {
+                "type": "boolean",
+                "description": "Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection."
               }
             }
           },
@@ -7776,6 +7785,10 @@
               "storage": {
                 "type": "string",
                 "const": "remote_restic"
+              },
+              "fast_deploy": {
+                "type": "boolean",
+                "description": "Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection."
               },
               "repository_url": {
                 "type": "string",
@@ -7870,6 +7883,7 @@
           "short_id",
           "app_id",
           "storage",
+          "deploy_state",
           "type",
           "schedule_id",
           "notes",
@@ -7900,7 +7914,20 @@
               "local_zip",
               "remote_restic"
             ],
-            "description": "Destination at capture time (D106)."
+            "description": "Actual storage or intended destination while staged."
+          },
+          "deploy_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "pending",
+              "failed",
+              "fallback",
+              null
+            ],
+            "description": "D107. Pending and failed captures have provisional IDs and no archive actions. Fallback is a verified local ZIP. Other completed backups return null."
           },
           "short_id": {
             "type": "string",

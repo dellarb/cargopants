@@ -58,7 +58,7 @@ establish compatibility with all container profiles.
    releases. Save external credentials separately. Reserve host IDs
    30000–59999 (or their namespace mappings) for the app identities.
 2. Upgrade image and Compose together. The current platform DB schema
-   is 23. Migration 23 records the repository for each remote snapshot.
+   is 24. Migration 24 tracks staged deploy captures and ZIP fallbacks. Migration 23 records the repository for each remote snapshot.
    Existing backups remain local ZIPs and require no changes. Schema 7 assigns stable app IDs in creation order (D49); schema
    8 (D51) copies every app's existing hostname into the routing table as
    its primary, so no URL stops working, then adds each app's generated
@@ -87,7 +87,7 @@ establish compatibility with all container profiles.
 3. For rollback stop the new service and restore the complete pre-upgrade
    snapshot and matching credentials before starting the old image with
    its original Compose file. A binary older than the database refuses
-   to start against it (the current schema is 23), so there is no
+   to start against it (the current schema is 24), so there is no
    downgrade in place: hostnames, backups, key scopes and every other
    post-upgrade change exist only in the new DB and are lost by the
    restore (apps then answer on the single hostname they had before D51).
@@ -435,7 +435,7 @@ Manual and scheduled captures pause the worker only through staging. The
 gateway resumes prior service while holding the app operation lock through
 upload. Restic reads the private staged files directly, including the release,
 manifest and selected data and variables. Reserve space for the full stage.
-Restoring needs space for a temporary ZIP and the extracted tree. A required
+Restoring needs space for a temporary ZIP and the extracted tree. By default a required
 deploy backup waits for successful upload before promotion. Failure triggers
 the existing backup alert if subscribed, without a local fallback. An interrupted
 or partial upload may leave an unrecorded snapshot. Inspect it before use.
@@ -447,6 +447,32 @@ deduplication. Deleting a snapshot uses `restic forget`. Schedule repository
 maintenance (`restic check` and `restic prune`) separately to check integrity and
 reclaim unreferenced storage. Deleting an app removes its local history and
 ZIPs but leaves remote snapshots available for independent recovery.
+
+### Fast deploy with ZIP fallback (D107)
+
+Under **Backups → Change destination → Remote Restic**, enable **Fast deploy
+with ZIP fallback** to move upload time out of the deployment. This is off
+on new and upgraded hosts. It applies only when deploy backups are enabled.
+Manual and scheduled backups still use the selected destination without fallback.
+
+Promotion waits for a private, synced copy of the stopped app and its history
+record. A capture failure blocks promotion. After activation or reversion,
+the gateway uploads those files directly to Restic. Until upload succeeds,
+**losing this host can lose the backup**. Reserve space for the plaintext
+stage and a full ZIP at the same time, including any concurrent captures.
+
+Refresh Backups to check a pending upload. If upload fails, the gateway
+sends the subscribed backup failure alert and saves a verified **Local ZIP**
+marked **Remote fallback**. Use the usual ZIP restore and download actions.
+Local rotation applies. The running release and destination setting stay
+unchanged. There is no automatic re-upload.
+
+On restart the gateway converts unfinished captures to ZIPs, even when the
+repository is unavailable. An interrupted upload may have left a snapshot
+outside local history. If ZIP publication also fails, check the failure alert,
+keep the app and its private `<data>/backups/<app>/pre_activation/<id>.stage`
+directory intact, correct disk space or write access, restart the gateway and
+verify the ZIP appears. Deleting the app removes its staged files too.
 
 ### Recover an app on a fresh host
 

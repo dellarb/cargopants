@@ -337,12 +337,12 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(gw.set_vars("notes", {"NOTES_SECRET": {"value": secret, "secret": True}})[0], 200)
             write_data(data, "recover-me")
             (data / "storage/zeros").write_bytes(bytes(2 * 1024 * 1024))
-            self.assertEqual(gw.api("GET", dest)[2], {"storage": "local_zip", "configured": False})
+            self.assertEqual(gw.api("GET", dest)[2], {"storage": "local_zip", "configured": False, "fast_deploy": False})
             local = gw.api("POST", history, {})[2]
             self.assertEqual(local["storage"], "local_zip")
             self.assertEqual(gw.api("PATCH", dest, dict(settings, password="wrong"))[0], 422)
             self.assertFalse((remote / "private-repo/config").exists())
-            enabled = {"storage": "remote_restic", "configured": True}
+            enabled = {"storage": "remote_restic", "configured": True, "fast_deploy": False}
             self.assertEqual(gw.api("PATCH", dest, settings)[2], enabled)
             config = remote / "private-repo/config"
             original = config.read_bytes()
@@ -394,7 +394,7 @@ class LocalBackups(unittest.TestCase):
             scheduled = next(s for s in retained if "scheduled" in s["tags"])
             self.assertLess(scheduled["summary"]["data_added"], scheduled["summary"]["total_bytes_processed"])
             self.assertEqual(gw.api("PATCH", dest, {"storage": "local_zip"})[2],
-                             {"storage": "local_zip", "configured": True})
+                             {"storage": "local_zip", "configured": True, "fast_deploy": False})
             gw.stop()
             gw.start()
             rows = self.settings(gw)["backups"]
@@ -469,4 +469,136 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(fresh.activate("from-cli", "1.0.0")[0], 200)
             self.assertEqual(read_data(fresh.data / "apps/from-cli/pb_data"), ("recover-me", "recover-me"))
             self.assertEqual(fresh.api("PATCH", dest, {"storage": "local_zip", "clear": True})[2],
-                             {"storage": "local_zip", "configured": False})
+                             {"storage": "local_zip", "configured": False, "fast_deploy": False})
+
+    def test_fast_deploy_zip_fallback_and_restart(self):
+        """Promotion waits for staging, then uploads without holding the app lock."""
+        from test_notifications import CaptureHTTP
+        with Workdir() as remote, Workdir() as root:
+            port = free_port()
+            server = subprocess.Popen(["restic-rest-server", "--no-auth", "--path", str(remote),
+                                       "--listen", f"127.0.0.1:{port}"], stderr=subprocess.DEVNULL)
+            self.addCleanup(server.wait)
+            self.addCleanup(server.kill)
+            gw = self.provision(self.gateway(root))
+            dest = "/api/v1/backup-destination"
+            history = "/api/v1/apps/notes/backups"
+            settings = dict(storage="remote_restic", repository_url=f"http://127.0.0.1:{port}/deploy/",
+                            repository_password="synthetic-restic-recovery", fast_deploy=True)
+            enabled = {"storage": "remote_restic", "configured": True, "fast_deploy": True}
+            self.assertEqual(gw.api("PATCH", dest, settings)[2], enabled)
+            self.deploy(gw, "notes", "1.0.0")
+            self.assertEqual(self.settings(gw)["backups"], [])
+            data = gw.data / "apps/notes/pb_data"
+            directory = self.backups_dir(gw, trigger="pre_activation")
+            config = remote / "deploy/config"
+
+            def update_live(marker):
+                # The host probe starts PocketBase. Keep its existing WAL mode
+                # and update the marker created by write_data before first use.
+                (data / "storage/upload.bin").write_text(marker)
+                conn = sqlite3.connect(data / "data.db")
+                try:
+                    with conn:
+                        conn.execute("UPDATE e2e_marker SET value=? WHERE name='m'", (marker,))
+                finally:
+                    conn.close()
+
+            def wait_row(release, state):
+                return wait_for(lambda: next((r for r in self.settings(gw)["backups"]
+                                               if r["release"] == release and r["deploy_state"] == state), None),
+                                seconds=35, what=f"deploy backup {release}, state {state}")
+
+            def activate_while_offline(version, previous):
+                self.assertEqual(gw.upload("notes", self.release(version))[0], 201)
+                server.send_signal(signal.SIGSTOP)
+                status, _, result = gw.activate("notes", version)
+                self.assertEqual((status, result.get("active_version")), (200, version), result)
+                row = wait_row(previous, "pending")
+                self.assertEqual(gw.host(HOST)[0], 200)
+                self.assertEqual(gw.api("DELETE", history + "/" + row["id"])[0], 404)
+                self.assertTrue((directory / (row["id"] + ".stage") / "backup.json").is_file())
+                return row
+
+            write_data(data, "one")
+            # A bad capture still blocks promotion before worker launch.
+            self.assertEqual(gw.upload("notes", self.release("1.5.0"))[0], 201)
+            link = data / "storage/link"
+            link.symlink_to("/etc/hostname")
+            status, _, failure = gw.activate("notes", "1.5.0")
+            self.assertEqual((status, failure["error"]["details"]["active_version"]), (422, "1.0.0"))
+            self.assertEqual(self.settings(gw)["backups"], [])
+            link.unlink()
+
+            try:
+                activate_while_offline("2.0.0", "1.0.0")
+            finally:
+                server.send_signal(signal.SIGCONT)
+            success = wait_row("1.0.0", None)
+            self.assertEqual(success["storage"], "remote_restic")
+            self.assertFalse(list(directory.glob("*.zip")))
+            alerts = CaptureHTTP()
+            self.addCleanup(alerts.close)
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/notifications", {
+                "events": ["backup_failed"], "webhook": {"url": f"http://127.0.0.1:{alerts.port}/hook",
+                    "preset": "custom", "body_template": ""}})[0], 200)
+            update_live("two")
+            try:
+                activate_while_offline("3.0.0", "2.0.0")
+                update_live("three")
+                config.rename(remote / "offline")
+            finally:
+                server.send_signal(signal.SIGCONT)
+            fallback = wait_row("2.0.0", "fallback")
+            self.assertEqual(fallback["storage"], "local_zip")
+            wait_for(lambda: any("zip_fallback" in c["body"] for c in alerts.captured),
+                     what="fallback webhook")
+            s, _, blob = http(gw.port, "GET", history + "/" + fallback["id"] + "/download",
+                              MGMT_HOST, None, BOOTSTRAP, raw=True)
+            self.assertEqual(s, 200)
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                self.assertEqual(archive.read("pb_data/storage/upload.bin"), b"two")
+                self.assertEqual(json.loads(archive.read("backup.json"))["release"], "2.0.0")
+            self.assertEqual(read_data(data), ("three", "three"))
+            self.assertEqual(gw.api("POST", history, {})[0], 500)
+            schedule = self.schedule(gw, enabled=False)
+            self.assertEqual(gw.api("POST", "/api/v1/backup-schedules/" + schedule["id"] + "/run")[2]["last_result"], "failed")
+            self.assertEqual(len(self.settings(gw)["backups"]), 2)
+
+            # Both destinations fail. Block only the ZIP publish rename.
+            try:
+                pending = activate_while_offline("4.0.0", "3.0.0")
+                blocker = directory / (pending["id"] + ".zip")
+                blocker.mkdir()
+            finally:
+                server.send_signal(signal.SIGCONT)
+            failed = wait_row("3.0.0", "failed")
+            stage = directory / (failed["id"] + ".stage")
+            self.assertEqual(read_data(stage / "pb_data"), ("three", "three"))
+            self.assertEqual(gw.host(HOST)[0], 200)
+            blocker.rmdir()
+            gw.stop()
+            gw.start()
+            self.assertEqual(gw.api("GET", dest)[2], enabled)
+            self.assertEqual(wait_row("3.0.0", "fallback")["id"], failed["id"])
+            wait_for(lambda: not stage.exists(), what="stage removed after ZIP publication")
+
+            # Abrupt interruption while the REST server is paused. Recovery
+            # must need neither the original release nor the repository.
+            update_live("four")
+            try:
+                pending = activate_while_offline("5.0.0", "4.0.0")
+                gw.kill()
+                gw.start()
+                recovered = wait_row("4.0.0", "fallback")
+                self.assertEqual(recovered["id"], pending["id"])
+            finally:
+                server.send_signal(signal.SIGCONT)
+            self.assertEqual(gw.api("GET", "/api/v1/apps/notes")[2]["state"]["active_version"], "5.0.0")
+            update_live("five")
+            s, _, restored = gw.api("POST", "/api/v1/apps/notes/restores", {"id": recovered["id"], "confirm": True})
+            self.assertEqual((s, restored.get("release")), (200, "4.0.0"), restored)
+            self.assertEqual(read_data(data), ("four", "four"))
+            self.assertFalse(list(directory.glob("*.stage")))
+            self.assertEqual(gw.api("PATCH", dest, {"storage": "remote_restic", "fast_deploy": False})[2],
+                             dict(enabled, fast_deploy=False))

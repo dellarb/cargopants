@@ -489,7 +489,7 @@ GET    /api/v1/apps/{id}/logs
   upgraded hosts) or Remote Restic over HTTP(S). Each backup records its own
   storage. Local ZIPs remain under `<data>/backups/<app id>/<trigger>/<backup id>.zip`
   with private permissions. The gateway sends the staged files directly to
-  Restic for encrypted, deduplicated snapshots. It never falls back.
+  Restic for encrypted, deduplicated snapshots. Only the opt-in fast deploy mode allows local fallback (D107).
 - **Contents.** The D80 release, settings and selected variables and data come
   from the same stopped app. The platform database, host credentials, other
   apps, inactive releases and external storage are excluded.
@@ -507,7 +507,10 @@ GET    /api/v1/apps/{id}/logs
   is force-killed and there is no quiet-window polling. The prior
   run/sleep/disabled behaviour is restored afterwards.
 - **Remote publication.** Manual and scheduled uploads run after service
-  resumes. Deploy waits for success. Only successful snapshots enter history.
+  resumes. Deploy waits for success by default. With fast deploy enabled,
+  promotion waits for a durable capture and the upload follows activation.
+  History shows staged jobs until a remote snapshot or verified fallback
+  ZIP is ready. Failure alerts cover both fallback and failed publication.
   Retention counts are independent per repository and local storage.
   A host operator can discover snapshots on a fresh host and import an app
   with the saved recovery credentials. See [production](production.md).
@@ -517,8 +520,10 @@ GET    /api/v1/apps/{id}/logs
   archive is retained until its replacement is complete.
 - **Deploy backup.** For an app that already has an active release, an
   applicable deploy policy runs inside the same activation operation
-  after maintenance, drain and stop and before the target release starts. A
-  failure aborts the activation with the previous release and data intact.
+  after maintenance, drain and stop and before the target release starts.
+  Failure during this blocking step aborts activation with the previous
+  release and data intact. D107 background upload failures leave the
+  activation outcome unchanged.
   A first deploy has no prior pair and never invents a checkpoint.
 - **Restore is manual, confirmed and same-app only.** It requires the exact
   backup ID recorded for that app and explicit confirmation (the dashboard

@@ -1690,7 +1690,9 @@ paths:
         are returned. PATCH can select saved settings or replace all remote fields.
         The host verifies the repository and initializes a missing repository on
         first configuration. Local ZIP retains the settings unless clear is true.
-        There is no automatic fallback. Retention is independent per repository.
+        Fast deploy with ZIP fallback (D107) is off by default. When enabled, a durable
+        capture gates activation and the upload runs afterwards. Only deploy backups
+        fall back to a verified local ZIP. Retention is independent per repository.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1736,7 +1738,8 @@ paths:
         One host policy. Default: enabled, every app, three kept per app. Before
         an app that already has a release is activated, a backup of the pair about
         to be replaced (core, variables and data) is taken and activation is
-        blocked if it fails. The first deployment is skipped.
+        blocked if it fails. With fast deploy enabled, only staging must succeed
+        before promotion (D107). The first deployment is skipped.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -3790,9 +3793,10 @@ components:
     BackupDestination:
       type: object
       additionalProperties: false
-      required: [storage, configured]
+      required: [storage, configured, fast_deploy]
       properties:
         configured: {type: boolean, description: Remote settings are saved.}
+        fast_deploy: {type: boolean, description: Saved Remote Restic preference. Effective only for remote deploy backups.}
         storage: {type: string, enum: [local_zip, remote_restic]}
     BackupDestinationPatch:
       oneOf:
@@ -3807,6 +3811,7 @@ components:
           required: [storage]
           properties:
             storage: {type: string, const: remote_restic}
+            fast_deploy: {type: boolean, description: Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection.}
         - type: object
           additionalProperties: false
           required: [storage, repository_url, repository_password]
@@ -3815,6 +3820,7 @@ components:
             password: [username]
           properties:
             storage: {type: string, const: remote_restic}
+            fast_deploy: {type: boolean, description: Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection.}
             repository_url: {type: string, format: uri, pattern: "^https?://", maxLength: 4096, writeOnly: true, description: HTTP(S) URL without userinfo or query or fragment.}
             repository_password: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
             username: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
@@ -3840,11 +3846,15 @@ components:
     BackupEntry:
       type: object
       additionalProperties: false
-      required: [id, short_id, app_id, storage, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
+      required: [id, short_id, app_id, storage, deploy_state, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
       properties:
         pocketbase: {type: [string, "null"], description: "D84: the PocketBase version the archive was captured with (null for archives recorded before runtimes were pinned; the archive itself still names it). Restoring its data returns the app to this version; without its data it restores only onto the same version."}
         id: {type: string, pattern: "^[0-9a-f]{64}$", description: Full Restic snapshot ID or immutable local ZIP ID.}
-        storage: {type: string, enum: [local_zip, remote_restic], description: Destination at capture time (D106).}
+        storage: {type: string, enum: [local_zip, remote_restic], description: Actual storage or intended destination while staged.}
+        deploy_state:
+          type: [string, "null"]
+          enum: [pending, failed, fallback, null]
+          description: D107. Pending and failed captures have provisional IDs and no archive actions. Fallback is a verified local ZIP. Other completed backups return null.
         short_id: {type: string, description: The first eight characters, for display only; never accepted by restore.}
         app_id: {$ref: "#/components/schemas/AppId"}
         type: {$ref: "#/components/schemas/BackupType"}

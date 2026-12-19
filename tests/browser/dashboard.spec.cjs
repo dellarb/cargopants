@@ -1420,7 +1420,11 @@ async function main() {
     await change.click();
     const storage = dialog.getByRole("combobox", { name: "Storage", exact: true });
     assert.equal(await storage.inputValue(), "local_zip");
+    const fast = dialog.getByLabel("Fast deploy with ZIP fallback");
+    assert.equal(await fast.isVisible(), false);
     await storage.selectOption("remote_restic");
+    assert.equal(await fast.isChecked(), false);
+    await fast.check();
     const repository = "http://127.0.0.1:18001/private/";
     await dialog.getByLabel(/^Repository URL/).fill(repository);
     await dialog.getByLabel(/^Repository password/).fill("browser-recovery-synthetic");
@@ -1436,9 +1440,11 @@ async function main() {
     await page.goto(baseUrl + "/#/backups");
     await change.click();
     assert.equal(await storage.inputValue(), "remote_restic");
+    assert.equal(await fast.isChecked(), true);
     assert.equal(await dialog.getByLabel(/^Repository URL/).inputValue(), "");
     assert.equal(await dialog.getByLabel(/^Repository password/).inputValue(), "");
     await storage.selectOption("local_zip");
+    assert.equal(await fast.isVisible(), false);
     await dialog.getByRole("button", { name: "Save destination" }).click();
     await dialog.waitFor({ state: "detached" });
     const rows = page.locator(".backup-table tbody tr");

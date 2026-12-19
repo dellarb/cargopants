@@ -744,7 +744,7 @@ impl Platform {
         let backup_failure = match previous.as_deref() {
             Some(prev) => match self.deploy_backup_keep(id).await {
                 Some(keep) => self
-                    .pre_activation_backup(id, prev, version, keep)
+                    .pre_activation_backup(id, prev, version, keep, rt.op_lock.clone())
                     .await
                     .err(),
                 None => None,

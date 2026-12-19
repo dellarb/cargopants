@@ -106,6 +106,7 @@ async fn serve(cfg: Config) -> Result<()> {
     // D41: notification delivery consumer; queued items are dropped on
     // shutdown (no persistent queue). Aborted with the loops below.
     let notify_consumer = p.start_notifications();
+    p.recover_deploy_uploads().await?;
     // D59: opt-in scheduled backups, beside the reconciler and the wake monitor.
     let backup_scheduler = tokio::spawn(p.clone().backup_loop());
     let signal_p = p.clone();

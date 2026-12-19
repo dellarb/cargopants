@@ -422,6 +422,9 @@ const MIGRATIONS: &[&str] = &[
     ",
     // 23: D106. Existing and imported ZIPs have no Restic repository ID.
     "ALTER TABLE app_backups ADD COLUMN repository TEXT;",
+    // 24: D107. A pending row owns a durable staged directory until publication.
+    "ALTER TABLE app_backups ADD COLUMN deploy_state TEXT CHECK
+        (deploy_state IS NULL OR (trigger='pre_activation' AND deploy_state IN ('pending','failed','fallback')));",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -2947,6 +2950,7 @@ pub fn put_deploy_policy(c: &Connection, p: &DeployPolicy) -> rusqlite::Result<(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupRow {
+    pub deploy_state: Option<String>,
     pub repository: Option<String>,
     pub app_id: String,
     pub snapshot: String,
@@ -2968,7 +2972,7 @@ pub struct BackupRow {
     pub pocketbase: Option<String>,
 }
 
-const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository";
+const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,deploy_state";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -2985,14 +2989,50 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         notes: r.get(10)?,
         pocketbase: r.get(11)?,
         repository: r.get(12)?,
+        deploy_state: r.get(13)?,
     })
 }
 
-/// Record one successful snapshot. Idempotent for the same exact snapshot ID.
+impl BackupRow {
+    pub fn staged(&self) -> bool {
+        matches!(self.deploy_state.as_deref(), Some("pending" | "failed"))
+    }
+}
+
+pub fn staged_deploys(c: &Connection) -> rusqlite::Result<Vec<BackupRow>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT {BACKUP_COLS} FROM app_backups
+         WHERE deploy_state IN ('pending','failed') ORDER BY rowid"
+    ))?;
+    stmt.query_map([], backup_row)?.collect()
+}
+
+/// Update only the original job. App deletion cascades to the row and must
+/// never recreate a backup under a newly provisioned app with the same ID.
+pub fn finish_deploy_backup(
+    c: &Connection,
+    pending: &str,
+    row: &BackupRow,
+) -> rusqlite::Result<bool> {
+    Ok(c.execute(
+        "UPDATE app_backups SET snapshot=?3,repository=?4,size_bytes=?5,deploy_state=?6
+        WHERE app_id=?1 AND snapshot=?2 AND deploy_state IN ('pending','failed')",
+        params![
+            row.app_id,
+            pending,
+            row.snapshot,
+            row.repository,
+            row.size_bytes,
+            row.deploy_state
+        ],
+    )? == 1)
+}
+
+/// Record one snapshot or pending capture. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(app_id,snapshot) DO NOTHING",
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,deploy_state)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
             row.snapshot,
@@ -3006,7 +3046,7 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             row.schedule_id,
             row.notes,
             row.pocketbase,
-            row.repository
+            row.repository, row.deploy_state
         ],
     )?;
     Ok(())
@@ -3078,6 +3118,7 @@ pub fn backups_beyond(
     let mut stmt = c.prepare(&format!(
         "SELECT {BACKUP_COLS} FROM app_backups
          WHERE app_id = ?1 AND trigger = ?2 AND (?3 IS NULL OR schedule_id = ?3) AND repository IS ?5
+         AND (deploy_state IS NULL OR deploy_state='fallback')
          ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?4"
     ))?;
     stmt.query_map(

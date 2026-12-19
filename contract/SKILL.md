@@ -749,7 +749,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   "$API/api/v1/backup-schedules"
 # PATCH/DELETE /api/v1/backup-schedules/$ID, POST .../$ID/run (Run Now),
 # GET /api/v1/backups?app=&type= (every app's history and total bytes),
-# GET|PATCH /api/v1/backup-destination (host only, D106). GET returns storage and configured.
+# GET|PATCH /api/v1/backup-destination (host only, D106). GET returns storage, configured and fast_deploy.
+# Optional fast_deploy=true on remote_restic enables background deploy uploads with
+# verified ZIP fallback (D107). Only use completed rows (deploy_state null or fallback).
 # PATCH storage=local_zip retains credentials unless clear=true. remote_restic reuses saved
 # settings or validates and initializes a missing repository with repository_url,
 # repository_password and optional username + password. Never print these values.
@@ -782,9 +784,10 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   run, and a run missed while down happens once. Schedules run one after another; a busy
   app is a logged skip, a failure is recorded in the schedule's `last_result` /
   `last_detail`, and the remaining apps still run. A deploy backup always holds core,
-  variables and data; a failure aborts the activation (422 `activation_failed` with
-  `stage: "snapshot"`) with the previous release and data intact. A first deploy takes no
-  backup.
+  variables and data. Failure before promotion aborts activation (422 `activation_failed` with
+  `stage: "snapshot"`) with the previous release and data intact. Fast deploy waits for
+  a durable capture. An upload failure after activation leaves the release running and
+  triggers ZIP fallback and a backup failure alert. A first deploy takes no backup.
 - **Retention.** Count-based per app: `scheduled` per schedule, `deploy` per the deploy
   policy, `manual` never (delete explicitly). Older archives are deleted only after a new
   one is written and verified; a failed attempt keeps everything. Deleting or disabling a

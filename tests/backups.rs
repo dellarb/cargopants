@@ -320,10 +320,11 @@ async fn policy_defaults_validation_and_host_only_configuration() {
     let path = "/api/v1/backup-destination";
     assert_eq!(
         host(&h, "GET", path, json!(null)).await.1,
-        json!({"storage":"local_zip","configured":false})
+        json!({"storage":"local_zip","configured":false,"fast_deploy":false})
     );
     for invalid in [
         json!({"storage":"local_restic"}),
+        json!({"storage":"local_zip","fast_deploy":true}),
         json!({"storage":"remote_restic"}),
         json!({"storage":"remote_restic","repository_url":"file:///data","repository_password":"private"}),
         json!({"storage":"remote_restic","repository_url":"https://user:private@example.test","repository_password":"private"}),
@@ -806,6 +807,7 @@ async fn overlapping_schedules_keep_their_own_backups_and_new_apps_are_included(
             platform_gateway::db::insert_backup(
                 c,
                 &platform_gateway::db::BackupRow {
+                    deploy_state: None,
                     repository: None,
                     app_id: idc,
                     snapshot: stored,

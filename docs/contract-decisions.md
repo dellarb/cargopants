@@ -3872,3 +3872,19 @@ schedule and repository. Repository maintenance remains separate.
 Host-only discovery reads tagged snapshots directly. Recovery as a new app
 requires no original history, host key or platform database. A downloaded
 ZIP is a sensitive plaintext copy. See [production](production.md).
+
+### D107 — Fast deploy with ZIP fallback (extends D106 and D83)
+
+Host operators may set `fast_deploy` for Remote Restic. It defaults to false.
+The preference is dormant on Local ZIP. A required deploy still blocks on
+local capture. With the option enabled, the gateway syncs the stage and
+records a pending job before promotion, then uploads after activation.
+Manual and scheduled captures and blocking deploys retain D106 behavior.
+
+Backup history exposes `deploy_state`. A pending or failed job has a provisional
+ID and intended storage, with no archive actions. Success replaces the ID
+with the remote snapshot ID and clears the state. Failed or interrupted
+uploads emit a backup failure alert and use the same capture for a verified
+local ZIP (`fallback`). If publication fails, retain the stage and alert.
+Restart recovers unfinished jobs locally. Only published backups rotate.
+See [production](production.md) for the host-loss window and recovery.

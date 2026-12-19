@@ -16,6 +16,7 @@ const AAD: &[u8] = b"host:backup-destination:v1";
 pub struct Settings {
     #[serde(default)]
     clear: bool,
+    fast_deploy: Option<bool>,
     storage: String,
     repository_url: Option<String>,
     repository_password: Option<String>,
@@ -43,6 +44,9 @@ pub(super) struct Destination {
 }
 impl Settings {
     fn validate(&self) -> Result<bool, ApiError> {
+        if self.storage == storage(false) && self.fast_deploy.is_some() {
+            return Err(ApiError::validation("fast deploy requires Remote Restic"));
+        }
         let fields = [
             &self.repository_url,
             &self.repository_password,
@@ -138,6 +142,9 @@ impl Settings {
 }
 
 impl Destination {
+    pub(super) fn fast_deploy(&self) -> bool {
+        self.settings.fast_deploy.unwrap_or(false)
+    }
     pub(super) fn active(&self) -> bool {
         self.settings.storage == storage(true)
     }
@@ -204,15 +211,12 @@ pub(super) async fn load(p: &Platform) -> Result<Option<Destination>, ApiError> 
     Ok(Some(dest))
 }
 
-fn response(remote: bool, configured: bool) -> Response {
-    Json(json!({"storage":storage(remote),"configured":configured})).into_response()
+fn response(dest: Option<&Destination>) -> Response {
+    Json(json!({"storage":storage(dest.is_some_and(Destination::active)),"configured":dest.is_some(),"fast_deploy":dest.is_some_and(Destination::fast_deploy)})).into_response()
 }
 pub async fn get(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     let dest = load(&p).await?;
-    Ok(response(
-        dest.as_ref().is_some_and(Destination::active),
-        dest.is_some(),
-    ))
+    Ok(response(dest.as_ref()))
 }
 
 pub async fn patch(
@@ -222,11 +226,12 @@ pub async fn patch(
     let _guard = p.backups.settings.lock().await;
     let replace = settings.validate()?;
     let remote = settings.storage == storage(true);
+    let fast_deploy = settings.fast_deploy;
     let mut saved = load(&p).await?;
     if settings.clear {
         p.db.run(|c| c.execute("DELETE FROM meta WHERE key=?1", [KEY]))
             .await?;
-        return Ok(response(false, false));
+        return Ok(response(None));
     }
     if remote {
         p.backups.create_root().map_err(|_| unavailable())?;
@@ -244,7 +249,8 @@ pub async fn patch(
                 settings,
                 repository_id,
             });
-        } else {
+        } else if !saved.as_ref().is_some_and(Destination::active) || fast_deploy.is_none() {
+            // Changing only the deploy policy must work during a REST outage.
             saved
                 .as_ref()
                 .ok_or_else(invalid)?
@@ -255,14 +261,17 @@ pub async fn patch(
     }
     if let Some(mut dest) = saved {
         dest.settings.storage = storage(remote).to_string();
+        if fast_deploy.is_some() {
+            dest.settings.fast_deploy = fast_deploy;
+        }
         let bytes = Zeroizing::new(
             serde_json::to_vec(&dest).map_err(|_| ApiError::bad_request("invalid destination"))?,
         );
         let sealed = p.crypto.seal(&bytes, AAD);
         p.db.run(move |c| db::meta_set(c, KEY, &sealed)).await?;
-        Ok(response(remote, true))
+        Ok(response(Some(&dest)))
     } else {
-        Ok(response(false, false))
+        Ok(response(None))
     }
 }
 

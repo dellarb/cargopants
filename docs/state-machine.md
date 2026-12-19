@@ -182,10 +182,18 @@ wait, and any persisted intent remains pollable until the task finishes.
 
 Manual, scheduled and pre-activation captures share the host destination.
 Manual and scheduled remote captures restore prior service after staging and
-retain the operation lock until upload finishes. Deploy waits for upload before promotion.
-Failure emits the backup failure event without publishing a history row or
-falling back. A required deploy capture failure enters the previous-release
+retain the operation lock until upload finishes. By default deploy also waits
+for upload before promotion. A required capture failure or blocking upload
+failure emits the backup failure event and enters the previous-release
 restart path before the target can start.
+
+With Remote Restic fast deploy enabled (D107), a synced capture and a
+committed pending row gate promotion. After activation or reversion releases
+the operation lock, the background upload publishes the remote snapshot or
+reports the failure and publishes a verified local ZIP (fallback). Neither
+outcome changes the running release. If ZIP publication fails, keep the
+stage (failed). Startup recovers pending and failed captures as local ZIPs.
+Staged rows cannot be restored, downloaded, rotated or edited.
 
 A scheduled or manual backup and a restore enter the same `maintenance` state as an
 activation, under the same exclusive operation lock: new ordinary requests get
