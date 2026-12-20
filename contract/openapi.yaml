@@ -94,6 +94,7 @@ tags:
   - name: portability
   - name: notifications
   - name: backups
+  - name: mail
 security:
   - bearerKey: []
   - sessionCookie: []
@@ -348,6 +349,96 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+  /api/v1/host/mail:
+    get:
+      tags: [mail]
+      operationId: getHostMail
+      summary: Read the host's one upstream mail account (D108). Host only.
+      description: |
+        Managed mail is off until a host operator saves an account. The password is
+        write-only and never returned.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: The account, or `configured` false.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HostMail"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    patch:
+      tags: [mail]
+      operationId: updateHostMail
+      summary: Save the upstream account and From address (D108). Host only.
+      description: |
+        One authenticated TLS upstream (implicit TLS on port 465, otherwise STARTTLS).
+        Every field is required on first save; later saves may omit unchanged fields,
+        including the password. The relay's own address is refused as an upstream.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/HostMailPatch"}
+      responses:
+        "200":
+          description: The saved account (password never returned).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HostMail"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/v1/host/mail/test:
+    post:
+      tags: [mail]
+      operationId: testHostMail
+      summary: Send one test email to an operator-entered recipient (D108). Host only.
+      description: |
+        Sends through the relay's own upstream path, synchronously. An unreachable or deferring upstream is `503 mail_upstream_failed`;
+        a rejecting upstream is `502 mail_upstream_failed`. `409 mail_not_configured` when no
+        account is saved.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to]
+              properties:
+                to: {type: string, maxLength: 254}
+      responses:
+        "200":
+          description: Accepted by the upstream.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sent]
+                properties:
+                  sent: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "502":
+          description: "`mail_upstream_failed`: the upstream rejected the message or the account."
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /api/v1/keys:
     get:
       tags: [keys]
@@ -665,6 +756,57 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/apps/{id}/mail:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+    get:
+      tags: [mail]
+      operationId: getAppMail
+      summary: Whether the app sends mail through host mail (D108). Host only.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      responses:
+        "200":
+          description: The app's mail mode.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppMail"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    put:
+      tags: [mail]
+      operationId: setAppMail
+      summary: Opt the app in to, or out of, host mail (D108). Host only.
+      description: |
+        Opting in needs a configured host account (`409 mail_not_configured`) and a
+        running-capable app (it is woken). The app's stock SMTP and sender settings are
+        replaced with its own relay credential, the host From address and a sender name
+        (default: the app id). Opting out revokes the credential and disables the app's SMTP.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AppMailPut"}
+      responses:
+        "200":
+          description: The app's mail mode after the change.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppMail"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /api/v1/apps/{id}/hostnames:
     parameters:
       - $ref: "#/components/parameters/AppIdPath"
@@ -2878,7 +3020,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -2905,12 +3047,47 @@ components:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`, `backup_failed` (a backup attempt did not produce a verified archive, D59)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unavailable:
-      description: "`capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable)."
+      description: "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
       description: "`insufficient_storage` (host free-space floor) or `storage_allowance_exceeded` (the app's allowance); `details` carries the numbers."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   schemas:
+    HostMail:
+      type: object
+      additionalProperties: false
+      required: [configured, host, port, username, from, password_set]
+      properties:
+        configured: {type: boolean}
+        host: {type: [string, "null"]}
+        port: {type: [integer, "null"]}
+        username: {type: [string, "null"]}
+        from: {type: [string, "null"], description: The one From address every relayed message carries.}
+        password_set: {type: boolean}
+    HostMailPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        host: {type: string, maxLength: 253}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        username: {type: string, maxLength: 256}
+        password: {type: string, maxLength: 512, writeOnly: true}
+        from: {type: string, maxLength: 254}
+    AppMail:
+      type: object
+      additionalProperties: false
+      required: [use_host_mail, sender_name, host_from]
+      properties:
+        use_host_mail: {type: boolean}
+        sender_name: {type: [string, "null"]}
+        host_from: {type: [string, "null"]}
+    AppMailPut:
+      type: object
+      additionalProperties: false
+      required: [use_host_mail]
+      properties:
+        use_host_mail: {type: boolean}
+        sender_name: {type: [string, "null"], maxLength: 64}
     Error:
       type: object
       additionalProperties: false

@@ -476,7 +476,7 @@ run_one() {
 # minute-aligned tests (a new wall-clock test cannot land in the default run
 # by accident, nor a slow test be promoted out of the tier unnoticed).
 E2E_GROUPS_SLOW=(backups-scheduled phase4-scheduled-gated phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
-E2E_GROUPS_FAST=(backups-rest runtimes notifications-delivery gateway-pb2 phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
+E2E_GROUPS_FAST=(backups-rest runtimes mail notifications-delivery gateway-pb2 phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
 E2E_GROUPS_ALL=("${E2E_GROUPS_SLOW[@]}" "${E2E_GROUPS_FAST[@]}")
 
 run_e2e_to() {

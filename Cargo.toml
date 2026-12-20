@@ -56,6 +56,12 @@ icu_casemap = "2.4"
 tower = { version = "0.5", features = ["util"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 
+# Managed mail relay (D108): the established `mailin` SMTP protocol state machine for the loopback-only relay
+# apps submit to, and an established SMTP client for the one authenticated TLS upstream. TLS
+# roots are the system store, so a private upstream CA is trusted with `SSL_CERT_FILE`.
+mailin = "0.6"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls", "aws-lc-rs", "rustls-native-certs"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 # Test-only certificate generation for loopback TLS SMTP mocks (D41 tests).

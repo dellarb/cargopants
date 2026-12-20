@@ -1199,6 +1199,7 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
             egress: true,
             lan: false,
             identity: None,
+            relay: None,
         },
         Arc::new(platform_gateway::egress::Net {
             resolvers: Vec::new(),
@@ -1230,6 +1231,7 @@ async fn a_broker_exit_after_readiness_degrades_health_without_restarting() {
             egress: true,
             lan: false,
             identity: None,
+            relay: None,
         },
         Arc::new(platform_gateway::egress::Net {
             resolvers: Vec::new(),

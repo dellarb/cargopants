@@ -110,6 +110,8 @@ pub struct WorkerOptions {
     pub public_url: String,
     /// False when the reporting hook could not be added (a release file uses its name).
     pub discovery: bool,
+    /// D108: the app uses host mail (its broker may open the private relay's port).
+    pub mail: bool,
 }
 
 /// Content hash of the image-owned hook files, so an image update recomposes hooks dirs.
@@ -996,6 +998,8 @@ impl Platform {
         ),
         StartError,
     > {
+        // D108: the stored opt-in decides whether this worker's broker may open the relay.
+        rt.mail_relay.store(opts.mail, Ordering::Release);
         // D13/D39: one bounded deadline covers the handoff and both readiness signals.
         let deadline = Instant::now() + START_TIMEOUT;
         let failed = |stage: &'static str, message: String, spawned: bool| StartError {
@@ -1113,6 +1117,7 @@ impl Platform {
                             egress: opts.egress,
                             lan: opts.lan,
                             identity: self.isolation.identities.then_some(uid),
+                            relay: Some(rt.mail_relay.clone()),
                         },
                         self.net.clone(),
                         self.egress_logger(rt, opts.egress && opts.lan),
@@ -1647,13 +1652,14 @@ impl Platform {
         version: &str,
     ) -> Result<WorkerOptions> {
         let idc = id.to_string();
-        let (egress, lan, memory) = self
+        let (egress, lan, memory, mail) = self
             .db
             .run(move |c| {
                 Ok::<_, rusqlite::Error>((
                     db::get_variable(c, &idc, "PLATFORM_EGRESS")?,
                     db::get_variable(c, &idc, "PLATFORM_LAN_EGRESS")?,
                     db::get_variable(c, &idc, "PLATFORM_MEMORY_LIMIT")?,
+                    crate::mail::enabled(c, &idc)?,
                 ))
             })
             .await?;
@@ -1684,6 +1690,7 @@ impl Platform {
             memory_limit: memory.and_then(|m| m.parse().ok()),
             public_url: self.public_url(id).await?,
             discovery,
+            mail,
         })
     }
 

@@ -51,6 +51,9 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked | |
 | PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
 | POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | | |
+| GET | /api/v1/host/mail | – | ✓ | – | 11 | the upstream account; the password is never returned (D108) | |
+| PATCH | /api/v1/host/mail | – | ✓ | – | 11 | one authenticated TLS upstream and one From address (D108) | |
+| POST | /api/v1/host/mail/test | – | ✓ | – | 11 | test email through the relay's upstream path (D108) | |
 | GET | /api/v1/keys | – | ✓ | – | 1 | | |
 | POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4); a key may name one app or an explicit app set (D60) | |
 | PATCH | /api/v1/keys/{key_id} | – | ✓ | – | 1 | changes a live key's name, expiry and whole scope in place; the token never changes (D67); the supplied management key (`409 supplied_key`, D45) and dead rows (`409 key_not_revoked`) are refused | |
@@ -88,6 +91,8 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/backup-schedules/{schedule} | – | ✓ | – | 11 | edit, enable or disable; host only (D83) | |
 | DELETE | /api/v1/backup-schedules/{schedule} | – | ✓ | – | 11 | existing backups stay; host only (D83) | |
 | POST | /api/v1/backup-schedules/{schedule}/run | – | ✓ | – | 11 | Run Now with the schedule's own contents and retention; host only (D83) | |
+| GET | /api/v1/apps/{id}/mail | – | ✓ | – | 11 | host mail mode of one app (D108) | |
+| PUT | /api/v1/apps/{id}/mail | – | ✓ | – | 11 | opt in (takes over the app's SMTP) or out (disables it); host only (D108) | |
 | GET | /api/v1/backup-snapshots | – | ✓ | – | 11 | discover remote app snapshots (D106) | |
 | POST | /api/v1/backup-snapshots/{backup}/import | – | ✓ | – | 11 | recover a snapshot as a new app (D106) | |
 | GET | /api/v1/backup-destination | – | ✓ | – | 11 | storage type, configuration presence and fast deploy preference (D106, D107) | |

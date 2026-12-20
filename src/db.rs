@@ -425,6 +425,19 @@ const MIGRATIONS: &[&str] = &[
     // 24: D107. A pending row owns a durable staged directory until publication.
     "ALTER TABLE app_backups ADD COLUMN deploy_state TEXT CHECK
         (deploy_state IS NULL OR (trigger='pre_activation' AND deploy_state IN ('pending','failed','fallback')));",
+    // 25: D108 managed mail relay. One sealed upstream account for the host, and one row per
+    // opted-in app: the hash of its revocable relay credential and its sealed prior settings.
+    "
+    CREATE TABLE host_mail (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        sealed BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE app_mail (
+        app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        credential_hash BLOB NOT NULL,
+        sender_name TEXT NOT NULL
+    ) STRICT;
+    ",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -2299,6 +2312,7 @@ pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> 
     let keys = tx.execute("DELETE FROM keys WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_hostnames WHERE app_id = ?1", [id])?;
+    tx.execute("DELETE FROM app_mail WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM releases WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(id)])?;
     tx.execute("DELETE FROM apps WHERE id = ?1", [id])?;

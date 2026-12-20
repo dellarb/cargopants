@@ -23,6 +23,7 @@ pub mod isolation;
 pub mod keys;
 pub mod lifecycle;
 pub mod logs;
+pub mod mail;
 pub mod naming;
 pub mod native_logs;
 pub mod notify;

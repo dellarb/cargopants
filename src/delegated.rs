@@ -863,6 +863,116 @@ async fn execute(
     Ok(Json(project_settings(&settings)).into_response())
 }
 
+/// D108: one signed-in native settings session for the managed mail change. The app's
+/// operation lock and a worker lease are held while `f` runs, exactly as `execute` does for the
+/// superuser operations (the lease wakes a sleeping app).
+pub(crate) struct Session {
+    p: Arc<Platform>,
+    caller: Caller,
+    app: String,
+    port: u16,
+    generation: usize,
+    token: Zeroizing<String>,
+}
+
+impl Session {
+    pub(crate) async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        Native {
+            p: &self.p,
+            port: self.port,
+            caller: &self.caller,
+            app: &self.app,
+            generation: self.generation,
+        }
+        .call(method, path, Some(&self.token), body)
+        .await
+    }
+}
+
+pub(crate) async fn settings_session<T, F, Fut>(
+    p: &Arc<Platform>,
+    id: &str,
+    caller: &Caller,
+    f: F,
+) -> Result<T, ApiError>
+where
+    F: FnOnce(Session) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ApiError>>,
+{
+    let app = p.app_row(id).await?;
+    let rt = p.runtime_for(id, app.port);
+    let Ok(_op) = rt.op_lock.try_lock() else {
+        return Err(p.busy(id).await);
+    };
+    let current = p.app_row(id).await?;
+    let route = route(p, &current)?;
+    if current.created_at != app.created_at || !Arc::ptr_eq(&route.runtime, &rt) {
+        return Err(ApiError::app_not_found());
+    }
+    let enrolled = enrollment(p, id)
+        .await?
+        .ok_or_else(ApiError::forbidden_scope)?;
+    if enrolled.identity.next.is_some() {
+        return Err(failed());
+    }
+    let global = p
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy(None))?;
+    let local = rt
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy(None))?;
+    let lease = tokio::spawn(p.clone().acquire(route.clone(), global, local))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())?;
+    let native = Native {
+        p,
+        port: app.port,
+        caller,
+        app: id,
+        generation: lease.generation,
+    };
+    let identity = &enrolled.identity;
+    let auth = native
+        .call(
+            Method::POST,
+            "/api/collections/_superusers/auth-with-password",
+            None,
+            Some(json!({"identity":identity.email,"password":identity.password})),
+        )
+        .await?;
+    if auth["record"]["id"] != identity.id {
+        return Err(failed());
+    }
+    let token = Zeroizing::new(
+        auth.get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(failed)?
+            .to_owned(),
+    );
+    drop(auth);
+    let session = Session {
+        p: p.clone(),
+        caller: caller.clone(),
+        app: id.to_owned(),
+        port: app.port,
+        generation: lease.generation,
+        token,
+    };
+    let out = f(session).await;
+    drop(lease);
+    out
+}
+
 const SUPERUSERS: &str = "_superusers";
 
 fn superuser_not_found() -> ApiError {

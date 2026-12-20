@@ -459,19 +459,20 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .apps-page .toolbar { flex-wrap: wrap; }
 .apps-page .toolbar [role="status"]:empty { display: none; }
 
-.host-settings-table td { vertical-align: middle; }
-.host-settings-table col:first-child { width: 30%; }
-.host-settings-table col:nth-child(2) { width: 26%; }
-.host-settings-table .host-var strong { white-space: nowrap; }
-.host-settings-table .host-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
-.host-settings-table .host-value input { width: 8rem; }
+.host-settings-table td, .mail-table td { vertical-align: middle; }
+.host-settings-table col:first-child, .mail-table col:first-child { width: 30%; }
+.host-settings-table col:nth-child(2), .mail-table col:nth-child(2) { width: 26%; }
+.host-settings-table .host-var strong, .mail-table .host-var strong { white-space: nowrap; }
+.host-settings-table .host-value, .mail-table .host-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.host-settings-table .host-value input, .mail-table .host-value input { width: 8rem; }
 /* Text settings (a URL, an allow-list) take the column; only the short numeric
    ones above stay narrow. */
-.host-settings-table .host-value input[type="text"] { width: 100%; }
-.host-settings-table .host-value input[type="checkbox"] { width: 1rem; height: 1rem; margin: 0; }
-.host-settings-table .host-unit { color: var(--muted); font-size: 0.8125rem; }
-.host-settings-table .host-note { flex-basis: 100%; color: var(--muted); font-size: 0.75rem; line-height: 1.4; white-space: nowrap; }
-.host-settings-table .host-details { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+.host-settings-table .host-value input[type="text"], .mail-table .host-value input[type="text"] { width: 100%; }
+.host-settings-table .host-value input[type="checkbox"], .mail-table .host-value input[type="checkbox"] { width: 1rem; height: 1rem; margin: 0; }
+.mail-table .host-value input:not([type="checkbox"]), .mail-table .host-value select { width: 100%; }
+.host-settings-table .host-unit, .mail-table .host-unit { color: var(--muted); font-size: 0.8125rem; }
+.host-settings-table .host-note, .mail-table .host-note { flex-basis: 100%; color: var(--muted); font-size: 0.75rem; line-height: 1.4; white-space: nowrap; }
+.host-settings-table .host-details, .mail-table .host-details { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
 /* Key tables: every keys table (host, app and stubs) shares these widths so the
 tables line up. Name is left to take the slack; a percentage on the action
 column clipped "Revoke", so that one sizes to its buttons. These were inline

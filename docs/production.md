@@ -520,6 +520,17 @@ printf '%s\n' "$work/recovered.zip"
 Use **Apps → Import app** with that ZIP, then follow step 4. Protect and
 remove the temporary plaintext directory and ZIP after verification.
 
+## Managed mail (D108)
+
+Optional and off by default. In **Host → Email** save one authenticated TLS upstream (implicit TLS
+on 465, otherwise STARTTLS) and one From address the upstream permits, then **Send test email**.
+An app's **Settings → Email** can then switch to host mail, which replaces its own SMTP settings;
+switching off disables them. Apps never hold the upstream credential: they send to a relay on
+`127.0.0.1:2525` inside the container with their own revocable credential, and the gateway
+forwards each message synchronously from that From address. Nothing is queued: while the upstream
+is down, apps' sends fail visibly. No port is published and no Compose change is needed. For an
+upstream with a private CA, mount the bundle and set `SSL_CERT_FILE` to it for the gateway container.
+
 ## HTTPS reverse proxy (out of the box)
 
 The gateway serves plain HTTP on the container port and publishes it on

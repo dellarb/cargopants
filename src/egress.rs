@@ -185,7 +185,7 @@ pub enum Proto {
 }
 
 /// One worker's socket policy.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Policy {
     /// The worker's one assigned loopback port.
     pub port: u16,
@@ -197,6 +197,22 @@ pub struct Policy {
     /// D49: the worker's identity, taken as the broker thread's file-system identity.
     /// `None` only where the gateway cannot assign identities (in-process tests).
     pub identity: Option<u32>,
+    /// D108: while true, TCP to the private mail relay's one loopback address is brokered —
+    /// whatever `egress` says — and nothing else is widened. Shared with the app's runtime so
+    /// switching host mail off takes effect on the running worker's next connect.
+    pub relay: Option<Arc<AtomicBool>>,
+}
+
+impl Policy {
+    fn relay_open(&self, dest: SocketAddr, proto: Proto) -> bool {
+        proto == Proto::Tcp
+            && canonical(dest.ip()) == IpAddr::V4(Ipv4Addr::LOCALHOST)
+            && dest.port() == crate::mail::RELAY_PORT
+            && self
+                .relay
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::Acquire))
+    }
 }
 
 /// D49 bind decision: TCP, IPv4 loopback, the worker's own port. Nothing else.
@@ -523,7 +539,7 @@ fn broker_loop(
                     None => continue,
                 }
             }
-            handle(fd, &req, policy, net, on_block);
+            handle(fd, &req, &policy, net, on_block);
             continue;
         }
         if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
@@ -610,7 +626,7 @@ fn socket_proto(pid: u32, fd: i32) -> Option<Proto> {
     }
 }
 
-fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &OnBlock) {
+fn handle(listener: RawFd, req: &Notif, policy: &Policy, net: &Net, on_block: &OnBlock) {
     let nr = req.data.nr as libc::c_long;
     let is_bind = nr == libc::SYS_bind;
     if !is_bind && nr != libc::SYS_connect {
@@ -636,6 +652,19 @@ fn handle(listener: RawFd, req: &Notif, policy: Policy, net: &Net, on_block: &On
                 }
             }
             _ => respond(listener, req.id, libc::EACCES),
+        }
+        return;
+    }
+    // D108: the one private relay, for an app that opted in to host mail. Checked on the
+    // address the worker asked for, before the general policy, and only this address.
+    if let (Some(dest), Some(proto)) = (caller.dest, caller.proto)
+        && policy.relay_open(dest, proto)
+    {
+        match connect_own(proto, dest, caller.flags & libc::O_NONBLOCK != 0) {
+            Ok((sock, error)) => {
+                inject(listener, req, sock, caller.flags, error);
+            }
+            Err(errno) => respond(listener, req.id, errno),
         }
         return;
     }
@@ -854,12 +883,40 @@ pub fn ca_bundle_present() -> bool {
 mod tests {
     use super::*;
 
-    const POLICY: Policy = Policy {
-        port: 20000,
-        egress: true,
-        lan: false,
-        identity: None,
-    };
+    fn policy() -> Policy {
+        Policy {
+            port: 20000,
+            egress: true,
+            lan: false,
+            identity: None,
+            relay: None,
+        }
+    }
+
+    // D108: the relay address opens only while the app's flag is on, only for TCP, and
+    // only that one loopback address and port, whatever the egress setting says.
+    #[test]
+    fn the_private_relay_is_the_only_loopback_destination_and_follows_its_flag() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut p = Policy {
+            egress: false,
+            relay: Some(flag.clone()),
+            ..policy()
+        };
+        let relay: SocketAddr = format!("127.0.0.1:{}", crate::mail::RELAY_PORT)
+            .parse()
+            .unwrap();
+        assert!(!p.relay_open(relay, Proto::Tcp));
+        flag.store(true, Ordering::Release);
+        assert!(p.relay_open(relay, Proto::Tcp));
+        assert!(!p.relay_open(relay, Proto::Udp));
+        assert!(!p.relay_open("127.0.0.1:2526".parse().unwrap(), Proto::Tcp));
+        assert!(!p.relay_open("127.0.0.2:2525".parse().unwrap(), Proto::Tcp));
+        assert!(!p.relay_open("[::1]:2525".parse().unwrap(), Proto::Tcp));
+        assert!(!p.relay_open("10.0.0.1:2525".parse().unwrap(), Proto::Tcp));
+        p.relay = None;
+        assert!(!p.relay_open(relay, Proto::Tcp));
+    }
 
     fn net(resolvers: &[&str], local: &[&str]) -> Net {
         Net {
@@ -1145,7 +1202,7 @@ mod tests {
         let handle = spawn_broker(
             "synthetic".into(),
             listener.into(),
-            POLICY,
+            policy(),
             Arc::new(Net {
                 resolvers: Vec::new(),
                 local: Vec::new(),
@@ -1182,7 +1239,7 @@ mod tests {
         let handle = spawn_broker(
             "synthetic".into(),
             std::fs::File::open("/dev/null").unwrap().into(),
-            POLICY,
+            policy(),
             Arc::new(Net {
                 resolvers: Vec::new(),
                 local: Vec::new(),

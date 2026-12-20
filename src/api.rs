@@ -313,6 +313,36 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "GET",
+        "/api/v1/host/mail",
+        &[Host],
+        get(get_host_mail).with_state(p.clone()),
+    );
+    r.add(
+        "PATCH",
+        "/api/v1/host/mail",
+        &[Host],
+        patch(patch_host_mail).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
+        "/api/v1/host/mail/test",
+        &[Host],
+        post(test_host_mail).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        "/api/v1/apps/{id}/mail",
+        &[Host],
+        get(get_app_mail).with_state(p.clone()),
+    );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/mail",
+        &[Host],
+        put(put_app_mail).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
         "/api/v1/host/status",
         &[Host],
         get(host_status).with_state(p.clone()),
@@ -1456,6 +1486,46 @@ async fn test_notification(
         ApiError::validation("unknown notification channel").details(json!({"field": "channel"}))
     })?;
     Ok(ok(p.test_notification(channel).await?))
+}
+
+async fn get_host_mail(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
+    Ok(ok(crate::mail::get_host(&p).await?))
+}
+
+async fn patch_host_mail(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    Ok(ok(crate::mail::patch_host(&p, body).await?))
+}
+
+async fn test_host_mail(
+    State(p): State<Arc<Platform>>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    let to = (body.len() == 1)
+        .then(|| body.get("to").and_then(Value::as_str))
+        .flatten()
+        .ok_or_else(|| {
+            ApiError::bad_request("expected {\"to\": \"<address>\"} and nothing else")
+        })?;
+    Ok(ok(crate::mail::test_host(&p, to).await?))
+}
+
+async fn get_app_mail(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    Ok(ok(crate::mail::get_app(&p, &id).await?))
+}
+
+async fn put_app_mail(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(body): JsonBody<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    Ok(ok(crate::mail::put_app(&p, &id, &caller, body).await?))
 }
 
 async fn host_status(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {

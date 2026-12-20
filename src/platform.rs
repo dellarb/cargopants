@@ -285,6 +285,9 @@ pub struct AppRuntime {
     /// the served health is `degraded` while the worker keeps serving inbound traffic.
     /// In memory only: the persisted health stays the last start attempt's result.
     pub egress_degraded: AtomicBool,
+    /// D108: the app uses host mail, so its broker may open the private relay's port. Shared
+    /// with the running worker's broker, so a change applies to it immediately.
+    pub mail_relay: Arc<AtomicBool>,
 }
 impl AppRuntime {
     pub fn new(id: &str, port: u16) -> AppRuntime {
@@ -311,6 +314,7 @@ impl AppRuntime {
             manually_stopped: AtomicBool::new(false),
             egress_log: Arc::new(StdMutex::new(EgressLog::default())),
             egress_degraded: AtomicBool::new(false),
+            mail_relay: Arc::new(AtomicBool::new(false)),
         }
     }
     pub fn runtime_name(&self) -> &'static str {
@@ -481,6 +485,8 @@ pub struct Platform {
     /// consumer loop is spawned from `main` (`start_notifications`); the
     /// handle exists from startup so producers never wait on it.
     pub notify: Arc<crate::notify::NotifyHandle>,
+    /// D108: the optional managed mail relay (host account, per-app credentials).
+    pub mail: Arc<crate::mail::Mail>,
     /// D59: the local backup directory (`<data>/backups`) and skip bookkeeping.
     pub backups: crate::backup::Backups,
     /// D35/D66: the container's DNS resolvers and its own interface addresses, the network

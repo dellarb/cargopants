@@ -904,6 +904,13 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   Provider limits: Telegram text is capped at 4096 chars, webhook bodies
   at 16 KiB, SMTP DATA at 32 KiB (D41).
 
+## Host mail for apps (host key, D108)
+
+Optional. `PATCH /api/v1/host/mail` saves one TLS upstream (`host`, `port`, `username`,
+`password`, `from`); `POST /api/v1/host/mail/test` `{"to":"…"}` sends through it.
+`PUT /api/v1/apps/{id}/mail` `{"use_host_mail":true,"sender_name":"…"}` points the app's stock
+PocketBase SMTP settings at the private relay (host key only; `false` revokes it and disables the app's SMTP).
+
 ## Dashboard (browser UI)
 
 Open the management URL root `/` in a browser and sign in with a **host

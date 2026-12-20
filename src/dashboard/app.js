@@ -1914,6 +1914,7 @@
     var settingsCard = el("div", { class: "card" });
     wrap.appendChild(settingsCard);
     renderPlatformSettings(app, settingsCard, data, alertSlot);
+    renderAppMailCard(app, wrap, alertSlot);
     wrap.appendChild(buildDangerZone(app));
   }
 
@@ -4239,6 +4240,114 @@
     return modal;
   }
 
+  /* D108: Host → Email. One upstream account and From address; the password is write-only. */
+  async function renderMailCard(wrap, alertSlot, existing) {
+    var card = existing || el("div", { class: "card mail-card", "aria-label": "Email" });
+    card.replaceChildren(el("div", { class: "row card-head" }, el("h2", null, "Email")));
+    if (!existing) wrap.appendChild(card);
+    var cfg;
+    try {
+      cfg = await transport.request("/api/v1/host/mail");
+    } catch (err) {
+      card.appendChild(errorAlert(err));
+      return;
+    }
+    card.appendChild(el("p", { class: "muted small" }, "Apps can send through one upstream account. The password is never shown again."));
+    var hostIn = textInput({ value: cfg.host || "", placeholder: "smtp.example.com" });
+    var portIn = textInput({ type: "number", value: cfg.port ? String(cfg.port) : "587" });
+    var userIn = textInput({ value: cfg.username || "", autocomplete: "off" });
+    var passIn = textInput({ type: "password", placeholder: cfg.password_set ? "Unchanged" : "", autocomplete: "new-password" });
+    var fromIn = textInput({ value: cfg.from || "", placeholder: "noreply@example.com" });
+    var table = el("table", { class: "mail-table" },
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
+    table.appendChild(settingRow("SMTP host", hostIn, null, "The upstream mail server."));
+    table.appendChild(settingRow("SMTP port", portIn, null, "465 uses TLS, anything else STARTTLS. Plain connections are not offered."));
+    table.appendChild(settingRow("SMTP username", userIn, null, "The upstream account."));
+    table.appendChild(settingRow("SMTP password", passIn, null, "Kept on the host only."));
+    table.appendChild(settingRow("From address", fromIn, null, "The one address every app message is sent from."));
+    card.appendChild(el("div", { class: "table-wrap" }, table));
+    var saveBtn = el("button", { type: "button", class: "button primary" }, "Save email settings");
+    var testBtn = el("button", { type: "button", class: "button" }, "Send test email");
+    var actions = el("div", { class: "form-actions" }, saveBtn);
+    if (cfg.configured) actions.appendChild(testBtn);
+    card.appendChild(actions);
+    saveBtn.addEventListener("click", async function () {
+      var patch = {};
+      if (hostIn.value.trim() !== (cfg.host || "")) patch.host = hostIn.value.trim();
+      if (portIn.value.trim() !== (cfg.port ? String(cfg.port) : "")) patch.port = Number(portIn.value);
+      if (userIn.value.trim() !== (cfg.username || "")) patch.username = userIn.value.trim();
+      if (passIn.value !== "") patch.password = passIn.value;
+      if (fromIn.value.trim() !== (cfg.from || "")) patch.from = fromIn.value.trim();
+      if (!Object.keys(patch).length) { toast("error", "No email settings changed."); return; }
+      setBusy(saveBtn, true, "Saving…");
+      try {
+        await transport.request("/api/v1/host/mail", { method: "PATCH", body: patch });
+        toast("success", "Email settings saved.");
+        renderMailCard(wrap, alertSlot, card);
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+        setBusy(saveBtn, false);
+      }
+    });
+    testBtn.addEventListener("click", function () {
+      var to = textInput({ type: "email", placeholder: "you@example.com", autocomplete: "email" });
+      formDialog({
+        title: "Send test email",
+        saveLabel: "Send test email",
+        busyLabel: "Sending…",
+        nodes: [field("Recipient", to)],
+        action: async function () {
+          if (!to.value.trim()) { toast("error", "Enter a recipient."); return false; }
+          await transport.request("/api/v1/host/mail/test", { method: "POST", body: { to: to.value.trim() } });
+          toast("success", "Test email accepted by the upstream.");
+          renderMailCard(wrap, alertSlot, card);
+        },
+      });
+    });
+  }
+
+  /* D108: App Settings → Email. Explicit opt-in; replaces the app's own SMTP settings. */
+  async function renderAppMailCard(app, wrap, alertSlot, existing) {
+    var card = existing || el("div", { class: "card mail-card", "aria-label": "Email" });
+    card.replaceChildren(el("h2", null, "Email"));
+    if (!existing) wrap.appendChild(card);
+    var mail;
+    try {
+      mail = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/mail");
+    } catch (err) {
+      card.appendChild(errorAlert(err));
+      return;
+    }
+    var useIn = el("input", { type: "checkbox" });
+    useIn.checked = mail.use_host_mail;
+    useIn.disabled = !mail.use_host_mail && !mail.host_from;
+    var fromIn = textInput({ value: mail.host_from || "" });
+    fromIn.readOnly = true;
+    var nameIn = textInput({ value: mail.sender_name || "", placeholder: app.id, maxlength: 64 });
+    var table = el("table", { class: "mail-table" },
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
+    table.appendChild(settingRow("Use host mail", useIn, null,
+      mail.host_from ? "Replaces this app's own SMTP settings; off disables them." : "Set up Email on the Host page first."));
+    table.appendChild(settingRow("From address", fromIn, null, "Set by the host."));
+    table.appendChild(settingRow("Sender name", nameIn, null, "Shown as the sender; defaults to the app id."));
+    card.appendChild(el("div", { class: "table-wrap" }, table));
+    var saveBtn = el("button", { type: "button", class: "button primary" }, "Save email settings");
+    card.appendChild(el("div", { class: "form-actions" }, saveBtn));
+    saveBtn.addEventListener("click", async function () {
+      var body = { use_host_mail: useIn.checked };
+      if (useIn.checked) body.sender_name = nameIn.value.trim() === "" ? null : nameIn.value.trim();
+      setBusy(saveBtn, true, "Saving…");
+      try {
+        await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/mail", { method: "PUT", body: body });
+        toast("success", useIn.checked ? "This app now sends through host mail." : "This app's email is turned off.");
+        renderAppMailCard(app, wrap, alertSlot, card);
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+        setBusy(saveBtn, false);
+      }
+    });
+  }
+
   async function renderNotificationsCard(wrap, alertSlot) {
     var card = el("div", { class: "card" });
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
@@ -4568,6 +4677,7 @@
       }
     });
     wrap.appendChild(settingsCard);
+    renderMailCard(wrap, alertSlot);
     renderNotificationsCard(wrap, alertSlot);
 
     if (status) {

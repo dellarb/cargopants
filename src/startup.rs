@@ -266,6 +266,7 @@ pub async fn build(
         host.log_max_bytes,
         host.log_max_age_days,
     ));
+    let mail = crate::mail::Mail::new(db.clone(), crypto.clone(), logs.clone());
     let p = Arc::new(Platform {
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
@@ -300,6 +301,7 @@ pub async fn build(
         logs,
         below_floor: AtomicBool::new(false),
         notify: crate::notify::NotifyHandle::new(notify_transport),
+        mail,
         backups: crate::backup::Backups::new(&data),
         // D35/D66: read once at startup: the resolvers DNS may use, and this container's
         // own addresses (never a LAN destination: the platform listens on them).
@@ -309,6 +311,7 @@ pub async fn build(
         }),
         _lock: lock,
     });
+    p.mail.start();
     p.startup_recovery().await?;
     p.reload_routes()
         .await

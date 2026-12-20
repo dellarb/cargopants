@@ -3888,3 +3888,36 @@ uploads emit a backup failure alert and use the same capture for a verified
 local ZIP (`fallback`). If publication fails, retain the stage and alert.
 Restart recovers unfinished jobs locally. Only published backups rotate.
 See [production](production.md) for the host-loss window and recovery.
+
+### D108 — Opt-in managed mail relay (extends D35, D42, D66)
+
+Off until a host operator saves one authenticated TLS upstream account and one
+From address (`PATCH /api/v1/host/mail`; implicit TLS on port 465, otherwise
+STARTTLS). The password is sealed, write-only and never appears in a response,
+log or app export. A test email to an operator-entered recipient sends through
+the same upstream path.
+
+The relay is the `mailin` SMTP state machine on `127.0.0.1:2525` inside the
+gateway, opened only once an account exists. There is no queue, retry,
+inbound mail or published port. A message is acknowledged only after the
+upstream accepts it; an unreachable or deferring upstream is a `451` the app's
+stock PocketBase reports to its user, a rejection a `554`. Each message's
+envelope sender is the host From address and its header is rebuilt as
+`From: <sender name> <host From>`; any `From`, `Sender`, `Return-Path` and
+`Resent-*` headers the app wrote are dropped, so an app cannot choose its identity.
+
+Mail is per app and either taken over or off. `PUT /api/v1/apps/{id}/mail`
+(host callers only) with `use_host_mail: true` writes the stock PocketBase
+settings through the app's managed identity (D42): SMTP to the relay with a
+fresh per-app random credential (only its hash is kept), sender address the
+host From, sender name the chosen name or the app id. The app's previous SMTP
+settings are replaced, not kept. No hook or fork. `false`, or deleting the
+app, removes the credential at once and then disables the app's PocketBase
+SMTP. Apps that have not opted in are untouched.
+
+The socket broker (D35) opens TCP to exactly `127.0.0.1:2525` for an opted-in
+app, with egress off or on, and nothing else; the grant is a live flag, so
+revoking it applies to the running worker. LAN and Internet egress (D66) are
+not widened. The relay rejects any credential that is not the app's own.
+`SSL_CERT_FILE` names a private CA for the upstream. Errors:
+`409 mail_not_configured`, `503 mail_upstream_failed`, `502 mail_upstream_failed`.

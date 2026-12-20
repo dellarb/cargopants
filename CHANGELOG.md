@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Opt-in managed mail (D108).** Host Settings → Email saves one authenticated TLS upstream and
+  one From address, with a test email. An app's Settings → Email can then switch to host mail:
+  the stock PocketBase SMTP and sender settings point at a loopback-only relay inside the
+  gateway with a per-app revocable credential, the app's own SMTP settings are replaced (and disabled on switching off), and the egress broker opens only that relay port. Off and invisible to apps
+  until configured; no queue, retry or exposed SMTP port.
+
 - **Gateway fix: bodyless POST/PUT/PATCH/DELETE reach PocketBase as an empty body.** A request
   with no body (the stock dashboard's `auth-refresh`) was re-framed as an empty chunked stream,
   which PocketBase's JSON handler refuses with 400, so the dashboard's session renewal failed
