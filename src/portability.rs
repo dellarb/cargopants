@@ -659,9 +659,11 @@ async fn import_app(
                 &hostnames,
                 &mode,
                 &p.cfg.management_host,
-                uid,
-                &pocketbase,
-                false,
+                db::AppInsertOptions {
+                    uid,
+                    pocketbase: &pocketbase,
+                    apply_host_defaults: false,
+                },
             )
             .map_err(create_error)?;
             if let Some(key) = &creator {

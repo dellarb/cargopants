@@ -3210,9 +3210,19 @@ async fn create_app_inner(
             // The app base may have changed, or another app claimed a name, while PocketBase
             // provisioned the app: the whole routing set is judged again in this transaction.
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let row =
-                db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase, true)
-                    .map_err(create_error)?;
+            let row = db::insert_app_rows(
+                &tx,
+                &idc,
+                &hostnames,
+                &mode,
+                &mgmt,
+                db::AppInsertOptions {
+                    uid,
+                    pocketbase: &pocketbase,
+                    apply_host_defaults: true,
+                },
+            )
+            .map_err(create_error)?;
             if let Some(sealed) = &managed {
                 crate::delegated::insert_new_identity(&tx, &idc, sealed)?;
             }

@@ -2320,9 +2320,11 @@ pub fn insert_app(
         custom,
         mode,
         management_host,
-        uid,
-        pocketbase,
-        false,
+        AppInsertOptions {
+            uid,
+            pocketbase,
+            apply_host_defaults: false,
+        },
     )?;
     tx.commit()?;
     Ok(row)
@@ -2330,17 +2332,26 @@ pub fn insert_app(
 
 /// Insert the app and its whole routing set, or nothing. The generated name is the
 /// primary.
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct AppInsertOptions<'a> {
+    pub(crate) uid: u32,
+    pub(crate) pocketbase: &'a str,
+    /// New apps copy current host defaults; imports restore their archived settings.
+    pub(crate) apply_host_defaults: bool,
+}
+
 pub(crate) fn insert_app_rows(
     tx: &Transaction,
     id: &str,
     custom: &[String],
     mode: &str,
     management_host: &str,
-    uid: u32,
-    pocketbase: &str,
-    apply_host_defaults: bool,
+    options: AppInsertOptions<'_>,
 ) -> Result<AppRow, CreateError> {
+    let AppInsertOptions {
+        uid,
+        pocketbase,
+        apply_host_defaults,
+    } = options;
     check_available(tx, id, custom, management_host)?;
     let names = prospective_names(tx, id, custom, management_host)?;
     let used: std::collections::HashSet<u16> = {
