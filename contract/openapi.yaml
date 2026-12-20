@@ -3107,7 +3107,7 @@ components:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`, `backup_failed` (a backup attempt did not produce a verified archive, D59)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unavailable:
-      description: "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42; `details.reason` distinguishes explicit Stop, worker unavailability, managed identity failure, PocketBase connection/request failure and uncertain write outcome)."
+      description: "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42; `details.reason` distinguishes explicit Stop, worker unavailability, managed identity failure, PocketBase connection/request failure, `rate_limited` (D114: PocketBase refused the request with 429; nothing was applied; `Retry-After` is set) and uncertain write outcome)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
       description: "`insufficient_storage` (host free-space floor) or `storage_allowance_exceeded` (the app's allowance); `details` carries the numbers."

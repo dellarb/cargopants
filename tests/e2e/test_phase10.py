@@ -663,6 +663,24 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(status, 503)
             self.assertEqual(unavailable["error"]["details"]["reason"], "worker_unavailable")
 
+    def test_delegated_burst_reuses_one_managed_sign_in(self):
+        """D114: PocketBase allows two sign-ins per window; many delegated calls need only one."""
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            status, _, auth = source.host(HOST, "POST", "/api/collections/_superusers/auth-with-password",
+                                          body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+            self.assertEqual(status, 200)
+            status, _, body = source.host(
+                HOST, "PATCH", "/api/settings", headers={"Authorization": auth["token"]},
+                body={"rateLimits": {"enabled": True, "excludedIPs": [],
+                                     "rules": [{"label": "*:auth", "audience": "", "maxRequests": 2,
+                                                "duration": 600}]}})
+            self.assertEqual(status, 200, body)
+            admin = self.key(source, "admin", administer_app=True)["token"]
+            for _ in range(8):
+                self.request(source, "GET", "/superusers", 200, key=admin)
+
     def test_record_write_connection_failure_gives_check_before_retry_guidance(self):
         with Workdir() as root:
             source = self.gateway(root / "source")

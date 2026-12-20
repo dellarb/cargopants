@@ -5,6 +5,11 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Dashboard no longer trips PocketBase's sign-in rate limit (D114).** The managed superuser
+  token is reused for up to five minutes instead of signing in on every operation, a PocketBase
+  429 is reported as `rate_limited` with `Retry-After`, and the app log records why an
+  operation was refused.
+
 - **Portable backup identity (D112).** Browse Restic snapshots by application UUID
   and recover a copy with a fresh history on any host. Required deploy backups
   now always finish at the selected destination before activation.

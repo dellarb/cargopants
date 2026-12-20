@@ -1018,7 +1018,8 @@ preserved. An overlapping call returns `409 operation_in_progress`; wait and
 read app state before making another call. Native calls are bounded to 4 s per
 step. A `503 pocketbase_unavailable` includes a stable `details.reason` such
 as `app_explicitly_stopped`, `worker_unavailable`,
-`managed_identity_unavailable`, `pocketbase_connection_failed` or
+`managed_identity_unavailable`, `pocketbase_connection_failed`,
+`rate_limited` (PocketBase's own rate limit; nothing applied; honour `Retry-After`) or
 `write_outcome_unknown`. The native dashboard keeps its configured access
 policy.
 

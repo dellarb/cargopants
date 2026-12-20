@@ -27,6 +27,65 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 pub const SETTINGS_ENV: &str = "PLATFORM_INTERNAL_PB_SETTINGS_KEY";
 const MAX_NATIVE_BODY: usize = 512 * 1024;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(4);
+/// D114: how long a managed superuser token is reused before the next sign-in.
+const TOKEN_TTL: Duration = Duration::from_secs(300);
+
+/// D114: the managed superuser token of one worker generation, reused so a burst of dashboard
+/// operations does not trip PocketBase's own sign-in rate limit.
+pub struct CachedToken {
+    generation: usize,
+    identity: String,
+    token: Zeroizing<String>,
+    at: std::time::Instant,
+}
+
+/// Reuse the app's cached token, or sign in once and cache it. The caller holds the app
+/// operation lock, so there is never more than one sign-in in flight.
+async fn sign_in(
+    native: &Native<'_>,
+    rt: &crate::platform::AppRuntime,
+    identity: &Identity,
+    record_target: bool,
+) -> Result<Zeroizing<String>, ApiError> {
+    if let Some(c) = rt.pb_token.lock().unwrap().as_ref()
+        && c.generation == native.generation
+        && c.identity == identity.id
+        && c.at.elapsed() < TOKEN_TTL
+    {
+        return Ok(c.token.clone());
+    }
+    let auth_path = "/api/collections/_superusers/auth-with-password";
+    let auth_body = Some(json!({"identity":identity.email,"password":identity.password}));
+    let auth = if record_target {
+        native
+            .call_record(Method::POST, auth_path, None, auth_body)
+            .await?
+    } else {
+        native
+            .call(Method::POST, auth_path, None, auth_body)
+            .await?
+    };
+    if auth["record"]["id"] != identity.id {
+        return Err(if record_target {
+            identity_unavailable()
+        } else {
+            failed()
+        });
+    }
+    let token = Zeroizing::new(
+        auth.get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(failed)?
+            .to_owned(),
+    );
+    *rt.pb_token.lock().unwrap() = Some(CachedToken {
+        generation: native.generation,
+        identity: identity.id.clone(),
+        token: token.clone(),
+        at: std::time::Instant::now(),
+    });
+    Ok(token)
+}
 const USERS: &str = "_pb_users_auth_";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -487,6 +546,7 @@ fn audit(
     operation: &str,
     status: StatusCode,
     detail: Option<Value>,
+    reason: Option<&str>,
 ) {
     if crate::validate::app_id(id).is_err() || p.existing_runtime(id).is_none() {
         return;
@@ -496,6 +556,10 @@ fn audit(
     };
     let mut fields = json!({"event":"app.pocketbase_delegation","actor_key_id":actor,
         "operation":operation,"status":status.as_u16()});
+    // D114: a refused operation says why, so a 503 is never silent in the app log.
+    if let Some(reason) = reason {
+        fields["reason"] = json!(reason);
+    }
     // D69: superuser changes name the target and the fields touched, never a value.
     if let Some(detail) = detail {
         let subject = if operation.starts_with("accounts.") {
@@ -566,6 +630,7 @@ async fn host_change(
                 .as_ref()
                 .err()
                 .map_or(StatusCode::NO_CONTENT, |e| e.status),
+            None,
             None,
         );
         result.map(|()| StatusCode::NO_CONTENT)
@@ -1090,6 +1155,14 @@ pub async fn handle(
             Err(error) => error.status,
         },
         detail,
+        match &result {
+            Err(error) => error
+                .details
+                .as_deref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str),
+            Ok(_) => None,
+        },
     );
     result
 }
@@ -1271,30 +1344,7 @@ async fn execute(
         generation,
     };
     let identity = &enrolled.identity;
-    let auth_method = Method::POST;
-    let auth_path = "/api/collections/_superusers/auth-with-password";
-    let auth_body = Some(json!({"identity":identity.email,"password":identity.password}));
-    let auth = if record_target {
-        native
-            .call_record(auth_method, auth_path, None, auth_body)
-            .await?
-    } else {
-        native.call(auth_method, auth_path, None, auth_body).await?
-    };
-    if auth["record"]["id"] != identity.id {
-        return Err(if record_target {
-            identity_unavailable()
-        } else {
-            failed()
-        });
-    }
-    let token = Zeroizing::new(
-        auth.get("token")
-            .and_then(Value::as_str)
-            .ok_or_else(failed)?
-            .to_owned(),
-    );
-    drop(auth);
+    let token = sign_in(&native, &rt, identity, record_target).await?;
     if matches!(target, Target::AccountCollections) {
         return account_collections(&native, &token).await;
     }
@@ -1506,24 +1556,7 @@ where
         generation: lease.generation,
     };
     let identity = &enrolled.identity;
-    let auth = native
-        .call(
-            Method::POST,
-            "/api/collections/_superusers/auth-with-password",
-            None,
-            Some(json!({"identity":identity.email,"password":identity.password})),
-        )
-        .await?;
-    if auth["record"]["id"] != identity.id {
-        return Err(failed());
-    }
-    let token = Zeroizing::new(
-        auth.get("token")
-            .and_then(Value::as_str)
-            .ok_or_else(failed)?
-            .to_owned(),
-    );
-    drop(auth);
+    let token = sign_in(&native, &rt, identity, false).await?;
     let session = Session {
         p: p.clone(),
         caller: caller.clone(),
@@ -1754,6 +1787,10 @@ impl Native<'_> {
                 });
             }
             StatusCode::UNAUTHORIZED => {
+                // D114: a rejected cached token is dropped so the next call signs in afresh.
+                if let Some(rt) = self.p.existing_runtime(self.app) {
+                    *rt.pb_token.lock().unwrap() = None;
+                }
                 return Err(if record_errors {
                     identity_unavailable()
                 } else {
@@ -1766,6 +1803,20 @@ impl Native<'_> {
                     "not_found",
                     "the PocketBase resource was not found",
                 ));
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                // D114: PocketBase's own rate limit refused the request; nothing was applied.
+                let wait = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .map_or(3, |v| v.clamp(1, 60));
+                return Err(unavailable(
+                    "rate_limited",
+                    "PocketBase's rate limit refused the request; wait and retry",
+                )
+                .header("Retry-After", wait.to_string()));
             }
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 return Err(ApiError::validation(

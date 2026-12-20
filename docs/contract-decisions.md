@@ -1564,8 +1564,8 @@ caller's key, so a stalled native call never queues ordinary app traffic.
 Reads are safe to retry. If a write response is uncertain, read the record
 before retrying; the gateway never retries writes. A 503 keeps the
 `pocketbase_unavailable` code and includes a stable `details.reason` for
-explicit Stop, worker startup, managed identity, PocketBase connection or
-uncertain write outcome. Host policy and rotation may stop a live worker for
+explicit Stop, worker startup, managed identity, PocketBase connection,
+PocketBase rate limiting (D114) or uncertain write outcome. Host policy and rotation may stop a live worker for
 provisioning. Native errors never include PocketBase response bodies. The
 trusted-release boundary still applies to code running inside PocketBase.
 Vanilla reverse proxy and native dashboard policy are unchanged. Native
@@ -4036,3 +4036,27 @@ host state (`platform_settings`) is never captured; `release_notes` and the
 per-file digest map have no tag counterpart; `size_bytes` and the file count are
 derived. The management URL remains Restic's own `hostname` display metadata
 (D112).
+
+### D114 — One managed sign-in per burst, and a visible rate limit (extends D42)
+
+Every delegated operation (D42) used to sign in as the app's managed superuser
+before its real call. PocketBase's own rate limiter treats sign-in as one bucket
+(`*:auth`), so a dashboard page that issued a few operations in a row, or a retry,
+tripped it. PocketBase answered 429, which the gateway reported as a generic
+`503 pocketbase_unavailable` while its own log stayed empty.
+
+**Token reuse.** The gateway keeps the managed superuser token in memory, per app,
+and reuses it for up to 300 seconds. It is bound to the worker generation and to the
+managed identity ID, so a restart, a new release or a rotation signs in afresh. A
+native call that PocketBase answers with 401 drops the cached token, so the next
+operation signs in again. The token is never written to disk, logged or returned.
+Sign-in stays inside the app operation lock (D13), so at most one is in flight.
+
+**A rate limit says so.** A 429 from PocketBase becomes `503 pocketbase_unavailable`
+with `details.reason: rate_limited` and a `Retry-After` header (PocketBase's value
+clamped to 1-60 seconds, else 3). Nothing was applied, so it is safe to retry. The
+reason is added to the D42 reason list; writes keep `write_outcome_unknown` only for
+connection, request and response failures.
+
+**Not silent.** The `app.pocketbase_delegation` log entry gains a `reason` field
+whenever the operation was refused with one, so the app log shows why.

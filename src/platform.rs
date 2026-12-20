@@ -253,6 +253,8 @@ pub struct AppRuntime {
     /// Per-app operation lock (D13): held by create-provisioning, deletion, and the
     /// release operations. A second operation gets 409 immediately.
     pub op_lock: Arc<Mutex<()>>,
+    /// D114: the managed superuser token reused across delegated operations.
+    pub pb_token: StdMutex<Option<crate::delegated::CachedToken>>,
     /// Serialises release publication and release deletion with app deletion.
     pub releases: Mutex<()>,
     pub inflight: AtomicUsize,
@@ -299,6 +301,7 @@ impl AppRuntime {
             worker: Mutex::new(None),
             upstream: tokio::sync::RwLock::new(()),
             op_lock: Arc::new(Mutex::new(())),
+            pb_token: StdMutex::new(None),
             releases: Mutex::new(()),
             inflight: AtomicUsize::new(0),
             ordinary_inflight: AtomicUsize::new(0),
