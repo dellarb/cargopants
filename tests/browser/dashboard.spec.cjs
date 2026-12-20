@@ -289,11 +289,14 @@ async function main() {
     // a one-sentence detail beside its name.
     await page.locator(".host-settings-table").getByRole("columnheader", { name: "Variable" }).waitFor();
     await page.locator(".host-settings-table").getByRole("columnheader", { name: "Details" }).waitFor();
-    for (const name of ["Base domain", "Max apps running", "Min host storage free", "Max app request size", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs", "Unknown app redirect", "Unknown host redirect"]) {
-      await page.locator(".host-settings-table").getByText(name, { exact: true }).waitFor();
+    const hostNames = ["Base domain", "Max apps running", "Min host storage free", "Max app request size", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs", "Unknown app redirect", "Unknown host redirect"];
+    const details = [];
+    for (const name of hostNames) {
+      const row = page.locator(".host-settings-table tr").filter({ has: page.getByText(name, { exact: true }) });
+      details.push(await row.locator(".host-details").innerText());
     }
     // Each detail is one sentence, not a paragraph of caveats.
-    const details = await page.locator(".host-settings-table .host-details").allInnerTexts();
+    assert.equal(await page.locator(".host-settings-table .host-details").count(), 18, "nine host settings and nine application defaults");
     assert.equal(details.length, 9, "one detail line per host setting");
     for (const d of details) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
@@ -401,7 +404,9 @@ async function main() {
     await platformTable.getByRole("columnheader", { name: "Details" }).waitFor();
     const platformDetails = await platformTable.locator(".host-details").allInnerTexts();
     assert.equal(platformDetails.length, 9, "one detail line per platform setting, no public URL row");
-    for (const d of platformDetails) {
+    const lanWarning = "Allows this application to connect to private network services. Enable only for trusted applications.";
+    assert.equal(await platformTable.locator("tr").filter({ hasText: "Allow LAN egress" }).locator(".host-details").innerText(), lanWarning);
+    for (const d of platformDetails.filter(text => text !== lanWarning)) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }
     assert.equal(await platformTable.locator("button", { hasText: "Reset" }).count(), 0, "no Reset buttons");
