@@ -272,6 +272,8 @@ class Portability(unittest.TestCase):
                 meta = json.loads(z.read("backup.json"))
                 self.assertEqual((meta["release"], meta["variables"], meta["data"]), ("1.0.0", True, True))
                 self.assertEqual(meta["platform_settings"]["PLATFORM_ADMIN_UI"], "on")
+                # D109: new apps inherit public egress on; D66's LAN setting remains separate.
+                self.assertEqual(meta["platform_settings"]["PLATFORM_EGRESS"], "on")
                 self.assertEqual(meta["platform_settings"]["PLATFORM_LAN_EGRESS"], "on")
                 self.assertEqual(set(z.namelist()) - {n for n in z.namelist() if n.endswith("/")},
                                  {"backup.json", *meta["files"]})
@@ -307,7 +309,7 @@ class Portability(unittest.TestCase):
             variables = dst.api("GET", "/api/v1/apps/notes/variables", key=DEST_KEY)[2]
             self.assertNotIn(SECRET, json.dumps(variables))
             vars_by_name = {v["name"]: v for v in variables["variables"]}
-            for k, v in {"PLATFORM_ADMIN_UI": "on", "PLATFORM_EGRESS": "off",
+            for k, v in {"PLATFORM_ADMIN_UI": "on", "PLATFORM_EGRESS": "on",
                          "PLATFORM_LAN_EGRESS": "on",
                          "PLATFORM_MEMORY_LIMIT": "268435456", "PLATFORM_IDLE_TIMEOUT": "2",
                          "PLATFORM_STORAGE_ALLOWANCE": "unlimited"}.items():

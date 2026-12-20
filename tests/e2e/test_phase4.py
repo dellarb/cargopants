@@ -285,19 +285,19 @@ class Egress(unittest.TestCase):
             mocks = Mocks(gw.port)
             try:
                 deploy(gw, "out-on")
-                deploy(gw, "out-off")
+                deploy(gw, "out-off", PLATFORM_EGRESS="off")
                 deploy(gw, "peer")
                 peer_port = gw.app_port("peer")
                 self.assertEqual(gw.host(host_of("peer"), path="/api/health")[0], 200)
                 b = set_ok(gw, "out-on", PLATFORM_EGRESS="on")
-                self.assertIn(b["restart"]["outcome"], ("restarted", "dormant"), b)
+                self.assertIn(b["restart"]["outcome"], ("not_needed", "restarted", "dormant"), b)
 
                 def fetch(app, url):
                     s, _, b = gw.host(host_of(app), path="/api/test/fetch?url=" + url, timeout=30)
                     self.assertEqual(s, 200, b)
                     return b
 
-                # Off (default): every outbound connection fails closed, DNS included.
+                # Explicitly off: every outbound connection fails closed, DNS included.
                 for url in (f"http://{RESOLVER}:53/hello", "http://44.0.0.1/", f"http://127.0.0.1:{gw.port}/"):
                     self.assertIn("permission denied", fetch("out-off", url).get("error", ""), url)
                 self.assertIn("operation not permitted", fetch("out-off", "http://dns-host.synthetic.test:53/hello").get("error", ""))
@@ -368,7 +368,9 @@ class Egress(unittest.TestCase):
             gw = new_gateway(root)
             mocks = Mocks(gw.port)
             try:
-                deploy(gw, "lan-on")
+                # D109 makes public egress on for new apps; start explicitly off to prove D66
+                # remains subordinate until public egress is enabled below.
+                deploy(gw, "lan-on", PLATFORM_EGRESS="off")
                 deploy(gw, "lan-off")
                 deploy(gw, "peer")
                 peer_port = gw.app_port("peer")
@@ -398,7 +400,7 @@ class Egress(unittest.TestCase):
                 named = [u for u in PRIVATE + protected if "synthetic.test" in u]
                 numeric = [u for u in PRIVATE + protected if u not in named]
 
-                # LAN on with ordinary egress still off (default): the grant stores but
+                # LAN on with ordinary egress still off: the grant stores but
                 # allows nothing at all. The launcher's own filter refuses a numeric
                 # destination, and a name cannot even open its DNS socket.
                 b = set_ok(gw, "lan-on", PLATFORM_LAN_EGRESS="on")

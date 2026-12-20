@@ -247,7 +247,11 @@ class PlatformFlows(unittest.TestCase):
             # log bounds (D31/D32) keep their defaults across the restart; the
             # scheduled-sleep host setting (D36) likewise stays off.
             self.assertEqual(gw.api("GET", "/api/v1/host/settings")[2],
-                             {"base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
+                             {"application_defaults": {"egress": True, "lan_egress": False, "admin_ui": False,
+                                                       "managed_access": True, "mode": "on-demand",
+                                                       "idle_timeout": 300, "exec_timeout": 30,
+                                                       "storage_allowance": "unlimited", "memory_limit": "unlimited"},
+                              "base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
                               "request_body_max_bytes": 128 * 1024 * 1024, "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
                               "scheduled_jobs_may_sleep": False,
                               "unknown_app_redirect_url": None, "unknown_host_redirect_url": None})
