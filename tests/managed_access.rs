@@ -412,3 +412,332 @@ async fn only_a_host_may_change_the_choice() {
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(app_json(&h, "notes").await["managed_access"], json!(true));
 }
+
+// ---------------------------------------------------------------- D111 recovery
+
+use platform_gateway::delegated::recover_managed_access;
+use std::sync::atomic::Ordering;
+
+fn marker(h: &Harness, app: &str) -> Option<Value> {
+    h.p.db.with(|c| {
+        c.query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [platform_gateway::db::access_pending_key(app)],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .ok()
+        .map(|v| serde_json::from_slice(&v).unwrap())
+    })
+}
+
+fn put_marker(h: &Harness, app: &str, v: Value) {
+    h.p.db.with(|c| {
+        platform_gateway::db::meta_set(
+            c,
+            &platform_gateway::db::access_pending_key(app),
+            &serde_json::to_vec(&v).unwrap(),
+        )
+        .unwrap()
+    });
+}
+
+/// Make the marker due now (the backoff is wall-clock).
+fn due(h: &Harness, app: &str) {
+    let mut m = marker(h, app).expect("a pending marker");
+    m["retry_at"] = json!(0);
+    put_marker(h, app, m);
+}
+
+fn record_choice(h: &Harness, app: &str, on: bool) {
+    h.p.db.with(|c| {
+        let tx = c.transaction().unwrap();
+        platform_gateway::db::set_managed_access(&tx, app, on).unwrap();
+        tx.commit().unwrap();
+    });
+}
+
+/// One maintenance pass, then wait for the task it started.
+async fn pass(h: &Harness, app: &str) {
+    recover_managed_access(&h.p).await;
+    for _ in 0..200 {
+        let busy =
+            h.p.existing_runtime(app)
+                .is_some_and(|rt| rt.access_recovery.load(Ordering::Acquire));
+        if !busy {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the recovery task did not finish");
+}
+
+fn managed_ids(h: &Harness, app: &str) -> Vec<String> {
+    h.prov
+        .managed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(a, ..)| a == app)
+        .map(|(_, _, id, _)| id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_enable_is_resumed_by_the_maintenance_pass_with_the_same_credentials() {
+    let h = Harness::new().await;
+    set_default(&h, false).await;
+    create(&h, json!({"id": "notes"})).await;
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    let (s, b) = set_access(&h, "notes", true).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    // Desired state and marker survive the failure.
+    let a = app_json(&h, "notes").await;
+    assert_eq!(a["managed_access"], json!(true));
+    assert_eq!(a["managed_access_pending"]["state"], json!("retrying"));
+    assert_eq!(marker(&h, "notes").unwrap()["stage"], json!(1));
+    // Not due yet: backoff holds the pass back.
+    pass(&h, "notes").await;
+    assert_eq!(managed_calls(&h, "notes"), ["ensure"]);
+    due(&h, "notes");
+    pass(&h, "notes").await;
+    assert_eq!(managed_calls(&h, "notes"), ["ensure", "ensure"]);
+    let ids = managed_ids(&h, "notes");
+    assert_eq!(
+        ids[0], ids[1],
+        "the stored credentials are reused, not regenerated"
+    );
+    assert!(marker(&h, "notes").is_none());
+    assert_eq!(
+        app_json(&h, "notes").await["managed_access_pending"],
+        Value::Null
+    );
+    // Repeated passes and repeated calls change nothing.
+    pass(&h, "notes").await;
+    let (s, _) = set_access(&h, "notes", true).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(managed_calls(&h, "notes").len(), 2);
+}
+
+#[tokio::test]
+async fn an_enable_interrupted_before_credentials_or_before_the_account_resumes_after_a_restart() {
+    for stage in [0, 1] {
+        let h = Harness::new().await;
+        set_default(&h, false).await;
+        create(&h, json!({"id": "notes"})).await;
+        // The state a crash leaves: the choice and marker are recorded, nothing else.
+        record_choice(&h, "notes", true);
+        put_marker(
+            &h,
+            "notes",
+            json!({"target": true, "stage": stage, "clear_smtp": false, "attempts": 0,
+                   "retry_at": 0, "error": null, "attention": false}),
+        );
+        if stage == 1 {
+            // Credentials stored but the account never provisioned: an existing identity.
+            let (s, _) = set_access(&h, "notes", true).await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(managed_calls(&h, "notes"), ["ensure"]);
+            continue;
+        }
+        // "Restart": no in-memory runtime survives.
+        h.p.runtimes.lock().unwrap().clear();
+        assert_eq!(identity_rows(&h, "notes"), 0);
+        pass(&h, "notes").await;
+        assert_eq!(identity_rows(&h, "notes"), 1);
+        assert_eq!(managed_calls(&h, "notes"), ["ensure"]);
+        assert!(marker(&h, "notes").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_removal_fails_closed_and_the_maintenance_pass_finishes_it() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.p.db.with(|c| {
+        c.execute(
+            "INSERT INTO app_mail(app_id,credential_hash,sender_name) VALUES('notes',x'00','n')",
+            [],
+        )
+        .unwrap();
+    });
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    let (s, _) = set_access(&h, "notes", false).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    // Access is already off for every platform feature, whatever cleanup remains.
+    let a = app_json(&h, "notes").await;
+    assert_eq!(a["managed_access"], json!(false));
+    assert_eq!(a["managed_access_pending"]["enabled"], json!(false));
+    let mail: i64 = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT count(*) FROM app_mail WHERE app_id='notes'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(mail, 0);
+    let (s, _, b) = h
+        .api(
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/users",
+            "/api/v1/apps/notes/pocketbase/users",
+            Some(BOOTSTRAP),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, code_of(&b)),
+        (StatusCode::CONFLICT, "managed_access_disabled")
+    );
+    due(&h, "notes");
+    pass(&h, "notes").await;
+    assert_eq!(managed_calls(&h, "notes"), ["ensure", "remove", "remove"]);
+    assert!(marker(&h, "notes").is_none());
+    assert_eq!(identity_rows(&h, "notes"), 1, "the settings key is kept");
+}
+
+#[tokio::test]
+async fn a_removal_interrupted_after_the_account_went_is_finished_idempotently() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    record_choice(&h, "notes", false);
+    // Crash after the account was deleted, before the marker was cleared.
+    put_marker(
+        &h,
+        "notes",
+        json!({"target": false, "stage": 0, "clear_smtp": false, "attempts": 0,
+               "retry_at": 0, "error": null, "attention": false}),
+    );
+    h.p.runtimes.lock().unwrap().clear();
+    pass(&h, "notes").await;
+    pass(&h, "notes").await;
+    assert_eq!(managed_calls(&h, "notes"), ["ensure", "remove"]);
+    assert!(marker(&h, "notes").is_none());
+}
+
+#[tokio::test]
+async fn transient_failures_back_off_then_need_attention_and_an_operator_retry_clears_them() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.prov.fail_managed.store(100, Ordering::SeqCst);
+    let (s, _) = set_access(&h, "notes", false).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let mut last = marker(&h, "notes").unwrap()["retry_at"].as_i64().unwrap();
+    for _ in 1..6 {
+        assert_ne!(marker(&h, "notes").unwrap()["attention"], json!(true));
+        due(&h, "notes");
+        pass(&h, "notes").await;
+        let m = marker(&h, "notes").unwrap();
+        assert!(
+            m["retry_at"].as_i64().unwrap() >= last,
+            "the backoff never shrinks"
+        );
+        last = m["retry_at"].as_i64().unwrap();
+    }
+    let m = marker(&h, "notes").unwrap();
+    assert_eq!(
+        (m["attempts"].as_u64(), &m["attention"]),
+        (Some(6), &json!(true))
+    );
+    let a = app_json(&h, "notes").await;
+    assert_eq!(
+        a["managed_access_pending"]["state"],
+        json!("needs_attention")
+    );
+    // Surfaced, no longer retried automatically.
+    let calls = managed_calls(&h, "notes").len();
+    due(&h, "notes");
+    pass(&h, "notes").await;
+    assert_eq!(managed_calls(&h, "notes").len(), calls);
+    // The operator repeats the call once the fault is gone.
+    h.prov.fail_managed.store(0, Ordering::SeqCst);
+    let (s, b) = set_access(&h, "notes", false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(marker(&h, "notes").is_none());
+}
+
+#[tokio::test]
+async fn an_identity_conflict_needs_attention_at_once_and_keeps_access_off() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.prov.drift_managed.store(1, Ordering::SeqCst);
+    let (s, b) = set_access(&h, "notes", false).await;
+    assert_eq!(
+        (s, code_of(&b)),
+        (StatusCode::CONFLICT, "managed_identity_conflict")
+    );
+    let a = app_json(&h, "notes").await;
+    assert_eq!(a["managed_access"], json!(false));
+    assert_eq!(
+        a["managed_access_pending"]["state"],
+        json!("needs_attention")
+    );
+    due(&h, "notes");
+    pass(&h, "notes").await;
+    assert_eq!(
+        managed_calls(&h, "notes").len(),
+        2,
+        "not retried automatically"
+    );
+}
+
+#[tokio::test]
+async fn a_busy_app_is_skipped_without_counting_a_failure() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    set_access(&h, "notes", false).await;
+    due(&h, "notes");
+    let rt = h.p.existing_runtime("notes").expect("runtime");
+    let held = rt.op_lock.clone().try_lock_owned().expect("free lock");
+    pass(&h, "notes").await;
+    let m = marker(&h, "notes").unwrap();
+    assert_eq!(m["attempts"], json!(1), "busy is not a failure");
+    assert_eq!(managed_calls(&h, "notes").len(), 2);
+    drop(held);
+    pass(&h, "notes").await;
+    assert!(marker(&h, "notes").is_none());
+}
+
+#[tokio::test]
+async fn concurrent_changes_leave_one_consistent_state_and_healthy_apps_are_never_touched() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.create_app("healthy").await;
+    let (a, b) = tokio::join!(
+        set_access(&h, "notes", false),
+        set_access(&h, "notes", true)
+    );
+    for (s, body) in [&a, &b] {
+        assert!(
+            *s == StatusCode::OK || code_of(body) == "operation_in_progress",
+            "{s} {body}"
+        );
+    }
+    // Whatever interleaving happened, one repeat converges to the requested state.
+    let (s, body) = set_access(&h, "notes", false).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    pass(&h, "notes").await;
+    assert!(marker(&h, "notes").is_none());
+    assert_eq!(app_json(&h, "notes").await["managed_access"], json!(false));
+    // Passes with nothing pending start nothing and provision nothing.
+    pass(&h, "healthy").await;
+    pass(&h, "healthy").await;
+    assert_eq!(managed_calls(&h, "healthy"), ["ensure"]);
+    assert!(
+        h.p.existing_runtime("healthy")
+            .is_none_or(|rt| rt.runtime_name() == "stopped")
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_app_drops_its_pending_marker() {
+    let h = Harness::new().await;
+    h.create_app("notes").await;
+    h.prov.fail_managed.store(1, Ordering::SeqCst);
+    set_access(&h, "notes", false).await;
+    assert!(marker(&h, "notes").is_some());
+    h.p.db
+        .with(|c| platform_gateway::db::delete_app_rows(c, "notes").unwrap());
+    assert!(marker(&h, "notes").is_none());
+}

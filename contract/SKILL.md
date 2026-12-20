@@ -598,7 +598,10 @@ reports it. `PUT /api/v1/apps/{id}/managed-access` with `{"enabled": bool}`
 managed account; user, data, settings, superuser, host-mail and one-click admin
 features answer `409 managed_access_disabled`, while hosting and the public admin
 policy are unchanged. Removal never touches human superusers, app data or
-settings encryption.
+settings encryption. The change is persisted and resumable (D111): the app's
+`managed_access_pending` is `null` or `{enabled, state, attempts, error}`; the platform
+finishes an interrupted change itself (also after a restart), and `state:
+needs_attention` means automatic retries stopped, so fix the cause and repeat the PUT.
 
 - `PLATFORM_MODE` (host key only): `on-demand` (factory default; host application defaults may change it; woken by requests,
   stopped after `PLATFORM_IDLE_TIMEOUT` seconds without an in-flight request

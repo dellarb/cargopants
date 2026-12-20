@@ -635,81 +635,284 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
     store(p, id, &current).await
 }
 
-/// D110: create or remove the app's platform-managed PocketBase account. Removal ends the platform's
-/// access first (the choice, outstanding grants and the stored handoff, managed mail), then
-/// deletes only the managed superuser; the settings key stays so encrypted settings still
-/// open. Creation provisions the account first and records the choice last. Both are
-/// idempotent, so a failed call is repaired by repeating it.
+/// D111: a pending managed-access change, persisted with the desired state (the reserved
+/// variable) before anything else changes and cleared only when the change is complete.
+#[derive(Serialize, Deserialize, Clone)]
+struct Pending {
+    /// The desired state this marker converges to.
+    target: bool,
+    /// Enable only: 1 once the fresh credentials are stored, so a resume reuses them.
+    stage: u8,
+    /// Disable only: host mail was on, so the app's SMTP settings still need clearing.
+    clear_smtp: bool,
+    attempts: u32,
+    /// Unix seconds before which the maintenance loop does not retry.
+    retry_at: i64,
+    error: Option<String>,
+    /// Retrying automatically has stopped; an operator must act (repeat the call).
+    attention: bool,
+}
+
+const MAX_ATTEMPTS: u32 = 6;
+const BACKOFF_FIRST: i64 = 5;
+const BACKOFF_MAX: i64 = 300;
+
+use db::{ACCESS_PENDING_PREFIX as PENDING_PREFIX, access_pending_key as pending_key};
+
+fn read_pending(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Pending>> {
+    Ok(db::meta_get(c, &pending_key(id))?.and_then(|v| serde_json::from_slice(&v).ok()))
+}
+
+fn write_pending(c: &rusqlite::Connection, id: &str, m: &Pending) -> rusqlite::Result<()> {
+    db::meta_set(
+        c,
+        &pending_key(id),
+        &serde_json::to_vec(m).expect("pending"),
+    )
+}
+
+fn clear_pending(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM meta WHERE key = ?1", [pending_key(id)])?;
+    Ok(())
+}
+
+/// The marker's public face on the app (`null` when nothing is pending).
+pub(crate) fn pending_json(c: &rusqlite::Connection, id: &str) -> Value {
+    read_pending(c, id).ok().flatten().map_or(Value::Null, |m| {
+        json!({
+            "enabled": m.target,
+            "state": if m.attention { "needs_attention" } else if m.attempts > 0 { "retrying" } else { "pending" },
+            "attempts": m.attempts,
+            "error": m.error,
+        })
+    })
+}
+
+/// D111: record the desired state and the pending marker in one transaction, before any
+/// account, process or credential changes. Returns whether there is work to do. Disabling
+/// is complete for the platform at this commit: the choice is off and grants, the stored
+/// handoff and the relay credential are gone, whatever happens to the cleanup after.
+async fn begin_change(p: &Platform, id: &str, enable: bool) -> Result<bool, ApiError> {
+    let idc = id.to_owned();
+    let work =
+        p.db.run(move |c| {
+            let tx = c.transaction()?;
+            let was_on = db::managed_access(&tx, &idc)?;
+            let old = read_pending(&tx, &idc)?;
+            let has_identity = tx
+                .query_row(
+                    "SELECT 1 FROM delegated_admin WHERE app_id=?1",
+                    [&idc],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            let mut marker = Pending {
+                target: enable,
+                stage: 0,
+                clear_smtp: false,
+                attempts: 0,
+                retry_at: 0,
+                error: None,
+                attention: false,
+            };
+            if enable {
+                if was_on && old.is_none() {
+                    return Ok(false);
+                }
+                match &old {
+                    // The same change again: resume where it stopped.
+                    Some(o) if o.target => marker.stage = o.stage,
+                    // A removal that never finished: the account may still exist, so keep it.
+                    Some(_) => marker.stage = 1,
+                    None => {}
+                }
+                db::set_managed_access(&tx, &idc, true)?;
+                write_pending(&tx, &idc, &marker)?;
+            } else {
+                if !was_on && old.is_none() {
+                    return Ok(false);
+                }
+                marker.clear_smtp = crate::mail::enabled(&tx, &idc)?
+                    || old.as_ref().is_some_and(|o| !o.target && o.clear_smtp);
+                db::set_managed_access(&tx, &idc, false)?;
+                db::end_native_grants(&tx, &idc)?;
+                if has_identity {
+                    write_pending(&tx, &idc, &marker)?;
+                } else {
+                    clear_pending(&tx, &idc)?;
+                }
+            }
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(enable || has_identity)
+        })
+        .await?;
+    if !enable {
+        crate::mail::drop_access(p, id);
+    }
+    Ok(work)
+}
+
+struct Failure {
+    error: ApiError,
+    /// Retrying cannot help (verified identity drift): an operator must act.
+    permanent: bool,
+}
+
+impl From<ApiError> for Failure {
+    fn from(error: ApiError) -> Self {
+        Failure {
+            error,
+            permanent: false,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(e: rusqlite::Error) -> Self {
+        ApiError::from(e).into()
+    }
+}
+
+fn busy_code(e: &ApiError) -> bool {
+    e.code == "operation_in_progress"
+}
+
+/// D110/D111: create or remove the app's platform-managed PocketBase account. The desired
+/// state and a pending marker are recorded first; the steps are idempotent and the marker
+/// is cleared only after the last one, so a failure or a host restart is resumed by the
+/// maintenance loop (`recover_managed_access`) or by repeating this call.
 pub async fn change_access(
     p: &Arc<Platform>,
     id: &str,
     enable: bool,
     caller: &Caller,
 ) -> Result<(), ApiError> {
-    let was_on = {
-        let idc = id.to_owned();
-        p.db.run(move |c| db::managed_access(c, &idc)).await?
+    p.app_row(id).await?;
+    if !begin_change(p, id, enable).await? {
+        return Ok(());
+    }
+    run_pending(p, id, caller).await
+}
+
+/// One attempt at the pending change; a failure is recorded with its backoff.
+async fn run_pending(p: &Arc<Platform>, id: &str, caller: &Caller) -> Result<(), ApiError> {
+    match converge(p, id, caller).await {
+        Ok(()) => Ok(()),
+        // Another operation holds the app: not a failure, the next pass tries again.
+        Err(f) if busy_code(&f.error) => Err(f.error),
+        Err(f) => {
+            note_failure(p, id, &f).await;
+            Err(f.error)
+        }
+    }
+}
+
+async fn note_failure(p: &Platform, id: &str, f: &Failure) {
+    let idc = id.to_owned();
+    let code = f.error.code;
+    let permanent = f.permanent;
+    let now = unix_now();
+    let noted =
+        p.db.run(move |c| {
+            let Some(mut m) = read_pending(c, &idc)? else {
+                return Ok::<_, rusqlite::Error>(None);
+            };
+            m.attempts += 1;
+            m.error = Some(code.to_owned());
+            m.attention = permanent || m.attempts >= MAX_ATTEMPTS;
+            let wait = (BACKOFF_FIRST << (m.attempts - 1).min(8)).min(BACKOFF_MAX);
+            m.retry_at = now + wait;
+            write_pending(c, &idc, &m)?;
+            Ok(Some((m.attention, m.attempts)))
+        })
+        .await;
+    if let Ok(Some((attention, attempts))) = noted {
+        p.logs.lifecycle(
+            id,
+            if attention { Level::Error } else { Level::Warn },
+            if attention {
+                "managed PocketBase access change needs operator attention".into()
+            } else {
+                "managed PocketBase access change failed and will be retried".into()
+            },
+            json!({"event": if attention { "managed_access.attention" } else { "managed_access.retry" },
+                "code": code, "attempts": attempts}),
+        );
+    }
+}
+
+fn unix_now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// Run the pending change to completion. Safe to call from any interruption point: every
+/// step checks what is already done. Skips (busy) rather than waits.
+async fn converge(p: &Arc<Platform>, id: &str, caller: &Caller) -> Result<(), Failure> {
+    let idc = id.to_owned();
+    let Some(mut pending) = p.db.run(move |c| read_pending(c, &idc)).await? else {
+        return Ok(());
     };
-    if !enable && was_on {
-        // Managed mail is the platform's access too: release the relay credential and clear the
-        // app's SMTP settings while the managed account can still do it. An app that
-        // cannot be reached keeps no working credential either way.
-        if crate::mail::enabled_for(p, id).await?
-            && let Err(e) = crate::mail::disable_app(p, id, caller).await
-        {
-            p.logs.lifecycle(
+    let before = p.app_row(id).await?;
+    if !pending.target && pending.clear_smtp {
+        // The relay credential is already revoked; this only tidies the app's own settings
+        // while the managed account can still reach them. Best effort, as before.
+        match crate::mail::clear_smtp_for_removal(p, id, caller).await {
+            Ok(()) => {}
+            Err(e) if busy_code(&e) => return Err(e.into()),
+            Err(e) => p.logs.lifecycle(
                 id,
                 Level::Warn,
                 "managed mail could not clear the app's SMTP settings".into(),
                 json!({"event": "mail.disable_incomplete", "code": e.code}),
-            );
+            ),
         }
-        crate::mail::drop_access(p, id);
-        let idc = id.to_owned();
-        p.db.run(move |c| {
-            let tx = c.transaction()?;
-            db::set_managed_access(&tx, &idc, false)?;
-            db::end_native_grants(&tx, &idc)?;
-            tx.commit()
-        })
-        .await?;
+        pending.clear_smtp = false;
+        let (idc, m) = (id.to_owned(), pending.clone());
+        p.db.run(move |c| write_pending(c, &idc, &m)).await?;
     }
-    let before = p.app_row(id).await?;
     let rt = p.runtime_for(id, before.port);
     let Ok(_op) = rt.op_lock.try_lock() else {
-        return Err(p.busy(id).await);
+        return Err(p.busy(id).await.into());
     };
     // No route is needed: an app that was never deployed has no worker, and the operation
     // lock already keeps activation, restart and deletion away.
     let app = p.app_row(id).await?;
     if app.created_at != before.created_at {
-        return Err(ApiError::app_not_found());
+        return Err(ApiError::app_not_found().into());
     }
     let existing = enrollment(p, id).await?;
-    if enable && was_on {
-        return Ok(());
-    }
-    if !enable && existing.is_none() {
-        // Never had a managed account (created off, or an app that predates default
-        // provisioning): the recorded choice is all there is.
-        return Ok(());
-    }
     let mut worker = rt.worker.lock().await;
     let uid = app.uid.ok_or_else(failed)?;
-    let mut current = existing;
-    if enable {
-        let mut identity = Identity::new();
-        if let Some(old) = &current {
-            identity.settings_key = old.identity.settings_key.clone();
+    let current = if pending.target {
+        match existing {
+            Some(stored) if pending.stage == 1 => stored,
+            old => {
+                let mut identity = Identity::new();
+                if let Some(old) = &old {
+                    identity.settings_key = old.identity.settings_key.clone();
+                }
+                let enrolled = Enrollment {
+                    identity,
+                    policy: None,
+                };
+                store(p, id, &enrolled).await?;
+                pending.stage = 1;
+                let (idc, m) = (id.to_owned(), pending.clone());
+                p.db.run(move |c| write_pending(c, &idc, &m)).await?;
+                enrolled
+            }
         }
-        let enrolled = Enrollment {
-            identity,
-            policy: None,
+    } else {
+        // Never had a managed account (created off, or one that predates default
+        // provisioning): the recorded choice is all there is.
+        let Some(existing) = existing else {
+            let idc = id.to_owned();
+            p.db.run(move |c| clear_pending(c, &idc)).await?;
+            return Ok(());
         };
-        store(p, id, &enrolled).await?;
-        current = Some(enrolled);
-    }
-    let current = current.expect("an identity to change");
+        existing
+    };
     p.drain(&rt).await;
     if let Some(w) = worker.take() {
         drop(p.stop_worker(&rt, w, "pocketbase_identity").await);
@@ -723,29 +926,88 @@ pub async fn change_access(
             &p.app_dir(id),
             current
                 .identity
-                .request(if enable { "ensure" } else { "remove" }),
+                .request(if pending.target { "ensure" } else { "remove" }),
             &current.identity.settings_key,
         )
         .await
         .map_err(|e| match e {
-            crate::platform::ProvisionError::Storage(error) => error,
-            _ => conflict(),
+            crate::platform::ProvisionError::Storage(error) => error.into(),
+            crate::platform::ProvisionError::Drift => Failure {
+                error: conflict(),
+                permanent: true,
+            },
+            _ => conflict().into(),
         })?;
-    if enable {
-        let idc = id.to_owned();
-        p.db.run(move |c| {
-            let tx = c.transaction()?;
-            db::set_managed_access(&tx, &idc, true)?;
-            tx.commit()
-        })
-        .await?;
-    } else {
+    if !pending.target {
         // The policy named collections for the account that no longer exists.
         let mut gone = current;
         gone.policy = None;
         store(p, id, &gone).await?;
     }
+    let idc = id.to_owned();
+    p.db.run(move |c| clear_pending(c, &idc)).await?;
     Ok(())
+}
+
+/// D111: the maintenance loop's pass. Only apps with a pending marker are looked at (one
+/// small query); a healthy app is never woken. Each due app is retried on its own task, at
+/// most one at a time, and a busy app is skipped until the next pass.
+pub async fn recover_managed_access(p: &Arc<Platform>) {
+    let now = unix_now();
+    let Ok(rows) =
+        p.db.run(|c| {
+            let mut s = c.prepare("SELECT key,value FROM meta WHERE key LIKE ?1 ESCAPE '\\'")?;
+            let like = format!("{}%", PENDING_PREFIX.replace('_', "\\_"));
+            s.query_map([like], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await
+    else {
+        return;
+    };
+    for (key, value) in rows {
+        let id = key[PENDING_PREFIX.len()..].to_owned();
+        let Ok(m) = serde_json::from_slice::<Pending>(&value) else {
+            continue;
+        };
+        if m.attention || m.retry_at > now {
+            continue;
+        }
+        let Ok(app) = p.app_row(&id).await else {
+            // Deleted app: nothing left to converge.
+            let idc = id.clone();
+            let _ = p.db.run(move |c| clear_pending(c, &idc)).await;
+            continue;
+        };
+        let rt = p.runtime_for(&id, app.port);
+        if rt
+            .access_recovery
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            continue;
+        }
+        let p2 = p.clone();
+        tokio::spawn(async move {
+            let caller = Caller::Host {
+                key_id: "platform".into(),
+                expires_at: None,
+                session: None,
+            };
+            let done = run_pending(&p2, &id, &caller).await;
+            rt.access_recovery
+                .store(false, std::sync::atomic::Ordering::Release);
+            if done.is_ok() {
+                p2.logs.lifecycle(
+                    &id,
+                    Level::Info,
+                    "managed PocketBase access change completed".into(),
+                    json!({"event": "managed_access.recovered"}),
+                );
+            }
+        });
+    }
 }
 
 fn identifier(text: &str) -> bool {
@@ -1177,8 +1439,36 @@ where
     F: FnOnce(Session) -> Fut,
     Fut: std::future::Future<Output = Result<T, ApiError>>,
 {
-    let app = p.app_row(id).await?;
     require_access(p, id).await?;
+    session_inner(p, id, caller, f).await
+}
+
+/// D111: the removal's own settings session. The choice is already recorded off, so the
+/// access check is skipped; the account still exists until the removal deletes it.
+pub(crate) async fn removal_session<T, F, Fut>(
+    p: &Arc<Platform>,
+    id: &str,
+    caller: &Caller,
+    f: F,
+) -> Result<T, ApiError>
+where
+    F: FnOnce(Session) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ApiError>>,
+{
+    session_inner(p, id, caller, f).await
+}
+
+async fn session_inner<T, F, Fut>(
+    p: &Arc<Platform>,
+    id: &str,
+    caller: &Caller,
+    f: F,
+) -> Result<T, ApiError>
+where
+    F: FnOnce(Session) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ApiError>>,
+{
+    let app = p.app_row(id).await?;
     let rt = p.runtime_for(id, app.port);
     let Ok(_op) = rt.op_lock.try_lock() else {
         return Err(p.busy(id).await);

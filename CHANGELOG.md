@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Interrupted managed-access changes recover themselves (D111).** Creating or removing managed
+  access records the desired state and a pending marker first and clears it last. The reconcile loop
+  resumes pending apps only (also after a host restart), skips busy apps, retries with a bounded
+  backoff, and reports `managed_access_pending` (`needs_attention` for identity conflicts and
+  persistent failures). Removal stays fail-closed while cleanup is pending.
+
 - **Managed PocketBase access per app (D110).** Host Settings → Application defaults has a
   Managed PocketBase access default (on), copied into each new app, which can be created with
   access off (stock PocketBase, no the platform account). App Settings shows the state and, for a host,

@@ -734,12 +734,6 @@ pub async fn put_app(
     get_app(p, id).await
 }
 
-/// D110: whether the app is opted in to host mail right now.
-pub(crate) async fn enabled_for(p: &Platform, id: &str) -> Result<bool, ApiError> {
-    let idc = id.to_owned();
-    Ok(p.db.run(move |c| enabled(c, &idc)).await?)
-}
-
 /// D110: end the relay's access for the app in memory (the row goes with the access change).
 pub(crate) fn drop_access(p: &Platform, id: &str) {
     set_access(p, id, false);
@@ -825,6 +819,28 @@ pub(crate) async fn disable_app(
         return Ok(());
     }
     delegated::settings_session(p, id, caller, |s| async move {
+        let off = json!({"smtp": {"enabled": false, "host": "", "username": "", "password": ""}});
+        s.call(Method::PATCH, "/api/settings", Some(off)).await?;
+        Ok(())
+    })
+    .await?;
+    p.logs.lifecycle(
+        id,
+        Level::Info,
+        "app no longer sends mail through host mail".into(),
+        json!({"event": "mail.disabled"}),
+    );
+    Ok(())
+}
+
+/// D111: clear the app's SMTP settings as part of removing managed access (the relay
+/// credential is already revoked). Custom SMTP is only cleared when host mail was on.
+pub(crate) async fn clear_smtp_for_removal(
+    p: &Arc<Platform>,
+    id: &str,
+    caller: &Caller,
+) -> Result<(), ApiError> {
+    delegated::removal_session(p, id, caller, |s| async move {
         let off = json!({"smtp": {"enabled": false, "host": "", "username": "", "password": ""}});
         s.call(Method::PATCH, "/api/settings", Some(off)).await?;
         Ok(())

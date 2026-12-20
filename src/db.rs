@@ -630,6 +630,12 @@ pub fn handoff_key(app: &str) -> String {
 }
 const HANDOFF_PREFIX: &str = "admin_handoff:";
 
+/// D111: the `meta` key of an app's pending managed-access change.
+pub fn access_pending_key(app: &str) -> String {
+    format!("{ACCESS_PENDING_PREFIX}{app}")
+}
+pub const ACCESS_PENDING_PREFIX: &str = "managed_access_pending:";
+
 pub fn handoff_forget(c: &Connection, app: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(app)])?;
     Ok(())
@@ -2457,6 +2463,7 @@ pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> 
     tx.execute("DELETE FROM app_mail WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM releases WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(id)])?;
+    tx.execute("DELETE FROM meta WHERE key = ?1", [access_pending_key(id)])?;
     tx.execute("DELETE FROM apps WHERE id = ?1", [id])?;
     tx.commit()?;
     Ok(keys)

@@ -288,6 +288,8 @@ pub struct AppRuntime {
     /// D108: the app uses host mail, so its broker may open the private relay's port. Shared
     /// with the running worker's broker, so a change applies to it immediately.
     pub mail_relay: Arc<AtomicBool>,
+    /// D111: a managed-access recovery task is running for this app.
+    pub access_recovery: AtomicBool,
 }
 impl AppRuntime {
     pub fn new(id: &str, port: u16) -> AppRuntime {
@@ -315,6 +317,7 @@ impl AppRuntime {
             egress_log: Arc::new(StdMutex::new(EgressLog::default())),
             egress_degraded: AtomicBool::new(false),
             mail_relay: Arc::new(AtomicBool::new(false)),
+            access_recovery: AtomicBool::new(false),
         }
     }
     pub fn runtime_name(&self) -> &'static str {
@@ -692,6 +695,7 @@ impl Platform {
         row: &db::AppRow,
         settings: Option<&HashMap<String, String>>,
         staged_releases: i64,
+        access_pending: Value,
     ) -> Value {
         let mode = settings
             .and_then(|m| m.get("PLATFORM_MODE").cloned())
@@ -713,6 +717,8 @@ impl Platform {
             "managed_access": settings
                 .and_then(|m| m.get(crate::db::MANAGED_ACCESS_VAR))
                 .is_none_or(|v| v != "off"),
+            // D111: an unfinished managed-access change, else null.
+            "managed_access_pending": access_pending,
             "state": self.state_json(row, &mode),
             // D86: staged (never-activated) releases awaiting promotion.
             "staged_releases": staged_releases,
@@ -723,20 +729,21 @@ impl Platform {
     /// App JSON from the DB, or `None` if the app does not exist.
     pub async fn load_app_json(&self, id: &str) -> Result<Option<Value>, ApiError> {
         let id = id.to_string();
-        let (row, mut all, staged) = self
+        let (row, mut all, staged, pending) = self
             .db
             .run(move |c| {
                 Ok::<_, rusqlite::Error>((
                     db::get_app(c, &id)?,
                     db::all_platform_settings(c)?,
                     db::staged_release_counts(c)?,
+                    crate::delegated::pending_json(c, &id),
                 ))
             })
             .await?;
         Ok(row.map(|r| {
             let s = all.remove(&r.id);
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            self.app_json(&r, s.as_ref(), n)
+            self.app_json(&r, s.as_ref(), n, pending)
         }))
     }
 }

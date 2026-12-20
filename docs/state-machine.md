@@ -269,6 +269,15 @@ and is never reported as an activation.
 5. Each worker has a generation number; a stale generation can never be
    killed, routed to, or reported as current.
 
+## D111 managed-access change
+
+Create/remove of managed access is `recorded` (desired state and a pending marker committed) →
+`applied` (account provisioned or removed, under the app operation lock) → `clear` (marker
+removed). Any interruption leaves it at `recorded`; the reconcile loop re-enters it for pending
+apps only, skipping a busy app, with a 5 s to 5 min backoff, and stops at `needs_attention` after
+six failures or a verified identity conflict until the operator repeats the request. Disabling
+refuses account-backed features from `recorded` on.
+
 ## D42 delegated requests
 
 D69 superuser and D104 account operations use the ordinary request limits and wake path under

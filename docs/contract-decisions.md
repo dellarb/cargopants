@@ -3972,3 +3972,25 @@ import and restore of an older archive keeps its behavior, and no write path oth
   first), so a restore cannot recreate it unnoticed. A restore that ends access also ends grants and mail.
   An import without data of an off archive provisions no managed account.
 
+### D111 — Resumable managed-access changes (extends D110, D108, D13)
+
+Creating or removing managed access (D110) is a persisted, idempotent change that the platform
+finishes by itself. Before any account, process or credential changes, one transaction records the
+desired state (`PLATFORM_MANAGED_ACCESS`) and a pending marker (a `meta` row per app, outside archives
+and cleared with the app); the marker is cleared only after the last step. Disabling is complete for
+the platform at that first commit (every account-backed feature answers `409 managed_access_disabled`;
+grants, the stored handoff and the relay credential are gone), so a pending account deletion or SMTP
+cleanup never leaves access open.
+
+- **Resume:** the existing reconcile loop looks (about every 5 s, and at once after a restart) at the
+  apps that have a marker, and no others, so a healthy app is never woken. It reuses the same code as
+  the API call, under the same per-app operation lock; a busy app is skipped, not waited for and not
+  counted as a failure. Creation stores its fresh credentials before provisioning and a resume reuses
+  them; removal deletes only the managed account (matching id and stored credential), clears the SMTP
+  settings only when host mail was on (custom SMTP stays) and keeps human superusers, data and the
+  settings key. A removal that is turned back into a creation keeps the existing account.
+- **Retry:** a failed attempt is retried after 5 s, doubling to at most 5 min; the sixth consecutive
+  failure, or a verified identity conflict at once, stops automatic retries and the app reports
+  `managed_access_pending.state: needs_attention` (and an error log entry). The operator fixes the
+  cause and repeats `PUT /apps/{id}/managed-access`, which restarts the count. A restart does not reset
+  the backoff or the attention state.

@@ -1638,6 +1638,10 @@ impl Platform {
             if tick.is_multiple_of(150) {
                 self.logs.sweep();
             }
+            // D111: resume interrupted managed-access changes (every ~5 s, pending apps only).
+            if tick.is_multiple_of(25) {
+                crate::delegated::recover_managed_access(&self).await;
+            }
             tick += 1;
             sleep(Duration::from_millis(200)).await;
         }

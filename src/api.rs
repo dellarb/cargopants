@@ -2855,12 +2855,18 @@ async fn list_apps(
     State(p): State<Arc<Platform>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, ApiError> {
-    let (rows, mut settings, staged) =
+    let (rows, mut settings, staged, mut pending) =
         p.db.run(|c| {
+            let rows = db::list_apps(c)?;
+            let pending: HashMap<String, Value> = rows
+                .iter()
+                .map(|r| (r.id.clone(), crate::delegated::pending_json(c, &r.id)))
+                .collect();
             Ok::<_, rusqlite::Error>((
-                db::list_apps(c)?,
+                rows,
                 db::all_platform_settings(c)?,
                 db::staged_release_counts(c)?,
+                pending,
             ))
         })
         .await?;
@@ -2875,7 +2881,8 @@ async fn list_apps(
         })
         .map(|r| {
             let n = staged.get(&r.id).copied().unwrap_or(0);
-            p.app_json(r, settings.remove(&r.id).as_ref(), n)
+            let pend = pending.remove(&r.id).unwrap_or(Value::Null);
+            p.app_json(r, settings.remove(&r.id).as_ref(), n, pend)
         })
         .collect();
     Ok(ok(json!({"apps": apps})))

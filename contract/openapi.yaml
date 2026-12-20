@@ -2286,15 +2286,19 @@ paths:
       operationId: setManagedAccess
       summary: Create or remove the app's platform-managed PocketBase access (D110).
       description: >
-        Host only. `enabled: true` creates the managed superuser (new credentials, the settings
-        key is kept) and then records the choice. `enabled: false` records the choice first, ends
+        Host only. The desired state and a pending marker are recorded first, then the account is
+        changed, then the marker is cleared (D111); an interruption, a failure or a host restart
+        is resumed by the platform's maintenance loop (bounded backoff, busy apps skipped, only
+        apps with a pending change are touched), and repeating the call also finishes it.
+        `enabled: true` creates the managed superuser (new credentials, the settings
+        key is kept). `enabled: false` ends
         outstanding one-click admin grants, the stored sign-in handoff and managed mail (the relay
         credential is revoked and the app's SMTP settings are cleared when reachable; custom SMTP
         is untouched), then deletes only the managed superuser. Human superusers, app data and
         settings encryption are untouched and public admin policy is unchanged. Repeating a call
         finishes an interrupted one. The app's worker restarts once. A managed account whose
-        credential was changed natively is left in place (`409 managed_identity_conflict`) while
-        access stays off. While off, every operation that needs the account is
+        credential was changed natively is left in place (`409 managed_identity_conflict`, shown
+        as `managed_access_pending.state: needs_attention`) while access stays off. While off, every operation that needs the account is
         `409 managed_access_disabled`.
       x-status: implemented
       x-phase: 11
@@ -3260,12 +3264,24 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostnames, created_at, pocketbase, managed_access, state, staged_releases]
+      required: [id, hostname, hostnames, created_at, pocketbase, managed_access, managed_access_pending, state, staged_releases]
       properties:
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
         managed_access: {type: boolean, description: "D110: whether the platform holds a managed PocketBase account for the app. Off disables the platform's user, data, settings, superuser, managed-mail and one-click admin features for it; the app itself and public admin policy are unchanged."}
+        managed_access_pending:
+          description: "D111: an unfinished managed-access change, else `null`. The desired state is already recorded (`managed_access`); the platform finishes the change on its own, retrying with a bounded backoff. `needs_attention` means automatic retries stopped (an identity conflict, or repeated failures): fix the cause and repeat `PUT /apps/{id}/managed-access`."
+          oneOf:
+            - type: "null"
+            - type: object
+              additionalProperties: false
+              required: [enabled, state, attempts, error]
+              properties:
+                enabled: {type: boolean, description: The state being converged to.}
+                state: {type: string, enum: [pending, retrying, needs_attention]}
+                attempts: {type: integer, minimum: 0}
+                error: {type: [string, "null"], description: The last failure's error code.}
         hostname: {type: string, description: The primary hostname (D51).}
         hostnames:
           type: array

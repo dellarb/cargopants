@@ -64,7 +64,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an eligible app the same click also signs in as the named superuser (D105) | |
-| PUT | /api/v1/apps/{id}/managed-access | – | ✓ | – | 11 | create or remove the platform-managed PocketBase account of one app (D110); while off, `409 managed_access_disabled` on the managed-account features (users, data, settings, superusers, host mail, one-click admin) | |
+| PUT | /api/v1/apps/{id}/managed-access | – | ✓ | – | 11 | create or remove the platform-managed PocketBase account of one app (D110); while off, `409 managed_access_disabled` on the managed-account features (users, data, settings, superusers, host mail, one-click admin); an interrupted change resumes automatically (D111) | |
 | GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16), including all local backups for that app; an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | ✓ | 11 | add an external custom hostname (D51); app key with Deploy on this app only, never a name in the host's range (D92) | deploy |
