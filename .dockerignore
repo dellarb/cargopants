@@ -5,8 +5,12 @@
 !src/
 !contract/
 !launcher/
-!build/
 !tests/e2e/
 !tests/fixtures/
-build/*/.sha256
+!build/amd64/
+!build/amd64/runtimes/
+!build/amd64/runtimes/**
+!build/arm64/
+!build/arm64/runtimes/
+!build/arm64/runtimes/**
 build/*/runtimes/*/.sha256

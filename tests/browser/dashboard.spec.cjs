@@ -32,7 +32,7 @@
  * Env: DASHBOARD_URL (required), HOST_KEY (required, synthetic),
  *      COOKIE_SECURE_EXPECTED ("true"/"false"), COOKIE_NAME_EXPECTED,
  *      CSRF_HEADER_NAME, AGE_SESSIONS_CMD (executable taking "idle"|"absolute"),
- *      EVIDENCE_DIR (screenshots + a downloaded archive; default build/browser-evidence)
+ *      EVIDENCE_DIR (screenshots + a downloaded archive; default .scratch/browser-evidence)
  */
 "use strict";
 
@@ -159,7 +159,7 @@ async function main() {
     console.error("DASHBOARD_URL and HOST_KEY are required (see scripts/browser-test.sh).");
     process.exit(2);
   }
-  const evidenceDir = process.env.EVIDENCE_DIR || path.join(__dirname, "../../build/browser-evidence");
+  const evidenceDir = process.env.EVIDENCE_DIR || path.join(__dirname, "../../.scratch/browser-evidence");
   fs.mkdirSync(evidenceDir, { recursive: true });
 
   const { chromium } = loadPlaywrightCore();

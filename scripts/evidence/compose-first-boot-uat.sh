@@ -27,13 +27,13 @@
 # tag. The bootstrap lives in the binary, so the image must contain
 # it: Compose and image move together (see docs/production.md).
 #
-# Writes build/evidence/compose-first-boot-uat-<sha>[-dirty].txt
+# Writes .scratch/evidence/compose-first-boot-uat-<sha>[-dirty].txt
 # (override: EVIDENCE_OUT). The bootstrap value stays in temp files.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sha=$(git rev-parse HEAD)
 dirty=""; [ -z "$(git status --porcelain)" ] || dirty="-dirty"
-EVIDENCE_OUT="${EVIDENCE_OUT:-$PWD/build/evidence/compose-first-boot-uat-${sha}${dirty}.txt}"
+EVIDENCE_OUT="${EVIDENCE_OUT:-$PWD/.scratch/evidence/compose-first-boot-uat-${sha}${dirty}.txt}"
 mkdir -p "$(dirname "$EVIDENCE_OUT")"
 exec > >(tee "$EVIDENCE_OUT") 2>&1
 echo "commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean) date=$(date -u +%FT%TZ)"

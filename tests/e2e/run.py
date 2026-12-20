@@ -33,7 +33,7 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # `test_pb2_regressions_through_the_api` (~19 s of the gateway group's ~32 s),
 # the notifications delivery mega-test (~24 s of ~25 s), the phase3 eviction
 # test (~10 s of ~23 s) and the releases interrupted-client test (~8.5 s of
-# ~14 s), measured in `build/test-logs/run-20261213T132042-3630820/tests.txt`.
+# ~14 s), measured in `.scratch/test-logs/run-20261213T132042-3630820/tests.txt`.
 # As single-test containers they start at t=0 under the fan-out's
 # longest-first launch order instead of queueing behind the scheduled shards,
 # and the remainder containers pack into the slots the minute-boundary waits

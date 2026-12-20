@@ -84,7 +84,7 @@
 # suite's own binaries run concurrently (TEST_RUST_BIN_JOBS, default
 # detected cores / 2, at most 4) with TEST_RUST_TEST_THREADS per binary
 # (default detected cores / 4); TEST_RUST_BIN_JOBS=1 restores the single
-# serial cargo run. Environment: TEST_LOG_DIR (default build/test-logs,
+# serial cargo run. Environment: TEST_LOG_DIR (default .scratch/test-logs,
 # gitignored), TEST_TIMEOUT (per-suite seconds, default 1800).
 # Exit: 0 all pass, 1 any failure/error/count mismatch, 2 usage errors.
 set -euo pipefail
@@ -122,7 +122,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-LOG_ROOT=${TEST_LOG_DIR:-build/test-logs}
+LOG_ROOT=${TEST_LOG_DIR:-.scratch/test-logs}
 case "$LOG_ROOT" in
   /*) ;;
   *) LOG_ROOT="$PWD/$LOG_ROOT" ;;

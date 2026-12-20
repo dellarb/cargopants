@@ -51,7 +51,7 @@ scripts/test.sh --last                   # reprint the newest summary
 scripts/test.sh --full <test-id>         # one test's detail log
 ```
 
-Every run writes `failures.txt`, per-test `detail/` logs and `raw.log` under `build/test-logs/run-<id>/` (newest linked as `build/test-logs/latest`). Read `failures.txt` first, then the named detail log. Do not rerun a test just to see more detail. The wrapper tools run in pinned containers: never bare `cargo`.
+Every run writes `failures.txt`, per-test `detail/` logs and `raw.log` under `.scratch/test-logs/run-<id>/` (newest linked as `.scratch/test-logs/latest`). Read `failures.txt` first, then the named detail log. Do not rerun a test just to see more detail. The wrapper tools run in pinned containers: never bare `cargo`.
 
 For dashboard changes, run the client unit tests first, then the Rust dashboard tests. Run the browser tests for rendered markup, layout or dialogs. The default browser run covers local HTTP, HTTPS behind Caddy and client addresses behind a trusted proxy.
 

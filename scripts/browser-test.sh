@@ -6,7 +6,7 @@
 # restrictions (read-only rootfs, data volume, the production capability set,
 # no-new-privileges),
 # then drives it with headless Chromium via playwright-core. Screenshots and
-# the exported ZIP land in build/browser-evidence/.
+# the exported ZIP land in .scratch/browser-evidence/.
 #
 # Three lanes (BROWSER_LANES, default "http https clientip"): plain-HTTP local mode, an
 # ordinary HTTPS reverse proxy (Caddy's stock reverse-proxy command) in front of
@@ -28,7 +28,7 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 IMAGE="platform-test"
-EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/build/browser-evidence}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/.scratch/browser-evidence}"
 LANES="${BROWSER_LANES:-http https clientip}"
 mkdir -p "$EVIDENCE_DIR"
 RUN_ID="$$"

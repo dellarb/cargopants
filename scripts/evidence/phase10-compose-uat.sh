@@ -8,13 +8,13 @@
 # HTTPS lane, and the trusted-proxy client-IP lane). Nginx Proxy Manager is not
 # exercised anywhere.
 #
-# Writes build/evidence/compose-uat-<sha>[-dirty].txt (override: EVIDENCE_OUT):
+# Writes .scratch/evidence/compose-uat-<sha>[-dirty].txt (override: EVIDENCE_OUT):
 # the exact commit, tree state, host versions and every PASS line.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sha=$(git rev-parse HEAD)
 dirty=""; [ -z "$(git status --porcelain)" ] || dirty="-dirty"
-EVIDENCE_OUT="${EVIDENCE_OUT:-$PWD/build/evidence/compose-uat-${sha}${dirty}.txt}"
+EVIDENCE_OUT="${EVIDENCE_OUT:-$PWD/.scratch/evidence/compose-uat-${sha}${dirty}.txt}"
 mkdir -p "$(dirname "$EVIDENCE_OUT")"
 exec > >(tee "$EVIDENCE_OUT") 2>&1
 echo "commit=$sha tree=$([ -n "$dirty" ] && echo dirty || echo clean) date=$(date -u +%FT%TZ)"

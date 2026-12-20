@@ -1936,7 +1936,7 @@ the layer that hides what UID separation cannot.
 
 - **Choice**: `scripts/test.sh` is the required entry point for the whole
   suite. It runs the existing wrappers (`cargo.sh`, `check.sh`, `e2e.sh`)
-  once, writes every detail to a per-run folder under `build/test-logs/`, and
+  once, writes every detail to a per-run folder under `.scratch/test-logs/`, and
   prints only a short summary. Reading the run folder replaces re-running:
   `failures.txt` first, `--full <test-id>` for one test's log, `--last` for the
   newest summary. No second reporter exists.
