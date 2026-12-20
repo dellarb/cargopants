@@ -1721,7 +1721,7 @@
   var DEFAULT_APP_TAB = "releases";
   var APP_TABS = [
     { id: "releases", label: "Releases" },
-    { id: "settings", label: "Settings" },
+    { id: "settings", label: "App Settings" },
     { id: "variables", label: "Variables" },
     { id: "backups", label: "Backups" },
     { id: "jobs", label: "Scheduled jobs" },

@@ -708,7 +708,7 @@ async function main() {
   await step("creating a superuser is offered only on the Users tab, never in the app header", async () => {
     // Arrived here on the notes app page: the header offers Open PocketBase Admin, not a second
     // way to create a superuser. Every tab but Users has no create-superuser control at all.
-    for (const label of ["Releases", "Settings", "Variables", "Backups", "Scheduled jobs"]) {
+    for (const label of ["Releases", "App Settings", "Variables", "Backups", "Scheduled jobs"]) {
       await page.locator(".tabs a").filter({ hasText: new RegExp("^" + label + "$") }).click();
       await page.locator('.tabs a[aria-current="page"]').filter({ hasText: label }).waitFor();
       assert.equal(await page.getByRole("button", { name: /create.*superuser/i }).count(), 0, label + " offers no create-superuser button");
