@@ -2622,52 +2622,103 @@
     return card;
   }
 
-  function destinationCard(cfg) {
-    var change = el("button", { type: "button", class: "button small" }, "Change destination");
-    change.addEventListener("click", function () {
-      var choice = selectInput([{ value: "local_zip", label: "Local ZIP" }, { value: "remote_restic", label: "Remote Restic" }], cfg.storage, update);
-      var replace = checkbox("Replace saved repository settings", false);
-      var clear = checkbox("Clear saved repository settings (reconnect to access snapshots)", false);
-      var url = textInput({ type: "url", placeholder: "https://backup.example.com/apps/" });
-      var user = textInput();
-      var password = textInput({ type: "password", autocomplete: "new-password" });
-      var key = textInput({ type: "password", autocomplete: "new-password" });
-      var fields = el("div", { class: "stack" },
-        field("Repository URL", url, "Use HTTPS to protect access credentials in transit."),
-        el("div", { class: "form-grid" }, field("REST username (optional)", user), field("REST password (optional)", password)),
-        field("Repository password", key, "An empty repository is initialized automatically."),
-        alertBox("warning", null, "Save the URL, access credentials and repository password separately for recovery. Changing repositories leaves previous snapshots in their original location."));
-      function update() {
-        var remote = choice.value === "remote_restic";
-        clear.label.hidden = remote || !cfg.configured;
-        replace.label.hidden = !remote || !cfg.configured;
-        fields.hidden = !remote || (cfg.configured && !replace.input.checked);
-      }
-      replace.input.addEventListener("change", update);
-      update();
-      formDialog({
-        title: "Backup destination",
-        saveLabel: "Save destination",
-        nodes: [field("Storage", choice), replace.label, clear.label, fields],
-        action: async function () {
-          var body = { storage: choice.value };
-          if (!fields.hidden) {
-            if (!url.value.trim() || !key.value) throw new Error("Enter the repository URL and repository password.");
-            if (!!user.value !== !!password.value) throw new Error("Enter both REST credentials or leave both blank.");
-            body.repository_url = url.value.trim();
-            body.repository_password = key.value;
-            if (user.value) { body.username = user.value; body.password = password.value; }
-          } else if (choice.value === "local_zip" && clear.input.checked) body.clear = true;
-          await transport.request("/api/v1/backup-destination", { method: "PATCH", body: body });
-          toast("success", "Backup destination saved.");
-          renderBackups();
-        },
-      });
-      choice.focus();
+  /* D83: the two host-wide backup settings in one dialog, opened from the Backups
+   * page head: the storage destination and the deploy policy. Saving only patches
+   * the destination when the operator changed it, so a deploy-only edit never asks
+   * for Restic credentials again. */
+  function openBackupSettingsDialog(cfg, deploy, appIds, onSaved) {
+    var startStorage = cfg.storage === "remote_restic" ? "remote_restic" : "local_zip";
+    var choices = [
+      { value: "local_zip", label: "Local ZIP", hint: "Stored on the host's data volume." },
+      { value: "remote_restic", label: "Remote Restic", hint: "Stored in an S3-compatible or REST repository." },
+    ];
+    var radios = choices.map(function (c) {
+      var input = el("input", { type: "radio", name: "backup-storage", value: c.value, checked: false });
+      input.checked = c.value === startStorage;
+      var card = el("label", { class: "choice-card" },
+        input,
+        el("span", { class: "choice-text" }, el("strong", null, c.label), el("span", { class: "small muted" }, c.hint)));
+      input.addEventListener("change", update);
+      return { input: input, card: card };
     });
-    return el("div", { class: "card" }, el("div", { class: "row card-head" },
-      el("h2", null, "Backup destination"), el("span", null, storageLabel(cfg.storage)),
-      el("div", { class: "card-head-actions" }, change)));
+    function currentStorage() {
+      return radios.filter(function (r) { return r.input.checked; })[0].input.value;
+    }
+    var replace = checkbox("Replace saved repository settings", false);
+    var clear = checkbox("Clear saved repository settings (reconnect to access snapshots)", false);
+    var url = textInput({ type: "url", placeholder: "https://backup.example.com/apps/" });
+    var user = textInput();
+    var password = textInput({ type: "password", autocomplete: "new-password" });
+    var key = textInput({ type: "password", autocomplete: "new-password" });
+    var fields = el("div", { class: "settings-fields stack" },
+      field("Repository URL", url, "Use HTTPS to protect access credentials in transit."),
+      el("div", { class: "form-grid" }, field("REST username (optional)", user), field("REST password (optional)", password)),
+      field("Repository password", key, "An empty repository is initialized automatically."),
+      alertBox("warning", null, "Save the URL, access credentials and repository password separately for recovery. Changing repositories leaves previous snapshots in their original location."));
+    var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
+    var picker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
+    var keep = textInput({ type: "number", value: String(deploy.keep) });
+    keep.min = "1";
+    keep.max = "100";
+    function update() {
+      var remote = currentStorage() === "remote_restic";
+      clear.label.hidden = remote || !cfg.configured;
+      replace.label.hidden = !remote || !cfg.configured;
+      fields.hidden = !remote || (cfg.configured && !replace.input.checked);
+    }
+    replace.input.addEventListener("change", update);
+    update();
+    var storageSection = el("section", { class: "settings-section" },
+      el("h3", null, "Storage"),
+      el("div", { class: "choice-grid" }, radios.map(function (r) { return r.card; })),
+      clear.label, replace.label, fields);
+    var deploySection = el("section", { class: "settings-section" },
+      el("h3", null, "Deploy backups"),
+      el("p", { class: "small muted" }, "A failed backup blocks activation. First deployments are not backed up."),
+      el("div", { class: "stack" }, autoBox.label, field("Apps", picker.node), field("Backups retained per app", keep, "Older deploy backups are removed after a new one is verified.")));
+    formDialog({
+      title: "Backup settings",
+      saveLabel: "Save settings",
+      nodes: [storageSection, deploySection],
+      action: async function () {
+        var chosen = currentStorage();
+        var fieldsShown = !fields.hidden;
+        var destChanged = false;
+        if (fieldsShown) {
+          if (!url.value.trim() || !key.value) throw new Error("Enter the repository URL and repository password.");
+          if (!!user.value !== !!password.value) throw new Error("Enter both REST credentials or leave both blank.");
+          destChanged = true;
+        } else if (chosen === "local_zip" && clear.input.checked) {
+          destChanged = true;
+        } else if (chosen !== startStorage) {
+          destChanged = true;
+        }
+        if (chosen === "remote_restic" && destChanged) {
+          var destBody = {
+            storage: "remote_restic",
+            repository_url: url.value.trim(),
+            repository_password: key.value,
+          };
+          if (user.value) { destBody.username = user.value; destBody.password = password.value; }
+          await transport.request("/api/v1/backup-destination", { method: "PATCH", body: destBody });
+        } else if (chosen === "local_zip" && destChanged) {
+          var clearBody = { storage: "local_zip" };
+          if (cfg.storage === "local_zip" && clear.input.checked) clearBody.clear = true;
+          await transport.request("/api/v1/backup-destination", { method: "PATCH", body: clearBody });
+        }
+        var sel = picker.value();
+        var deployBody = {
+          enabled: autoBox.input.checked,
+          selection: sel.selection,
+          apps: sel.apps,
+          keep: wholeNumber(keep, "Backups retained", 1, 100),
+        };
+        await transport.request("/api/v1/backup-deploy", { method: "PATCH", body: deployBody });
+        toast("success", "Backup settings saved.");
+        if (onSaved) onSaved(destChanged);
+      },
+    });
+    radios.filter(function (r) { return r.input.checked; })[0].input.focus();
   }
 
   /* The host's Backups page (D83): schedules, the deploy policy and every backup. */
@@ -2700,14 +2751,22 @@
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
 
-    wrap.appendChild(destinationCard(loaded[3]));
-    if (loaded[3].configured) wrap.appendChild(repositoryCard(schedulesBody.utc_offset_seconds));
+    var destination = loaded[3];
+    if (destination.configured) wrap.appendChild(repositoryCard(schedulesBody.utc_offset_seconds));
 
     /* ----- Scheduled backups ----- */
     var schedCard = el("div", { class: "card" });
+    var settingsBtn = el("button", { type: "button", class: "button small" }, "Backup settings");
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add schedule");
-    schedCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Scheduled backups"), el("div", { class: "card-head-actions" }, addBtn)));
+    schedCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Scheduled backups"), el("div", { class: "card-head-actions" }, settingsBtn, addBtn)));
     schedCard.appendChild(el("p", { class: "muted small" }, "Times use the host timezone: " + tz + ". New apps join all-apps schedules automatically."));
+    settingsBtn.addEventListener("click", function () {
+      openBackupSettingsDialog(destination, deploy, appIds, function (destChanged) {
+        if (destChanged) { renderBackups(); return; }
+        transport.request("/api/v1/backup-deploy").then(function (fresh) { deploy = fresh; }).catch(function () {});
+        transport.request("/api/v1/backup-destination").then(function (fresh) { destination = fresh; }).catch(function () {});
+      });
+    });
     var schedSlot = el("div", null);
     schedCard.appendChild(schedSlot);
     wrap.appendChild(schedCard);
@@ -2831,34 +2890,6 @@
     }
     addBtn.addEventListener("click", function () { openScheduleDialog(null); });
     drawSchedules();
-
-    /* ----- Deploy backups ----- */
-    var deployCard = el("div", { class: "card" });
-    deployCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Deploy backups")));
-    deployCard.appendChild(el("p", { class: "muted small" }, "A failed backup blocks activation. First deployments are not backed up."));
-    var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
-    var deployPicker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
-    var deployKeep = textInput({ type: "number", value: String(deploy.keep) });
-    deployKeep.min = "1";
-    deployKeep.max = "100";
-    var deploySave = el("button", { type: "button", class: "button primary" }, "Save deploy policy");
-    deploySave.addEventListener("click", async function () {
-      setBusy(deploySave, true, "Saving…");
-      try {
-        var sel = deployPicker.value();
-        await transport.request("/api/v1/backup-deploy", {
-          method: "PATCH",
-          body: { enabled: autoBox.input.checked, selection: sel.selection, apps: sel.apps, keep: wholeNumber(deployKeep, "Backups retained", 1, 100) },
-        });
-        alertSlot.textContent = "";
-        toast("success", "Deploy policy saved.");
-      } catch (err) {
-        alertSlot.replaceChildren(errorAlert(err));
-      }
-      setBusy(deploySave, false);
-    });
-    deployCard.appendChild(el("div", { class: "deploy-form" }, autoBox.label, deployPicker.node, el("div", { class: "deploy-keep" }, el("span", { class: "deploy-label" }, "Backups retained per app"), deployKeep), el("div", { class: "deploy-save" }, deploySave)));
-    wrap.appendChild(deployCard);
 
     /* ----- History ----- */
     var histCard = el("div", { class: "card backup-history-card" });

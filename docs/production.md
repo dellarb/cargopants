@@ -344,7 +344,7 @@ kept; no schedule exists until you add one. Schedules read their cron in the hos
 timezone, UTC unless the container sets `TZ` (and has tzdata); the page shows which.
 Local ZIP is the default on both new and upgraded hosts. It writes a
 plain ZIP under `/data/backups` on the existing mount. Change the host-wide
-destination on **Backups → Change destination**. See
+destination on **Backups → Backup settings**. See
 [Remote Restic](#remote-restic-d106) for setup and recovery.
 
 - **Layout.** `/data/backups/<app>/<trigger>/<backup id>.zip`, with the trigger
@@ -415,7 +415,7 @@ Plain HTTP exposes access credentials and traffic metadata in transit.
 1. Save the repository URL, REST username and password (if required), and
    **repository password** in a separate recovery store. Losing that password
    can make all snapshots unreadable. Host encryption keys cannot replace it.
-2. Choose **Backups → Change destination → Remote Restic**. Enter an HTTP(S)
+2. Choose **Backups → Backup settings → Remote Restic**. Enter an HTTP(S)
    URL such as `https://backups.example.com/apps/` without credentials, query
    or fragment. Supply the access pair together or leave both blank.
 3. Save. The gateway opens the repository and initializes it only if Restic
@@ -474,7 +474,7 @@ start without a parent and still benefit from repository deduplication.
 1. Start a clean installation with a supported runtime and set its base domain.
    Keep recovery isolated from production traffic and external integrations.
 2. Enter the saved connection and repository password under **Backups →
-   Change destination**. Expand an app under **Other applications** and choose **Recover app** to read tagged snapshots
+   Backup settings**. Expand an app under **Other applications** and choose **Recover app** to read tagged snapshots
    directly from the repository. No old platform database, host key, history
    row or snapshot ID is needed.
 3. Select the app and time. Import with data and variables selected for a full

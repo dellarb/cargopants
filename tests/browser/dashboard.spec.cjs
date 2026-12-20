@@ -1407,10 +1407,14 @@ async function main() {
     await page.getByLabel("Filter by type").selectOption("manual");
     await page.getByText("No backups match.").waitFor();
     await page.getByLabel("Filter by type").selectOption("");
-    const deploy = page.locator(".card").filter({ has: page.getByRole("heading", { name: "Deploy backups" }) });
-    assert.equal(await deploy.getByLabel("Auto backup on deploy").isChecked(), true, "deploy backups default on");
-    await deploy.getByRole("button", { name: "Save deploy policy" }).click();
-    await page.locator(".toast.success").filter({ hasText: "Deploy policy saved" }).waitFor();
+    await page.getByRole("button", { name: "Backup settings" }).click();
+    await dialog.getByRole("heading", { name: "Backup settings" }).waitFor();
+    assert.equal(await dialog.getByRole("radio", { name: "Local ZIP" }).isChecked(), true, "local ZIP is the default destination");
+    assert.equal(await dialog.getByLabel("Auto backup on deploy").isChecked(), true, "deploy backups default on");
+    await page.waitForTimeout(400); // let the dialog's fade-in finish before capturing
+    await page.screenshot({ path: path.join(evidenceDir, "backup-settings-dialog.png") });
+    await dialog.getByRole("button", { name: "Save settings" }).click();
+    await page.locator(".toast.success").filter({ hasText: "Backup settings saved" }).waitFor();
     await page.screenshot({ path: path.join(evidenceDir, "backups-page.png"), fullPage: true });
     await row.getByRole("button", { name: "Delete…" }).click();
     await page.locator(".modal .button.danger").click();
@@ -1421,16 +1425,16 @@ async function main() {
 
   if (process.env.BROWSER_RESTIC) await step("remote capture, mixed history and recovery after switching to ZIP", async () => {
     const dialog = page.getByRole("dialog");
-    const change = page.getByRole("button", { name: "Change destination" });
-    await change.click();
-    const storage = dialog.getByRole("combobox", { name: "Storage", exact: true });
-    assert.equal(await storage.inputValue(), "local_zip");
-    await storage.selectOption("remote_restic");
+    const settings = page.getByRole("button", { name: "Backup settings" });
+    await settings.click();
+    const storage = dialog.getByRole("radio", { name: "Local ZIP" });
+    assert.equal(await storage.isChecked(), true);
+    await dialog.getByRole("radio", { name: "Remote Restic" }).check();
     assert.equal(await dialog.getByText(/Fast deploy/).count(), 0);
     const repository = "http://127.0.0.1:18001/private/";
     await dialog.getByLabel(/^Repository URL/).fill(repository);
     await dialog.getByLabel(/^Repository password/).fill("browser-recovery-synthetic");
-    await dialog.getByRole("button", { name: "Save destination" }).click();
+    await dialog.getByRole("button", { name: "Save settings" }).click();
     await dialog.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: "Other applications" }).waitFor();
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
@@ -1439,12 +1443,12 @@ async function main() {
     await dialog.getByRole("button", { name: "Create backup" }).click();
     await page.locator(".backup-table").getByText("Remote Restic").waitFor();
     await page.goto(baseUrl + "/#/backups");
-    await change.click();
-    assert.equal(await storage.inputValue(), "remote_restic");
+    await settings.click();
+    assert.equal(await dialog.getByRole("radio", { name: "Remote Restic" }).isChecked(), true);
     assert.equal(await dialog.getByLabel(/^Repository URL/).inputValue(), "");
     assert.equal(await dialog.getByLabel(/^Repository password/).inputValue(), "");
-    await storage.selectOption("local_zip");
-    await dialog.getByRole("button", { name: "Save destination" }).click();
+    await dialog.getByRole("radio", { name: "Local ZIP" }).check();
+    await dialog.getByRole("button", { name: "Save settings" }).click();
     await dialog.waitFor({ state: "detached" });
     const rows = page.locator(".backup-table tbody tr");
     const remote = rows.filter({ hasText: "Remote Restic" });
@@ -1545,7 +1549,7 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "apps-mobile.png") });
     // The compressed host Backups page keeps the same no-overflow rule.
     await page.goto(baseUrl + "/#/backups");
-    await page.getByRole("heading", { name: "Deploy backups" }).waitFor();
+    await page.getByRole("heading", { name: "Scheduled backups" }).waitFor();
     const backupsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(backupsOverflow <= 1, "horizontal overflow " + backupsOverflow + "px on the Backups page at 390px");
     await page.screenshot({ path: path.join(evidenceDir, "backups-page-mobile.png"), fullPage: true });
