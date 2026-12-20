@@ -230,7 +230,7 @@ label.field {
 }
 label.field .hint { display: block; font-weight: 400; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
 input[type="text"], input[type="password"], input[type="email"], input[type="number"],
-input[type="search"], input[type="datetime-local"], input[type="time"], select, textarea {
+input[type="search"], input[type="datetime-local"], input[type="time"], input[type="url"], select, textarea {
   width: 100%;
   min-height: var(--control-h);
   padding: 0.45rem 0.7rem;

@@ -2630,7 +2630,7 @@
     var startStorage = cfg.storage === "remote_restic" ? "remote_restic" : "local_zip";
     var choices = [
       { value: "local_zip", label: "Local ZIP", hint: "Stored on the host's data volume." },
-      { value: "remote_restic", label: "Remote Restic", hint: "Stored in an S3-compatible or REST repository." },
+      { value: "remote_restic", label: "Remote Restic", hint: "Stored in a Restic REST server (HTTP or HTTPS)." },
     ];
     var radios = choices.map(function (c) {
       var input = el("input", { type: "radio", name: "backup-storage", value: c.value, checked: false });
