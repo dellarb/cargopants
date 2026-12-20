@@ -273,6 +273,10 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE app_hostnames")
             c.execute("ALTER TABLE releases DROP COLUMN activated_at")  # D85, migration 19
             c.execute("ALTER TABLE releases DROP COLUMN notes")
+            c.execute("DROP TRIGGER assign_app_uuid")
+            c.execute("DROP TRIGGER immutable_app_uuid")
+            c.execute("DROP INDEX apps_uuid")
+            c.execute("ALTER TABLE apps DROP COLUMN app_uuid")
             c.execute("ALTER TABLE apps DROP COLUMN pocketbase")  # D84, migration 18
             # Later migrations' tables must not survive the rewind either: a real version 7
             # database never had them (nor D60's key_app_scopes), and a truthful user_version

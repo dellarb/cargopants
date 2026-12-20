@@ -1318,7 +1318,7 @@
 
   function openImportDialog(snapshots) {
     var snapshot = snapshots && selectInput(snapshots.map(function (s) {
-      return { value: s.id, label: s.app_id + " · " + api.formatDateTime(s.created_at) + " · " + s.id.slice(0, 8) };
+      return { value: s.id, label: s.app_id + " · " + s.hostname + " · " + api.formatDateTime(s.created_at) + " · " + s.id.slice(0, 8) };
     }));
     var data = checkbox("Data if present, including accounts and managed credentials", true);
     var variables = checkbox("Variables if present, including secrets", true);
@@ -1333,7 +1333,7 @@
       saveLabel: "Import app",
       busyLabel: "Importing…",
       nodes: [
-        el("p", { class: "muted small" }, "Creates a new app; use Restore to replace an existing app."),
+        el("p", { class: "muted small" }, "Creates a new app with a new UUID and empty backup history. Use Restore to replace an existing app."),
         alertSlot,
         snapshot ? field("Snapshot", snapshot) : field("Archive (.zip)", fileInput),
         el("div", { class: "stack" }, data.label, variables.label),
@@ -1388,7 +1388,7 @@
   }
 
   /* Import on an app's page: the archive joins that app's own backups (D93). No new ID,
-   * hostnames or superuser, and the same name is the point. Restore applies it. */
+   * hostnames or superuser, and format 3 requires the same UUID. Restore applies it. */
   function openAppImportDialog(app, onDone) {
     var alertSlot = el("div", null);
     var fileInput = el("input", { type: "file", accept: ".zip,application/zip" });
@@ -2223,8 +2223,7 @@
     var body = el("tbody");
     if (!rows.length) body.appendChild(fillerRow(heads.length, opts.empty || "No backups yet."));
     rows.forEach(function (row) {
-      var staged = row.deploy_state === "pending" || row.deploy_state === "failed";
-      var storage = row.deploy_state === "fallback" ? "Local ZIP · Remote fallback" : storageLabel(row.storage);
+      var storage = storageLabel(row.storage);
       var downloadBtn = el("button", { type: "button", class: "button small" }, "Download");
       var restoreBtn = el("button", { type: "button", class: "button small" }, "Restore…");
       var notesBtn = el("button", { type: "button", class: "button small" }, "Notes");
@@ -2237,17 +2236,11 @@
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
       tr.appendChild(datedCell(row.created_at, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
       tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type]),
-        el("div", { class: "small muted" }, staged ? "Staged locally" : storage)));
+        el("div", { class: "small muted" }, storage)));
       tr.appendChild(backupContents(row.variables, row.data));
       tr.appendChild(el("td", { "data-sort": String(row.size_bytes), title: row.storage === "remote_restic" ? "Snapshot size before deduplication" : "Local ZIP size" }, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
-      if (staged) {
-        tr.appendChild(el("td", null, row.deploy_state === "pending"
-          ? el("button", { type: "button", class: "button small", onclick: opts.reload }, "Upload pending · Refresh")
-          : el("strong", null, "Backup failed · Staged files retained")));
-      } else {
-        tr.appendChild(el("td", { class: "backup-actions" }, downloadBtn, restoreBtn, notesBtn, deleteBtn));
-      }
+      tr.appendChild(el("td", { class: "backup-actions" }, downloadBtn, restoreBtn, notesBtn, deleteBtn));
       body.appendChild(tr);
     });
     table.appendChild(body);
@@ -2578,24 +2571,61 @@
     return storage === "remote_restic" ? "Remote Restic" : "Local ZIP";
   }
 
-  function destinationCard(cfg, alertSlot) {
-    var change = el("button", { type: "button", class: "button small" }, "Change destination");
-    var recover = el("button", { type: "button", class: "button small" }, "Recover app…");
-    recover.addEventListener("click", async function () {
-      setBusy(recover, true, "Loading snapshots…");
-      alertSlot.replaceChildren();
+  function repositoryCard() {
+    var slot = el("div", { class: "stack" });
+    var refresh = el("button", { class: "button small", type: "button" }, "Refresh snapshots");
+    var card = el("div", { class: "card" },
+      el("div", { class: "row card-head" }, el("h2", null, "Repository snapshots"), refresh), slot);
+
+    function section(title, groups, current) {
+      var body = el("div", { class: "stack" }, el("h3", null, title));
+      if (!groups.size) body.appendChild(el("p", { class: "muted small" }, "No snapshots."));
+      groups.forEach(function (rows, uuid) {
+        var first = rows[0];
+        var recover = el("button", { class: "button small", type: "button" }, "Recover app…");
+        recover.addEventListener("click", function () { openImportDialog(rows); });
+        var actions = el("div", { class: "card-head-actions" }, recover);
+        if (current) actions.prepend(el("a", { href: "#/apps/" + encodeURIComponent(first.local_app_id) + "?tab=backups" }, "Manage backups"));
+        var contents = el("div", { class: "stack" }, el("div", { class: "row" },
+          el("code", { class: "small" }, uuid), actions));
+        var details = el("details", { class: "card" }, el("summary", null,
+          el("div", { class: "summary-text" },
+            (first.local_app_id || first.app_id) + " · " + rows.length + (rows.length === 1 ? " snapshot" : " snapshots"),
+            el("span", { class: "app-host" }, first.hostname + " · " + api.formatDateTime(first.created_at) + " · " + uuid.slice(0, 8)))), contents);
+        rows.forEach(function (row) {
+          contents.appendChild(el("div", { class: "row small" },
+            el("span", null, api.formatDateTime(row.created_at)),
+            el("span", { class: "app-host" }, row.hostname), el("span", null, row.trigger === "pre_activation" ? "Deploy" : row.trigger),
+            el("code", null, row.id.slice(0, 8))));
+        });
+        body.appendChild(details);
+      });
+      return body;
+    }
+
+    async function reload() {
+      setBusy(refresh, true, "Loading snapshots…");
       try {
         var result = await transport.request("/api/v1/backup-snapshots");
-        if (!result.snapshots.length) throw new Error("No app snapshots found in the saved repository.");
-        openImportDialog(result.snapshots);
-      } catch (err) { alertSlot.appendChild(errorAlert(err)); }
-      finally { setBusy(recover, false); }
-    });
+        var current = new Map(), other = new Map();
+        result.snapshots.forEach(function (row) {
+          var groups = row.local_app_id ? current : other;
+          if (!groups.has(row.app_uuid)) groups.set(row.app_uuid, []);
+          groups.get(row.app_uuid).push(row);
+        });
+        slot.replaceChildren(section("Current applications", current, true), section("Other applications", other, false));
+      } catch (err) { slot.replaceChildren(errorAlert(err)); }
+      finally { setBusy(refresh, false); }
+    }
+    refresh.addEventListener("click", reload);
+    reload();
+    return card;
+  }
+
+  function destinationCard(cfg) {
+    var change = el("button", { type: "button", class: "button small" }, "Change destination");
     change.addEventListener("click", function () {
       var choice = selectInput([{ value: "local_zip", label: "Local ZIP" }, { value: "remote_restic", label: "Remote Restic" }], cfg.storage, update);
-      var fast = checkbox("Fast deploy with ZIP fallback", cfg.fast_deploy);
-      var fastOption = el("div", null, fast.label,
-        el("p", { class: "muted small" }, "Deploy after local capture. If the background upload fails, keep an unencrypted Local ZIP and send a backup alert."));
       var replace = checkbox("Replace saved repository settings", false);
       var clear = checkbox("Clear saved repository settings (reconnect to access snapshots)", false);
       var url = textInput({ type: "url", placeholder: "https://backup.example.com/apps/" });
@@ -2609,7 +2639,6 @@
         alertBox("warning", null, "Save the URL, access credentials and repository password separately for recovery. Changing repositories leaves previous snapshots in their original location."));
       function update() {
         var remote = choice.value === "remote_restic";
-        fastOption.hidden = !remote;
         clear.label.hidden = remote || !cfg.configured;
         replace.label.hidden = !remote || !cfg.configured;
         fields.hidden = !remote || (cfg.configured && !replace.input.checked);
@@ -2619,10 +2648,9 @@
       formDialog({
         title: "Backup destination",
         saveLabel: "Save destination",
-        nodes: [field("Storage", choice), replace.label, clear.label, fields, fastOption],
+        nodes: [field("Storage", choice), replace.label, clear.label, fields],
         action: async function () {
           var body = { storage: choice.value };
-          if (choice.value === "remote_restic") body.fast_deploy = fast.input.checked;
           if (!fields.hidden) {
             if (!url.value.trim() || !key.value) throw new Error("Enter the repository URL and repository password.");
             if (!!user.value !== !!password.value) throw new Error("Enter both REST credentials or leave both blank.");
@@ -2639,7 +2667,7 @@
     });
     return el("div", { class: "card" }, el("div", { class: "row card-head" },
       el("h2", null, "Backup destination"), el("span", null, storageLabel(cfg.storage)),
-      el("div", { class: "card-head-actions" }, cfg.configured && recover, change)));
+      el("div", { class: "card-head-actions" }, change)));
   }
 
   /* The host's Backups page (D83): schedules, the deploy policy and every backup. */
@@ -2672,7 +2700,8 @@
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
 
-    wrap.appendChild(destinationCard(loaded[3], alertSlot));
+    wrap.appendChild(destinationCard(loaded[3]));
+    if (loaded[3].configured) wrap.appendChild(repositoryCard());
 
     /* ----- Scheduled backups ----- */
     var schedCard = el("div", { class: "card" });
@@ -2806,9 +2835,7 @@
     /* ----- Deploy backups ----- */
     var deployCard = el("div", { class: "card" });
     deployCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Deploy backups")));
-    deployCard.appendChild(el("p", { class: "muted small" }, loaded[3].storage === "remote_restic" && loaded[3].fast_deploy
-      ? "Fast deploy with ZIP fallback is on. Activation waits for local capture. First deployments are not backed up."
-      : "A failed backup blocks activation. First deployments are not backed up."));
+    deployCard.appendChild(el("p", { class: "muted small" }, "A failed backup blocks activation. First deployments are not backed up."));
     var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
     var deployPicker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
     var deployKeep = textInput({ type: "number", value: String(deploy.keep) });

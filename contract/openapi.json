@@ -2456,7 +2456,7 @@
         ],
         "operationId": "importApp",
         "summary": "Import an app archive as a new app (D18, D80). Never overwrites.",
-        "description": "Accepts the same unencrypted ZIP v2 a backup writes. Both optional parts default to included when present. Requesting an absent part returns 422 archive_invalid. Only import trusted files. The ID defaults to the archived value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the archived hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the archived configuration, subject to explicit security overrides. Backup policy is host state and never travels: no archive changes a schedule or the deploy policy. No API keys, host permissions or derived schedules travel. Storage limits apply. Data preserves all native accounts, authentication state, managed identity, policy and the PocketBase settings key. Without Data a fresh database and managed identity are created. Only then may superuser be supplied. Without Variables the app starts with no user variables or secrets. D84: the new app is pinned to exactly the PocketBase version the archive was captured with; an archive whose version this image does not bundle is `422 incompatible_runtime` (`details.available` lists what is), never moved to another version. An app-set key (D64) needs `scope.app_management.create_apps` (the same duty as creating an app) and owns the imported app; `hostnames`, `security` and `superuser` are host-only for it (`403 forbidden_scope`).\n",
+        "description": "Accepts unencrypted v3 backups and legacy v2 ZIPs. Each import gets a fresh UUID and empty history (D112). Both optional parts default to included when present. Requesting an absent part returns 422 archive_invalid. Only import trusted files. The ID defaults to the archived value. The app routes its generated hostname (`<id>.<app base>`) plus any `hostnames` given in the options; the archived hostnames are never claimed. A name that is reserved or routed to another app is `409 hostname_taken` with `details.conflicts` listing every offender, and nothing is imported. Names are checked before provisioning and again at publication. Publishes an undeployed app with the archived configuration, subject to explicit security overrides. Backup policy is host state and never travels: no archive changes a schedule or the deploy policy. No API keys, host permissions or derived schedules travel. Storage limits apply. Data preserves all native accounts, authentication state, managed identity, policy and the PocketBase settings key. Without Data a fresh database and managed identity are created. Only then may superuser be supplied. Without Variables the app starts with no user variables or secrets. D84: the new app is pinned to exactly the PocketBase version the archive was captured with; an archive whose version this image does not bundle is `422 incompatible_runtime` (`details.available` lists what is), never moved to another version. An app-set key (D64) needs `scope.app_management.create_apps` (the same duty as creating an app) and owns the imported app; `hostnames`, `security` and `superuser` are host-only for it (`403 forbidden_scope`).\n",
         "x-status": "implemented",
         "x-phase": 5,
         "x-scopes": [
@@ -2924,9 +2924,36 @@
                         "required": [
                           "id",
                           "app_id",
+                          "app_uuid",
+                          "local_app_id",
+                          "hostname",
+                          "trigger",
                           "created_at"
                         ],
                         "properties": {
+                          "app_uuid": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "local_app_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Local ID matched by UUID only."
+                          },
+                          "hostname": {
+                            "type": "string",
+                            "description": "Originating management URL."
+                          },
+                          "trigger": {
+                            "type": "string",
+                            "enum": [
+                              "manual",
+                              "scheduled",
+                              "pre_activation"
+                            ]
+                          },
                           "id": {
                             "type": "string",
                             "pattern": "^[0-9a-f]{64}$"
@@ -2970,7 +2997,7 @@
         ],
         "operationId": "importBackupSnapshot",
         "summary": "Recover a discovered remote snapshot as a new app (D106). Host only.",
-        "description": "Requires no local history. Uses the same import validation and options as a ZIP.",
+        "description": "D112. Validates snapshot tags against the archive and creates a new UUID with empty history. Uses the same import options as a ZIP.",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -3042,7 +3069,7 @@
         ],
         "operationId": "getBackupDestination",
         "summary": "The backup destination (D106). Host only.",
-        "description": "Local ZIP by default. Only the storage type and presence of saved settings\nare returned. PATCH can select saved settings or replace all remote fields.\nThe host verifies the repository and initializes a missing repository on\nfirst configuration. Local ZIP retains the settings unless clear is true.\nFast deploy with ZIP fallback (D107) is off by default. When enabled, a durable\ncapture gates activation and the upload runs afterwards. Only deploy backups\nfall back to a verified local ZIP. Retention is independent per repository.\n",
+        "description": "Local ZIP by default. Only the storage type and presence of saved settings\nare returned. PATCH can select saved settings or replace all remote fields.\nThe host verifies the repository and initializes a missing repository on\nfirst configuration. Local ZIP retains the settings unless clear is true.\nRequired deploy backups must publish to the selected destination before promotion (D112).\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -3129,7 +3156,7 @@
         ],
         "operationId": "getBackupDeployPolicy",
         "summary": "The deploy backup policy (D83). Host only.",
-        "description": "One host policy. Default: enabled, every app, three kept per app. Before\nan app that already has a release is activated, a backup of the pair about\nto be replaced (core, variables and data) is taken and activation is\nblocked if it fails. With fast deploy enabled, only staging must succeed\nbefore promotion (D107). The first deployment is skipped.\n",
+        "description": "One host policy. Default: enabled, every app, three kept per app. Before\nan app that already has a release is activated, a backup of the pair about\nto be replaced (core, variables and data) is taken and activation is\nblocked if publication fails. The first deployment is skipped.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -3333,7 +3360,7 @@
         ],
         "operationId": "importAppBackup",
         "summary": "Attach an uploaded archive of this app to its backups (D93). Host, or an app key with Administer.",
-        "description": "Multipart with one `archive` part (`application/zip`), the same ZIP v2 a\nbackup writes. The archive is read in full and verified exactly like a\nstored one, then recorded as a backup of **this** app with the type its\nmetadata names and notes `Imported from <file name>`. Nothing is created,\nreplaced or restored: Restore (`POST /apps/{id}/restores`) applies it,\nand its normal confirmation and part choice apply. The archive must\nbelong to this app (`422 validation_failed` otherwise, naming the\narchive's own app: use `POST /imports` to create an app from it) and\ncarry a PocketBase runtime this image bundles (`422 incompatible_runtime`).\nImporting the same archive twice records two entries. An imported\nscheduled or deploy-type archive rotates with its type like any other.\nNo worker is touched and no operation lock is taken.\n",
+        "description": "Multipart with one `archive` part (`application/zip`), a v3 backup with this\napplication UUID or a legacy v2 ZIP with this application ID (D112). The archive is read in full and verified exactly like a\nstored one, then recorded as a backup of **this** app with the type its\nmetadata names and notes `Imported from <file name>`. Nothing is created,\nreplaced or restored: Restore (`POST /apps/{id}/restores`) applies it,\nand its normal confirmation and part choice apply. The archive must\nbelong to this app (`422 validation_failed` otherwise, naming the\narchive's own app: use `POST /imports` to create an app from it) and\ncarry a PocketBase runtime this image bundles (`422 incompatible_runtime`).\nImporting the same archive twice records two entries. An imported\nscheduled or deploy-type archive rotates with its type like any other.\nNo worker is touched and no operation lock is taken.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -8341,17 +8368,12 @@
         "additionalProperties": false,
         "required": [
           "storage",
-          "configured",
-          "fast_deploy"
+          "configured"
         ],
         "properties": {
           "configured": {
             "type": "boolean",
             "description": "Remote settings are saved."
-          },
-          "fast_deploy": {
-            "type": "boolean",
-            "description": "Saved Remote Restic preference. Effective only for remote deploy backups."
           },
           "storage": {
             "type": "string",
@@ -8390,10 +8412,6 @@
               "storage": {
                 "type": "string",
                 "const": "remote_restic"
-              },
-              "fast_deploy": {
-                "type": "boolean",
-                "description": "Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection."
               }
             }
           },
@@ -8417,10 +8435,6 @@
               "storage": {
                 "type": "string",
                 "const": "remote_restic"
-              },
-              "fast_deploy": {
-                "type": "boolean",
-                "description": "Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection."
               },
               "repository_url": {
                 "type": "string",
@@ -8515,7 +8529,6 @@
           "short_id",
           "app_id",
           "storage",
-          "deploy_state",
           "type",
           "schedule_id",
           "notes",
@@ -8546,20 +8559,7 @@
               "local_zip",
               "remote_restic"
             ],
-            "description": "Actual storage or intended destination while staged."
-          },
-          "deploy_state": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "pending",
-              "failed",
-              "fallback",
-              null
-            ],
-            "description": "D107. Pending and failed captures have provisional IDs and no archive actions. Fallback is a verified local ZIP. Other completed backups return null."
+            "description": "Actual storage."
           },
           "short_id": {
             "type": "string",

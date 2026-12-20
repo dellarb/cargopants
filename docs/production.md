@@ -377,12 +377,11 @@ destination on **Backups → Change destination**. See
   PocketBase cron job running at that moment is interrupted exactly as on any
   other stop (PocketBase does not catch up). Expect one pause per scheduled run
   while the copy is written, longest for the largest `pb_data`.
-- **Encryption.** Archives are **not encrypted** and there is no passphrase:
+- **Encryption.** Local ZIPs and downloads are **not encrypted** and there is no passphrase:
   like the native `pb_data` they contain account records and password hashes,
   and with the variables part every secret in plaintext. Anyone who can read the
   data mount, a downloaded file or a copy of either can read them. Protect the
-  mount and any copy with host permissions or your own encryption; the platform
-  never uploads or copies them anywhere.
+  mount and any copy with host permissions or your own encryption; Remote Restic encrypts repository contents before upload.
 - **Restore.** Restoring is manual and confirmed: `POST
   /api/v1/apps/<id>/restores` with the exact 64-character backup ID and
   `confirm: true` (the dashboard shows the capture time, release and a
@@ -392,7 +391,7 @@ destination on **Backups → Change destination**. See
   release, data, configuration, identity and variables back on failure.
   Host settings, routes and management keys remain local.
 - **Migration.** Take new backups after upgrading. Legacy ZIPs remain downloadable
-  until rotation but cannot supply missing credentials. Import a trusted v2 ZIP
+  until rotation but cannot supply missing credentials. Import a trusted v2 or v3 ZIP
   with `options` set to `{}` for a full clone. Use `{"data":false,"variables":false}`
   for a clean template. Both retain access settings; backup policy is host state and never travels. Use
   `security` to override network and admin access before activation. A full clone
@@ -435,7 +434,7 @@ Manual and scheduled captures pause the worker only through staging. The
 gateway resumes prior service while holding the app operation lock through
 upload. Restic reads the private staged files directly, including the release,
 manifest and selected data and variables. Reserve space for the full stage.
-Restoring needs space for a temporary ZIP and the extracted tree. By default a required
+Restoring needs space for a temporary ZIP and the extracted tree. A required
 deploy backup waits for successful upload before promotion. Failure triggers
 the existing backup alert if subscribed, without a local fallback. An interrupted
 or partial upload may leave an unrecorded snapshot. Inspect it before use.
@@ -448,43 +447,33 @@ maintenance (`restic check` and `restic prune`) separately to check integrity an
 reclaim unreferenced storage. Deleting an app removes its local history and
 ZIPs but leaves remote snapshots available for independent recovery.
 
-### Fast deploy with ZIP fallback (D107)
+### Application identity and repository history (D112)
 
-Under **Backups → Change destination → Remote Restic**, enable **Fast deploy
-with ZIP fallback** to move upload time out of the deployment. This is off
-on new and upgraded hosts. It applies only when deploy backups are enabled.
-Manual and scheduled backups still use the selected destination without fallback.
+Each installation assigns a unique, immutable UUID to every app. Under
+**Backups → Repository snapshots**, expand **Current applications** to
+manage recorded backups or **Other applications** to recover an unlinked
+snapshot. Expand a group to compare capture dates and originating hosts.
+Matching uses only the UUID. Reusing an ID leaves old snapshots unlinked.
+Automatic rotation touches only recorded backups for the current identity.
 
-Promotion waits for a private, synced copy of the stopped app and its history
-record. A capture failure blocks promotion. After activation or reversion,
-the gateway uploads those files directly to Restic. Until upload succeeds,
-**losing this host can lose the backup**. Reserve space for the plaintext
-stage and a full ZIP at the same time, including any concurrent captures.
-
-Refresh Backups to check a pending upload. If upload fails, the gateway
-sends the subscribed backup failure alert and saves a verified **Local ZIP**
-marked **Remote fallback**. Use the usual ZIP restore and download actions.
-Local rotation applies. The running release and destination setting stay
-unchanged. There is no automatic re-upload.
-
-On restart the gateway converts unfinished captures to ZIPs, even when the
-repository is unavailable. An interrupted upload may have left a snapshot
-outside local history. If ZIP publication also fails, check the failure alert,
-keep the app and its private `<data>/backups/<app>/pre_activation/<id>.stage`
-directory intact, correct disk space or write access, restart the gateway and
-verify the ZIP appears. Deleting the app removes its staged files too.
+Restic records the management URL (`https://<management host>`) as hostname,
+plus the archive format, original ID, UUID and trigger as tags. It reuses
+a parent from the same UUID and caches repository data under
+`<data>/backups/.restic-cache`. The cache is disposable. New identities
+start without a parent and still benefit from repository deduplication.
 
 ### Recover an app on a fresh host
 
 1. Start a clean installation with a supported runtime and set its base domain.
    Keep recovery isolated from production traffic and external integrations.
 2. Enter the saved connection and repository password under **Backups →
-   Change destination**. Choose **Recover app** to discover tagged snapshots
+   Change destination**. Expand an app under **Other applications** and choose **Recover app** to read tagged snapshots
    directly from the repository. No old platform database, host key, history
    row or snapshot ID is needed.
 3. Select the app and time. Import with data and variables selected for a full
    recovery. A backup can restore only what it captured. Resolve ID conflicts
-   by choosing a new ID. Archived hostnames are never claimed automatically.
+   by choosing a new ID. Each import starts with a new UUID and empty history.
+   The source snapshots remain available. Archived hostnames are never claimed automatically.
 4. Review the imported app and activate its stored release. Check readiness,
    database records, uploads, sign-in and variables before changing DNS.
    Reconfigure routes, external storage and host policy separately.
@@ -498,7 +487,7 @@ Python 3 installed, choose a full snapshot ID from the listing.
 ```sh
 set -eu
 umask 077
-restic snapshots --tag app-backup-v2
+restic snapshots --tag app-backup-v3
 read -r snapshot
 work=$(mktemp -d)
 restic restore "$snapshot" --target "$work/app" --verify

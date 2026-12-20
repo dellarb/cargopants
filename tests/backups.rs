@@ -320,11 +320,21 @@ async fn policy_defaults_validation_and_host_only_configuration() {
     let path = "/api/v1/backup-destination";
     assert_eq!(
         host(&h, "GET", path, json!(null)).await.1,
-        json!({"storage":"local_zip","configured":false,"fast_deploy":false})
+        json!({"storage":"local_zip","configured":false})
     );
+    // Removed options are unknown fields for either destination.
+    for storage in ["local_zip", "remote_restic"] {
+        let (status, err) = host(
+            &h,
+            "PATCH",
+            path,
+            json!({"storage":storage,"fast_deploy":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    }
     for invalid in [
         json!({"storage":"local_restic"}),
-        json!({"storage":"local_zip","fast_deploy":true}),
         json!({"storage":"remote_restic"}),
         json!({"storage":"remote_restic","repository_url":"file:///data","repository_password":"private"}),
         json!({"storage":"remote_restic","repository_url":"https://user:private@example.test","repository_password":"private"}),
@@ -807,7 +817,7 @@ async fn overlapping_schedules_keep_their_own_backups_and_new_apps_are_included(
             platform_gateway::db::insert_backup(
                 c,
                 &platform_gateway::db::BackupRow {
-                    deploy_state: None,
+                    app_uuid: None,
                     repository: None,
                     app_id: idc,
                     snapshot: stored,
@@ -1402,7 +1412,7 @@ async fn a_manual_archive_chooses_its_parts_and_can_be_downloaded_and_deleted() 
     assert_eq!(meta["variables"], true);
     assert_eq!(meta["data"], true);
     assert_eq!(meta["platform_settings"]["PLATFORM_MODE"], "disabled");
-    assert_eq!(meta["format_version"], 2);
+    assert_eq!(meta["format_version"], 3);
     assert!(
         meta.get("backup_settings").is_none(),
         "backup policy is host state and never travels"

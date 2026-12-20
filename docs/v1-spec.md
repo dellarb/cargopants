@@ -489,7 +489,7 @@ GET    /api/v1/apps/{id}/logs
   upgraded hosts) or Remote Restic over HTTP(S). Each backup records its own
   storage. Local ZIPs remain under `<data>/backups/<app id>/<trigger>/<backup id>.zip`
   with private permissions. The gateway sends the staged files directly to
-  Restic for encrypted, deduplicated snapshots. Only the opt-in fast deploy mode allows local fallback (D107).
+  Restic for encrypted, deduplicated snapshots.
 - **Contents.** The D80 release, settings and selected variables and data come
   from the same stopped app. The platform database, host credentials, other
   apps, inactive releases and external storage are excluded.
@@ -507,13 +507,11 @@ GET    /api/v1/apps/{id}/logs
   is force-killed and there is no quiet-window polling. The prior
   run/sleep/disabled behaviour is restored afterwards.
 - **Remote publication.** Manual and scheduled uploads run after service
-  resumes. Deploy waits for success by default. With fast deploy enabled,
-  promotion waits for a durable capture and the upload follows activation.
-  History shows staged jobs until a remote snapshot or verified fallback
-  ZIP is ready. Failure alerts cover both fallback and failed publication.
+  resumes. Deploy requires successful publication at the selected destination (D112).
   Retention counts are independent per repository and local storage.
   A host operator can discover snapshots on a fresh host and import an app
-  with the saved recovery credentials. See [production](production.md).
+  with the saved recovery credentials. Snapshot discovery matches only immutable
+  application UUIDs. Import always creates a new identity with empty history. See [production](production.md).
 - **Local publication.** The archive is written to a private temporary file,
   flushed, reopened and verified, then published by rename. An incomplete
   write is removed, records a failure and changes nothing; the last complete
@@ -522,8 +520,7 @@ GET    /api/v1/apps/{id}/logs
   applicable deploy policy runs inside the same activation operation
   after maintenance, drain and stop and before the target release starts.
   Failure during this blocking step aborts activation with the previous
-  release and data intact. D107 background upload failures leave the
-  activation outcome unchanged.
+  release and data intact.
   A first deploy has no prior pair and never invents a checkpoint.
 - **Restore is manual, confirmed and same-app only.** It requires the exact
   backup ID recorded for that app and explicit confirmation (the dashboard

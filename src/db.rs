@@ -438,6 +438,26 @@ const MIGRATIONS: &[&str] = &[
         sender_name TEXT NOT NULL
     ) STRICT;
     ",
+    // 26: D112. Backfill once. The insert trigger covers provisioning and every
+    // import path, including a copy under the original name.
+    "
+    ALTER TABLE app_backups DROP COLUMN deploy_state;
+    ALTER TABLE app_backups ADD COLUMN app_uuid TEXT;
+    ALTER TABLE apps ADD COLUMN app_uuid TEXT NOT NULL DEFAULT '';
+    CREATE TRIGGER assign_app_uuid AFTER INSERT ON apps WHEN NEW.app_uuid = ''
+    BEGIN
+        UPDATE apps SET app_uuid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+        substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(random() & 3),1) ||
+        substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))) WHERE id = NEW.id;
+    END;
+    UPDATE apps SET app_uuid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+        substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(random() & 3),1) ||
+        substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)));
+    CREATE UNIQUE INDEX apps_uuid ON apps(app_uuid);
+    CREATE TRIGGER immutable_app_uuid BEFORE UPDATE OF app_uuid ON apps
+    WHEN OLD.app_uuid <> '' AND OLD.app_uuid <> NEW.app_uuid
+    BEGIN SELECT RAISE(ABORT, 'immutable application UUID'); END;
+    ",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -2112,6 +2132,7 @@ pub fn put_notification_sealed(c: &Connection, sealed: &[u8]) -> rusqlite::Resul
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppRow {
+    pub app_uuid: String,
     pub id: String,
     pub hostname: String,
     pub port: u16,
@@ -2131,10 +2152,11 @@ pub struct AppRow {
     pub pocketbase: String,
 }
 
-const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid,pocketbase";
+const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid,pocketbase,app_uuid";
 
 fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
     Ok(AppRow {
+        app_uuid: r.get(11)?,
         id: r.get(0)?,
         hostname: r.get(1)?,
         port: r.get(2)?,
@@ -3113,7 +3135,7 @@ pub fn put_deploy_policy(c: &Connection, p: &DeployPolicy) -> rusqlite::Result<(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupRow {
-    pub deploy_state: Option<String>,
+    pub app_uuid: Option<String>,
     pub repository: Option<String>,
     pub app_id: String,
     pub snapshot: String,
@@ -3135,7 +3157,7 @@ pub struct BackupRow {
     pub pocketbase: Option<String>,
 }
 
-const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,deploy_state";
+const BACKUP_COLS: &str = "app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,app_uuid";
 
 fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
     Ok(BackupRow {
@@ -3152,49 +3174,13 @@ fn backup_row(r: &rusqlite::Row) -> rusqlite::Result<BackupRow> {
         notes: r.get(10)?,
         pocketbase: r.get(11)?,
         repository: r.get(12)?,
-        deploy_state: r.get(13)?,
+        app_uuid: r.get(13)?,
     })
 }
 
-impl BackupRow {
-    pub fn staged(&self) -> bool {
-        matches!(self.deploy_state.as_deref(), Some("pending" | "failed"))
-    }
-}
-
-pub fn staged_deploys(c: &Connection) -> rusqlite::Result<Vec<BackupRow>> {
-    let mut stmt = c.prepare(&format!(
-        "SELECT {BACKUP_COLS} FROM app_backups
-         WHERE deploy_state IN ('pending','failed') ORDER BY rowid"
-    ))?;
-    stmt.query_map([], backup_row)?.collect()
-}
-
-/// Update only the original job. App deletion cascades to the row and must
-/// never recreate a backup under a newly provisioned app with the same ID.
-pub fn finish_deploy_backup(
-    c: &Connection,
-    pending: &str,
-    row: &BackupRow,
-) -> rusqlite::Result<bool> {
-    Ok(c.execute(
-        "UPDATE app_backups SET snapshot=?3,repository=?4,size_bytes=?5,deploy_state=?6
-        WHERE app_id=?1 AND snapshot=?2 AND deploy_state IN ('pending','failed')",
-        params![
-            row.app_id,
-            pending,
-            row.snapshot,
-            row.repository,
-            row.size_bytes,
-            row.deploy_state
-        ],
-    )? == 1)
-}
-
-/// Record one snapshot or pending capture. Idempotent for the same exact snapshot ID.
 pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,deploy_state)
+        "INSERT INTO app_backups(app_id,snapshot,trigger,release,created_at,size_bytes,files,variables,data,schedule_id,notes,pocketbase,repository,app_uuid)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(app_id,snapshot) DO NOTHING",
         params![
             row.app_id,
@@ -3209,7 +3195,7 @@ pub fn insert_backup(c: &Connection, row: &BackupRow) -> rusqlite::Result<()> {
             row.schedule_id,
             row.notes,
             row.pocketbase,
-            row.repository, row.deploy_state
+            row.repository, row.app_uuid
         ],
     )?;
     Ok(())
@@ -3281,7 +3267,7 @@ pub fn backups_beyond(
     let mut stmt = c.prepare(&format!(
         "SELECT {BACKUP_COLS} FROM app_backups
          WHERE app_id = ?1 AND trigger = ?2 AND (?3 IS NULL OR schedule_id = ?3) AND repository IS ?5
-         AND (deploy_state IS NULL OR deploy_state='fallback')
+         AND (app_uuid = (SELECT app_uuid FROM apps WHERE id=?1) OR (repository IS NULL AND app_uuid IS NULL))
          ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?4"
     ))?;
     stmt.query_map(
@@ -3844,6 +3830,15 @@ mod tests {
         )
         .unwrap();
         migrate(&mut old).unwrap();
+        let uuid = get_app(&old, "notes").unwrap().unwrap().app_uuid;
+        assert_eq!(uuid::Uuid::parse_str(&uuid).unwrap().get_version_num(), 4);
+        migrate(&mut old).unwrap();
+        assert_eq!(get_app(&old, "notes").unwrap().unwrap().app_uuid, uuid);
+        assert!(
+            old.execute("UPDATE apps SET app_uuid='' WHERE id='notes'", [])
+                .is_err()
+        );
+        assert!(old.execute("INSERT INTO apps(id,hostname,port,lifecycle,health,created_at,uid,app_uuid) VALUES('duplicate','duplicate.example.test',20002,'undeployed','unknown','t',30002,?1)",[&uuid]).is_err());
         // Exactly the version bundled before pins existed, never the newest.
         assert_eq!(
             get_app(&old, "notes").unwrap().unwrap().pocketbase,
@@ -3865,6 +3860,7 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("insert"));
         assert_eq!(row.pocketbase, oldest);
+        assert_ne!(row.app_uuid, uuid);
         // The pin is part of the state a restore saves and puts back.
         let saved = capture_app_state(&old, "notes").unwrap();
         assert_eq!(saved.pocketbase.as_deref(), Some(crate::runtime::LEGACY));

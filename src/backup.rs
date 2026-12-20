@@ -25,7 +25,6 @@
 //! and recovers a coherent pair (data, variables, configuration, identity) after an
 //! interruption.
 
-mod fast;
 pub(crate) mod restic;
 
 use crate::{
@@ -243,7 +242,6 @@ pub struct Backups {
     /// Schedules run one at a time, whether the clock or Run Now started them.
     run: tokio::sync::Mutex<()>,
     settings: tokio::sync::Mutex<()>,
-    uploads: tokio::sync::Semaphore,
 }
 
 impl Backups {
@@ -253,7 +251,6 @@ impl Backups {
             skips: StdMutex::new(HashMap::new()),
             run: tokio::sync::Mutex::new(()),
             settings: tokio::sync::Mutex::new(()),
-            uploads: tokio::sync::Semaphore::new(2),
         }
     }
 
@@ -396,7 +393,6 @@ fn backup_json(r: &db::BackupRow) -> Value {
     json!({
         "id": r.snapshot,
         "storage":restic::storage(r.repository.is_some()),
-        "deploy_state":r.deploy_state,
         "short_id": r.snapshot.chars().take(8).collect::<String>(),
         "app_id": r.app_id,
         "type": kind(&r.trigger),
@@ -966,6 +962,7 @@ struct Built {
 /// What a build needs beyond the trees it streams: the app's configuration, and the optional
 /// variables and managed identity.
 struct Capture {
+    app_uuid: String,
     variables: Option<Zeroizing<Vec<u8>>>,
     identity: Option<Zeroizing<Vec<u8>>>,
     platform_settings: BTreeMap<String, String>,
@@ -1144,6 +1141,7 @@ fn build_archive(
     let created_at = db::now_string();
     let metadata = BackupMetadata {
         format_version: archive::FORMAT_VERSION,
+        app_uuid: Some(capture.app_uuid),
         app_id: app.to_string(),
         release: release_version.to_string(),
         trigger: trigger.as_str().to_string(),
@@ -1253,7 +1251,7 @@ fn publish_zip(
 /// Reopen and fully read a freshly written archive: the same validation and the same
 /// per-file SHA-256 comparison restore and import apply, so a published archive is always
 /// restorable.
-fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<(), String> {
+fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<BackupMetadata, String> {
     let deadline = Instant::now() + BACKUP_TIMEOUT;
     let mut opened = archive::open(path, deadline).map_err(|e| e.message)?;
     if opened.metadata.app_id != app {
@@ -1268,7 +1266,7 @@ fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<(), String> {
         |_| None,
         |_| 0,
     )
-    .map(|_| ())
+    .map(|_| opened.metadata)
     .map_err(|e| e.message)
 }
 
@@ -1374,9 +1372,8 @@ impl Platform {
             })
             .await
             .map_err(|e| Failure::new(format!("reading the app's settings: {e}")))?;
-        let pocketbase = app
-            .ok_or_else(|| Failure::new("the app no longer exists"))?
-            .pocketbase;
+        let app = app.ok_or_else(|| Failure::new("the app no longer exists"))?;
+        let pocketbase = app.pocketbase;
         let mut platform_settings = BTreeMap::new();
         let mut variables = Vec::new();
         for row in rows {
@@ -1427,6 +1424,7 @@ impl Platform {
             None
         };
         Ok(Capture {
+            app_uuid: app.app_uuid,
             variables,
             identity,
             platform_settings,
@@ -1474,6 +1472,7 @@ impl Platform {
             return Err(Failure::new("the app has no pb_data to back up"));
         }
         let capture = self.capture(id, version, scope).await?;
+        let app_uuid = capture.app_uuid.clone();
         let pocketbase = capture.pocketbase.clone();
         let p = self.clone();
         let (idc, v, dir, rel) = (
@@ -1499,7 +1498,7 @@ impl Platform {
         .await
         .map_err(|e| Failure::new(format!("the backup task failed: {e}")))??;
         let row = db::BackupRow {
-            deploy_state: None,
+            app_uuid: Some(app_uuid),
             app_id: id.to_string(),
             snapshot: built.id,
             repository: destination.as_ref().map(|d| d.repository_id.clone()),
@@ -1533,13 +1532,7 @@ impl Platform {
         let version = &row.release;
         if let Some((destination, tree)) = upload {
             let result = destination
-                .backup(
-                    &self.backups.root,
-                    &tree.0,
-                    id,
-                    trigger,
-                    Instant::now() + BACKUP_TIMEOUT,
-                )
+                .backup(self, &tree.0, &row, Instant::now() + BACKUP_TIMEOUT)
                 .await;
             tokio::task::spawn_blocking(move || drop(tree))
                 .await
@@ -1591,6 +1584,7 @@ impl Platform {
         );
         let file_name = crate::portability::receive_archive(self, req, &incoming.0).await?;
         let p = self.clone();
+        let uuid = self.app_row(id).await?.app_uuid;
         let (path, app) = (incoming.0.clone(), id.to_string());
         let (metadata, size) = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + BACKUP_TIMEOUT;
@@ -1600,6 +1594,9 @@ impl Platform {
                     "this archive belongs to app {}, not {app}; use Import app on the Apps page to create an app from it",
                     opened.metadata.app_id.chars().take(64).collect::<String>()
                 )));
+            }
+            if opened.metadata.app_uuid.as_ref().is_some_and(|v| v != &uuid) {
+                return Err(ApiError::validation("This archive has a different application UUID. Use Import app to recover a new copy."));
             }
             let metadata = opened.metadata;
             drop(opened.zip);
@@ -1628,7 +1625,7 @@ impl Platform {
             })
             .or_else(|| Some("Imported archive".to_string()));
         let row = db::BackupRow {
-            deploy_state: None,
+            app_uuid: metadata.app_uuid.clone(),
             app_id: id.to_string(),
             snapshot: snapshot.clone(),
             repository: None,
@@ -1687,7 +1684,9 @@ impl Platform {
             .run(move |c| db::backup_by_snapshot(c, &idc, &wanted))
             .await?
             .ok_or_else(backup_not_found)?;
-        if row.staged() {
+        if row.app_uuid.as_ref().is_some_and(|v| v != &app.app_uuid)
+            || (row.repository.is_some() && row.app_uuid.is_none())
+        {
             return Err(backup_not_found());
         }
         let trigger = Trigger::parse(&row.trigger).ok_or_else(backup_not_found)?;
@@ -2144,12 +2143,6 @@ impl Platform {
         }
     }
 
-    /// The deploy policy's count when it requires a backup before this app's activation.
-    pub(crate) async fn deploy_backup_keep(&self, id: &str) -> Option<u32> {
-        let policy = self.db.run(|c| db::deploy_policy(c)).await.ok()?;
-        (policy.enabled && policy.selector.selects(id)).then_some(policy.keep)
-    }
-
     /// The required deploy backup of the pair about to be replaced (`previous`, then
     /// `target`), taken inside the activation operation that has already entered
     /// maintenance, drained and stopped the worker. A failure is returned as a start error,
@@ -2160,29 +2153,27 @@ impl Platform {
         id: &str,
         previous: &str,
         target: &str,
-        keep: u32,
-        activation: Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(), crate::lifecycle::StartError> {
         let origin = Origin {
             schedule_id: None,
             notes: Some(format!("v{previous} \u{2192} v{target}")),
         };
         let result = async {
+            let policy = self
+                .db
+                .run(|c| db::deploy_policy(c))
+                .await
+                .map_err(|_| Failure::new("cannot read deploy backup policy"))?;
+            if !policy.enabled || !policy.selector.selects(id) {
+                return Ok(());
+            }
             let prepared = self
                 .prepare_backup(id, previous, Trigger::Deploy, origin, FULL)
                 .await?;
-            if prepared
-                .upload
-                .as_ref()
-                .is_some_and(|(dest, _)| dest.fast_deploy())
-            {
-                self.queue_deploy(prepared, activation).await
-            } else {
-                let row = self.publish_backup(prepared).await?;
-                self.retain(id, Trigger::Deploy, None, keep, row.repository)
-                    .await;
-                Ok(())
-            }
+            let row = self.publish_backup(prepared).await?;
+            self.retain(id, Trigger::Deploy, None, policy.keep, row.repository)
+                .await;
+            Ok::<(), Failure>(())
         }
         .await;
         match result {
@@ -2807,7 +2798,7 @@ impl Platform {
             move || -> Result<Staged, ApiError> {
                 let deadline = Instant::now() + BACKUP_TIMEOUT;
                 let mut opened = archive::open(&archive, deadline)?;
-                if opened.metadata.app_id != app {
+                if opened.metadata.app_id != app || opened.metadata.app_uuid != recorded.app_uuid {
                     return Err(ApiError::validation(
                         "the archive belongs to another app; refusing a cross-app restore",
                     ));
@@ -3263,12 +3254,11 @@ impl Platform {
                 .run(move |c| db::list_backups(c, Some(&idc), None, u32::MAX))
                 .await?;
             for row in rows {
-                if row.staged() || row.repository.is_none() {
-                    let ext = if row.staged() { "stage" } else { ARCHIVE_EXT };
+                if row.repository.is_none() {
                     known.insert((
                         app.id.clone(),
                         row.trigger,
-                        format!("{}.{ext}", row.snapshot),
+                        format!("{}.{ARCHIVE_EXT}", row.snapshot),
                     ));
                 }
             }
@@ -3285,6 +3275,9 @@ impl Platform {
                 let Ok(entry) = entry else { continue };
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
+                if name == ".restic-cache" {
+                    continue;
+                }
                 if name.starts_with(INCOMING_PREFIX) {
                     drop_path(&entry.path());
                     continue;

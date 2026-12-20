@@ -1532,7 +1532,7 @@ paths:
       operationId: importApp
       summary: Import an app archive as a new app (D18, D80). Never overwrites.
       description: >
-        Accepts the same unencrypted ZIP v2 a backup writes. Both optional
+        Accepts unencrypted v3 backups and legacy v2 ZIPs. Each import gets a fresh UUID and empty history (D112). Both optional
         parts default to included when present. Requesting an absent part
         returns 422 archive_invalid. Only import trusted files. The ID
         defaults to the archived value. The app routes its
@@ -1785,8 +1785,12 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, app_id, created_at]
+                      required: [id, app_id, app_uuid, local_app_id, hostname, trigger, created_at]
                       properties:
+                        app_uuid: {type: string, format: uuid}
+                        local_app_id: {type: [string, "null"], description: Local ID matched by UUID only.}
+                        hostname: {type: string, description: Originating management URL.}
+                        trigger: {type: string, enum: [manual, scheduled, pre_activation]}
                         id: {type: string, pattern: "^[0-9a-f]{64}$"}
                         app_id: {$ref: "#/components/schemas/AppId"}
                         created_at: {type: string, format: date-time}
@@ -1800,7 +1804,7 @@ paths:
       tags: [backups]
       operationId: importBackupSnapshot
       summary: Recover a discovered remote snapshot as a new app (D106). Host only.
-      description: Requires no local history. Uses the same import validation and options as a ZIP.
+      description: D112. Validates snapshot tags against the archive and creates a new UUID with empty history. Uses the same import options as a ZIP.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1837,9 +1841,7 @@ paths:
         are returned. PATCH can select saved settings or replace all remote fields.
         The host verifies the repository and initializes a missing repository on
         first configuration. Local ZIP retains the settings unless clear is true.
-        Fast deploy with ZIP fallback (D107) is off by default. When enabled, a durable
-        capture gates activation and the upload runs afterwards. Only deploy backups
-        fall back to a verified local ZIP. Retention is independent per repository.
+        Required deploy backups must publish to the selected destination before promotion (D112).
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1885,8 +1887,7 @@ paths:
         One host policy. Default: enabled, every app, three kept per app. Before
         an app that already has a release is activated, a backup of the pair about
         to be replaced (core, variables and data) is taken and activation is
-        blocked if it fails. With fast deploy enabled, only staging must succeed
-        before promotion (D107). The first deployment is skipped.
+        blocked if publication fails. The first deployment is skipped.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
@@ -1997,8 +1998,8 @@ paths:
       operationId: importAppBackup
       summary: Attach an uploaded archive of this app to its backups (D93). Host, or an app key with Administer.
       description: |
-        Multipart with one `archive` part (`application/zip`), the same ZIP v2 a
-        backup writes. The archive is read in full and verified exactly like a
+        Multipart with one `archive` part (`application/zip`), a v3 backup with this
+        application UUID or a legacy v2 ZIP with this application ID (D112). The archive is read in full and verified exactly like a
         stored one, then recorded as a backup of **this** app with the type its
         metadata names and notes `Imported from <file name>`. Nothing is created,
         replaced or restored: Restore (`POST /apps/{id}/restores`) applies it,
@@ -4069,10 +4070,9 @@ components:
     BackupDestination:
       type: object
       additionalProperties: false
-      required: [storage, configured, fast_deploy]
+      required: [storage, configured]
       properties:
         configured: {type: boolean, description: Remote settings are saved.}
-        fast_deploy: {type: boolean, description: Saved Remote Restic preference. Effective only for remote deploy backups.}
         storage: {type: string, enum: [local_zip, remote_restic]}
     BackupDestinationPatch:
       oneOf:
@@ -4087,7 +4087,6 @@ components:
           required: [storage]
           properties:
             storage: {type: string, const: remote_restic}
-            fast_deploy: {type: boolean, description: Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection.}
         - type: object
           additionalProperties: false
           required: [storage, repository_url, repository_password]
@@ -4096,7 +4095,6 @@ components:
             password: [username]
           properties:
             storage: {type: string, const: remote_restic}
-            fast_deploy: {type: boolean, description: Allow promotion after durable staging and fall back to ZIP on upload failure. Defaults off for a new connection.}
             repository_url: {type: string, format: uri, pattern: "^https?://", maxLength: 4096, writeOnly: true, description: HTTP(S) URL without userinfo or query or fragment.}
             repository_password: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
             username: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
@@ -4122,15 +4120,11 @@ components:
     BackupEntry:
       type: object
       additionalProperties: false
-      required: [id, short_id, app_id, storage, deploy_state, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
+      required: [id, short_id, app_id, storage, type, schedule_id, notes, release, created_at, size_bytes, files, variables, data, pocketbase]
       properties:
         pocketbase: {type: [string, "null"], description: "D84: the PocketBase version the archive was captured with (null for archives recorded before runtimes were pinned; the archive itself still names it). Restoring its data returns the app to this version; without its data it restores only onto the same version."}
         id: {type: string, pattern: "^[0-9a-f]{64}$", description: Full Restic snapshot ID or immutable local ZIP ID.}
-        storage: {type: string, enum: [local_zip, remote_restic], description: Actual storage or intended destination while staged.}
-        deploy_state:
-          type: [string, "null"]
-          enum: [pending, failed, fallback, null]
-          description: D107. Pending and failed captures have provisional IDs and no archive actions. Fallback is a verified local ZIP. Other completed backups return null.
+        storage: {type: string, enum: [local_zip, remote_restic], description: Actual storage.}
         short_id: {type: string, description: The first eight characters, for display only; never accepted by restore.}
         app_id: {$ref: "#/components/schemas/AppId"}
         type: {$ref: "#/components/schemas/BackupType"}

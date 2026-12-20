@@ -3878,7 +3878,7 @@ Host-only discovery reads tagged snapshots directly. Recovery as a new app
 requires no original history, host key or platform database. A downloaded
 ZIP is a sensitive plaintext copy. See [production](production.md).
 
-### D107 — Fast deploy with ZIP fallback (extends D106 and D83)
+### D107 — Fast deploy with ZIP fallback (superseded by D112)
 
 Host operators may set `fast_deploy` for Remote Restic. It defaults to false.
 The preference is dormant on Local ZIP. A required deploy still blocks on
@@ -3994,3 +3994,20 @@ cleanup never leaves access open.
   `managed_access_pending.state: needs_attention` (and an error log entry). The operator fixes the
   cause and repeats `PUT /apps/{id}/managed-access`, which restarts the count. A restart does not reset
   the backoff or the attention state.
+
+### D112 — Portable snapshot identity and blocking deploy backups (supersedes D107, extends D80, D93 and D106)
+
+Migration 26 assigns an immutable UUID to each app. Names remain routing and
+API keys. Format 3 ZIPs and Restic snapshots bind the capture to that UUID.
+The host groups repository snapshots by UUID and compares the tags to the
+archive before recovery. The originating management URL is display metadata.
+Import creates an independent application with a fresh UUID and empty
+history even if the original name is available. In-place restore keeps the
+UUID. Existing format 2 local ZIPs remain manually recoverable under D93.
+Only recorded snapshots for the current UUID, repository, trigger and
+applicable schedule may rotate. Deleting an app leaves remote history intact.
+
+A required deploy backup must publish before activation. Policy lookup,
+capture or destination failure blocks promotion. No background deployment
+queue or fallback is supported. Manual and scheduled uploads still follow
+service resumption. The earlier Restic format and queue were never deployed.

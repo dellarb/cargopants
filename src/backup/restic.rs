@@ -6,7 +6,7 @@ use std::process::Stdio;
 use tokio::{process::Command, time::timeout};
 use zeroize::Zeroize;
 
-const TAG: &str = "app-backup-v2";
+const TAG: &str = "app-backup-v3";
 const CONNECT: Duration = Duration::from_secs(20);
 const KEY: &str = "backup_destination";
 const AAD: &[u8] = b"host:backup-destination:v1";
@@ -16,7 +16,6 @@ const AAD: &[u8] = b"host:backup-destination:v1";
 pub struct Settings {
     #[serde(default)]
     clear: bool,
-    fast_deploy: Option<bool>,
     storage: String,
     repository_url: Option<String>,
     repository_password: Option<String>,
@@ -44,9 +43,6 @@ pub(super) struct Destination {
 }
 impl Settings {
     fn validate(&self) -> Result<bool, ApiError> {
-        if self.storage == storage(false) && self.fast_deploy.is_some() {
-            return Err(ApiError::validation("fast deploy requires Remote Restic"));
-        }
         let fields = [
             &self.repository_url,
             &self.repository_password,
@@ -99,7 +95,8 @@ impl Settings {
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
-            .args(["--no-cache", "--quiet"]);
+            .env("RESTIC_CACHE_DIR", root.join(".restic-cache"))
+            .arg("--quiet");
         if let (Some(user), Some(password)) = (&self.username, &self.password) {
             cmd.env("RESTIC_REST_USERNAME", user)
                 .env("RESTIC_REST_PASSWORD", password);
@@ -142,9 +139,6 @@ impl Settings {
 }
 
 impl Destination {
-    pub(super) fn fast_deploy(&self) -> bool {
-        self.settings.fast_deploy.unwrap_or(false)
-    }
     pub(super) fn active(&self) -> bool {
         self.settings.storage == storage(true)
     }
@@ -156,27 +150,37 @@ impl Destination {
     }
     pub(super) async fn backup(
         &self,
-        root: &Path,
+        p: &Platform,
         tree: &Path,
-        app: &str,
-        trigger: Trigger,
+        row: &db::BackupRow,
         deadline: Instant,
     ) -> Result<String, Failure> {
-        let mut cmd = self
-            .checked(root)
-            .await
-            .map_err(|_| Failure::new("Remote Restic repository unavailable or changed"))?;
+        let uuid = row
+            .app_uuid
+            .as_deref()
+            .ok_or_else(|| Failure::new("missing application UUID"))?;
+        let remote_error = |_| Failure::new("Remote Restic repository unavailable or changed");
+        let parent = snapshots(p, self, Some(uuid)).await.map_err(remote_error)?;
+        let mut cmd = self.settings.command(&p.backups.root);
         cmd.current_dir(tree).args([
             "--json",
             "backup",
             "--host",
-            app,
+            &format!("https://{}", p.cfg.management_host),
             "--tag",
             TAG,
             "--tag",
-            trigger.as_str(),
-            ".",
+            &format!("app-uuid={uuid}"),
+            "--tag",
+            &format!("app={}", row.app_id),
+            "--tag",
+            &row.trigger,
         ]);
+        // Staging paths and management hostnames may change between captures.
+        if let Some(previous) = parent.first() {
+            cmd.args(["--parent", &previous.id]);
+        }
+        cmd.arg(".");
         let output = timeout(
             deadline.saturating_duration_since(Instant::now()),
             cmd.output(),
@@ -212,7 +216,7 @@ pub(super) async fn load(p: &Platform) -> Result<Option<Destination>, ApiError> 
 }
 
 fn response(dest: Option<&Destination>) -> Response {
-    Json(json!({"storage":storage(dest.is_some_and(Destination::active)),"configured":dest.is_some(),"fast_deploy":dest.is_some_and(Destination::fast_deploy)})).into_response()
+    Json(json!({"storage":storage(dest.is_some_and(Destination::active)),"configured":dest.is_some()})).into_response()
 }
 pub async fn get(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     let dest = load(&p).await?;
@@ -226,7 +230,6 @@ pub async fn patch(
     let _guard = p.backups.settings.lock().await;
     let replace = settings.validate()?;
     let remote = settings.storage == storage(true);
-    let fast_deploy = settings.fast_deploy;
     let mut saved = load(&p).await?;
     if settings.clear {
         p.db.run(|c| c.execute("DELETE FROM meta WHERE key=?1", [KEY]))
@@ -249,8 +252,7 @@ pub async fn patch(
                 settings,
                 repository_id,
             });
-        } else if !saved.as_ref().is_some_and(Destination::active) || fast_deploy.is_none() {
-            // Changing only the deploy policy must work during a REST outage.
+        } else {
             saved
                 .as_ref()
                 .ok_or_else(invalid)?
@@ -261,9 +263,6 @@ pub async fn patch(
     }
     if let Some(mut dest) = saved {
         dest.settings.storage = storage(remote).to_string();
-        if fast_deploy.is_some() {
-            dest.settings.fast_deploy = fast_deploy;
-        }
         let bytes = Zeroizing::new(
             serde_json::to_vec(&dest).map_err(|_| ApiError::bad_request("invalid destination"))?,
         );
@@ -288,7 +287,10 @@ async fn repository(p: &Platform) -> Result<Destination, ApiError> {
     load(p).await?.ok_or_else(unavailable)
 }
 
-async fn snapshot_command(p: &Platform, row: &db::BackupRow) -> Result<Command, ApiError> {
+async fn snapshot_command(
+    p: &Platform,
+    row: &db::BackupRow,
+) -> Result<(Command, Snapshot), ApiError> {
     if !valid_backup_id(&row.snapshot) {
         return Err(backup_not_found());
     }
@@ -296,11 +298,21 @@ async fn snapshot_command(p: &Platform, row: &db::BackupRow) -> Result<Command, 
     if row.repository.as_ref() != Some(&dest.repository_id) {
         return Err(unavailable());
     }
-    dest.checked(&p.backups.root).await
+    let uuid = row.app_uuid.as_deref().ok_or_else(unavailable)?;
+    let snap = snapshots(p, &dest, Some(uuid))
+        .await?
+        .into_iter()
+        .find(|s| {
+            s.id == row.snapshot
+                && s.app() == Some(&row.app_id)
+                && s.trigger() == Some(&row.trigger)
+        })
+        .ok_or_else(backup_not_found)?;
+    Ok((dest.settings.command(&p.backups.root), snap))
 }
 
 pub(super) async fn forget(p: &Platform, row: &db::BackupRow) -> Result<(), ApiError> {
-    let mut cmd = snapshot_command(p, row).await?;
+    let (mut cmd, _) = snapshot_command(p, row).await?;
     let result = timeout(
         BACKUP_TIMEOUT,
         cmd.args(["forget", &row.snapshot])
@@ -323,11 +335,44 @@ struct Snapshot {
     tags: Vec<String>,
 }
 
-async fn snapshots(p: &Platform, dest: &Destination) -> Result<Vec<Snapshot>, ApiError> {
+impl Snapshot {
+    fn unique<'a>(&'a self, mut values: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+        let first = values.next()?;
+        values.next().is_none().then_some(first)
+    }
+    fn uuid(&self) -> Option<&str> {
+        self.unique(self.tags.iter().filter_map(|v| v.strip_prefix("app-uuid=")))
+            .filter(|v| archive::valid_uuid(v))
+    }
+    fn app(&self) -> Option<&str> {
+        self.unique(self.tags.iter().filter_map(|v| v.strip_prefix("app=")))
+            .filter(|v| crate::validate::app_id(v).is_ok())
+    }
+    fn trigger(&self) -> Option<&str> {
+        self.unique(
+            self.tags
+                .iter()
+                .map(String::as_str)
+                .filter(|v| Trigger::parse(v).is_some()),
+        )
+    }
+}
+
+async fn snapshots(
+    p: &Platform,
+    dest: &Destination,
+    uuid: Option<&str>,
+) -> Result<Vec<Snapshot>, ApiError> {
     let mut cmd = dest.checked(&p.backups.root).await?;
     let result = timeout(
         BACKUP_TIMEOUT,
-        cmd.args(["--json", "snapshots", "--tag", TAG]).output(),
+        cmd.args([
+            "--json",
+            "snapshots",
+            "--tag",
+            &uuid.map_or_else(|| TAG.to_owned(), |v| format!("{TAG},app-uuid={v}")),
+        ])
+        .output(),
     )
     .await
     .map_err(|_| unavailable())?
@@ -339,7 +384,10 @@ async fn snapshots(p: &Platform, dest: &Destination) -> Result<Vec<Snapshot>, Ap
         serde_json::from_slice(&result.stdout).map_err(|_| unavailable())?;
     rows.retain(|r| {
         valid_backup_id(&r.id)
-            && crate::validate::app_id(&r.hostname).is_ok()
+            && r.uuid().is_some()
+            && uuid.is_none_or(|v| r.uuid() == Some(v))
+            && r.app().is_some()
+            && r.trigger().is_some()
             && r.tags.iter().any(|t| t == TAG)
     });
     rows.sort_by(|a, b| b.time.cmp(&a.time));
@@ -348,10 +396,23 @@ async fn snapshots(p: &Platform, dest: &Destination) -> Result<Vec<Snapshot>, Ap
 
 pub async fn list(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     let dest = repository(&p).await?;
-    let rows = snapshots(&p, &dest)
-        .await?
+    let snapshots = snapshots(&p, &dest, None).await?;
+    let local =
+        p.db.run(|c| db::list_apps(c))
+            .await?
+            .into_iter()
+            .map(|a| (a.app_uuid, a.id))
+            .collect::<HashMap<_, _>>();
+    let rows = snapshots
         .into_iter()
-        .map(|r| json!({"id":r.id,"app_id":r.hostname,"created_at":r.time}))
+        .map(|r| {
+            let uuid = r.uuid().expect("validated tag");
+            json!({
+                "id": r.id, "app_id": r.app(), "app_uuid": uuid,
+                "local_app_id": local.get(uuid), "hostname": r.hostname,
+                "trigger": r.trigger(), "created_at": r.time
+            })
+        })
         .collect::<Vec<_>>();
     Ok(Json(json!({"snapshots":rows})).into_response())
 }
@@ -365,29 +426,18 @@ pub async fn recover(
         return Err(backup_not_found());
     }
     let dest = repository(&p).await?;
-    let snap = snapshots(&p, &dest)
+    let snap = snapshots(&p, &dest, None)
         .await?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(backup_not_found)?;
-    let tmp = materialize(
-        &p,
-        dest.settings.command(&p.backups.root),
-        &id,
-        &snap.hostname,
-    )
-    .await?;
+    let tmp = materialize(&p, dest.settings.command(&p.backups.root), snap).await?;
     crate::portability::import_snapshot(p, &tmp.0, options).await
 }
 
 pub(super) async fn dump(p: &Arc<Platform>, row: &db::BackupRow) -> Result<Incoming, ApiError> {
-    materialize(
-        p,
-        snapshot_command(p, row).await?,
-        &row.snapshot,
-        &row.app_id,
-    )
-    .await
+    let (cmd, snap) = snapshot_command(p, row).await?;
+    materialize(p, cmd, snap).await
 }
 
 // Stream a tar into a stored ZIP, never extracting repository-controlled paths.
@@ -395,8 +445,7 @@ pub(super) async fn dump(p: &Arc<Platform>, row: &db::BackupRow) -> Result<Incom
 async fn materialize(
     p: &Arc<Platform>,
     mut cmd: Command,
-    id: &str,
-    app: &str,
+    snap: Snapshot,
 ) -> Result<Incoming, ApiError> {
     let tmp = Incoming(p.backups.root.join(format!(
         "{INCOMING_PREFIX}{}.zip",
@@ -405,13 +454,12 @@ async fn materialize(
     let file = archive::new_file(&tmp.0)?;
     let (reader, writer) = std::io::pipe().map_err(|_| unavailable())?;
     let mut child = cmd
-        .args(["dump", "--archive", "tar", id, "/"])
+        .args(["dump", "--archive", "tar", &snap.id, "/"])
         .stdout(writer)
         .spawn()
         .map_err(|_| unavailable())?;
     drop(cmd);
     let p = p.clone();
-    let app = app.to_owned();
     let deadline = Instant::now() + BACKUP_TIMEOUT;
     let convert = tokio::task::spawn_blocking(move || {
         let mut tar = tar::Archive::new(reader);
@@ -451,7 +499,16 @@ async fn materialize(
         }
         std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).map_err(|_| unavailable())?;
         zip.finish().map_err(|_| unavailable())?;
-        verify_archive(&p, &tmp.0, &app).map_err(|_| unavailable())?;
+        let meta = verify_archive(&p, &tmp.0, snap.app().ok_or_else(unavailable)?)
+            .map_err(|_| unavailable())?;
+        if meta.app_uuid.as_deref() != snap.uuid()
+            || snap.trigger() != Some(&meta.trigger)
+            || meta.format_version != archive::FORMAT_VERSION
+        {
+            return Err(ApiError::validation(
+                "snapshot identity does not match the archive",
+            ));
+        }
         Ok(tmp)
     });
     timeout(BACKUP_TIMEOUT, async {

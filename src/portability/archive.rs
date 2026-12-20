@@ -42,7 +42,15 @@ pub(super) const ARCHIVE_BYTES: u64 = LIMITS.archive_bytes;
 pub(crate) const VARIABLE_BYTES: u64 = 4 * 1024 * 1024;
 const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const BLOCK: u64 = 4096;
-pub(crate) const FORMAT_VERSION: u32 = 2;
+pub(crate) const FORMAT_VERSION: u32 = 3;
+
+pub(crate) fn valid_uuid(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok_and(|id| {
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == value
+    })
+}
 
 /// The archive metadata (`backup.json`): the binding, provenance, selection and per-file
 /// digests of one archive. The archive is the app's release and configuration, and optionally
@@ -52,6 +60,7 @@ pub(crate) const FORMAT_VERSION: u32 = 2;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Metadata {
     pub format_version: u32,
+    pub app_uuid: Option<String>,
     pub app_id: String,
     pub release: String,
     pub trigger: String,
@@ -445,8 +454,14 @@ pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError
     let metadata_bytes = read_small(&mut zip, entry(BACKUP_METADATA_FILE)?, METADATA_BYTES)?;
     let metadata: Metadata =
         serde_json::from_slice(&metadata_bytes).map_err(|_| invalid("invalid archive metadata"))?;
-    if metadata.format_version != FORMAT_VERSION {
-        return Err(invalid("unsupported archive format version"));
+    match (metadata.format_version, metadata.app_uuid.as_deref()) {
+        (2, None) => {}
+        (FORMAT_VERSION, Some(uuid)) if valid_uuid(uuid) => {}
+        _ => {
+            return Err(invalid(
+                "unsupported archive format or invalid application UUID",
+            ));
+        }
     }
     // D84: the archive runs on exactly the runtime it was captured with, which this image
     // must bundle; nothing is moved to another version on the way in.

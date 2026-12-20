@@ -95,9 +95,9 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/mail | – | ✓ | – | 11 | host mail mode of one app (D108) | |
 | PUT | /api/v1/apps/{id}/mail | – | ✓ | – | 11 | opt in (takes over the app's SMTP) or out (disables it); host only (D108) | |
 | GET | /api/v1/backup-snapshots | – | ✓ | – | 11 | discover remote app snapshots (D106) | |
-| POST | /api/v1/backup-snapshots/{backup}/import | – | ✓ | – | 11 | recover a snapshot as a new app (D106) | |
-| GET | /api/v1/backup-destination | – | ✓ | – | 11 | storage type, configuration presence and fast deploy preference (D106, D107) | |
-| PATCH | /api/v1/backup-destination | – | ✓ | – | 11 | set destination, sealed credentials and remote fast deploy preference (D106, D107) | |
+| POST | /api/v1/backup-snapshots/{backup}/import | – | ✓ | – | 11 | recover a snapshot with a fresh UUID (D112) | |
+| GET | /api/v1/backup-destination | – | ✓ | – | 11 | storage type and configuration presence (D112) | |
+| PATCH | /api/v1/backup-destination | – | ✓ | – | 11 | set destination and sealed credentials (D112) | |
 | GET | /api/v1/backup-deploy | – | ✓ | – | 11 | the deploy backup policy; host only (D83) | |
 | PATCH | /api/v1/backup-deploy | – | ✓ | – | 11 | change the deploy backup policy; host only (D83) | |
 | GET | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | this app's history and the read-only policies that apply to it (D83) | administer_app |

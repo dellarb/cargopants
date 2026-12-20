@@ -742,13 +742,7 @@ impl Platform {
         // before the target release runs, and the code-only revert below puts the previous
         // release back with its data untouched.
         let backup_failure = match previous.as_deref() {
-            Some(prev) => match self.deploy_backup_keep(id).await {
-                Some(keep) => self
-                    .pre_activation_backup(id, prev, version, keep, rt.op_lock.clone())
-                    .await
-                    .err(),
-                None => None,
-            },
+            Some(prev) => self.pre_activation_backup(id, prev, version).await.err(),
             None => None,
         };
         let started = match backup_failure {

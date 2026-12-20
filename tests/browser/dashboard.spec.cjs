@@ -287,8 +287,8 @@ async function main() {
     await page.getByRole("heading", { name: "Host" }).waitFor();
     // Host settings are one neat table: a row per variable, with its value and
     // a one-sentence detail beside its name.
-    await page.getByRole("columnheader", { name: "Variable" }).waitFor();
-    await page.getByRole("columnheader", { name: "Details" }).waitFor();
+    await page.locator(".host-settings-table").getByRole("columnheader", { name: "Variable" }).waitFor();
+    await page.locator(".host-settings-table").getByRole("columnheader", { name: "Details" }).waitFor();
     for (const name of ["Base domain", "Max apps running", "Min host storage free", "Max app request size", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs", "Unknown app redirect", "Unknown host redirect"]) {
       await page.locator(".host-settings-table").getByText(name, { exact: true }).waitFor();
     }
@@ -1420,18 +1420,14 @@ async function main() {
     await change.click();
     const storage = dialog.getByRole("combobox", { name: "Storage", exact: true });
     assert.equal(await storage.inputValue(), "local_zip");
-    const fast = dialog.getByLabel("Fast deploy with ZIP fallback");
-    assert.equal(await fast.isVisible(), false);
     await storage.selectOption("remote_restic");
-    assert.equal(await fast.isChecked(), false);
-    await fast.check();
+    assert.equal(await dialog.getByText(/Fast deploy/).count(), 0);
     const repository = "http://127.0.0.1:18001/private/";
     await dialog.getByLabel(/^Repository URL/).fill(repository);
     await dialog.getByLabel(/^Repository password/).fill("browser-recovery-synthetic");
     await dialog.getByRole("button", { name: "Save destination" }).click();
     await dialog.waitFor({ state: "detached" });
-    const recover = page.getByRole("button", { name: "Recover app…" });
-    await recover.waitFor();
+    await page.getByRole("heading", { name: "Other applications" }).waitFor();
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("button", { name: "Create backup" }).click();
     await dialog.getByLabel("Download when done").uncheck();
@@ -1440,11 +1436,9 @@ async function main() {
     await page.goto(baseUrl + "/#/backups");
     await change.click();
     assert.equal(await storage.inputValue(), "remote_restic");
-    assert.equal(await fast.isChecked(), true);
     assert.equal(await dialog.getByLabel(/^Repository URL/).inputValue(), "");
     assert.equal(await dialog.getByLabel(/^Repository password/).inputValue(), "");
     await storage.selectOption("local_zip");
-    assert.equal(await fast.isVisible(), false);
     await dialog.getByRole("button", { name: "Save destination" }).click();
     await dialog.waitFor({ state: "detached" });
     const rows = page.locator(".backup-table tbody tr");
@@ -1460,7 +1454,9 @@ async function main() {
     const download = page.waitForEvent("download");
     await remote.getByRole("button", { name: "Download" }).click();
     assert.equal(await (await download).failure(), null);
-    await recover.click();
+    await page.getByRole("heading", { name: "Current applications" }).waitFor();
+    await page.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();
+    await page.getByRole("button", { name: "Recover app…" }).click();
     await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).waitFor();
     assert.match(await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).innerText(), /notes/);
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-recovered");

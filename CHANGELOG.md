@@ -5,6 +5,9 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Portable backup identity (D112).** Browse Restic snapshots by application UUID
+  and recover a copy with a fresh history on any host. Required deploy backups
+  now always finish at the selected destination before activation.
 - **Interrupted managed-access changes recover themselves (D111).** Creating or removing managed
   access records the desired state and a pending marker first and clears it last. The reconcile loop
   resumes pending apps only (also after a host restart), skips busy apps, retries with a bounded

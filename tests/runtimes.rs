@@ -549,7 +549,7 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
     let file = dir.path().join(platform_gateway::naming::PLATFORM_DB_FILE);
     rusqlite::Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version=21; ALTER TABLE app_backups DROP COLUMN deploy_state; ALTER TABLE app_backups DROP COLUMN repository; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT);")
+        .execute_batch("PRAGMA user_version=21; DROP TRIGGER assign_app_uuid; DROP TRIGGER immutable_app_uuid; DROP INDEX apps_uuid; ALTER TABLE apps DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN repository; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     let err = start(
