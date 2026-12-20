@@ -4801,10 +4801,10 @@
       defaultsTable.appendChild(hostRow(defaultLabels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null, details));
     });
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
-    settingsCard.appendChild(el("section", { class: "app-defaults" },
-      el("h3", null, "Application defaults (new apps)"),
-      el("div", { class: "table-wrap" }, defaultsTable)));
-    settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
+    // Application defaults are their own card beside Host settings, not nested in it.
+    var defaultsCard = el("div", { class: "card app-defaults" },
+      el("h2", null, "Application defaults (new apps)"),
+      el("div", { class: "table-wrap" }, defaultsTable));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
       var nextDefaults = {
@@ -4860,6 +4860,9 @@
       }
     });
     wrap.appendChild(settingsCard);
+    wrap.appendChild(defaultsCard);
+    // One save covers both cards, so it sits below them rather than in either.
+    wrap.appendChild(el("div", { class: "form-actions" }, saveBtn));
     renderMailCard(wrap, alertSlot);
     renderNotificationsCard(wrap, alertSlot);
 

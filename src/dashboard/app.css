@@ -459,8 +459,6 @@ tr.staged-delete td:last-child { opacity: 1; text-decoration: none; }
 .apps-page .toolbar { flex-wrap: wrap; }
 .apps-page .toolbar [role="status"]:empty { display: none; }
 
-.app-defaults { margin-top: 1.25rem; padding: 1rem 1.25rem 0.25rem; border: 1px solid var(--line); border-radius: var(--radius); }
-.app-defaults > h3 { margin: 0 0 0.5rem; }
 .host-settings-table td, .mail-table td { vertical-align: middle; }
 .host-settings-table col:first-child, .mail-table col:first-child { width: 30%; }
 .host-settings-table col:nth-child(2), .mail-table col:nth-child(2) { width: 26%; }
