@@ -545,6 +545,40 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
             self.request(source, "GET", "/settings", 503)
 
+    def test_record_calls_wake_idle_worker_and_respect_explicit_stop(self):
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            record, _ = self.content(source.port, HOST)
+            status, _, existing = source.host(HOST, path=f"/api/collections/notes/records/{record}")
+            self.assertEqual(status, 200)
+            collection = existing["collectionId"]
+            self.assertEqual(source.set_vars("notes", {
+                "PLATFORM_IDLE_TIMEOUT": {"value": "1"},
+            })[0], 200)
+            read = self.key(source, "record-read", read_records=True)["token"]
+            edit = self.key(source, "record-edit", edit_records=True)["token"]
+            denied = self.key(source, "record-denied")["token"]
+            policy = {"collections": {collection: ["title"]}}
+            self.request(source, "PUT", "/policy", 204, policy)
+            wait_for(lambda: not children(source.proc.pid), 20, "worker stopped after policy save")
+
+            prefix = f"/api/v1/apps/notes/pocketbase/records/{collection}"
+            self.assertEqual(source.api("GET", prefix, key=denied)[0], 403)
+            self.assertEqual(children(source.proc.pid), [], "unauthorized record call must not wake app")
+
+            status, _, listed = source.api("GET", prefix, key=read)
+            self.assertEqual(status, 200)
+            self.assertTrue(children(source.proc.pid), "authorized read wakes sleeping app")
+            status, _, created = source.api("POST", prefix, {"title": "wake write"}, key=edit)
+            self.assertEqual(status, 204)
+            self.assertEqual(source.api("GET", f"{prefix}/{record}", key=read)[0], 200)
+            wait_for(lambda: not children(source.proc.pid), 20, "worker idle-stops after delegated record calls")
+
+            self.assertEqual(source.api("POST", "/api/v1/apps/notes/stop", {})[0], 200)
+            self.assertEqual(source.api("GET", prefix, key=read)[0], 503)
+            self.assertEqual(children(source.proc.pid), [], "explicitly stopped app must not wake")
+
     def test_slow_delegated_call_does_not_queue_app_traffic(self):
         # A delegated call to a stalled worker waits out the native timeout (D42: bounded,
         # then 503). Ordinary app traffic must not wait behind it for the worker lock: the

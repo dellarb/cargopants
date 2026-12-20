@@ -1396,7 +1396,7 @@ impl Platform {
             return Err(self.busy(&route.id).await);
         };
         let mut slot = rt.worker.lock().await;
-        if route.mode == Mode::AlwaysOn && route.lifecycle == "deployed" {
+        if route.lifecycle == "deployed" && route.mode != Mode::Disabled {
             rt.manually_stopped.store(true, Ordering::Release);
         }
         let running = match slot.as_mut() {

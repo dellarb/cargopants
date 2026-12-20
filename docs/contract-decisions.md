@@ -1546,17 +1546,23 @@ the settings and their key, including SMTP credentials. The delegated
 API exposes no email test or send route. Normal app mail follows existing
 app egress policy.
 
-Delegated calls require an enrolled, deployed, enabled app and an already
-running worker. Dormant and down workers return 503 without a wake; busy
-or maintenance returns 409 (`operation_in_progress`; callers retry after a
-short delay, never in parallel). A request holds the app operation lock
+Delegated calls require an enrolled, deployed, enabled app. Record reads and
+writes authenticate the caller and check the configured exact collection
+policy before acquiring the ordinary request lease. They wake an idle on-demand
+worker through the normal request path, hold that lease through the operation,
+and then use the normal idle timeout. An app explicitly stopped through the
+management API, disabled or undeployed is not woken by a delegated record call;
+maintenance returns 409. Other unavailable-worker cases return 503. Busy or
+maintenance returns 409 (`operation_in_progress`; callers retry after a short
+delay, never in parallel). A request holds the app operation lock
 through the bounded native requests, so delegated calls for one app are
 serialized and exclude activation, restart, mode changes, deletion and the
 reconciler. It holds the worker lock only to bind to one live generation of
 the active release; every native step re-checks that generation and the
 caller's key, so a stalled native call never queues ordinary app traffic
 (tested by `test_slow_delegated_call_does_not_queue_app_traffic`). Writes are
-never retried. The host
+never retried. Explicit Stop remains respected by record calls until an
+ordinary request wakes the app or its mode changes. The host
 policy and rotation endpoints may stop a live worker for private
 provisioning. The next ordinary request or always-on reconcile can restart
 it. Audit events contain only app ID, actor key ID, fixed operation and

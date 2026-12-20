@@ -965,9 +965,14 @@ required switches. The explicit object defaults every switch off.
 Omitting it preserves the legacy Deploy bundle. Use the `/pocketbase`
 management paths in OpenAPI for records, ordinary users and app settings.
 List requests accept `page` only. Record writes return 204. SMTP passwords
-and ordinary user passwords are write-only. An enabled but dormant app
-must receive an ordinary request before delegated access. The native
-dashboard retains its configured access policy.
+and ordinary user passwords are write-only. A record call checks its key and
+the configured collection policy before it can start a worker. It wakes an
+idle on-demand app through the normal request path and holds it for the
+operation; the normal idle timeout then applies. An app explicitly stopped
+through the management API is not woken by a delegated record call. A normal
+app request or mode change clears that hold. Disabled, undeployed and
+maintenance behavior remains unchanged. The native dashboard retains its
+configured access policy.
 
 Delegated calls for one app are serialized: only one runs at a time, and an
 overlapping call (or one that arrives during activation, restart, a mode
@@ -975,7 +980,7 @@ change or deletion) is refused at once with `409 operation_in_progress` rather t
 queued. Retry after a short delay (about 1-5 s) and never fire parallel
 delegated calls at the same app. A call is bounded (4 s per native step) and
 fails `503` if the worker stops, is replaced or the key is revoked midway; it
-never starts a stopped app, so send an ordinary request first. A slow
+never retries a write. A slow
 delegated call does not hold up the app's ordinary traffic. Different apps do
 not serialize against each other.
 

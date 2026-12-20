@@ -2370,7 +2370,7 @@ paths:
       - {name: collection, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
     get:
       operationId: listDelegatedRecords
-      description: Bounded PocketBase administration on the management hostname (D42).
+      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
@@ -2394,7 +2394,7 @@ paths:
 
     post:
       operationId: createDelegatedRecord
-      description: Bounded PocketBase administration on the management hostname (D42).
+      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
@@ -2424,7 +2424,7 @@ paths:
       - {name: record, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{15}$"}}
     get:
       operationId: getDelegatedRecord
-      description: Bounded PocketBase administration on the management hostname (D42).
+      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
@@ -2446,7 +2446,7 @@ paths:
 
     patch:
       operationId: editDelegatedRecord
-      description: Bounded PocketBase administration on the management hostname (D42).
+      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
@@ -2471,7 +2471,7 @@ paths:
 
     delete:
       operationId: deleteDelegatedRecord
-      description: Bounded PocketBase administration on the management hostname (D42).
+      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]

@@ -674,8 +674,17 @@ async fn execute(
     }
     let lease = if matches!(
         target,
-        Target::Superusers | Target::Accounts | Target::AccountCollections
+        Target::Records | Target::Superusers | Target::Accounts | Target::AccountCollections
     ) {
+        // An operator's explicit Stop is a hold, not ordinary idle sleep. Delegated
+        // record calls may wake an idle on-demand worker, but must respect that hold.
+        if matches!(target, Target::Records)
+            && rt
+                .manually_stopped
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(failed());
+        }
         // D69 and D104 use the identity directly, independent of the collection allowlist.
         let global = p
             .requests
