@@ -264,7 +264,7 @@
           "host"
         ],
         "operationId": "getHostSettings",
-        "summary": "Read host settings (D21).",
+        "summary": "Read host settings (D21, D109).",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -295,7 +295,7 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (app-base moves per D51).",
-        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\nand `application_defaults` (D109) configure host behavior. The latter\nis snapshotted only when a new app is created; later edits never change\nexisting app variables or imported/restored app configuration.\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -2163,7 +2163,7 @@
         ],
         "operationId": "updateVariables",
         "summary": "Atomic bulk update; restarts a running app at most once (D11).",
-        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. The worker is also told its primary public\nURL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),\nread at each start (a primary change restarts nothing); that name is\nlauncher-controlled in any spelling, so setting it is\n`422 reserved_variable`. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off`,\ndefault, or `on`: public internet and the container's DNS resolvers\nonly; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds\nRFC 1918 and IPv6 unique-local destinations, and only ever while\n`PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes\nfrom 64 MiB to 1 TiB or `unlimited`, default; reactive termination\nplus a kernel backstop, D37). A change to `PLATFORM_EGRESS`,\n`PLATFORM_LAN_EGRESS` or `PLATFORM_MEMORY_LIMIT` restarts a running\nworker once, like an ordinary variable. LAN egress is subordinate to\negress: `PLATFORM_LAN_EGRESS=on` with `PLATFORM_EGRESS=off` stores the\ngrant but allows no connection, and revoking `PLATFORM_EGRESS`\noverrides it. Both settings are per app and host-key only, so an app\nkey can never grant itself LAN access (`403 reserved_variable`).\nRevoking LAN access restarts the worker, which drops its established\nconnections, and every later connect is decided by the new policy. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422\nunsupported_setting` until its phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
+        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. The worker is also told its primary public\nURL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),\nread at each start (a primary change restarts nothing); that name is\nlauncher-controlled in any spelling, so setting it is\n`422 reserved_variable`. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` for existing unset apps; new apps use the\nhost default from D109, factory `on`; `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off` for\nexisting unset apps; new apps use the host default from D109, factory\n`on`: public internet and the container's DNS resolvers\nonly; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds\nRFC 1918 and IPv6 unique-local destinations, and only ever while\n`PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes\nfrom 64 MiB to 1 TiB or `unlimited`, default; reactive termination\nplus a kernel backstop, D37). A change to `PLATFORM_EGRESS`,\n`PLATFORM_LAN_EGRESS` or `PLATFORM_MEMORY_LIMIT` restarts a running\nworker once, like an ordinary variable. LAN egress is subordinate to\negress: `PLATFORM_LAN_EGRESS=on` with `PLATFORM_EGRESS=off` stores the\ngrant but allows no connection, and revoking `PLATFORM_EGRESS`\noverrides it. Both settings are per app and host-key only, so an app\nkey can never grant itself LAN access (`403 reserved_variable`).\nRevoking LAN access restarts the worker, which drops its established\nconnections, and every later connect is decided by the new policy. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422\nunsupported_setting` until its phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -7431,6 +7431,7 @@
       "HostSettings": {
         "type": "object",
         "required": [
+          "application_defaults",
           "base_domain",
           "max_active_workers",
           "storage_floor_bytes",
@@ -7442,6 +7443,59 @@
           "unknown_host_redirect_url"
         ],
         "properties": {
+          "application_defaults": {
+            "type": "object",
+            "required": [
+              "egress",
+              "lan_egress",
+              "admin_ui",
+              "mode",
+              "idle_timeout",
+              "exec_timeout",
+              "storage_allowance",
+              "memory_limit"
+            ],
+            "properties": {
+              "egress": {
+                "type": "boolean",
+                "description": "D109; default true. Allows public internet destinations only."
+              },
+              "lan_egress": {
+                "type": "boolean",
+                "description": "D109; default false and remains subordinate to egress."
+              },
+              "admin_ui": {
+                "type": "boolean",
+                "description": "D109; default true."
+              },
+              "mode": {
+                "$ref": "#/components/schemas/Mode",
+                "description": "D109; default on-demand."
+              },
+              "idle_timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400,
+                "default": 300
+              },
+              "exec_timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600,
+                "default": 30
+              },
+              "storage_allowance": {
+                "type": "string",
+                "default": "unlimited",
+                "description": "Unlimited or a byte allowance."
+              },
+              "memory_limit": {
+                "type": "string",
+                "default": "unlimited",
+                "description": "Unlimited or a byte limit."
+              }
+            }
+          },
           "base_domain": {
             "type": [
               "string",
@@ -7505,6 +7559,43 @@
         "additionalProperties": false,
         "minProperties": 1,
         "properties": {
+          "application_defaults": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "egress": {
+                "type": "boolean"
+              },
+              "lan_egress": {
+                "type": "boolean"
+              },
+              "admin_ui": {
+                "type": "boolean"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/Mode"
+              },
+              "idle_timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              },
+              "exec_timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600
+              },
+              "storage_allowance": {
+                "type": "string",
+                "pattern": "^(unlimited|[0-9]+)$"
+              },
+              "memory_limit": {
+                "type": "string",
+                "pattern": "^(unlimited|[0-9]+)$"
+              }
+            }
+          },
           "base_domain": {
             "type": [
               "string",

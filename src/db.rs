@@ -1521,6 +1521,7 @@ fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Res
 /// persisted. An absent setting is unset, never a default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSettings {
+    pub application_defaults: ApplicationDefaults,
     pub base_domain: Option<String>,
     pub max_active_workers: Option<i64>,
     /// D32: free bytes that uploads and activations must leave on the data filesystem.
@@ -1540,6 +1541,18 @@ pub struct HostSettings {
     pub unknown_host_redirect_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationDefaults {
+    pub egress: bool,
+    pub lan_egress: bool,
+    pub admin_ui: bool,
+    pub mode: String,
+    pub idle_timeout: u64,
+    pub exec_timeout: u64,
+    pub storage_allowance: String,
+    pub memory_limit: String,
+}
+
 pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
     let get = |name: &str| -> rusqlite::Result<Option<String>> {
         c.query_row(
@@ -1550,6 +1563,21 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
         .optional()
     };
     Ok(HostSettings {
+        application_defaults: ApplicationDefaults {
+            egress: get("app_default_egress")?.as_deref().unwrap_or("on") == "on",
+            lan_egress: get("app_default_lan_egress")?.as_deref().unwrap_or("off") == "on",
+            admin_ui: get("app_default_admin_ui")?.as_deref().unwrap_or("on") == "on",
+            mode: get("app_default_mode")?.unwrap_or_else(|| "on-demand".into()),
+            idle_timeout: get("app_default_idle_timeout")?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(300),
+            exec_timeout: get("app_default_exec_timeout")?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            storage_allowance: get("app_default_storage_allowance")?
+                .unwrap_or_else(|| "unlimited".into()),
+            memory_limit: get("app_default_memory_limit")?.unwrap_or_else(|| "unlimited".into()),
+        },
         base_domain: get("base_domain")?,
         max_active_workers: get("max_active_workers")?.and_then(|v| v.parse().ok()),
         storage_floor_bytes: get("storage_floor_bytes")?
@@ -1583,6 +1611,7 @@ fn put_setting(tx: &Transaction, name: &str, value: Option<&str>) -> rusqlite::R
 }
 
 pub struct SettingsPatch {
+    pub application_defaults: Option<ApplicationDefaults>,
     /// `Some(None)` unsets, `Some(Some(d))` sets (already normalised).
     pub base_domain: Option<Option<String>>,
     /// D54: `Some(None)` unsets the cap, `Some(Some(n))` sets it, `None` leaves it.
@@ -1616,6 +1645,29 @@ pub fn update_host_settings(
     management_host: &str,
 ) -> Result<HostSettings, SettingsError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(d) = &patch.application_defaults {
+        for (name, value) in [
+            (
+                "app_default_egress",
+                if d.egress { "on" } else { "off" }.to_string(),
+            ),
+            (
+                "app_default_lan_egress",
+                if d.lan_egress { "on" } else { "off" }.to_string(),
+            ),
+            (
+                "app_default_admin_ui",
+                if d.admin_ui { "on" } else { "off" }.to_string(),
+            ),
+            ("app_default_mode", d.mode.clone()),
+            ("app_default_idle_timeout", d.idle_timeout.to_string()),
+            ("app_default_exec_timeout", d.exec_timeout.to_string()),
+            ("app_default_storage_allowance", d.storage_allowance.clone()),
+            ("app_default_memory_limit", d.memory_limit.clone()),
+        ] {
+            put_setting(&tx, name, Some(&value))?;
+        }
+    }
     if let Some(new_base) = &patch.base_domain {
         let plan = plan_generated(&tx, new_base.as_deref(), management_host)?;
         if !plan.conflicts.is_empty() {
@@ -2255,7 +2307,16 @@ pub fn insert_app(
     pocketbase: &str,
 ) -> Result<AppRow, CreateError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = insert_app_rows(&tx, id, custom, mode, management_host, uid, pocketbase)?;
+    let row = insert_app_rows(
+        &tx,
+        id,
+        custom,
+        mode,
+        management_host,
+        uid,
+        pocketbase,
+        false,
+    )?;
     tx.commit()?;
     Ok(row)
 }
@@ -2270,6 +2331,7 @@ pub(crate) fn insert_app_rows(
     management_host: &str,
     uid: u32,
     pocketbase: &str,
+    apply_host_defaults: bool,
 ) -> Result<AppRow, CreateError> {
     check_available(tx, id, custom, management_host)?;
     let names = prospective_names(tx, id, custom, management_host)?;
@@ -2294,10 +2356,35 @@ pub(crate) fn insert_app_rows(
             params![name, id, kind, at],
         )?;
     }
-    tx.execute(
-        "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,'PLATFORM_MODE',?2,0,?3)",
-        params![id, mode, at],
-    )?;
+    let defaults = host_settings(tx)?.application_defaults;
+    let defaults_to_store = [
+        ("PLATFORM_MODE", mode.to_string()),
+        ("PLATFORM_IDLE_TIMEOUT", defaults.idle_timeout.to_string()),
+        ("PLATFORM_EXEC_TIMEOUT", defaults.exec_timeout.to_string()),
+        (
+            "PLATFORM_ADMIN_UI",
+            if defaults.admin_ui { "on" } else { "off" }.to_string(),
+        ),
+        ("PLATFORM_STORAGE_ALLOWANCE", defaults.storage_allowance),
+        (
+            "PLATFORM_EGRESS",
+            if defaults.egress { "on" } else { "off" }.to_string(),
+        ),
+        (
+            "PLATFORM_LAN_EGRESS",
+            if defaults.lan_egress { "on" } else { "off" }.to_string(),
+        ),
+        ("PLATFORM_MEMORY_LIMIT", defaults.memory_limit),
+    ];
+    for (name, value) in defaults_to_store
+        .into_iter()
+        .filter(|(name, _)| apply_host_defaults || *name == "PLATFORM_MODE")
+    {
+        tx.execute(
+            "INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?1,?2,?3,0,?4)",
+            params![id, name, value, at],
+        )?;
+    }
     Ok(get_app(tx, id)?.expect("just inserted"))
 }
 
@@ -3524,6 +3611,7 @@ mod tests {
         .ok()
         .unwrap()
     }
+
     fn names(c: &Connection, id: &str) -> Vec<(String, String, bool)> {
         get_app(c, id)
             .unwrap()
@@ -3535,6 +3623,7 @@ mod tests {
     }
     fn patch_base(base: Option<&str>) -> SettingsPatch {
         SettingsPatch {
+            application_defaults: None,
             base_domain: Some(base.map(String::from)),
             max_active_workers: None,
             storage_floor_bytes: None,

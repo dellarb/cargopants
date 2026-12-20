@@ -1205,10 +1205,17 @@
     var idInput = textInput({ placeholder: "notes", required: true });
     var hostInput = textInput({ placeholder: "notes.example.org" });
     var modeSelect = selectInput([
-      { value: "on-demand", label: "on-demand (wake on request, default)" },
+      { value: "", label: "Host default" },
+      { value: "on-demand", label: "on-demand (wake on request)" },
       { value: "always-on", label: "always-on" },
       { value: "disabled", label: "disabled" },
-    ], "on-demand");
+    ], "");
+    var modeTouched = false;
+    modeSelect.addEventListener("change", function () { modeTouched = true; });
+    var hostDefaultsPromise = transport.request("/api/v1/host/settings").then(function (settings) {
+      if (!modeTouched && settings.application_defaults && ["on-demand", "always-on", "disabled"].indexOf(settings.application_defaults.mode) >= 0) modeSelect.value = settings.application_defaults.mode;
+      return settings.application_defaults;
+    }).catch(function () { return null; });
     var versions = (state.pocketbaseVersions || []).slice().reverse();
     var pocketbaseSelect = selectInput(versions.map(function (v) {
       return { value: v, label: v === state.pocketbaseDefault ? v + " (latest, default)" : v };
@@ -1233,6 +1240,7 @@
           field("Repeat password", pw2Input)),
       ],
       action: async function () {
+        await hostDefaultsPromise;
         if (!idInput.value.trim()) {
           alertSlot.appendChild(alertBox("error", null, "Give the app an ID."));
           return false;
@@ -1253,10 +1261,8 @@
           alertSlot.appendChild(alertBox("error", null, "Passwords do not match."));
           return false;
         }
-        var payload = {
-          id: idInput.value.trim(),
-          mode: modeSelect.value,
-        };
+        var payload = { id: idInput.value.trim() };
+        if (modeSelect.value) payload.mode = modeSelect.value;
         if (versions.length) payload.pocketbase = pocketbaseSelect.value;
         if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
         var hostnames = splitHostnames(hostInput.value);
@@ -4580,6 +4586,17 @@
 
     var settingsCard = el("div", { class: "card" });
     settingsCard.appendChild(el("h2", null, "Host settings"));
+    var appDefaults = settings.application_defaults;
+    var defaults = {
+      egress: checkbox("Outbound internet access", appDefaults.egress),
+      lan_egress: checkbox("Private LAN access", appDefaults.lan_egress),
+      admin_ui: checkbox("PocketBase admin UI", appDefaults.admin_ui),
+      mode: selectInput([{value:"on-demand",label:"On demand"},{value:"always-on",label:"Always on"},{value:"disabled",label:"Disabled"}], appDefaults.mode),
+      idle_timeout: textInput({type:"number",value:String(appDefaults.idle_timeout)}),
+      exec_timeout: textInput({type:"number",value:String(appDefaults.exec_timeout)}),
+      storage_allowance: textInput({value:appDefaults.storage_allowance,placeholder:"unlimited or bytes"}),
+      memory_limit: textInput({value:appDefaults.memory_limit,placeholder:"unlimited or bytes"}),
+    };
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
@@ -4627,10 +4644,23 @@
       "Where a name under the base domain with no app goes; blank shows a 404."));
     settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,
       "Where any other host with no app goes; blank shows a 404."));
+    settingsTable.appendChild(el("tr", null, el("th", {colSpan:"3"}, "Application Defaults (new apps)")));
+    Object.keys(defaults).forEach(function (key) {
+      var labels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"PocketBase admin UI",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
+      var node = defaults[key].label || defaults[key];
+      settingsTable.appendChild(hostRow(labels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null, "Applied to newly created apps. Existing app settings are unchanged."));
+    });
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
+      var nextDefaults = {
+        egress: defaults.egress.input.checked, lan_egress: defaults.lan_egress.input.checked,
+        admin_ui: defaults.admin_ui.input.checked, mode: defaults.mode.value,
+        idle_timeout: Number(defaults.idle_timeout.value), exec_timeout: Number(defaults.exec_timeout.value),
+        storage_allowance: defaults.storage_allowance.value.trim(), memory_limit: defaults.memory_limit.value.trim(),
+      };
+      if (JSON.stringify(nextDefaults) !== JSON.stringify(appDefaults)) patch.application_defaults = nextDefaults;
       var formState = {
         base_domain: baseInput.value.trim() === "" ? null : baseInput.value.trim(),
         max_active_workers: workersInput.value.trim(),

@@ -1299,6 +1299,16 @@ async fn skill(State(p): State<Arc<Platform>>) -> Response {
 
 fn settings_json(s: &db::HostSettings) -> Value {
     json!({
+        "application_defaults": {
+            "egress": s.application_defaults.egress,
+            "lan_egress": s.application_defaults.lan_egress,
+            "admin_ui": s.application_defaults.admin_ui,
+            "mode": s.application_defaults.mode,
+            "idle_timeout": s.application_defaults.idle_timeout,
+            "exec_timeout": s.application_defaults.exec_timeout,
+            "storage_allowance": s.application_defaults.storage_allowance,
+            "memory_limit": s.application_defaults.memory_limit,
+        },
         "base_domain": s.base_domain,
         "max_active_workers": s.max_active_workers,
         "storage_floor_bytes": s.storage_floor_bytes,
@@ -1325,6 +1335,7 @@ async fn patch_host_settings(
         return Err(ApiError::bad_request("at least one setting is required"));
     }
     let mut patch = db::SettingsPatch {
+        application_defaults: None,
         base_domain: None,
         max_active_workers: None,
         storage_floor_bytes: None,
@@ -1349,6 +1360,72 @@ async fn patch_host_settings(
     };
     for (k, v) in &body {
         match k.as_str() {
+            "application_defaults" => {
+                let obj = v.as_object().ok_or_else(|| {
+                    ApiError::bad_request("application_defaults must be an object")
+                })?;
+                let mut d =
+                    p.db.run(|c| Ok::<_, ApiError>(db::host_settings(c)?.application_defaults))
+                        .await?;
+                for (field, value) in obj {
+                    match field.as_str() {
+                        "egress" => {
+                            d.egress = value
+                                .as_bool()
+                                .ok_or_else(|| ApiError::bad_request("egress must be boolean"))?
+                        }
+                        "lan_egress" => {
+                            d.lan_egress = value.as_bool().ok_or_else(|| {
+                                ApiError::bad_request("lan_egress must be boolean")
+                            })?
+                        }
+                        "admin_ui" => {
+                            d.admin_ui = value
+                                .as_bool()
+                                .ok_or_else(|| ApiError::bad_request("admin_ui must be boolean"))?
+                        }
+                        "mode" => {
+                            let x = value
+                                .as_str()
+                                .ok_or_else(|| ApiError::bad_request("mode must be a string"))?;
+                            if Mode::parse(x).is_none() {
+                                return Err(ApiError::validation(
+                                    "mode must be on-demand, always-on or disabled",
+                                ));
+                            }
+                            d.mode = x.into();
+                        }
+                        "idle_timeout" => d.idle_timeout = bounded(field, value, 1, 86400)?,
+                        "exec_timeout" => d.exec_timeout = bounded(field, value, 1, 600)?,
+                        "storage_allowance" | "memory_limit" => {
+                            let x = value.as_str().ok_or_else(|| {
+                                ApiError::bad_request(format!("{field} must be a string"))
+                            })?;
+                            let valid = if field == "storage_allowance" {
+                                valid_allowance(x)
+                            } else {
+                                valid_memory_limit(x)
+                            };
+                            if !valid {
+                                return Err(ApiError::validation(format!(
+                                    "{field} is outside its supported range"
+                                )));
+                            }
+                            if field == "storage_allowance" {
+                                d.storage_allowance = x.into();
+                            } else {
+                                d.memory_limit = x.into();
+                            }
+                        }
+                        _ => {
+                            return Err(ApiError::bad_request(format!(
+                                "unknown application default {field:?}"
+                            )));
+                        }
+                    }
+                }
+                patch.application_defaults = Some(d);
+            }
             "base_domain" => {
                 patch.base_domain = Some(match v {
                     Value::Null => None,
@@ -2958,7 +3035,13 @@ async fn create_app(
     };
     validate::app_id(&req.id)
         .map_err(|m| ApiError::validation(m).details(json!({"field": "id"})))?;
-    let mode = req.mode.unwrap_or_else(|| "on-demand".into());
+    let host_default_mode = if req.mode.is_none() {
+        p.db.run(|c| Ok::<_, ApiError>(db::host_settings(c)?.application_defaults.mode))
+            .await?
+    } else {
+        String::new()
+    };
+    let mode = req.mode.unwrap_or(host_default_mode);
     if Mode::parse(&mode).is_none() {
         return Err(
             ApiError::validation("mode must be on-demand, always-on or disabled")
@@ -3096,8 +3179,9 @@ async fn create_app_inner(
             // The app base may have changed, or another app claimed a name, while PocketBase
             // provisioned the app: the whole routing set is judged again in this transaction.
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let row = db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase)
-                .map_err(create_error)?;
+            let row =
+                db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase, true)
+                    .map_err(create_error)?;
             crate::delegated::insert_new_identity(&tx, &idc, &managed)?;
             // D64: the app and the creating key's grant publish together or not at all.
             if let Some(key) = &creator {

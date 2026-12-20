@@ -199,7 +199,7 @@ paths:
     get:
       tags: [host]
       operationId: getHostSettings
-      summary: Read host settings (D21).
+      summary: Read host settings (D21, D109).
       x-status: implemented
       x-phase: 1
       x-scopes: [host]
@@ -217,6 +217,9 @@ paths:
       summary: Atomically update host settings (app-base moves per D51).
       description: |
         `base_domain` (the optional app base, D51), `max_active_workers`,
+        and `application_defaults` (D109) configure host behavior. The latter
+        is snapshotted only when a new app is created; later edits never change
+        existing app variables or imported/restored app configuration.
         `storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /
         `log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two
         unknown-host redirect URLs (D88) are
@@ -1359,10 +1362,12 @@ paths:
         settings `PLATFORM_MODE`,
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
         `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
-        `PLATFORM_ADMIN_UI` (`off` (default), `on`, or a comma-separated
+        `PLATFORM_ADMIN_UI` (`off` for existing unset apps; new apps use the
+        host default from D109, factory `on`; `on`, or a comma-separated
         IP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥
-        1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off`,
-        default, or `on`: public internet and the container's DNS resolvers
+        1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off` for
+        existing unset apps; new apps use the host default from D109, factory
+        `on`: public internet and the container's DNS resolvers
         only; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds
         RFC 1918 and IPv6 unique-local destinations, and only ever while
         `PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes
@@ -3762,8 +3767,20 @@ components:
             session_expires_at: {type: string, format: date-time, description: "Only for `via: session`: the absolute end of the session."}
     HostSettings:
       type: object
-      required: [base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url]
+      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url]
       properties:
+        application_defaults:
+          type: object
+          required: [egress, lan_egress, admin_ui, mode, idle_timeout, exec_timeout, storage_allowance, memory_limit]
+          properties:
+            egress: {type: boolean, description: "D109; default true. Allows public internet destinations only."}
+            lan_egress: {type: boolean, description: "D109; default false and remains subordinate to egress."}
+            admin_ui: {type: boolean, description: "D109; default true."}
+            mode: {$ref: "#/components/schemas/Mode", description: "D109; default on-demand."}
+            idle_timeout: {type: integer, minimum: 1, maximum: 86400, default: 300}
+            exec_timeout: {type: integer, minimum: 1, maximum: 600, default: 30}
+            storage_allowance: {type: string, default: unlimited, description: "Unlimited or a byte allowance."}
+            memory_limit: {type: string, default: unlimited, description: "Unlimited or a byte limit."}
         base_domain: {type: [string, "null"], description: "The optional app base (D51). When null the management hostname is the base."}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
@@ -3778,6 +3795,19 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        application_defaults:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            egress: {type: boolean}
+            lan_egress: {type: boolean}
+            admin_ui: {type: boolean}
+            mode: {$ref: "#/components/schemas/Mode"}
+            idle_timeout: {type: integer, minimum: 1, maximum: 86400}
+            exec_timeout: {type: integer, minimum: 1, maximum: 600}
+            storage_allowance: {type: string, pattern: "^(unlimited|[0-9]+)$"}
+            memory_limit: {type: string, pattern: "^(unlimited|[0-9]+)$"}
         base_domain: {type: [string, "null"]}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Null unsets the cap (D54): no platform-imposed worker limit."}
         storage_floor_bytes: {type: integer, minimum: 0}

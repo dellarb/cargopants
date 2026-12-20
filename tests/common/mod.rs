@@ -357,6 +357,31 @@ impl Harness {
             .send("POST", "/api/v1/apps", "/api/v1/apps", BOOTSTRAP, json!({"id": id, "superuser": {"email": "admin@example.test", "password": "correct-horse-battery"}}))
             .await;
         assert_eq!(s, StatusCode::CREATED, "{b}");
+        // Most legacy fixtures exercise lifecycle, admin grant and egress behavior
+        // with the former restrictive defaults. Keep those tests explicit at the
+        // app level; dedicated defaults coverage uses the raw creation API.
+        self.p.db.with(|c| {
+            for (name, value) in [
+                ("PLATFORM_EGRESS", "off"),
+                ("PLATFORM_LAN_EGRESS", "off"),
+                ("PLATFORM_ADMIN_UI", "off"),
+                ("PLATFORM_IDLE_TIMEOUT", "300"),
+                ("PLATFORM_EXEC_TIMEOUT", "30"),
+                ("PLATFORM_STORAGE_ALLOWANCE", "unlimited"),
+            ] {
+                c.execute(
+                    "UPDATE app_variables SET value=?1 WHERE app_id=?2 AND name=?3",
+                    rusqlite::params![value, id, name],
+                )
+                .unwrap();
+            }
+            c.execute(
+                "DELETE FROM app_variables WHERE app_id=?1 AND name='PLATFORM_MEMORY_LIMIT'",
+                [id],
+            )
+            .unwrap();
+        });
+        self.p.reload_routes().await.unwrap();
         b
     }
 

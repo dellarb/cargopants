@@ -866,11 +866,14 @@ routing) depends on it.
 
 _Amended by D76: a live host grant (a signed-in host's dashboard session) also passes the gate; the policy itself is unchanged. Amended by D78: a blocked request's answer is the generic `403 forbidden`, not a code that names the policy._
 
-- Values: `off` (default and the value when unset), `on`, or a comma-separated
+- Values: `off` (the value when unset, including for existing apps), `on`, or a comma-separated
   list of up to 32 IPs/CIDRs (`203.0.113.7`, `198.51.100.0/24`, `2001:db8::/32`).
   The list is the allow-list; prefix length 0 is refused (use `on`). Host-only,
   applies without restart, durable in the platform DB. Deleting the setting
   resets it to `off`.
+- D109 makes `on` the factory host default for newly created apps; the host
+  application default is snapshotted into each new app. Existing apps retain
+  their current policy.
 - With `on`, anyone who can reach the app hostname can reach the native
   administration surface. PocketBase enforces its own superuser
   authentication.
@@ -1123,7 +1126,9 @@ fallback; D38 is the capability matrix.
   through the operator's public proxy), which stock PocketBase and an
   unprivileged single container cannot provide without a proxy or a fork.
   The spec's fallback applies.
-- `PLATFORM_EGRESS`: `off` (default) or `on`; host keys only (D5). A change
+- `PLATFORM_EGRESS`: `off` for existing unset apps, `on` as the D109 factory
+  default for newly created apps, or `off`/`on` as a host override; host keys
+  only (D5). A change
   restarts a running worker once (D11). Dormant apps stay dormant. D80
   preserves this setting unless explicitly overridden.
 - **Off** denies connect with EACCES via seccomp and permits only TCP
@@ -3927,3 +3932,17 @@ revoking it applies to the running worker. LAN and Internet egress (D66) are
 not widened. The relay rejects any credential that is not the app's own.
 `SSL_CERT_FILE` names a private CA for the upstream. Errors:
 `409 mail_not_configured`, `503 mail_upstream_failed`, `502 mail_upstream_failed`.
+
+### D109 — Host-level application defaults
+
+`GET/PATCH /api/v1/host/settings` exposes `application_defaults`. Factory values
+are public egress on, LAN egress off, PocketBase admin UI on, `on-demand`,
+300-second idle timeout, 30-second execution timeout, and unlimited storage and
+memory. Only a host caller may change them. A successful application creation
+snapshots the effective values into that app's `PLATFORM_*` settings; explicit
+per-app values supplied at creation remain valid overrides. Later edits affect
+only apps created afterwards. Existing rows and their effective settings are
+untouched by upgrades. Imports, restores and release promotion keep their
+existing policy and override behavior. Public egress still passes the existing
+connect-time destination checks; LAN requires both its separate opt-in and
+egress, and host-management and cross-app protections are unchanged.

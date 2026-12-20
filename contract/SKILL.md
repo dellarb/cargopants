@@ -581,7 +581,16 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 
 ## 5b. Modes, restarts and what the host does for you
 
-- `PLATFORM_MODE` (host key only): `on-demand` (default; woken by requests,
+The host settings page and `GET/PATCH /api/v1/host/settings` expose
+`application_defaults` (D109). Factory values for newly created apps are:
+public internet egress on, LAN egress off, PocketBase admin UI on,
+`on-demand`, idle timeout 300 s, execution timeout 30 s, and unlimited storage
+and memory. These values are copied into a new app's own platform settings;
+changing host defaults does not alter existing apps. Host admins can still
+override every setting per app. Imports and restores retain their existing
+archive/security behavior.
+
+- `PLATFORM_MODE` (host key only): `on-demand` (factory default; host application defaults may change it; woken by requests,
   stopped after `PLATFORM_IDLE_TIMEOUT` seconds without an in-flight request
   or SSE stream), `always-on`, or `disabled`. Switching to `disabled` drains
   ordinary requests for up to 5 s, then stops the worker
@@ -643,11 +652,13 @@ operation on the same app is running: wait and re-read state.
 
 - Upload ≤ 64 MiB ZIP, ≤ 512 MiB unpacked, ≤ 10,000 entries, ≤ 128 MiB per
   file (defaults). Validation and extraction must finish within 30 s.
-- Outbound network from app code is denied by default. The host key can set
+- Outbound network from app code is enabled for newly created apps by the
+  factory application default; the host can change that default or override
+  individual apps. Existing apps retain their stored setting. The host key can set
   `PLATFORM_EGRESS=on`: app code may then open TCP connections to **public**
   IPv4/IPv6 addresses (HTTP(S), SMTP, OAuth, redirects included) and use DNS
   through the container's resolvers. Loopback (the management API, other
-  apps' workers), private/LAN, CGNAT, link-local and cloud-metadata
+  apps' workers), CGNAT, link-local and cloud-metadata
   addresses are refused (`connect: permission denied`, logged as
   `app.egress_blocked`).
 - **LAN egress is a separate, per-app opt-in** (`PLATFORM_LAN_EGRESS=on`,
@@ -667,7 +678,8 @@ operation on the same app is running: wait and re-read state.
   restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through
   their public hostnames like any internet site.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
-  hostname (`403 forbidden`). The host key can set
+  hostname (`403 forbidden`) for existing apps that have no stored policy.
+  Newly created apps default to native admin access on (D109), and a host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
   client that can reach the hostname can reach the admin interface, and
   PocketBase enforces its own superuser authentication. A host signed in to the

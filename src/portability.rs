@@ -628,6 +628,7 @@ async fn import_app(
                 &p.cfg.management_host,
                 uid,
                 &pocketbase,
+                false,
             )
             .map_err(create_error)?;
             if let Some(key) = &creator {
