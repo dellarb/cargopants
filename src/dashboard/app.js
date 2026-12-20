@@ -1316,9 +1316,9 @@
     return { input: input, label: el("label", { class: "checkbox-line" }, input, document.createTextNode(labelText)) };
   }
 
-  function openImportDialog(snapshots) {
+  function openImportDialog(snapshots, offset) {
     var snapshot = snapshots && selectInput(snapshots.map(function (s) {
-      return { value: s.id, label: s.app_id + " · " + s.hostname + " · " + api.formatDateTime(s.created_at) + " · " + s.id.slice(0, 8) };
+      return { value: s.id, label: s.app_id + " · " + s.hostname + " · " + api.formatHostTime(s.created_at, offset) + " · " + s.id.slice(0, 8) };
     }));
     var data = checkbox("Data if present, including accounts and managed credentials", true);
     var variables = checkbox("Variables if present, including secrets", true);
@@ -2571,7 +2571,7 @@
     return storage === "remote_restic" ? "Remote Restic" : "Local ZIP";
   }
 
-  function repositoryCard() {
+  function repositoryCard(offset) {
     var slot = el("div", { class: "stack" });
     var refresh = el("button", { class: "button small", type: "button" }, "Refresh snapshots");
     var card = el("div", { class: "card" },
@@ -2583,7 +2583,7 @@
       groups.forEach(function (rows, uuid) {
         var first = rows[0];
         var recover = el("button", { class: "button small", type: "button" }, "Recover app…");
-        recover.addEventListener("click", function () { openImportDialog(rows); });
+        recover.addEventListener("click", function () { openImportDialog(rows, offset); });
         var actions = el("div", { class: "card-head-actions" }, recover);
         if (current) actions.prepend(el("a", { href: "#/apps/" + encodeURIComponent(first.local_app_id) + "?tab=backups" }, "Manage backups"));
         var contents = el("div", { class: "stack" }, el("div", { class: "row" },
@@ -2591,10 +2591,10 @@
         var details = el("details", { class: "card" }, el("summary", null,
           el("div", { class: "summary-text" },
             (first.local_app_id || first.app_id) + " · " + rows.length + (rows.length === 1 ? " snapshot" : " snapshots"),
-            el("span", { class: "app-host" }, first.hostname + " · " + api.formatDateTime(first.created_at) + " · " + uuid.slice(0, 8)))), contents);
+            el("span", { class: "app-host" }, first.hostname + " · " + api.formatHostTime(first.created_at, offset) + " · " + uuid.slice(0, 8)))), contents);
         rows.forEach(function (row) {
           contents.appendChild(el("div", { class: "row small" },
-            el("span", null, api.formatDateTime(row.created_at)),
+            el("span", null, api.formatHostTime(row.created_at, offset)),
             el("span", { class: "app-host" }, row.hostname), el("span", null, row.trigger === "pre_activation" ? "Deploy" : row.trigger),
             el("code", null, row.id.slice(0, 8))));
         });
@@ -2701,7 +2701,7 @@
     wrap.appendChild(alertSlot);
 
     wrap.appendChild(destinationCard(loaded[3]));
-    if (loaded[3].configured) wrap.appendChild(repositoryCard());
+    if (loaded[3].configured) wrap.appendChild(repositoryCard(schedulesBody.utc_offset_seconds));
 
     /* ----- Scheduled backups ----- */
     var schedCard = el("div", { class: "card" });
