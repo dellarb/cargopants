@@ -566,6 +566,9 @@ class DelegatedAdministration(unittest.TestCase):
             prefix = f"/api/v1/apps/notes/pocketbase/records/{collection}"
             self.assertEqual(source.api("GET", prefix, key=denied)[0], 403)
             self.assertEqual(children(source.proc.pid), [], "unauthorized record call must not wake app")
+            outside_policy = f"/api/v1/apps/notes/pocketbase/records/_pb_users_auth_"
+            self.assertEqual(source.api("GET", outside_policy, key=read)[0], 403)
+            self.assertEqual(children(source.proc.pid), [], "out-of-policy collection must not wake app")
 
             status, _, listed = source.api("GET", prefix, key=read)
             self.assertEqual(status, 200)
@@ -576,8 +579,45 @@ class DelegatedAdministration(unittest.TestCase):
             wait_for(lambda: not children(source.proc.pid), 20, "worker idle-stops after delegated record calls")
 
             self.assertEqual(source.api("POST", "/api/v1/apps/notes/stop", {})[0], 200)
-            self.assertEqual(source.api("GET", prefix, key=read)[0], 503)
+            status, _, stopped = source.api("GET", prefix, key=read)
+            self.assertEqual(status, 503)
+            self.assertEqual(stopped["error"]["details"]["reason"], "app_explicitly_stopped")
             self.assertEqual(children(source.proc.pid), [], "explicitly stopped app must not wake")
+            self.assertEqual(source.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
+            status, _, unavailable = source.api("GET", prefix, key=read)
+            self.assertEqual(status, 503)
+            self.assertEqual(unavailable["error"]["details"]["reason"], "worker_unavailable")
+
+    def test_record_write_connection_failure_gives_check_before_retry_guidance(self):
+        with Workdir() as root:
+            source = self.gateway(root / "source")
+            self.setup_notes(source)
+            record, _ = self.content(source.port, HOST)
+            status, _, existing = source.host(HOST, path=f"/api/collections/notes/records/{record}")
+            self.assertEqual(status, 200)
+            collection = existing["collectionId"]
+            self.request(source, "PUT", "/policy", 204, {"collections": {collection: ["title"]}})
+            edit = self.key(source, "uncertain-write", edit_records=True)["token"]
+            self.assertEqual(source.host(HOST)[0], 200)
+            wait_for(lambda: children(source.proc.pid), 20, "worker after policy save")
+            pid = children(source.proc.pid)[0]
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                status, _, result = source.api(
+                    "POST",
+                    f"/api/v1/apps/notes/pocketbase/records/{collection}",
+                    {"title": "stalled synthetic write"},
+                    key=edit,
+                )
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            self.assertEqual(status, 503, result)
+            self.assertEqual(result["error"]["details"]["reason"], "pocketbase_connection_failed")
+            self.assertIn("check a write before retrying", result["error"]["message"])
+            page = self.request(source, "GET", f"/records/{collection}", 200,
+                                key=self.key(source, "uncertain-read", read_records=True)["token"])
+            matches = [row for row in page["items"] if row.get("title") == "stalled synthetic write"]
+            self.assertLessEqual(len(matches), 1, "gateway must not retry an uncertain write")
 
     def test_slow_delegated_call_does_not_queue_app_traffic(self):
         # A delegated call to a stalled worker waits out the native timeout (D42: bounded,

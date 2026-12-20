@@ -91,6 +91,68 @@ fn failed() -> ApiError {
     )
 }
 
+fn record_worker_unavailable() -> ApiError {
+    unavailable(
+        "worker_unavailable",
+        "the app worker is unavailable; check app status and capacity, then retry",
+    )
+}
+
+fn unavailable(reason: &'static str, message: &'static str) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "pocketbase_unavailable",
+        message,
+    )
+    .details(json!({"reason":reason}))
+}
+
+fn explicitly_stopped() -> ApiError {
+    unavailable(
+        "app_explicitly_stopped",
+        "the app was explicitly stopped; visit its app hostname or start it before retrying",
+    )
+}
+
+fn identity_unavailable() -> ApiError {
+    unavailable(
+        "managed_identity_unavailable",
+        "the managed PocketBase identity was rejected; ask the host to rotate it",
+    )
+}
+
+fn connection_failed() -> ApiError {
+    unavailable(
+        "pocketbase_connection_failed",
+        "PocketBase did not complete the request; retry reads, and check a write before retrying",
+    )
+}
+
+fn record_native_error(method: &Method, error: ApiError) -> ApiError {
+    let reason = error
+        .details
+        .as_deref()
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str);
+    if *method != Method::GET
+        && matches!(
+            reason,
+            Some(
+                "pocketbase_connection_failed"
+                    | "pocketbase_request_failed"
+                    | "pocketbase_response_invalid"
+            )
+        )
+    {
+        unavailable(
+            "write_outcome_unknown",
+            "PocketBase did not confirm the write; read the record to check its outcome before retrying",
+        )
+    } else {
+        error
+    }
+}
+
 fn conflict() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -100,6 +162,18 @@ fn conflict() -> ApiError {
 }
 
 async fn enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiError> {
+    enrollment_inner(p, app, false).await
+}
+
+async fn record_enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiError> {
+    enrollment_inner(p, app, true).await
+}
+
+async fn enrollment_inner(
+    p: &Platform,
+    app: &str,
+    record_errors: bool,
+) -> Result<Option<Enrollment>, ApiError> {
     let id = app.to_owned();
     let row =
         p.db.run(move |c| {
@@ -115,10 +189,22 @@ async fn enrollment(p: &Platform, app: &str) -> Result<Option<Enrollment>, ApiEr
         let bytes = Zeroizing::new(
             p.crypto
                 .open(&sealed, &crypto::aad(app, "delegated.identity"))
-                .map_err(|_| failed())?,
+                .map_err(|_| {
+                    if record_errors {
+                        identity_unavailable()
+                    } else {
+                        failed()
+                    }
+                })?,
         );
         Ok(Enrollment {
-            identity: serde_json::from_slice(&bytes).map_err(|_| failed())?,
+            identity: serde_json::from_slice(&bytes).map_err(|_| {
+                if record_errors {
+                    identity_unavailable()
+                } else {
+                    failed()
+                }
+            })?,
             policy: policy
                 .map(|s| serde_json::from_str(&s))
                 .transpose()
@@ -634,6 +720,7 @@ async fn execute(
     detail: &mut Option<Value>,
 ) -> Result<Response, ApiError> {
     let method = req.method().clone();
+    let record_target = matches!(target, Target::Records);
     if method == Method::HEAD {
         return Err(ApiError::new(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -662,53 +749,29 @@ async fn execute(
         return Err(p.busy(id).await);
     };
     let current = p.app_row(id).await?;
-    let route = route(p, &current)?;
+    let route = route(p, &current).map_err(|error| {
+        if record_target && error.code == "pocketbase_unavailable" {
+            record_worker_unavailable()
+        } else {
+            error
+        }
+    })?;
     if current.created_at != app.created_at || !Arc::ptr_eq(&route.runtime, &rt) {
         return Err(ApiError::app_not_found());
     }
-    let enrolled = enrollment(p, id)
-        .await?
-        .ok_or_else(ApiError::forbidden_scope)?;
-    if enrolled.identity.next.is_some() {
-        return Err(failed());
-    }
-    let lease = if matches!(
-        target,
-        Target::Records | Target::Superusers | Target::Accounts | Target::AccountCollections
-    ) {
-        // An operator's explicit Stop is a hold, not ordinary idle sleep. Delegated
-        // record calls may wake an idle on-demand worker, but must respect that hold.
-        if matches!(target, Target::Records)
-            && rt
-                .manually_stopped
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(failed());
-        }
-        // D69 and D104 use the identity directly, independent of the collection allowlist.
-        let global = p
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::busy(None))?;
-        let local = rt
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::busy(None))?;
-        Some(
-            tokio::spawn(p.clone().acquire(route.clone(), global, local))
-                .await
-                .map_err(|_| failed())?
-                .map_err(|_| failed())?,
-        )
+    let enrollment_result = if record_target {
+        record_enrollment(p, id).await
     } else {
-        enrolled
-            .policy
-            .as_ref()
-            .ok_or_else(ApiError::forbidden_scope)?;
-        None
+        enrollment(p, id).await
     };
+    let enrolled = enrollment_result?.ok_or_else(ApiError::forbidden_scope)?;
+    if enrolled.identity.next.is_some() {
+        return Err(if record_target {
+            identity_unavailable()
+        } else {
+            failed()
+        });
+    }
     let collection = match target {
         Target::Records => {
             let name = params
@@ -735,6 +798,55 @@ async fn execute(
         )),
         Target::Settings | Target::Superusers | Target::AccountCollections => None,
     };
+    let lease = if matches!(
+        target,
+        Target::Records | Target::Superusers | Target::Accounts | Target::AccountCollections
+    ) {
+        // An operator's explicit Stop is a hold, not ordinary idle sleep. Delegated
+        // record calls may wake an idle on-demand worker, but must respect that hold.
+        if matches!(target, Target::Records)
+            && rt
+                .manually_stopped
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(explicitly_stopped());
+        }
+        // D69 and D104 use the identity directly, independent of the collection allowlist.
+        let global = p
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy(None))?;
+        let local = rt
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy(None))?;
+        Some(
+            tokio::spawn(p.clone().acquire(route.clone(), global, local))
+                .await
+                .map_err(|_| {
+                    if record_target {
+                        record_worker_unavailable()
+                    } else {
+                        failed()
+                    }
+                })?
+                .map_err(|_| {
+                    if record_target {
+                        record_worker_unavailable()
+                    } else {
+                        failed()
+                    }
+                })?,
+        )
+    } else {
+        enrolled
+            .policy
+            .as_ref()
+            .ok_or_else(ApiError::forbidden_scope)?;
+        None
+    };
     // The worker lock is held only to bind this operation to one live generation of the
     // current release. The app operation lock (`_op`, held to the end) keeps activation,
     // restart, mode changes, deletion and the reconciler away, and `Native::call` re-checks
@@ -760,16 +872,22 @@ async fn execute(
         generation,
     };
     let identity = &enrolled.identity;
-    let auth = native
-        .call(
-            Method::POST,
-            "/api/collections/_superusers/auth-with-password",
-            None,
-            Some(json!({"identity":identity.email,"password":identity.password})),
-        )
-        .await?;
+    let auth_method = Method::POST;
+    let auth_path = "/api/collections/_superusers/auth-with-password";
+    let auth_body = Some(json!({"identity":identity.email,"password":identity.password}));
+    let auth = if record_target {
+        native
+            .call_record(auth_method, auth_path, None, auth_body)
+            .await?
+    } else {
+        native.call(auth_method, auth_path, None, auth_body).await?
+    };
     if auth["record"]["id"] != identity.id {
-        return Err(failed());
+        return Err(if record_target {
+            identity_unavailable()
+        } else {
+            failed()
+        });
     }
     let token = Zeroizing::new(
         auth.get("token")
@@ -795,14 +913,16 @@ async fn execute(
         .await;
     }
     if let Some((collection, fields)) = collection {
-        let schema = native
-            .call(
-                Method::GET,
-                &format!("/api/collections/{collection}"),
-                Some(&token),
-                None,
-            )
-            .await?;
+        let schema_path = format!("/api/collections/{collection}");
+        let schema = if record_target {
+            native
+                .call_record(Method::GET, &schema_path, Some(&token), None)
+                .await?
+        } else {
+            native
+                .call(Method::GET, &schema_path, Some(&token), None)
+                .await?
+        };
         let accounts = matches!(target, Target::Accounts);
         let mut projection = collection_fields(collection, fields, &schema, accounts)?;
         if accounts && method == Method::GET {
@@ -843,14 +963,21 @@ async fn execute(
         } else if list {
             path.push_str(&format!("?page={page}&perPage=25&skipTotal=1"));
         }
-        let value = native
-            .call(
-                method.clone(),
-                &path,
-                Some(&token),
-                input.map(Value::Object),
-            )
-            .await?;
+        let body = input.map(Value::Object);
+        let result = if record_target {
+            native
+                .call_record(method.clone(), &path, Some(&token), body)
+                .await
+        } else {
+            native.call(method.clone(), &path, Some(&token), body).await
+        };
+        let value = result.map_err(|error| {
+            if record_target {
+                record_native_error(&method, error)
+            } else {
+                error
+            }
+        })?;
         if method != Method::GET {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
@@ -1122,6 +1249,27 @@ impl Native<'_> {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Result<Value, ApiError> {
+        self.call_inner(method, path, token, body, false).await
+    }
+
+    async fn call_record(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        self.call_inner(method, path, token, body, true).await
+    }
+
+    async fn call_inner(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+        record_errors: bool,
+    ) -> Result<Value, ApiError> {
         if let Caller::App { key_id, .. } | Caller::Apps { key_id, .. } = self.caller {
             let key_id = key_id.clone();
             let app = self.app.to_string();
@@ -1156,11 +1304,34 @@ impl Native<'_> {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let mut response = request.send().await.map_err(|_| failed())?;
+        let mut response = request.send().await.map_err(|_| {
+            if record_errors {
+                connection_failed()
+            } else {
+                failed()
+            }
+        })?;
         match response.status() {
             StatusCode::NO_CONTENT => return Ok(Value::Null),
             StatusCode::OK | StatusCode::CREATED => {}
-            _ if token.is_none() => return Err(failed()),
+            StatusCode::UNAUTHORIZED
+            | StatusCode::BAD_REQUEST
+            | StatusCode::UNPROCESSABLE_ENTITY
+                if token.is_none() =>
+            {
+                return Err(if record_errors {
+                    identity_unavailable()
+                } else {
+                    failed()
+                });
+            }
+            StatusCode::UNAUTHORIZED => {
+                return Err(if record_errors {
+                    identity_unavailable()
+                } else {
+                    failed()
+                });
+            }
             StatusCode::NOT_FOUND => {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
@@ -1173,16 +1344,47 @@ impl Native<'_> {
                     "PocketBase rejected the requested operation",
                 ));
             }
-            _ => return Err(failed()),
+            _ => {
+                return Err(if record_errors {
+                    unavailable(
+                        "pocketbase_request_failed",
+                        "PocketBase could not complete the operation; check app logs before retrying",
+                    )
+                } else {
+                    failed()
+                });
+            }
         }
         let mut data = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            if record_errors {
+                connection_failed()
+            } else {
+                failed()
+            }
+        })? {
             if data.len() + chunk.len() > MAX_NATIVE_BODY {
-                return Err(failed());
+                return Err(if record_errors {
+                    unavailable(
+                        "pocketbase_response_invalid",
+                        "PocketBase returned an oversized response; check app logs before retrying",
+                    )
+                } else {
+                    failed()
+                });
             }
             data.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&data).map_err(|_| failed())
+        serde_json::from_slice(&data).map_err(|_| {
+            if record_errors {
+                unavailable(
+                    "pocketbase_response_invalid",
+                    "PocketBase returned an invalid response; check app logs before retrying",
+                )
+            } else {
+                failed()
+            }
+        })
     }
 }
 
@@ -1414,6 +1616,34 @@ fn project_settings(settings: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncertain_write_guidance_is_write_only() {
+        let connection = connection_failed;
+        let read = record_native_error(&Method::GET, connection());
+        assert_eq!(
+            read.details.as_deref().unwrap()["reason"],
+            "pocketbase_connection_failed"
+        );
+        assert!(read.message.contains("retry reads"));
+
+        let write = record_native_error(&Method::PATCH, connection());
+        assert_eq!(
+            write.details.as_deref().unwrap()["reason"],
+            "write_outcome_unknown"
+        );
+        assert!(
+            write
+                .message
+                .contains("read the record to check its outcome")
+        );
+
+        let startup = record_native_error(&Method::POST, record_worker_unavailable());
+        assert_eq!(
+            startup.details.as_deref().unwrap()["reason"],
+            "worker_unavailable"
+        );
+    }
 
     // D74: a generated identity is `<BINARY_NAME>-managed-<32 hex>@<domain>`, a 15
     // character native record ID, and never repeats another identity's values.

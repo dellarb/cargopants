@@ -966,35 +966,52 @@ expose the plain-HTTP listener directly.
 
 A host enrolls an enabled deployed app with
 `PUT /api/v1/apps/{id}/pocketbase/policy` and a JSON
-`{"collections":{"pbc_123":["title"]}}` body. Use exact native base
-collection IDs and visible scalar fields. An empty collection map still
-permits the separate users and settings interfaces. Host-only
+`{"collections":{"pbc_123":["title"]}}` body. Copy the exact native
+PocketBase base collection ID from its schema; the ID is not the collection
+name. Choose visible scalar fields. An empty collection map still permits the
+separate users and settings interfaces. Host-only
 `POST /api/v1/apps/{id}/pocketbase/identity/rotate` rotates the private
 identity. Neither route returns credentials.
 
 When issuing an app key, supply `scope.permissions` with the minimum
 required switches. The explicit object defaults every switch off.
 Omitting it preserves the legacy Deploy bundle. Use the `/pocketbase`
-management paths in OpenAPI for records, ordinary users and app settings.
-List requests accept `page` only. Record writes return 204. SMTP passwords
-and ordinary user passwords are write-only. A record call checks its key and
-the configured collection policy before it can start a worker. It wakes an
-idle on-demand app through the normal request path and holds it for the
-operation; the normal idle timeout then applies. An app explicitly stopped
-through the management API is not woken by a delegated record call. A normal
-app request or mode change clears that hold. Disabled, undeployed and
-maintenance behavior remains unchanged. The native dashboard retains its
-configured access policy.
+management paths for records, ordinary users and app settings. Record list
+requests accept `page` only and record writes return 204.
 
-Delegated calls for one app are serialized: only one runs at a time, and an
-overlapping call (or one that arrives during activation, restart, a mode
-change or deletion) is refused at once with `409 operation_in_progress` rather than
-queued. Retry after a short delay (about 1-5 s) and never fire parallel
-delegated calls at the same app. A call is bounded (4 s per native step) and
-fails `503` if the worker stops, is replaced or the key is revoked midway; it
-never retries a write. A slow
-delegated call does not hold up the app's ordinary traffic. Different apps do
-not serialize against each other.
+Example: configure one collection and issue a key with the two permissions
+needed for create, read and update. Set `COLLECTION_ID` to the exact native
+ID returned by PocketBase's collection schema API.
+
+```sh
+curl -sS -X PUT "$MGMT/api/v1/apps/$APP/pocketbase/policy" \
+  -H "Authorization: Bearer $HOST_KEY" -H 'Content-Type: application/json' \
+  -d '{"collections":{"'"$COLLECTION_ID"'":["title"]}}'
+RECORD_KEY=$(curl -sS -X POST "$MGMT/api/v1/keys" \
+  -H "Authorization: Bearer $HOST_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"record-smoke","scope":{"type":"app","app":"'"$APP"'","permissions":{"read_records":true,"edit_records":true}}}' | jq -r .token)
+RECORDS="$MGMT/api/v1/apps/$APP/pocketbase/records/$COLLECTION_ID"
+curl -sS -X POST "$RECORDS" -H "Authorization: Bearer $RECORD_KEY" \
+  -H 'Content-Type: application/json' -d '{"title":"delegated smoke"}' # 204
+RECORD_ID=$(curl -sS "$RECORDS" -H "Authorization: Bearer $RECORD_KEY" \
+  | jq -r '.items[] | select(.title == "delegated smoke") | .id' | head -1)
+curl -sS -X PATCH "$RECORDS/$RECORD_ID" -H "Authorization: Bearer $RECORD_KEY" \
+  -H 'Content-Type: application/json' -d '{"title":"delegated smoke updated"}' # 204
+```
+
+The read permission locates the record after create returns 204. Reads can be retried.
+If a write response is uncertain, read the record before retrying; writes are
+never retried by the gateway. Record reads and writes check the key and exact collection policy
+before waking an idle on-demand app through the normal request path. The
+request lease keeps it active for the operation, then the normal idle timeout
+applies. Explicit Stop, disabled, undeployed and maintenance behavior is
+preserved. An overlapping call returns `409 operation_in_progress`; wait and
+read app state before making another call. Native calls are bounded to 4 s per
+step. A `503 pocketbase_unavailable` includes a stable `details.reason` such
+as `app_explicitly_stopped`, `worker_unavailable`,
+`managed_identity_unavailable`, `pocketbase_connection_failed` or
+`write_outcome_unknown`. The native dashboard keeps its configured access
+policy.
 
 ## Operator appendix: first start
 

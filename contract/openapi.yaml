@@ -2372,7 +2372,7 @@ paths:
   /api/v1/apps/{id}/pocketbase/records/{collection}:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
-      - {name: collection, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
+      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID configured by the host.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
     get:
       operationId: listDelegatedRecords
       description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
@@ -2425,7 +2425,7 @@ paths:
   /api/v1/apps/{id}/pocketbase/records/{collection}/{record}:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
-      - {name: collection, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
+      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID configured by the host.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
       - {name: record, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{15}$"}}
     get:
       operationId: getDelegatedRecord
@@ -3052,7 +3052,7 @@ components:
       description: "`internal`, `provisioning_failed`, `deletion_incomplete`, `backup_failed` (a backup attempt did not produce a verified archive, D59)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Unavailable:
-      description: "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42 worker or managed identity unavailable)."
+      description: "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42; `details.reason` distinguishes explicit Stop, worker unavailability, managed identity failure, PocketBase connection/request failure and uncertain write outcome)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     InsufficientStorage:
       description: "`insufficient_storage` (host free-space floor) or `storage_allowance_exceeded` (the app's allowance); `details` carries the numbers."
