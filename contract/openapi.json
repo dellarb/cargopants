@@ -2901,6 +2901,7 @@
         ],
         "operationId": "listBackupSnapshots",
         "summary": "Discover app snapshots in the saved REST repository for recovery (D106). Host only.",
+        "description": "D113. Lists snapshots tagged `app-backup-v3`; each capture's tags carry the same identity block as its `backup.json` (`app-uuid=`, `app=`, `trigger=`, `release=`, `pocketbase=`, `captured_at=`, `variables=`, `data=`).",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -2997,7 +2998,7 @@
         ],
         "operationId": "importBackupSnapshot",
         "summary": "Recover a discovered remote snapshot as a new app (D106). Host only.",
-        "description": "D112. Validates snapshot tags against the archive and creates a new UUID with empty history. Uses the same import options as a ZIP.",
+        "description": "D112. Validates snapshot tags against the archive and creates a new UUID with empty history. Uses the same import options as a ZIP. D113. Every unified identity tag the snapshot states (`app-uuid`, `app`, `trigger`, `release`, `pocketbase`, `captured_at`, `variables`, `data`) must equal the archive's `backup.json`; a tag absent from an older snapshot is not compared, a disagreeing or duplicated one is refused.",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [

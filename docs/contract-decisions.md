@@ -4011,3 +4011,28 @@ A required deploy backup must publish before activation. Policy lookup,
 capture or destination failure blocks promotion. No background deployment
 queue or fallback is supported. Manual and scheduled uploads still follow
 service resumption. The earlier Restic format and queue were never deployed.
+
+### D113 — One backup identity block in the archive and in Restic tags (extends D80, D106 and D112)
+
+One capture states its identity once, in the archive's `backup.json`, and the
+same values are written as Restic snapshot tags when the destination is Remote
+Restic: `app-backup-v3` (one token for `format_version`), then `app-uuid=`,
+`app=`, `trigger=`, `release=`, `pocketbase=`, `captured_at=`, `variables=` and
+`data=`. Tags are `key=value` with no commas or whitespace, rendered from the
+archive's metadata by the same builder that writes the file, so a local ZIP, a
+staged Restic tree and the repository snapshot of one capture cannot drift.
+
+Reading stays tolerant of earlier captures: a snapshot that carries the old
+bare trigger tag is still read, and a unified tag the snapshot does not carry
+is not a disagreement. A tag it does carry that disagrees with the archive's
+metadata (or with the history row an operation is acting on), a key stated
+twice, or a tag value outside the tag alphabet is a refusal: such a snapshot is
+not recovered, imported or forgotten. `trigger=` is part of the listing filter
+surface; discovery still filters on the `app-backup-v3` and `app-uuid=` tags.
+
+Display-only or archive-only fields are deliberately outside the block: `notes`
+lives in the history table only and editing never rewrites an archive (D83);
+host state (`platform_settings`) is never captured; `release_notes` and the
+per-file digest map have no tag counterpart; `size_bytes` and the file count are
+derived. The management URL remains Restic's own `hostname` display metadata
+(D112).

@@ -418,7 +418,7 @@ class LocalBackups(unittest.TestCase):
             self.assertIn(other, [s["id"] for s in retained])
             retained = [s for s in retained if s["id"] != other]
             self.assertEqual(len(retained), 2)
-            scheduled = next(s for s in retained if "scheduled" in s["tags"])
+            scheduled = next(s for s in retained if "trigger=scheduled" in s["tags"])
             self.assertIn("parent", scheduled)
             self.assertLess(scheduled["summary"]["data_added"], scheduled["summary"]["total_bytes_processed"])
             self.assertEqual(gw.api("PATCH", dest, {"storage": "local_zip"})[2],
@@ -441,6 +441,27 @@ class LocalBackups(unittest.TestCase):
             self.deploy(gw, "notes", "2.0.0")
             deploy = self.settings(gw)["backups"][0]
             self.assertEqual((deploy["type"], deploy["storage"]), ("deploy", "remote_restic"))
+
+            # D113: the remote snapshot's tags are the archive's own identity block, field for
+            # field, so a repository listing and a downloaded ZIP say the same thing.
+            snapshots_json = json.loads(restic("--json", "snapshots"))
+            tagged = next(x for x in snapshots_json if x["id"] == deploy["id"])
+            s, _, blob = http(gw.port, "GET", history + "/" + deploy["id"] + "/download",
+                              MGMT_HOST, None, BOOTSTRAP, timeout=60, raw=True)
+            self.assertEqual(s, 200, blob[:200])
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                meta = json.loads(archive.read("backup.json"))
+            self.assertEqual(tagged["tags"], [
+                "app-backup-v3",
+                "app-uuid=" + meta["app_uuid"],
+                "app=" + meta["app_id"],
+                "trigger=" + meta["trigger"],
+                "release=" + meta["release"],
+                "pocketbase=" + meta["pocketbase"],
+                "captured_at=" + meta["captured_at"],
+                "variables=%s" % ("true" if meta["variables"] else "false"),
+                "data=%s" % ("true" if meta["data"] else "false"),
+            ])
 
             alerts = CaptureHTTP()
             self.addCleanup(alerts.close)

@@ -55,6 +55,45 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 const ARCHIVE_EXT: &str = "zip";
 
 use crate::portability::archive::{self, ArchivedVariable, BLOCK, Metadata as BackupMetadata};
+
+/// D113: the tag vocabulary one capture carries, as Restic snapshot tags in the remote
+/// repository and as the same values in the archive's `backup.json`. One builder writes
+/// both, so what a snapshot says about itself cannot drift from what its archive holds.
+pub(crate) mod identity {
+    use super::*;
+
+    /// The format marker: one token naming `archive::FORMAT_VERSION`.
+    pub(crate) const FORMAT_TAG: &str = "app-backup-v3";
+
+    /// The archive's fields as tags, in one order, tagged identically (`key=value`), one
+    /// per key in [`super::restic::UNIFIED`].
+    pub(crate) fn tags(meta: &BackupMetadata) -> Vec<String> {
+        let mut tags = vec![FORMAT_TAG.to_string()];
+        if let Some(uuid) = &meta.app_uuid {
+            tags.push(format!("app-uuid={uuid}"));
+        }
+        tags.push(format!("app={}", meta.app_id));
+        tags.push(format!("trigger={}", meta.trigger));
+        tags.push(format!("release={}", meta.release));
+        tags.push(format!("pocketbase={}", meta.pocketbase));
+        tags.push(format!("captured_at={}", meta.captured_at));
+        tags.push(format!("variables={}", meta.variables));
+        tags.push(format!("data={}", meta.data));
+        tags
+    }
+
+    /// What Restic tags may safely hold: no comma, because `--tag a,b` filters by
+    /// intersection, and no whitespace or control characters. Every unified value
+    /// (UUID, app id, trigger, release, PocketBase runtime, RFC 3339 instant) is inside it.
+    pub(crate) fn clean(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value
+                .chars()
+                .any(|c| c == ',' || c.is_whitespace() || c.is_control())
+    }
+}
+
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -949,7 +988,7 @@ pub(crate) fn valid_backup_id(id: &str) -> bool {
 
 struct Prepared {
     row: db::BackupRow,
-    upload: Option<(restic::Destination, Incoming)>,
+    upload: Option<(restic::Destination, Incoming, BackupMetadata)>,
 }
 struct Built {
     id: String,
@@ -957,6 +996,8 @@ struct Built {
     size_bytes: i64,
     files: i64,
     created_at: String,
+    /// D113: the archive's own metadata, the source of the tags a remote snapshot carries.
+    metadata: BackupMetadata,
 }
 
 /// What a build needs beyond the trees it streams: the app's configuration, and the optional
@@ -1180,6 +1221,7 @@ fn build_archive(
             size_bytes: logical as i64,
             files: count,
             created_at,
+            metadata,
         });
     };
     let size = publish_zip(p, app, trigger, &id, *zip, &incoming)?;
@@ -1189,6 +1231,7 @@ fn build_archive(
         size_bytes: size,
         files: count,
         created_at,
+        metadata,
     })
 }
 
@@ -1514,7 +1557,7 @@ impl Platform {
             pocketbase: Some(pocketbase),
         };
         let upload = match (destination, built.tree) {
-            (Some(dest), Some(tree)) => Some((dest, tree)),
+            (Some(dest), Some(tree)) => Some((dest, tree, built.metadata)),
             (None, None) => None,
             _ => {
                 return Err(Failure::new(
@@ -1530,9 +1573,15 @@ impl Platform {
         let trigger = Trigger::parse(&row.trigger).expect("internal trigger");
         let id = &row.app_id;
         let version = &row.release;
-        if let Some((destination, tree)) = upload {
+        if let Some((destination, tree, metadata)) = upload {
             let result = destination
-                .backup(self, &tree.0, &row, Instant::now() + BACKUP_TIMEOUT)
+                .backup(
+                    self,
+                    &tree.0,
+                    &row,
+                    &metadata,
+                    Instant::now() + BACKUP_TIMEOUT,
+                )
                 .await;
             tokio::task::spawn_blocking(move || drop(tree))
                 .await
@@ -3456,6 +3505,57 @@ mod tests {
                 .contains("backup_settings")
         );
         assert_eq!(kind("pre_activation"), "deploy");
+    }
+
+    /// D113: the tag vocabulary is exactly the archive's identity block, rendered the same
+    /// way for every capture, and every value is safe as a Restic `--tag`.
+    #[test]
+    fn the_tag_vocabulary_is_the_archive_identity_block() {
+        let m = BackupMetadata {
+            format_version: archive::FORMAT_VERSION,
+            app_uuid: Some("0f0e0d0c-0b0a-4908-8706-050403020100".into()),
+            app_id: "notes".into(),
+            release: "1.0.0".into(),
+            trigger: "pre_activation".into(),
+            captured_at: "2026-01-01T00:00:00Z".into(),
+            pocketbase: "0.43.1".into(),
+            files: BTreeMap::new(),
+            variables: true,
+            data: false,
+            platform_settings: BTreeMap::new(),
+            backup_settings: None,
+            release_notes: None,
+        };
+        let tags = identity::tags(&m);
+        assert_eq!(
+            tags,
+            [
+                "app-backup-v3",
+                "app-uuid=0f0e0d0c-0b0a-4908-8706-050403020100",
+                "app=notes",
+                "trigger=pre_activation",
+                "release=1.0.0",
+                "pocketbase=0.43.1",
+                "captured_at=2026-01-01T00:00:00Z",
+                "variables=true",
+                "data=false",
+            ]
+        );
+        assert!(tags.iter().all(|t| identity::clean(t)));
+        // Every unified value of a real capture is inside the tag alphabet.
+        for value in [
+            "0f0e0d0c-0b0a-4908-8706-050403020100",
+            "notes",
+            "pre_activation",
+            "1.0.0",
+            "0.43.1",
+            "2026-01-01T00:00:00.123456789+02:00",
+        ] {
+            assert!(identity::clean(value), "{value}");
+        }
+        for value in ["", "a,b", "a b", "a\nb", "a\u{7f}b"] {
+            assert!(!identity::clean(value), "{value:?}");
+        }
     }
 
     #[test]

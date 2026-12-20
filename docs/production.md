@@ -457,8 +457,15 @@ Matching uses only the UUID. Reusing an ID leaves old snapshots unlinked.
 Automatic rotation touches only recorded backups for the current identity.
 
 Restic records the management URL (`https://<management host>`) as hostname,
-plus the archive format, original ID, UUID and trigger as tags. It reuses
-a parent from the same UUID and caches repository data under
+plus the archive's identity block as tags, field for field with its
+`backup.json`: `app-backup-v3`, `app-uuid=`, `app=`, `trigger=`, `release=`,
+`pocketbase=`, `captured_at=`, `variables=` and `data=` (D113). `restic
+snapshots --tag app-backup-v3` therefore lists every managed snapshot, and
+`restic snapshots --tag app-backup-v3 --tag release=<version>` or
+`--tag trigger=<value>` narrows it. A tag that
+disagrees with the archive's metadata when a snapshot is recovered or forgotten
+is refused; snapshots from before the unified identity (bare trigger tag) remain
+readable. It reuses a parent from the same UUID and caches repository data under
 `<data>/backups/.restic-cache`. The cache is disposable. New identities
 start without a parent and still benefit from repository deduplication.
 

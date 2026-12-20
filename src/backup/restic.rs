@@ -6,7 +6,6 @@ use std::process::Stdio;
 use tokio::{process::Command, time::timeout};
 use zeroize::Zeroize;
 
-const TAG: &str = "app-backup-v3";
 const CONNECT: Duration = Duration::from_secs(20);
 const KEY: &str = "backup_destination";
 const AAD: &[u8] = b"host:backup-destination:v1";
@@ -153,29 +152,31 @@ impl Destination {
         p: &Platform,
         tree: &Path,
         row: &db::BackupRow,
+        metadata: &BackupMetadata,
         deadline: Instant,
     ) -> Result<String, Failure> {
         let uuid = row
             .app_uuid
             .as_deref()
             .ok_or_else(|| Failure::new("missing application UUID"))?;
+        // D113: the tags are the archive's own identity block, rendered by the one builder
+        // that also wrote `backup.json`; a snapshot can never claim what its archive does not.
+        let tags = identity::tags(metadata);
+        if !tags.iter().all(|t| identity::clean(t)) {
+            // A comma would break `--tag a,b` intersection; no value here may hold one.
+            return Err(Failure::new(
+                "the capture identity cannot be recorded as repository tags",
+            ));
+        }
         let remote_error = |_| Failure::new("Remote Restic repository unavailable or changed");
         let parent = snapshots(p, self, Some(uuid)).await.map_err(remote_error)?;
         let mut cmd = self.settings.command(&p.backups.root);
-        cmd.current_dir(tree).args([
-            "--json",
-            "backup",
-            "--host",
-            &format!("https://{}", p.cfg.management_host),
-            "--tag",
-            TAG,
-            "--tag",
-            &format!("app-uuid={uuid}"),
-            "--tag",
-            &format!("app={}", row.app_id),
-            "--tag",
-            &row.trigger,
-        ]);
+        cmd.current_dir(tree)
+            .args(["--json", "backup", "--host"])
+            .arg(format!("https://{}", p.cfg.management_host));
+        for tag in &tags {
+            cmd.args(["--tag", tag]);
+        }
         // Staging paths and management hostnames may change between captures.
         if let Some(previous) = parent.first() {
             cmd.args(["--parent", &previous.id]);
@@ -306,6 +307,9 @@ async fn snapshot_command(
             s.id == row.snapshot
                 && s.app() == Some(&row.app_id)
                 && s.trigger() == Some(&row.trigger)
+                // D113: a snapshot whose unified tags disagree with this history entry is
+                // not this backup.
+                && s.agrees(&Identity::of_row(row))
         })
         .ok_or_else(backup_not_found)?;
     Ok((dest.settings.command(&p.backups.root), snap))
@@ -348,13 +352,117 @@ impl Snapshot {
         self.unique(self.tags.iter().filter_map(|v| v.strip_prefix("app=")))
             .filter(|v| crate::validate::app_id(v).is_ok())
     }
+    /// D113: the trigger is a keyed tag; a snapshot from before the unified identity
+    /// still names it as a bare tag and is read the same way.
     fn trigger(&self) -> Option<&str> {
+        if let Some(v) = self.field("trigger") {
+            return Trigger::parse(v).map(|_| v);
+        }
         self.unique(
             self.tags
                 .iter()
                 .map(String::as_str)
                 .filter(|v| Trigger::parse(v).is_some()),
         )
+    }
+    /// One unified identity field of a remote snapshot, as its tags state it.
+    fn field(&self, key: &str) -> Option<&str> {
+        let prefix = format!("{key}=");
+        self.unique(self.tags.iter().filter_map(|v| v.strip_prefix(&prefix)))
+    }
+    fn bool_field(&self, key: &str) -> Option<bool> {
+        match self.field(key)? {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+    /// D113: every unified field this snapshot's tags state must equal the expected
+    /// identity (`app_uuid, app_id, trigger, release, pocketbase, captured_at, variables,
+    /// data` — the archive's `backup.json` or the matching history row). A tag the snapshot
+    /// does not carry (a capture from before the unified identity) is not a disagreement; a
+    /// tag that disagrees is a refusal.
+    fn agrees(&self, want: &Identity) -> bool {
+        // A key stated twice is ambiguous: never read it as agreement.
+        if UNIFIED.iter().any(|key| {
+            self.tags
+                .iter()
+                .filter(|t| {
+                    t.strip_prefix(key)
+                        .is_some_and(|rest| rest.starts_with('='))
+                })
+                .count()
+                > 1
+        }) {
+            return false;
+        }
+        let stated = [
+            ("app-uuid", want.app_uuid),
+            ("app", Some(want.app_id)),
+            ("trigger", Some(want.trigger)),
+            ("release", Some(want.release)),
+            ("pocketbase", want.pocketbase),
+            ("captured_at", Some(want.captured_at)),
+        ];
+        stated.iter().all(|(key, want)| {
+            self.field(key)
+                .is_none_or(|got| want.is_none_or(|want| got == want))
+        }) && self
+            .bool_field("variables")
+            .is_none_or(|got| got == want.variables)
+            && self.bool_field("data").is_none_or(|got| got == want.data)
+    }
+}
+
+/// D113: the keys every capture records, once each, as `key=value` repository tags and as
+/// the matching `backup.json` fields.
+const UNIFIED: [&str; 8] = [
+    "app-uuid",
+    "app",
+    "trigger",
+    "release",
+    "pocketbase",
+    "captured_at",
+    "variables",
+    "data",
+];
+
+/// The unified identity block a snapshot's tags state, from either the archive's metadata
+/// or a history row.
+struct Identity<'a> {
+    app_uuid: Option<&'a str>,
+    app_id: &'a str,
+    trigger: &'a str,
+    release: &'a str,
+    pocketbase: Option<&'a str>,
+    captured_at: &'a str,
+    variables: bool,
+    data: bool,
+}
+impl<'a> Identity<'a> {
+    fn of_metadata(m: &'a BackupMetadata) -> Self {
+        Identity {
+            app_uuid: m.app_uuid.as_deref(),
+            app_id: &m.app_id,
+            trigger: &m.trigger,
+            release: &m.release,
+            pocketbase: Some(&m.pocketbase),
+            captured_at: &m.captured_at,
+            variables: m.variables,
+            data: m.data,
+        }
+    }
+    fn of_row(r: &'a db::BackupRow) -> Self {
+        Identity {
+            app_uuid: r.app_uuid.as_deref(),
+            app_id: &r.app_id,
+            trigger: &r.trigger,
+            release: &r.release,
+            pocketbase: r.pocketbase.as_deref(),
+            captured_at: &r.created_at,
+            variables: r.variables,
+            data: r.data,
+        }
     }
 }
 
@@ -370,7 +478,10 @@ async fn snapshots(
             "--json",
             "snapshots",
             "--tag",
-            &uuid.map_or_else(|| TAG.to_owned(), |v| format!("{TAG},app-uuid={v}")),
+            &uuid.map_or_else(
+                || identity::FORMAT_TAG.to_owned(),
+                |v| format!("{},app-uuid={v}", identity::FORMAT_TAG),
+            ),
         ])
         .output(),
     )
@@ -388,7 +499,7 @@ async fn snapshots(
             && uuid.is_none_or(|v| r.uuid() == Some(v))
             && r.app().is_some()
             && r.trigger().is_some()
-            && r.tags.iter().any(|t| t == TAG)
+            && r.tags.iter().any(|t| t == identity::FORMAT_TAG)
     });
     rows.sort_by(|a, b| b.time.cmp(&a.time));
     Ok(rows)
@@ -438,6 +549,15 @@ pub async fn recover(
 pub(super) async fn dump(p: &Arc<Platform>, row: &db::BackupRow) -> Result<Incoming, ApiError> {
     let (cmd, snap) = snapshot_command(p, row).await?;
     materialize(p, cmd, snap).await
+}
+
+/// D113: a remote snapshot is only recovered when its tags and its archive's own
+/// `backup.json` state the same identity.
+fn archive_matches(snap: &Snapshot, meta: &BackupMetadata) -> bool {
+    meta.app_uuid.as_deref() == snap.uuid()
+        && snap.trigger() == Some(&meta.trigger)
+        && meta.format_version == archive::FORMAT_VERSION
+        && snap.agrees(&Identity::of_metadata(meta))
 }
 
 // Stream a tar into a stored ZIP, never extracting repository-controlled paths.
@@ -501,10 +621,7 @@ async fn materialize(
         zip.finish().map_err(|_| unavailable())?;
         let meta = verify_archive(&p, &tmp.0, snap.app().ok_or_else(unavailable)?)
             .map_err(|_| unavailable())?;
-        if meta.app_uuid.as_deref() != snap.uuid()
-            || snap.trigger() != Some(&meta.trigger)
-            || meta.format_version != archive::FORMAT_VERSION
-        {
+        if !archive_matches(&snap, &meta) {
             return Err(ApiError::validation(
                 "snapshot identity does not match the archive",
             ));
@@ -520,4 +637,125 @@ async fn materialize(
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+/// D113: a snapshot's tags are read back exactly as the archive states them. A tag that
+/// disagrees is a refusal; a tag the snapshot does not carry is not a disagreement.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta() -> BackupMetadata {
+        BackupMetadata {
+            format_version: archive::FORMAT_VERSION,
+            app_uuid: Some("0f0e0d0c-0b0a-4908-8706-050403020100".into()),
+            app_id: "notes".into(),
+            release: "1.0.0".into(),
+            trigger: "pre_activation".into(),
+            captured_at: "2026-01-01T00:00:00Z".into(),
+            pocketbase: "0.43.1".into(),
+            files: BTreeMap::new(),
+            variables: true,
+            data: false,
+            platform_settings: BTreeMap::new(),
+            backup_settings: None,
+            release_notes: None,
+        }
+    }
+    fn snapshot(tags: Vec<String>) -> Snapshot {
+        Snapshot {
+            id: "a".repeat(64),
+            hostname: "https://example.test".into(),
+            time: "2026-01-01T00:00:00Z".into(),
+            tags,
+        }
+    }
+    fn tags_of(m: &BackupMetadata) -> Vec<String> {
+        identity::tags(m)
+    }
+
+    #[test]
+    fn unified_tags_read_back_the_archive_identity() {
+        let m = meta();
+        let snap = snapshot(tags_of(&m));
+        assert_eq!(snap.uuid(), m.app_uuid.as_deref());
+        assert_eq!(snap.app(), Some("notes"));
+        assert_eq!(snap.trigger(), Some("pre_activation"));
+        assert!(snap.agrees(&Identity::of_metadata(&m)));
+        let row = db::BackupRow {
+            app_uuid: m.app_uuid.clone(),
+            repository: None,
+            app_id: m.app_id.clone(),
+            snapshot: "a".repeat(64),
+            trigger: m.trigger.clone(),
+            release: m.release.clone(),
+            created_at: m.captured_at.clone(),
+            size_bytes: 0,
+            files: 0,
+            variables: m.variables,
+            data: m.data,
+            schedule_id: None,
+            notes: None,
+            pocketbase: Some(m.pocketbase.clone()),
+        };
+        assert!(snap.agrees(&Identity::of_row(&row)));
+    }
+
+    #[test]
+    fn recovery_needs_the_tags_and_the_archive_to_state_the_same_identity() {
+        let m = meta();
+        assert!(archive_matches(&snapshot(tags_of(&m)), &m));
+        // A tag edited outside the gateway is refused.
+        let mut tags = tags_of(&m);
+        let slot = tags.iter_mut().find(|t| t.starts_with("data=")).unwrap();
+        *slot = "data=true".into();
+        assert!(!archive_matches(&snapshot(tags), &m));
+        // A foreign archive cannot be adopted by a snapshot's tags.
+        let mut other = meta();
+        other.app_uuid = Some("11111111-2222-4333-8444-555555555555".into());
+        assert!(!archive_matches(&snapshot(tags_of(&m)), &other));
+    }
+
+    #[test]
+    fn a_snapshot_before_the_unified_identity_is_still_read() {
+        // The earlier three tags (a bare trigger) keep working: the missing unified fields
+        // are not a disagreement.
+        let snap = snapshot(vec![
+            "app-backup-v3".into(),
+            "app-uuid=0f0e0d0c-0b0a-4908-8706-050403020100".into(),
+            "app=notes".into(),
+            "pre_activation".into(),
+        ]);
+        assert_eq!(snap.trigger(), Some("pre_activation"));
+        assert!(snap.agrees(&Identity::of_metadata(&meta())));
+    }
+
+    #[test]
+    fn a_tag_that_disagrees_with_the_archive_is_refused() {
+        for (key, wrong) in [
+            ("app", "other"),
+            ("trigger", "manual"),
+            ("release", "2.0.0"),
+            ("pocketbase", "0.44.0"),
+            ("captured_at", "2026-02-02T00:00:00Z"),
+            ("variables", "false"),
+            ("data", "true"),
+        ] {
+            let mut tags = tags_of(&meta());
+            let prefix = format!("{key}=");
+            let slot = tags
+                .iter_mut()
+                .find(|t| t.starts_with(&prefix))
+                .expect("tag present");
+            *slot = format!("{prefix}{wrong}");
+            assert!(
+                !snapshot(tags).agrees(&Identity::of_metadata(&meta())),
+                "{key}={wrong} must not agree"
+            );
+        }
+        // Any key the snapshot states twice is refused outright, whatever it says.
+        let mut tags = tags_of(&meta());
+        tags.push("release=1.0.0".into());
+        assert!(!snapshot(tags).agrees(&Identity::of_metadata(&meta())));
+    }
 }
