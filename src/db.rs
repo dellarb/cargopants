@@ -1566,7 +1566,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
         application_defaults: ApplicationDefaults {
             egress: get("app_default_egress")?.as_deref().unwrap_or("on") == "on",
             lan_egress: get("app_default_lan_egress")?.as_deref().unwrap_or("off") == "on",
-            admin_ui: get("app_default_admin_ui")?.as_deref().unwrap_or("on") == "on",
+            admin_ui: get("app_default_admin_ui")?.as_deref().unwrap_or("off") == "on",
             mode: get("app_default_mode")?.unwrap_or_else(|| "on-demand".into()),
             idle_timeout: get("app_default_idle_timeout")?
                 .and_then(|v| v.parse().ok())

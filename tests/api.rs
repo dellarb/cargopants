@@ -2562,7 +2562,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
     // D54: nothing configured yet, so no worker cap (null), not a default.
     assert_eq!(
         b,
-        json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
+        json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": false, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
                "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
     );
@@ -2570,16 +2570,39 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+    let (status, created) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            BOOTSTRAP,
+            json!({"id": "factory"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
     h.set_base_domain("Old.Test").await;
     h.create_app("alpha").await;
     h.create_app("beta").await;
+    let admin_policy = |app: &str| {
+        h.p.db.with(|c| {
+            platform_gateway::db::list_variables(c, app)
+                .unwrap()
+                .into_iter()
+                .find(|v| v.name == "PLATFORM_ADMIN_UI")
+                .unwrap()
+                .value
+                .unwrap()
+        })
+    };
+    assert_eq!(admin_policy("factory"), "off");
+    assert_eq!(admin_policy("alpha"), "off");
     let (s, b) = h
         .send(
             "PATCH",
             t,
             t,
             BOOTSTRAP,
-            json!({"base_domain": "new.test", "max_active_workers": 3}),
+            json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": "new.test", "max_active_workers": 3}),
         )
         .await;
     assert_eq!(
@@ -2590,6 +2613,26 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
                    "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
         )
+    );
+    assert_eq!(
+        admin_policy("alpha"),
+        "off",
+        "host default edits do not change existing apps"
+    );
+    let (status, created) = h
+        .send(
+            "POST",
+            "/api/v1/apps",
+            "/api/v1/apps",
+            BOOTSTRAP,
+            json!({"id": "gamma"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        admin_policy("gamma"),
+        "on",
+        "configured host default applies to new apps"
     );
     assert_eq!(
         h.p.capacity.max.load(std::sync::atomic::Ordering::SeqCst),
@@ -2791,7 +2834,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         (StatusCode::SERVICE_UNAVAILABLE, "app_undeployed")
     );
     let (_, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None).await;
-    assert_eq!(b["apps"].as_array().unwrap().len(), 3);
+    assert_eq!(b["apps"].as_array().unwrap().len(), 5);
 }
 
 #[tokio::test]

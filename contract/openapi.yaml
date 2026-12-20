@@ -1363,7 +1363,7 @@ paths:
         `PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),
         `PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),
         `PLATFORM_ADMIN_UI` (`off` for existing unset apps; new apps use the
-        host default from D109, factory `on`; `on`, or a comma-separated
+        host default from D109, factory `off`; `on`, or a comma-separated
         IP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥
         1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off` for
         existing unset apps; new apps use the host default from D109, factory
@@ -3775,7 +3775,7 @@ components:
           properties:
             egress: {type: boolean, description: "D109; default true. Allows public internet destinations only."}
             lan_egress: {type: boolean, description: "D109; default false and remains subordinate to egress."}
-            admin_ui: {type: boolean, description: "D109; default true."}
+            admin_ui: {type: boolean, description: "D109; default false for newly created apps."}
             mode: {$ref: "#/components/schemas/Mode", description: "D109; default on-demand."}
             idle_timeout: {type: integer, minimum: 1, maximum: 86400, default: 300}
             exec_timeout: {type: integer, minimum: 1, maximum: 600, default: 30}

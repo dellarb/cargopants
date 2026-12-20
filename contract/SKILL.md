@@ -583,7 +583,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
 
 The host settings page and `GET/PATCH /api/v1/host/settings` expose
 `application_defaults` (D109). Factory values for newly created apps are:
-public internet egress on, LAN egress off, PocketBase admin UI on,
+public internet egress on, LAN egress off, PocketBase admin UI off,
 `on-demand`, idle timeout 300 s, execution timeout 30 s, and unlimited storage
 and memory. These values are copied into a new app's own platform settings;
 changing host defaults does not alter existing apps. Host admins can still
@@ -678,8 +678,8 @@ operation on the same app is running: wait and re-read state.
   restarted automatically — restart the app to restore outbound. Other apps on this host remain reachable through
   their public hostnames like any internet site.
 - **Native admin (`/_/`) and the superuser API** are blocked on your app's
-  hostname (`403 forbidden`) for existing apps that have no stored policy.
-  Newly created apps default to native admin access on (D109), and a host key can set
+  hostname (`403 forbidden`) when the app's policy is off. Newly created apps
+  default to native admin access off (D109), and a host key can set
   `PLATFORM_ADMIN_UI` to `on` or to an IP/CIDR allow-list. With `on`, any
   client that can reach the hostname can reach the admin interface, and
   PocketBase enforces its own superuser authentication. A host signed in to the

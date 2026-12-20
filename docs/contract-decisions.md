@@ -871,7 +871,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
   The list is the allow-list; prefix length 0 is refused (use `on`). Host-only,
   applies without restart, durable in the platform DB. Deleting the setting
   resets it to `off`.
-- D109 makes `on` the factory host default for newly created apps; the host
+- D109 makes `off` the factory host default for newly created apps; the host
   application default is snapshotted into each new app. Existing apps retain
   their current policy.
 - With `on`, anyone who can reach the app hostname can reach the native
@@ -3930,7 +3930,7 @@ not widened. The relay rejects any credential that is not the app's own.
 ### D109 — Host-level application defaults
 
 `GET/PATCH /api/v1/host/settings` exposes `application_defaults`. Factory values
-are public egress on, LAN egress off, PocketBase admin UI on, `on-demand`,
+are public egress on, LAN egress off, PocketBase admin UI off, `on-demand`,
 300-second idle timeout, 30-second execution timeout, and unlimited storage and
 memory. Only a host caller may change them. A successful application creation
 snapshots the effective values into that app's `PLATFORM_*` settings; explicit
