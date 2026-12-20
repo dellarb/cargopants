@@ -665,6 +665,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(mint_admin_access).with_state(r.p.clone()),
     );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/managed-access",
+        &[Host],
+        put(put_managed_access).with_state(r.p.clone()),
+    );
     use crate::delegated;
     r.add(
         "PUT",
@@ -1303,6 +1309,7 @@ fn settings_json(s: &db::HostSettings) -> Value {
             "egress": s.application_defaults.egress,
             "lan_egress": s.application_defaults.lan_egress,
             "admin_ui": s.application_defaults.admin_ui,
+            "managed_access": s.application_defaults.managed_access,
             "mode": s.application_defaults.mode,
             "idle_timeout": s.application_defaults.idle_timeout,
             "exec_timeout": s.application_defaults.exec_timeout,
@@ -1383,6 +1390,11 @@ async fn patch_host_settings(
                             d.admin_ui = value
                                 .as_bool()
                                 .ok_or_else(|| ApiError::bad_request("admin_ui must be boolean"))?
+                        }
+                        "managed_access" => {
+                            d.managed_access = value.as_bool().ok_or_else(|| {
+                                ApiError::bad_request("managed_access must be boolean")
+                            })?
                         }
                         "mode" => {
                             let x = value
@@ -2899,6 +2911,8 @@ struct AppCreateReq {
     superuser: Option<SuperuserReq>,
     /// D84: the exact PocketBase runtime; default the newest supported.
     pocketbase: Option<String>,
+    /// D110: the app's managed-access choice; default is the host's application default.
+    managed_access: Option<bool>,
 }
 
 /// D84: an exact runtime of this image's catalogue, or `422 unsupported_runtime`.
@@ -3022,11 +3036,11 @@ async fn create_app(
         Caller::Apps {
             key_id, management, ..
         } if management.create => {
-            if req.superuser.is_some() || req.hostnames.is_some() {
+            if req.superuser.is_some() || req.hostnames.is_some() || req.managed_access.is_some() {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "forbidden_scope",
-                    "an app-creating key cannot set hostnames or provision a superuser; those are host-only",
+                    "an app-creating key cannot set hostnames, provision a superuser or choose managed access; those are host-only",
                 ));
             }
             Some(key_id.clone())
@@ -3068,6 +3082,7 @@ async fn create_app(
             pocketbase,
             req.superuser,
             creator,
+            req.managed_access,
         )
         .await
     });
@@ -3096,6 +3111,7 @@ pub(crate) async fn reserve_new_app_uid(
     .map_err(create_error)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_app_inner(
     p: Arc<Platform>,
     id: String,
@@ -3104,8 +3120,19 @@ async fn create_app_inner(
     pocketbase: String,
     su: Option<SuperuserReq>,
     creator: Option<String>,
+    managed_access: Option<bool>,
 ) -> Result<Response, ApiError> {
     let _serial = p.create_lock.lock().await;
+    // D110: the explicit choice, else the host default, decided once and snapshotted.
+    let managed_access = match managed_access {
+        Some(choice) => choice,
+        None => {
+            p.db.run(|c| {
+                Ok::<_, ApiError>(db::host_settings(c)?.application_defaults.managed_access)
+            })
+            .await?
+        }
+    };
     // D64: refuse a full or revoked key before any provisioning work is spent; the same
     // check runs again in the publishing transaction.
     if let Some(key) = creator.clone() {
@@ -3161,17 +3188,21 @@ async fn create_app_inner(
     } else {
         None
     };
-    // The managed identity is default state, not delegation: every app gets its own.
-    let managed =
+    // D110: with managed access on, the app gets its own managed identity at creation; with
+    // it off, PocketBase starts stock and no managed account or settings key exists.
+    let managed = if managed_access {
         match crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, &p.app_dir(&id))
             .await
         {
-            Ok(sealed) => sealed,
+            Ok(sealed) => Some(sealed),
             Err(e) => {
                 p.discard_app_dir(&id);
                 return Err(e);
             }
-        };
+        }
+    } else {
+        None
+    };
     let mode_for_notify = mode.clone();
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
@@ -3182,7 +3213,10 @@ async fn create_app_inner(
             let row =
                 db::insert_app_rows(&tx, &idc, &hostnames, &mode, &mgmt, uid, &pocketbase, true)
                     .map_err(create_error)?;
-            crate::delegated::insert_new_identity(&tx, &idc, &managed)?;
+            if let Some(sealed) = &managed {
+                crate::delegated::insert_new_identity(&tx, &idc, sealed)?;
+            }
+            db::set_managed_access(&tx, &idc, managed_access)?;
             // D64: the app and the creating key's grant publish together or not at all.
             if let Some(key) = &creator {
                 db::grant_created_app(&tx, key, &idc).map_err(slot_error)?;
@@ -3223,6 +3257,33 @@ async fn create_app_inner(
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedAccessReq {
+    enabled: bool,
+}
+
+/// D110: create or remove the app's platform-managed PocketBase access (host only).
+async fn put_managed_access(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(req): JsonBody<ManagedAccessReq>,
+) -> Result<Response, ApiError> {
+    p.app_row(&id).await?;
+    // Detached: the account change and its recorded choice must finish even if the client leaves.
+    let (p2, id2) = (p.clone(), id.clone());
+    tokio::spawn(
+        async move { crate::delegated::change_access(&p2, &id2, req.enabled, &caller).await },
+    )
+    .await
+    .map_err(|e| ApiError::internal("managed access task", e))??;
+    p.load_app_json(&id)
+        .await?
+        .map(ok)
+        .ok_or_else(ApiError::app_not_found)
+}
+
 /// D76: a host's dashboard session asks for a one-time code that opens that app's native
 /// admin on the app hostname. The code is shown once and only its hash is stored.
 async fn mint_admin_access(
@@ -3242,6 +3303,7 @@ async fn mint_admin_access(
         ));
     };
     p.app_row(&id).await?;
+    crate::delegated::require_access(&p, &id).await?;
     let code = sessions::new_token();
     let (hash, grant_id, app, session_id) = (
         sessions::hash(&code),

@@ -10,7 +10,7 @@ import time
 import unittest
 import zipfile
 
-from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, children, pocketbase_rejected_auth, free_port, http, wait_for, worker_pid
+from harness import BOOTSTRAP, POCKETBASE, SUPERUSER_PASSWORD, Workdir, children, pocketbase_rejected_auth, free_port, http, wait_for, worker_pid, zip_release
 from test_phase5 import BASE, DEST, DEST_BASE, DEST_KEY, HOST, USER, USER_PASSWORD
 import test_phase5
 from test_phase5 import export, import_app
@@ -460,6 +460,81 @@ class DelegatedAdministration(unittest.TestCase):
             text = json.dumps(events)
             self.assertIn("drifted", text)
             self.assertNotIn("synthetic-superuser-pw-1", text)
+
+    def test_managed_access_is_created_and_removed_without_touching_human_admins_or_data(self):
+        """D110: removal deletes only the managed account, keeps data and encrypted settings, and
+        keeps access off across a restart; an app created with access off never had the account."""
+        with Workdir() as root:
+            gw = self.gateway(root / "source")
+            self.setup_notes(gw)
+
+            def request(method, path, status, body=None, key=BOOTSTRAP, app="notes"):
+                # Settings and superuser calls need a running worker; the fixture idles in 2 s.
+                gw.host(HOST if app == "notes" else f"{app}.{BASE}")
+                return self.request(gw, method, path, status, body, key=key, app=app)
+
+            self.assertEqual(len(self.native_superusers(gw.port, HOST)), 2)  # human + managed
+            admin = self.key(gw, "admin", administer_app=True)["token"]
+            request("PUT", "/policy", 204, {"collections": {"notes": ["title"]}})
+            request("PATCH", "/settings", 200, {"appName": "Kept through removal"}, key=admin)
+            status, _, note = gw.host(HOST, "POST", "/api/collections/notes/records", body={"title": "survives"})
+            self.assertEqual(status, 200, note)
+
+            status, _, result = gw.api("PUT", "/api/v1/apps/notes/managed-access", {"enabled": False})
+            self.assertEqual((status, result.get("managed_access")), (200, False), result)
+            human = self.native_superusers(gw.port, HOST)
+            self.assertEqual(len(human), 1, "only the managed account was removed")
+            status, _, auth = http(gw.port, "POST", "/api/collections/_superusers/auth-with-password",
+                                   HOST, {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+            self.assertEqual(status, 200)
+            token = {"Authorization": auth["token"]}
+            status, _, saved = http(gw.port, "GET", "/api/settings", HOST, headers=token)
+            self.assertEqual((status, saved["meta"]["appName"]), (200, "Kept through removal"))
+            status, _, listed = http(gw.port, "GET", "/api/collections/notes/records", HOST, headers=token)
+            self.assertEqual(status, 200)
+            self.assertIn("survives", [r["title"] for r in listed["items"]])
+            # Managed-account features are refused, and the account is not recreated by asking.
+            request("GET", "/settings", 409, key=admin)
+            request("GET", "/superusers", 409, key=admin)
+            status, _, minted = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                       {"email": "second@example.test", "password": "synthetic-superuser-pw-1"})
+            self.assertEqual(status, 201, minted)
+            self.assertEqual(len(self.native_superusers(gw.port, HOST)), 2)  # human + second human
+            status, _, _ = gw.api("POST", "/api/v1/apps/notes/restart")
+            self.assertEqual(status, 200)
+            self.assertEqual(gw.host(HOST)[0], 200)
+            request("GET", "/settings", 409, key=admin)
+
+            status, _, result = gw.api("PUT", "/api/v1/apps/notes/managed-access", {"enabled": True})
+            self.assertEqual((status, result.get("managed_access")), (200, True), result)
+            self.assertEqual(gw.host(HOST)[0], 200)
+            self.assertEqual(len(self.native_superusers(gw.port, HOST)), 3)  # two humans + managed
+            # A re-created account starts with no policy, as a new app does.
+            request("GET", "/settings", 403, key=admin)
+            request("PUT", "/policy", 204, {"collections": {"notes": ["title"]}})
+            self.assertEqual(request("GET", "/settings", 200, key=admin)["appName"], "Kept through removal")
+
+            # Created with access off: stock PocketBase, no managed account, ever.
+            plain_host = f"plain.{BASE}"
+            status, _, created = gw.api("POST", "/api/v1/apps", {
+                "id": "plain", "managed_access": False,
+                "superuser": {"email": "admin@example.test", "password": SUPERUSER_PASSWORD}})
+            self.assertEqual((status, created.get("managed_access")), (201, False), created)
+            self.assertEqual(gw.upload("plain", zip_release("notes-v1"))[0], 201)
+            self.assertEqual(gw.set_vars("plain", {"NOTES_GREETING": {"value": "plain"}, "PLATFORM_ADMIN_UI": {"value": "on"}})[0], 200)
+            self.assertEqual(gw.activate("plain", "1.0.0")[0], 200)
+            self.assertEqual(gw.host(plain_host)[0], 200)
+            self.assertEqual(len(self.native_superusers(gw.port, plain_host)), 1)
+            status, _, plain_key = gw.api("POST", "/api/v1/keys", {
+                "name": "plain admin", "scope": {"type": "app", "app": "plain", "permissions": {"administer_app": True}}})
+            self.assertEqual(status, 201, plain_key)
+            request("GET", "/settings", 409, app="plain", key=plain_key["token"])
+            status, _, result = gw.api("PUT", "/api/v1/apps/plain/managed-access", {"enabled": True})
+            self.assertEqual((status, result.get("managed_access")), (200, True), result)
+            self.assertEqual(gw.host(plain_host)[0], 200)
+            self.assertEqual(len(self.native_superusers(gw.port, plain_host)), 2)
+            request("PUT", "/policy", 204, {"collections": {"notes": ["title"]}}, app="plain")
+            request("GET", "/settings", 200, app="plain", key=plain_key["token"])
 
     def test_existing_app_gets_identity_on_first_need(self):
         """An app without a managed identity gets one on host recovery, once, with no policy."""

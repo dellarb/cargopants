@@ -2695,9 +2695,10 @@ async fn run_provision(
             (Some(s), Some(r))
                 if s.success()
                     && r["ok"] == true
-                    && r["count"]
-                        .as_u64()
-                        .is_some_and(|n| if importing { n > 0 } else { n == 1 }) =>
+                    && (r["removed"].is_boolean()
+                        || r["count"]
+                            .as_u64()
+                            .is_some_and(|n| if importing { n > 0 } else { n == 1 })) =>
             {
                 Ok(())
             }

@@ -48,6 +48,24 @@ onBootstrap((e) => {
                         !(request.next && record.validatePassword(request.next))))) {
                 fail("managed identity drift", "managed_identity_drift");
             }
+            if (request.managed === "remove") {
+                // D110: only the managed account goes, and only while it still matches the
+                // stored credential (a drifted record is left to its human owner). Raw SQL
+                // because PocketBase refuses to delete its only superuser, and the app may
+                // legitimately have no other (stock PocketBase then offers its installer).
+                if (record) {
+                    $app.runInTransaction((txApp) => {
+                        const bind = { id: record.id, coll: collection.id };
+                        const run = (sql) => txApp.db().newQuery(sql).bind(bind).execute();
+                        for (const table of ["_authOrigins", "_mfas", "_otps", "_externalAuths"]) {
+                            run("DELETE FROM " + table + " WHERE collectionRef = {:coll} AND recordRef = {:id}");
+                        }
+                        run("DELETE FROM _superusers WHERE id = {:id}");
+                    });
+                }
+                result({ ok: true, removed: !!record, count: $app.countRecords("_superusers") });
+                return;
+            }
             if (!record) {
                 if (request.managed === "rotate" || request.next) {
                     fail("managed identity is missing");

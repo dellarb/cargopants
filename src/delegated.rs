@@ -153,6 +153,24 @@ fn record_native_error(method: &Method, error: ApiError) -> ApiError {
     }
 }
 
+/// D110: the app's managed PocketBase access is off, so nothing here may run.
+pub(crate) fn access_off() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "managed_access_disabled",
+        "managed PocketBase access is off for this app; a host can create it in App Settings",
+    )
+}
+
+pub(crate) async fn require_access(p: &Platform, app: &str) -> Result<(), ApiError> {
+    let id = app.to_owned();
+    if p.db.run(move |c| db::managed_access(c, &id)).await? {
+        Ok(())
+    } else {
+        Err(access_off())
+    }
+}
+
 fn conflict() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -294,6 +312,10 @@ pub(crate) async fn ensure_identity(
     app: &str,
     uid: u32,
 ) -> Result<Option<Zeroizing<String>>, ApiError> {
+    // D110: with managed access off nothing is created; a retained settings key still applies.
+    if require_access(p, app).await.is_err() {
+        return settings_key(p, app).await;
+    }
     let current = match enrollment(p, app).await? {
         Some(existing) => existing,
         None => {
@@ -554,6 +576,7 @@ async fn host_change(
 
 async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Result<(), ApiError> {
     let before = p.app_row(id).await?;
+    require_access(p, id).await?;
     let rt = p.runtime_for(id, before.port);
     let Ok(_op) = rt.op_lock.try_lock() else {
         return Err(p.busy(id).await);
@@ -610,6 +633,119 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
         current.policy = policy;
     }
     store(p, id, &current).await
+}
+
+/// D110: create or remove the app's platform-managed PocketBase account. Removal ends the platform's
+/// access first (the choice, outstanding grants and the stored handoff, managed mail), then
+/// deletes only the managed superuser; the settings key stays so encrypted settings still
+/// open. Creation provisions the account first and records the choice last. Both are
+/// idempotent, so a failed call is repaired by repeating it.
+pub async fn change_access(
+    p: &Arc<Platform>,
+    id: &str,
+    enable: bool,
+    caller: &Caller,
+) -> Result<(), ApiError> {
+    let was_on = {
+        let idc = id.to_owned();
+        p.db.run(move |c| db::managed_access(c, &idc)).await?
+    };
+    if !enable && was_on {
+        // Managed mail is the platform's access too: release the relay credential and clear the
+        // app's SMTP settings while the managed account can still do it. An app that
+        // cannot be reached keeps no working credential either way.
+        if crate::mail::enabled_for(p, id).await?
+            && let Err(e) = crate::mail::disable_app(p, id, caller).await
+        {
+            p.logs.lifecycle(
+                id,
+                Level::Warn,
+                "managed mail could not clear the app's SMTP settings".into(),
+                json!({"event": "mail.disable_incomplete", "code": e.code}),
+            );
+        }
+        crate::mail::drop_access(p, id);
+        let idc = id.to_owned();
+        p.db.run(move |c| {
+            let tx = c.transaction()?;
+            db::set_managed_access(&tx, &idc, false)?;
+            db::end_native_grants(&tx, &idc)?;
+            tx.commit()
+        })
+        .await?;
+    }
+    let before = p.app_row(id).await?;
+    let rt = p.runtime_for(id, before.port);
+    let Ok(_op) = rt.op_lock.try_lock() else {
+        return Err(p.busy(id).await);
+    };
+    // No route is needed: an app that was never deployed has no worker, and the operation
+    // lock already keeps activation, restart and deletion away.
+    let app = p.app_row(id).await?;
+    if app.created_at != before.created_at {
+        return Err(ApiError::app_not_found());
+    }
+    let existing = enrollment(p, id).await?;
+    if enable && was_on {
+        return Ok(());
+    }
+    if !enable && existing.is_none() {
+        // Never had a managed account (created off, or an app that predates default
+        // provisioning): the recorded choice is all there is.
+        return Ok(());
+    }
+    let mut worker = rt.worker.lock().await;
+    let uid = app.uid.ok_or_else(failed)?;
+    let mut current = existing;
+    if enable {
+        let mut identity = Identity::new();
+        if let Some(old) = &current {
+            identity.settings_key = old.identity.settings_key.clone();
+        }
+        let enrolled = Enrollment {
+            identity,
+            policy: None,
+        };
+        store(p, id, &enrolled).await?;
+        current = Some(enrolled);
+    }
+    let current = current.expect("an identity to change");
+    p.drain(&rt).await;
+    if let Some(w) = worker.take() {
+        drop(p.stop_worker(&rt, w, "pocketbase_identity").await);
+    }
+    p.provisioner
+        .provision_managed(
+            p,
+            id,
+            uid,
+            &app.pocketbase,
+            &p.app_dir(id),
+            current
+                .identity
+                .request(if enable { "ensure" } else { "remove" }),
+            &current.identity.settings_key,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::platform::ProvisionError::Storage(error) => error,
+            _ => conflict(),
+        })?;
+    if enable {
+        let idc = id.to_owned();
+        p.db.run(move |c| {
+            let tx = c.transaction()?;
+            db::set_managed_access(&tx, &idc, true)?;
+            tx.commit()
+        })
+        .await?;
+    } else {
+        // The policy named collections for the account that no longer exists.
+        let mut gone = current;
+        gone.policy = None;
+        store(p, id, &gone).await?;
+    }
+    Ok(())
 }
 
 fn identifier(text: &str) -> bool {
@@ -744,6 +880,7 @@ async fn execute(
         None
     };
     let app = p.app_row(id).await?;
+    require_access(p, id).await?;
     let rt = p.runtime_for(id, app.port);
     let Ok(_op) = rt.op_lock.try_lock() else {
         return Err(p.busy(id).await);
@@ -1041,6 +1178,7 @@ where
     Fut: std::future::Future<Output = Result<T, ApiError>>,
 {
     let app = p.app_row(id).await?;
+    require_access(p, id).await?;
     let rt = p.runtime_for(id, app.port);
     let Ok(_op) = rt.op_lock.try_lock() else {
         return Err(p.busy(id).await);

@@ -709,6 +709,10 @@ impl Platform {
             })).collect::<Vec<_>>(),
             "created_at": row.created_at,
             "pocketbase": row.pocketbase,
+            // D110: whether the platform holds a managed PocketBase account for the app.
+            "managed_access": settings
+                .and_then(|m| m.get(crate::db::MANAGED_ACCESS_VAR))
+                .is_none_or(|v| v != "off"),
             "state": self.state_json(row, &mode),
             // D86: staged (never-activated) releases awaiting promotion.
             "staged_releases": staged_releases,

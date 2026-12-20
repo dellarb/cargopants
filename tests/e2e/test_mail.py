@@ -325,6 +325,22 @@ class ManagedMail(unittest.TestCase):
         again = self.probe(gw, "alpha")["password"]
         self.assertNotIn(again, ("", credential))
         self.assertEqual(relay_send("alpha", again, HOST_FROM, "x@example.net", forged), None)
+        # D110: removing managed access ends host mail (credential revoked, SMTP cleared) but
+        # never a human's own SMTP settings, and host mail cannot be turned on while it is off.
+        self.deploy(gw, "gamma")
+        self.pb(gw, "gamma", "PATCH", "/api/settings", own, self.token(gw, "gamma"))
+        s, _, b = gw.api("PUT", "/api/v1/apps/gamma/managed-access", {"enabled": False})
+        self.assertEqual((s, b["managed_access"]), (200, False), b)
+        kept = self.probe(gw, "gamma")
+        self.assertEqual((kept["enabled"], kept["host"], kept["password"]), (True, "own.example", "own-secret"))
+        s, _, b = gw.api("PUT", "/api/v1/apps/alpha/managed-access", {"enabled": False})
+        self.assertEqual((s, b["managed_access"]), (200, False), b)
+        gone = self.probe(gw, "alpha")
+        self.assertEqual((gone["enabled"], gone["host"], gone["password"]), (False, "", ""))
+        self.assertEqual(relay_send("alpha", again, HOST_FROM, "x@example.net", forged), 535)
+        self.assertEqual(self.mail(gw, "alpha")["use_host_mail"], False)
+        s, _, b = gw.api("PUT", "/api/v1/apps/alpha/mail", {"use_host_mail": True})
+        self.assertEqual((s, b["error"]["code"]), (409, "managed_access_disabled"))
         s, _, b = gw.api("DELETE", "/api/v1/apps/alpha?confirm=alpha")
         self.assertIn(s, (200, 204), b)
         self.assertEqual(relay_send("alpha", again, HOST_FROM, "x@example.net", forged), 535)

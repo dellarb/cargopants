@@ -590,6 +590,16 @@ changing host defaults does not alter existing apps. Host admins can still
 override every setting per app. Imports and restores retain their existing
 archive/security behavior.
 
+`application_defaults.managed_access` (D110, default on) decides whether a new
+app gets the platform-managed PocketBase account; `POST /api/v1/apps` accepts
+`managed_access` to choose per app (host callers only), and `GET /api/v1/apps/{id}`
+reports it. `PUT /api/v1/apps/{id}/managed-access` with `{"enabled": bool}`
+(host only) creates or removes that account. Off means stock PocketBase with no
+managed account; user, data, settings, superuser, host-mail and one-click admin
+features answer `409 managed_access_disabled`, while hosting and the public admin
+policy are unchanged. Removal never touches human superusers, app data or
+settings encryption.
+
 - `PLATFORM_MODE` (host key only): `on-demand` (factory default; host application defaults may change it; woken by requests,
   stopped after `PLATFORM_IDLE_TIMEOUT` seconds without an in-flight request
   or SSE stream), `always-on`, or `disabled`. Switching to `disabled` drains

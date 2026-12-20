@@ -1546,6 +1546,8 @@ pub struct ApplicationDefaults {
     pub egress: bool,
     pub lan_egress: bool,
     pub admin_ui: bool,
+    /// D110: whether a newly created app gets the platform-managed PocketBase account.
+    pub managed_access: bool,
     pub mode: String,
     pub idle_timeout: u64,
     pub exec_timeout: u64,
@@ -1567,6 +1569,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
             egress: get("app_default_egress")?.as_deref().unwrap_or("on") == "on",
             lan_egress: get("app_default_lan_egress")?.as_deref().unwrap_or("off") == "on",
             admin_ui: get("app_default_admin_ui")?.as_deref().unwrap_or("off") == "on",
+            managed_access: get("app_default_managed_access")?.as_deref() != Some("off"),
             mode: get("app_default_mode")?.unwrap_or_else(|| "on-demand".into()),
             idle_timeout: get("app_default_idle_timeout")?
                 .and_then(|v| v.parse().ok())
@@ -1658,6 +1661,10 @@ pub fn update_host_settings(
             (
                 "app_default_admin_ui",
                 if d.admin_ui { "on" } else { "off" }.to_string(),
+            ),
+            (
+                "app_default_managed_access",
+                if d.managed_access { "on" } else { "off" }.to_string(),
             ),
             ("app_default_mode", d.mode.clone()),
             ("app_default_idle_timeout", d.idle_timeout.to_string()),
@@ -2323,6 +2330,7 @@ pub fn insert_app(
 
 /// Insert the app and its whole routing set, or nothing. The generated name is the
 /// primary.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_app_rows(
     tx: &Transaction,
     id: &str,
@@ -2387,6 +2395,42 @@ pub(crate) fn insert_app_rows(
     }
     Ok(get_app(tx, id)?.expect("just inserted"))
 }
+
+/// D110: the app's managed-access choice. Unset (every app that predates the setting) is on.
+pub fn managed_access(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(get_variable(c, id, MANAGED_ACCESS_VAR)?.as_deref() != Some("off"))
+}
+
+/// D110: record the choice (reserved variable, never writable through the variables API).
+pub fn set_managed_access(tx: &Transaction, id: &str, on: bool) -> rusqlite::Result<()> {
+    upsert_var(
+        tx,
+        id,
+        MANAGED_ACCESS_VAR,
+        Some(if on { "on" } else { "off" }),
+        None,
+        false,
+        &now_string(),
+    )
+}
+
+/// D110: end every one-click admin grant and the stored sign-in handoff for the app.
+pub fn end_native_grants(tx: &Transaction, id: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM admin_grants WHERE app_id = ?1", [id])?;
+    tx.execute("DELETE FROM meta WHERE key = ?1", [handoff_key(id)])?;
+    tx.execute("DELETE FROM app_mail WHERE app_id = ?1", [id])?;
+    Ok(())
+}
+
+/// D110: whether a captured app state records managed access as off.
+pub fn state_managed_access_off(state: &AppState) -> bool {
+    state
+        .variables
+        .iter()
+        .any(|v| v.name == MANAGED_ACCESS_VAR && v.value.as_deref() == Some("off"))
+}
+
+pub const MANAGED_ACCESS_VAR: &str = "PLATFORM_MANAGED_ACCESS";
 
 /// D16 step 1. Returns false if the app does not exist.
 pub fn mark_deleting(c: &Connection, id: &str) -> rusqlite::Result<bool> {

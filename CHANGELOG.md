@@ -5,6 +5,13 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Managed PocketBase access per app (D110).** Host Settings → Application defaults has a
+  Managed PocketBase access default (on), copied into each new app, which can be created with
+  access off (stock PocketBase, no the platform account). App Settings shows the state and, for a host,
+  Create or Remove managed access; removal ends one-click admin, host mail and the account only
+  and keeps human superusers, data and settings encryption. Users, data, settings and email
+  controls stay visible and disabled while off, and the API answers `409 managed_access_disabled`.
+
 - **Opt-in managed mail (D108).** Host Settings → Email saves one authenticated TLS upstream and
   one From address, with a test email. An app's Settings → Email can then switch to host mail:
   the stock PocketBase SMTP and sender settings point at a loopback-only relay inside the

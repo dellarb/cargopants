@@ -3940,3 +3940,35 @@ untouched by upgrades. Imports, restores and release promotion keep their
 existing policy and override behavior. Public egress still passes the existing
 connect-time destination checks; LAN requires both its separate opt-in and
 egress, and host-management and cross-app protections are unchanged.
+
+### D110 — Managed PocketBase access, per app (extends D42, D71, D76, D80, D105, D108, D109)
+
+The platform-managed superuser (D42) is an app setting, independent of public admin policy
+(D29). Host Settings → Application defaults has `managed_access` (factory on), snapshotted
+when an app is created; `POST /api/v1/apps` may override it (host callers only). The choice
+is the reserved variable `PLATFORM_MANAGED_ACCESS`: unset is on, so every existing app,
+import and restore of an older archive keeps its behavior, and no write path other than
+`PUT /api/v1/apps/{id}/managed-access` can set it.
+
+- **Off at creation:** no managed superuser and no settings key are created; PocketBase
+  starts stock (a hosting-only app with no superuser offers PocketBase's own installer).
+- **Create** (`enabled: true`): fresh managed credentials (a retained settings key is reused),
+  provisioned with the worker stopped, then the choice is recorded. **Remove**
+  (`enabled: false`): the choice is recorded first, so the platform stops using the account before
+  it is deleted; one-click admin grants, the stored sign-in handoff (D105) and host mail
+  (D108: relay credential revoked, SMTP settings cleared while the account still exists,
+  custom SMTP left alone) end; then only the managed account is deleted (matching id and
+  stored credential, raw SQL because PocketBase will not delete its only superuser). Human
+  superusers, data and the settings encryption key stay. A drifted record is left in place
+  (`409 managed_identity_conflict`); repeating the call is safe.
+- **Enforcement:** while off, `409 managed_access_disabled` for the delegated users, data,
+  accounts, settings and superuser endpoints (D42, D69, D104), policy/rotate, host mail
+  enable (D108) and `admin-access` (D76); no lazy identity creation (D71). Hosting, public
+  admin policy, backups and human superuser creation are unaffected.
+- **Portability:** the choice travels in an archive's `PLATFORM_*` settings with the data
+  and identity it belongs to. A restore that brings data takes the archive's choice; one
+  that leaves data alone keeps the app's. Restoring a backup that holds the managed account
+  into an app with access off is refused (`422 restore_failed` naming the cause; create access
+  first), so a restore cannot recreate it unnoticed. A restore that ends access also ends grants and mail.
+  An import without data of an off archive provisions no managed account.
+

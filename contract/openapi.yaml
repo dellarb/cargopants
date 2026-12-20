@@ -2278,6 +2278,53 @@ paths:
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/managed-access:
+    parameters:
+      - {$ref: "#/components/parameters/AppIdPath"}
+    put:
+      tags: [apps]
+      operationId: setManagedAccess
+      summary: Create or remove the app's platform-managed PocketBase access (D110).
+      description: >
+        Host only. `enabled: true` creates the managed superuser (new credentials, the settings
+        key is kept) and then records the choice. `enabled: false` records the choice first, ends
+        outstanding one-click admin grants, the stored sign-in handoff and managed mail (the relay
+        credential is revoked and the app's SMTP settings are cleared when reachable; custom SMTP
+        is untouched), then deletes only the managed superuser. Human superusers, app data and
+        settings encryption are untouched and public admin policy is unchanged. Repeating a call
+        finishes an interrupted one. The app's worker restarts once. A managed account whose
+        credential was changed natively is left in place (`409 managed_identity_conflict`) while
+        access stays off. While off, every operation that needs the account is
+        `409 managed_access_disabled`.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - {$ref: "#/components/parameters/CsrfToken"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        "200":
+          description: The app, with its resulting `managed_access`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "500": {$ref: "#/components/responses/Internal"}
   /api/v1/apps/{id}/admin-access:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
@@ -2296,13 +2343,15 @@ paths:
         sign-in as the stored named superuser (D105), falling back to normal login.
         The PocketBase token can outlive the grant. The policy, other addresses and
         other apps are unchanged. The code is shown once, stored only as a hash, and never logged.
-        An unknown app is `404 app_not_found`.
+        An unknown app is `404 app_not_found`. With managed access off (D110) it is
+        `409 managed_access_disabled`.
       x-status: implemented
       x-phase: 11
       x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       responses:
+        "409": {$ref: "#/components/responses/Conflict"}
         "201":
           description: Code minted; send `Cache-Control` no-store.
           content:
@@ -3025,7 +3074,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -3197,6 +3246,7 @@ components:
           type: string
           maxLength: 64
           description: "D84: the exact PocketBase version from `GET /api/v1/info` `pocketbase_versions`. Default: the newest (`pocketbase_version`). Anything else is `422 unsupported_runtime`. Open to every caller that may create apps."
+        managed_access: {type: boolean, description: "D110: whether the app gets the platform-managed PocketBase account. Default: the host application default. Host callers only; an app-creating key gets `403 forbidden_scope`. Off starts stock PocketBase with no managed account."}
     AppState:
       type: object
       additionalProperties: false
@@ -3210,11 +3260,12 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [id, hostname, hostnames, created_at, pocketbase, state, staged_releases]
+      required: [id, hostname, hostnames, created_at, pocketbase, managed_access, state, staged_releases]
       properties:
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
+        managed_access: {type: boolean, description: "D110: whether the platform holds a managed PocketBase account for the app. Off disables the platform's user, data, settings, superuser, managed-mail and one-click admin features for it; the app itself and public admin policy are unchanged."}
         hostname: {type: string, description: The primary hostname (D51).}
         hostnames:
           type: array
@@ -3771,11 +3822,12 @@ components:
       properties:
         application_defaults:
           type: object
-          required: [egress, lan_egress, admin_ui, mode, idle_timeout, exec_timeout, storage_allowance, memory_limit]
+          required: [egress, lan_egress, admin_ui, managed_access, mode, idle_timeout, exec_timeout, storage_allowance, memory_limit]
           properties:
             egress: {type: boolean, description: "D109; default true. Allows public internet destinations only."}
             lan_egress: {type: boolean, description: "D109; default false and remains subordinate to egress."}
             admin_ui: {type: boolean, description: "D109; default false for newly created apps."}
+            managed_access: {type: boolean, description: "D110; default true. Whether a newly created app gets the platform-managed PocketBase account. Snapshotted at creation; never changes existing apps."}
             mode: {$ref: "#/components/schemas/Mode", description: "D109; default on-demand."}
             idle_timeout: {type: integer, minimum: 1, maximum: 86400, default: 300}
             exec_timeout: {type: integer, minimum: 1, maximum: 600, default: 30}
@@ -3803,6 +3855,7 @@ components:
             egress: {type: boolean}
             lan_egress: {type: boolean}
             admin_ui: {type: boolean}
+            managed_access: {type: boolean}
             mode: {$ref: "#/components/schemas/Mode"}
             idle_timeout: {type: integer, minimum: 1, maximum: 86400}
             exec_timeout: {type: integer, minimum: 1, maximum: 600}

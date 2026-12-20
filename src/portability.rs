@@ -72,6 +72,8 @@ pub(crate) fn config_changes(
 ) -> Result<Vec<db::VarChange>, ApiError> {
     // D51: a hostname is never carried; hostnames are the destination's own.
     settings.remove("PLATFORM_HOSTNAME");
+    // D110: the managed-access choice travels with the app but is never a writable setting.
+    let managed = settings.remove(db::MANAGED_ACCESS_VAR);
     if let Some(security) = security {
         for (name, value) in [
             ("PLATFORM_ADMIN_UI", &security.admin_ui),
@@ -83,10 +85,33 @@ pub(crate) fn config_changes(
             }
         }
     }
-    settings
+    let mut changes = settings
         .into_iter()
         .map(|(name, value)| reserved_change(&name, &json!({"value": value})))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(value) = managed {
+        if !matches!(value.as_str(), "on" | "off") {
+            return Err(invalid("the archived managed access setting is invalid"));
+        }
+        changes.push(db::VarChange {
+            name: db::MANAGED_ACCESS_VAR.into(),
+            op: db::VarOp::Set {
+                plain_len: value.len(),
+                value: Some(value),
+                sealed: None,
+                secret: false,
+            },
+        });
+    }
+    Ok(changes)
+}
+
+/// D110: whether an archive's recorded choice leaves managed access on (the default).
+fn archived_managed_access(changes: &[db::VarChange]) -> bool {
+    !changes.iter().any(|c| {
+        c.name == db::MANAGED_ACCESS_VAR
+            && matches!(&c.op, db::VarOp::Set { value: Some(v), .. } if v == "off")
+    })
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -592,7 +617,15 @@ async fn import_app(
                 });
             }
         }
-        Some(crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, app.path()).await?)
+        // D110: an archive taken from an app with managed access off stays off.
+        if archived_managed_access(&changes) {
+            Some(
+                crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, app.path())
+                    .await?,
+            )
+        } else {
+            None
+        }
     };
     if let Some(mut su) = options.superuser {
         su.password.zeroize();
@@ -702,4 +735,36 @@ fn check_allowance(app: &Path, allowance: Option<u64>) -> Result<(), ApiError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_archived_managed_access_choice_is_carried_and_never_a_writable_setting() {
+        let settings = |v: &str| {
+            std::collections::BTreeMap::from([
+                ("PLATFORM_MODE".to_string(), "on-demand".to_string()),
+                (db::MANAGED_ACCESS_VAR.to_string(), v.to_string()),
+            ])
+        };
+        let off = config_changes(settings("off"), None).unwrap();
+        assert!(!archived_managed_access(&off));
+        let on = config_changes(settings("on"), None).unwrap();
+        assert!(archived_managed_access(&on));
+        // An archive that never recorded a choice is on, as every older app is.
+        let unset = config_changes(
+            std::collections::BTreeMap::from([(
+                "PLATFORM_MODE".to_string(),
+                "on-demand".to_string(),
+            )]),
+            None,
+        )
+        .unwrap();
+        assert!(archived_managed_access(&unset));
+        assert!(config_changes(settings("maybe"), None).is_err());
+        // The variables API goes through `reserved_change`, which still refuses the name.
+        assert!(reserved_change(db::MANAGED_ACCESS_VAR, &json!({"value": "off"})).is_err());
+    }
 }

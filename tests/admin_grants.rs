@@ -168,6 +168,51 @@ async fn admin_get(
 }
 
 #[tokio::test]
+async fn managed_access_off_refuses_to_mint_and_ends_live_grants() {
+    // D110: one-click admin needs the app's managed access.
+    let (h, s) = setup().await;
+    let path = mint(&h, &s, "notes").await;
+    assert!(redeem(&h, APP_HOST, &path).await.is_some());
+    let live = |h: &Harness| -> i64 {
+        h.p.db.with(|c| {
+            c.query_row(
+                "SELECT count(*) FROM admin_grants WHERE app_id='notes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(live(&h), 1);
+
+    let (st, _, b) = raw(
+        &h.shared,
+        "PUT",
+        MGMT,
+        "/api/v1/apps/notes/managed-access",
+        Some(BOOTSTRAP),
+        Some(("application/json", br#"{"enabled":false}"#.to_vec())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(live(&h), 0, "removal ends every outstanding grant");
+    let (st, _, b) = call(
+        &h.shared,
+        MGMT,
+        "POST",
+        "/api/v1/apps/notes/admin-access",
+        &s.write_headers(),
+    )
+    .await;
+    assert_eq!(
+        (st, code_of(&b)),
+        (StatusCode::CONFLICT, "managed_access_disabled")
+    );
+    // The other app is untouched.
+    assert!(!mint(&h, &s, "other").await.is_empty());
+}
+
+#[tokio::test]
 async fn only_a_host_dashboard_session_may_mint() {
     let (h, s) = setup().await;
     let url = "/api/v1/apps/notes/admin-access";

@@ -382,6 +382,82 @@ class Portability(unittest.TestCase):
                     pb.terminate()
                     pb.wait(5)
 
+    def test_managed_access_choice_survives_export_import_and_restore(self):
+        """D110: the choice travels with an archive's data, an import without data of an off
+        archive creates no managed account, and a restore cannot silently bring the account back."""
+        with Workdir() as root:
+            src = self.gateway(root / "source")
+            self.setup_notes(src)
+
+            def humans(gw, host):
+                self.assertEqual(gw.host(host)[0], 200)
+                s, _, auth = http(gw.port, "POST", "/api/collections/_superusers/auth-with-password", host,
+                                  {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual(s, 200, auth)
+                s, _, listed = http(gw.port, "GET", "/api/collections/_superusers/records", host,
+                                    headers={"Authorization": auth["token"]})
+                self.assertEqual(s, 200)
+                return len(listed["items"])
+
+            def newest_backup():
+                return src.api("GET", BACKUPS)[2]["backups"][0]["id"]
+
+            def access(enabled):
+                s, _, b = src.api("PUT", "/api/v1/apps/notes/managed-access", {"enabled": enabled})
+                self.assertEqual((s, b.get("managed_access")), (200, enabled), b)
+
+            self.assertEqual(export(src)[0], 200)
+            on_backup = newest_backup()
+            access(False)
+            s, _, off_blob = export(src)
+            self.assertEqual(s, 200)
+            off_backup = newest_backup()
+            self.assertEqual(humans(src, HOST), 1)
+            with zipfile.ZipFile(io.BytesIO(off_blob)) as z:
+                self.assertEqual(json.loads(z.read("backup.json"))["platform_settings"]["PLATFORM_MANAGED_ACCESS"], "off")
+
+            # Restoring data that holds the managed account into an app with access off is refused.
+            status, _, result = src.api("POST", "/api/v1/apps/notes/restores",
+                                        {"id": on_backup, "confirm": True, "data": True, "variables": True})
+            self.assertNotEqual(status, 200, result)
+            self.assertIn("managed access is off", json.dumps(result))
+            self.assertEqual(src.api("GET", "/api/v1/apps/notes")[2]["managed_access"], False)
+            self.assertEqual(humans(src, HOST), 1)
+            # A configuration-only restore leaves the app's own choice alone.
+            status, _, result = src.api("POST", "/api/v1/apps/notes/restores",
+                                        {"id": on_backup, "confirm": True, "data": False, "variables": True})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(src.api("GET", "/api/v1/apps/notes")[2]["managed_access"], False)
+            self.assertEqual(humans(src, HOST), 1)
+            # A backup taken while off restores off, even after access was created again.
+            access(True)
+            self.assertEqual(humans(src, HOST), 2)
+            status, _, result = src.api("POST", "/api/v1/apps/notes/restores",
+                                        {"id": off_backup, "confirm": True, "data": True, "variables": True})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(src.api("GET", "/api/v1/apps/notes")[2]["managed_access"], False)
+            self.assertEqual(humans(src, HOST), 1)
+            src.stop()
+
+            dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            for name, data in (("copy-data", True), ("copy-fresh", False)):
+                status, _, imported = import_app(dst, off_blob, id=name, data=data)
+                self.assertEqual(status, 201, imported)
+                self.assertEqual(imported["managed_access"], False)
+                with dst.db() as db:
+                    row = db.execute("SELECT 1 FROM delegated_admin WHERE app_id=?", (name,)).fetchone()
+                self.assertEqual(row is not None, data, "identity rows travel only with data")
+                self.assertEqual(dst.set_vars(name, {"NOTES_GREETING": {"value": "x"}, "PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
+                self.assertEqual(dst.activate(name, "1.0.0", DEST_KEY)[0], 200)
+                host = f"{name}.{DEST_BASE}"
+                if data:
+                    self.assertEqual(humans(dst, host), 1)
+                else:
+                    self.assertEqual(dst.host(host)[0], 200)
+                    s, _, b = dst.api("POST", f"/api/v1/apps/{name}/superusers",
+                                      {"email": "fresh@example.test", "password": "synthetic-superuser-pw-1"}, key=DEST_KEY)
+                    self.assertEqual(s, 201, b)
+
     def test_rejected_restores_clean_staging_and_preserve_sibling(self):
         with Workdir() as root:
             src = self.gateway(root / "source")

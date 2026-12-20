@@ -3812,6 +3812,86 @@
         }
       }
     },
+    "/api/v1/apps/{id}/managed-access": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "put": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "setManagedAccess",
+        "summary": "Create or remove the app's platform-managed PocketBase access (D110).",
+        "description": "Host only. `enabled: true` creates the managed superuser (new credentials, the settings key is kept) and then records the choice. `enabled: false` records the choice first, ends outstanding one-click admin grants, the stored sign-in handoff and managed mail (the relay credential is revoked and the app's SMTP settings are cleared when reachable; custom SMTP is untouched), then deletes only the managed superuser. Human superusers, app data and settings encryption are untouched and public admin policy is unchanged. Repeating a call finishes an interrupted one. The app's worker restarts once. A managed account whose credential was changed natively is left in place (`409 managed_identity_conflict`) while access stays off. While off, every operation that needs the account is `409 managed_access_disabled`.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The app, with its resulting `managed_access`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/admin-access": {
       "parameters": [
         {
@@ -3824,7 +3904,7 @@
         ],
         "operationId": "createAdminAccess",
         "summary": "Mint a one-time code that opens the app's native admin for a signed-in host (D76).",
-        "description": "Host scope through a dashboard session cookie only (with the CSRF token); a bearer key of any scope is `403 forbidden_scope`. Returns a gateway path to open on any hostname of that app. Redeeming it (`GET`, once, within `expires_in` seconds) sets a grant cookie scoped to that one hostname and opens the native admin. While the grant is live (30 minutes, never past the issuing session, and only while that session is neither expired nor idle) the app's native administration surface is reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Eligible apps attempt sign-in as the stored named superuser (D105), falling back to normal login. The PocketBase token can outlive the grant. The policy, other addresses and other apps are unchanged. The code is shown once, stored only as a hash, and never logged. An unknown app is `404 app_not_found`.\n",
+        "description": "Host scope through a dashboard session cookie only (with the CSRF token); a bearer key of any scope is `403 forbidden_scope`. Returns a gateway path to open on any hostname of that app. Redeeming it (`GET`, once, within `expires_in` seconds) sets a grant cookie scoped to that one hostname and opens the native admin. While the grant is live (30 minutes, never past the issuing session, and only while that session is neither expired nor idle) the app's native administration surface is reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Eligible apps attempt sign-in as the stored named superuser (D105), falling back to normal login. The PocketBase token can outlive the grant. The policy, other addresses and other apps are unchanged. The code is shown once, stored only as a hash, and never logged. An unknown app is `404 app_not_found`. With managed access off (D110) it is `409 managed_access_disabled`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -3836,6 +3916,9 @@
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "201": {
             "description": "Code minted; send `Cache-Control` no-store.",
             "content": {
@@ -5610,7 +5693,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime).",
         "content": {
           "application/json": {
             "schema": {
@@ -5993,6 +6076,10 @@
             "type": "string",
             "maxLength": 64,
             "description": "D84: the exact PocketBase version from `GET /api/v1/info` `pocketbase_versions`. Default: the newest (`pocketbase_version`). Anything else is `422 unsupported_runtime`. Open to every caller that may create apps."
+          },
+          "managed_access": {
+            "type": "boolean",
+            "description": "D110: whether the app gets the platform-managed PocketBase account. Default: the host application default. Host callers only; an app-creating key gets `403 forbidden_scope`. Off starts stock PocketBase with no managed account."
           }
         }
       },
@@ -6036,6 +6123,7 @@
           "hostnames",
           "created_at",
           "pocketbase",
+          "managed_access",
           "state",
           "staged_releases"
         ],
@@ -6051,6 +6139,10 @@
           "pocketbase": {
             "type": "string",
             "description": "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."
+          },
+          "managed_access": {
+            "type": "boolean",
+            "description": "D110: whether the platform holds a managed PocketBase account for the app. Off disables the platform's user, data, settings, superuser, managed-mail and one-click admin features for it; the app itself and public admin policy are unchanged."
           },
           "hostname": {
             "type": "string",
@@ -7451,6 +7543,7 @@
               "egress",
               "lan_egress",
               "admin_ui",
+              "managed_access",
               "mode",
               "idle_timeout",
               "exec_timeout",
@@ -7469,6 +7562,10 @@
               "admin_ui": {
                 "type": "boolean",
                 "description": "D109; default false for newly created apps."
+              },
+              "managed_access": {
+                "type": "boolean",
+                "description": "D110; default true. Whether a newly created app gets the platform-managed PocketBase account. Snapshotted at creation; never changes existing apps."
               },
               "mode": {
                 "$ref": "#/components/schemas/Mode",
@@ -7573,6 +7670,9 @@
                 "type": "boolean"
               },
               "admin_ui": {
+                "type": "boolean"
+              },
+              "managed_access": {
                 "type": "boolean"
               },
               "mode": {

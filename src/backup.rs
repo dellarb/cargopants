@@ -2541,6 +2541,11 @@ impl Platform {
                         c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                     db::save_restore_state(&tx, &idc, &before)?;
                     db::write_app_state(&tx, &idc, &next)?;
+                    // D110: access that ends with the restore takes its grants and mail with it.
+                    if db::state_managed_access_off(&next) && !db::state_managed_access_off(&before)
+                    {
+                        db::end_native_grants(&tx, &idc)?;
+                    }
                     tx.commit()
                 })
                 .await
@@ -3042,10 +3047,51 @@ impl Platform {
             .filter(|v| !want_variables && !crate::validate::is_reserved_prefix(&v.name))
             .cloned()
             .collect();
-        rows.extend(db::stored_vars(crate::portability::config_changes(
-            platform_settings,
-            req.security.as_ref(),
-        )?));
+        let mut configuration =
+            crate::portability::config_changes(platform_settings, req.security.as_ref())?;
+        // D110: managed access belongs to the data and its managed account. Restoring data
+        // brings the archive's choice with it (an archive that never recorded one is on); a
+        // restore that leaves the data alone leaves the choice alone.
+        let archived_on = !configuration.iter().any(|c| {
+            c.name == db::MANAGED_ACCESS_VAR
+                && matches!(&c.op, db::VarOp::Set { value: Some(v), .. } if v == "off")
+        });
+        let was_on = !previous
+            .variables
+            .iter()
+            .any(|v| v.name == db::MANAGED_ACCESS_VAR && v.value.as_deref() == Some("off"));
+        configuration.retain(|c| c.name != db::MANAGED_ACCESS_VAR);
+        if want_data {
+            if !was_on && archived_on && identity.is_some() {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "managed_access_disabled",
+                    "this backup holds the managed PocketBase account but managed access is off for this app; create managed access first so the restore cannot bring it back unnoticed",
+                ));
+            }
+            if !archived_on {
+                configuration.push(db::VarChange {
+                    name: db::MANAGED_ACCESS_VAR.into(),
+                    op: db::VarOp::Set {
+                        plain_len: 3,
+                        value: Some("off".into()),
+                        sealed: None,
+                        secret: false,
+                    },
+                });
+            }
+        } else if !was_on {
+            configuration.push(db::VarChange {
+                name: db::MANAGED_ACCESS_VAR.into(),
+                op: db::VarOp::Set {
+                    plain_len: 3,
+                    value: Some("off".into()),
+                    sealed: None,
+                    secret: false,
+                },
+            });
+        }
+        rows.extend(db::stored_vars(configuration));
         if want_variables {
             rows.extend(db::stored_vars(crate::portability::archive_changes(
                 self, id, variables,

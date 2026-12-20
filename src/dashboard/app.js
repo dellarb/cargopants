@@ -655,6 +655,17 @@
     }, hostname);
   }
 
+  /* D110: an app without managed access keeps its sections on screen with their controls
+   * disabled and this one linked note. A missing field (older server) counts as on. */
+  function productLabel() { return state.productName || "the platform"; }
+  function managedAccessOff(app) { return !!app && app.managed_access === false; }
+  function managedAccessNote(app) {
+    return el("p", { class: "muted small managed-access-note" },
+      "Enable managed access in ",
+      el("a", { href: tabHref(app.id, "settings") }, "App Settings"),
+      " to manage users and email from " + productLabel() + ".");
+  }
+
   /* D76: Open PocketBase Admin. A tab is opened synchronously (a popup blocker only
    * allows that inside the click), then pointed at the one-time grant path the server
    * mints; the grant opens the app's own /_/ on its hostname. The password prompt is
@@ -677,6 +688,10 @@
 
   function adminButton(app, label, className, children) {
     var button = el("button", { type: "button", class: className, title: label, "aria-label": label }, children);
+    if (managedAccessOff(app)) {
+      button.disabled = true;
+      button.title = "Enable managed access in App Settings to use one-click admin.";
+    }
     button.addEventListener("click", function () { openAdmin(app); });
     return button;
   }
@@ -1110,7 +1125,9 @@
       adminLink.hidden = !vis.visible;
       if (!vis.visible) return;
       adminLink.setAttribute("aria-label", "Open PocketBase Admin for " + id);
-      adminLink.title = "Open PocketBase Admin for " + id;
+      var off = managedAccessOff(row.app);
+      adminLink.disabled = off;
+      adminLink.title = off ? "Enable managed access in App Settings to use one-click admin." : "Open PocketBase Admin for " + id;
     }
 
     row.update = function (app, fresh) {
@@ -1211,9 +1228,15 @@
       { value: "disabled", label: "disabled" },
     ], "");
     var modeTouched = false;
+    var managedAccess = checkbox("Managed PocketBase access", true);
+    var managedAccessKnown = false;
     modeSelect.addEventListener("change", function () { modeTouched = true; });
     var hostDefaultsPromise = transport.request("/api/v1/host/settings").then(function (settings) {
       if (!modeTouched && settings.application_defaults && ["on-demand", "always-on", "disabled"].indexOf(settings.application_defaults.mode) >= 0) modeSelect.value = settings.application_defaults.mode;
+      if (settings.application_defaults && typeof settings.application_defaults.managed_access === "boolean") {
+        managedAccess.input.checked = settings.application_defaults.managed_access;
+        managedAccessKnown = true;
+      }
       return settings.application_defaults;
     }).catch(function () { return null; });
     var versions = (state.pocketbaseVersions || []).slice().reverse();
@@ -1234,6 +1257,7 @@
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
           field("Custom hostnames (optional)", hostInput, "Enter hostnames with DNS pointed to this server, separated by commas."),
           el("div", { class: "full" }, field("Mode", modeSelect)),
+          el("div", { class: "full" }, field("Managed access", managedAccess.label, "Lets " + productLabel() + " manage users, data and email; off starts stock PocketBase.")),
           versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
           el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
           field("Initial superuser password", pwInput, "Stored encrypted for PocketBase Admin access."),
@@ -1264,6 +1288,7 @@
         var payload = { id: idInput.value.trim() };
         if (modeSelect.value) payload.mode = modeSelect.value;
         if (versions.length) payload.pocketbase = pocketbaseSelect.value;
+        if (managedAccessKnown) payload.managed_access = managedAccess.input.checked;
         if (password) payload.superuser = { email: emailInput.value.trim(), password: password };
         var hostnames = splitHostnames(hostInput.value);
         if (hostnames.length) payload.hostnames = hostnames;
@@ -1406,6 +1431,20 @@
 
   function renderSuperusersTab(app, slot) {
     slot.classList.add("stack", "users-tab");
+    if (managedAccessOff(app)) {
+      /* D110: sections stay visible; every control is disabled behind one linked note. */
+      var disabledButton = function (label, kind) {
+        return el("button", { type: "button", class: "button small " + (kind || ""), disabled: true }, label);
+      };
+      slot.appendChild(el("div", { class: "card stack" },
+        el("h2", null, "Superusers"),
+        managedAccessNote(app),
+        el("div", { class: "toolbar superusers-toolbar" }, disabledButton("Create superuser", "primary"))));
+      slot.appendChild(el("section", { class: "card stack" },
+        el("h2", null, "Regular users"),
+        el("div", { class: "toolbar account-toolbar" }, disabledButton("Refresh"), disabledButton("Create user", "primary"))));
+      return;
+    }
     var base = "/api/v1/apps/" + encodeURIComponent(app.id) + "/pocketbase/superusers";
     var list = el("div");
     var page = 1;
@@ -1920,8 +1959,49 @@
     var settingsCard = el("div", { class: "card" });
     wrap.appendChild(settingsCard);
     renderPlatformSettings(app, settingsCard, data, alertSlot);
+    wrap.appendChild(buildManagedAccessCard(app, alertSlot));
     renderAppMailCard(app, wrap, alertSlot);
     wrap.appendChild(buildDangerZone(app));
+  }
+
+  /* D110: the app's managed PocketBase access, with the host-only action. The dialog says
+   * what will really change for this app, including host mail when it is on. */
+  function buildManagedAccessCard(app, alertSlot) {
+    var on = !managedAccessOff(app);
+    var card = el("div", { class: "card stack managed-access-card", "aria-label": "Managed access" },
+      el("h2", null, "Managed access"),
+      el("p", { class: "muted small" }, on
+        ? "On: " + productLabel() + " manages users, data, settings and email in this app with its own PocketBase account."
+        : "Off: PocketBase runs stock and " + productLabel() + " has no account in it."));
+    if (!isHostCaller()) return card;
+    var id = encodeURIComponent(app.id);
+    var button = el("button", { type: "button", class: "button" + (on ? " danger" : " primary") },
+      on ? "Remove managed access" : "Create managed access");
+    card.appendChild(el("div", { class: "form-actions" }, button));
+    button.addEventListener("click", async function () {
+      var mailOn = false;
+      if (on) {
+        try { mailOn = !!(await transport.request("/api/v1/apps/" + id + "/mail")).use_host_mail; } catch (err) { mailOn = false; }
+      }
+      var body = on
+        ? productLabel() + "'s account is deleted and one-click admin stops. Human superusers, app data, settings encryption and public admin access stay as they are. " +
+          (mailOn ? "Host mail is on and will be switched off: its credential is revoked and the app's SMTP settings are cleared. " : "Any SMTP settings you set in PocketBase stay as they are. ") +
+          "The app restarts once."
+        : productLabel() + " creates its own PocketBase account in " + app.id + ", which turns on one-click admin and user, data, settings and email controls. The app restarts once.";
+      confirmDialog({
+        title: (on ? "Remove" : "Create") + " managed access for " + app.id + "?",
+        body: body,
+        confirmLabel: on ? "Remove managed access" : "Create managed access",
+        danger: on,
+        action: async function () {
+          await transport.request("/api/v1/apps/" + id + "/managed-access", { method: "PUT", body: { enabled: !on } });
+          toast("success", on ? "Managed access removed." : "Managed access created.");
+        },
+      }).then(function (done) {
+        if (done) renderApp(app.id, "settings");
+      });
+    });
+    return card;
   }
 
   /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
@@ -4339,6 +4419,12 @@
     card.appendChild(el("div", { class: "table-wrap" }, table));
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save email settings");
     card.appendChild(el("div", { class: "form-actions" }, saveBtn));
+    if (managedAccessOff(app)) {
+      useIn.disabled = true;
+      nameIn.disabled = true;
+      saveBtn.disabled = true;
+      card.insertBefore(managedAccessNote(app), card.children[1]);
+    }
     saveBtn.addEventListener("click", async function () {
       var body = { use_host_mail: useIn.checked };
       if (useIn.checked) body.sender_name = nameIn.value.trim() === "" ? null : nameIn.value.trim();
@@ -4591,6 +4677,7 @@
       egress: checkbox("Outbound internet access", appDefaults.egress),
       lan_egress: checkbox("Private LAN access", appDefaults.lan_egress),
       admin_ui: checkbox("PocketBase admin UI", appDefaults.admin_ui),
+      managed_access: checkbox("Managed PocketBase access", appDefaults.managed_access !== false),
       mode: selectInput([{value:"on-demand",label:"On demand"},{value:"always-on",label:"Always on"},{value:"disabled",label:"Disabled"}], appDefaults.mode),
       idle_timeout: textInput({type:"number",value:String(appDefaults.idle_timeout)}),
       exec_timeout: textInput({type:"number",value:String(appDefaults.exec_timeout)}),
@@ -4646,9 +4733,10 @@
       "Where any other host with no app goes; blank shows a 404."));
     settingsTable.appendChild(el("tr", null, el("th", {colSpan:"3"}, "Application Defaults (new apps)")));
     Object.keys(defaults).forEach(function (key) {
-      var labels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"PocketBase admin UI",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
+      var labels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"PocketBase admin UI",managed_access:"Managed PocketBase access",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
       var node = defaults[key].label || defaults[key];
-      settingsTable.appendChild(hostRow(labels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null, "Applied to newly created apps. Existing app settings are unchanged."));
+      settingsTable.appendChild(hostRow(labels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null,
+        key === "managed_access" ? "Lets " + productLabel() + " manage users, data and email in new apps. Existing apps are unchanged." : "Applied to newly created apps. Existing app settings are unchanged."));
     });
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
@@ -4656,7 +4744,7 @@
       var patch = {};
       var nextDefaults = {
         egress: defaults.egress.input.checked, lan_egress: defaults.lan_egress.input.checked,
-        admin_ui: defaults.admin_ui.input.checked, mode: defaults.mode.value,
+        admin_ui: defaults.admin_ui.input.checked, managed_access: defaults.managed_access.input.checked, mode: defaults.mode.value,
         idle_timeout: Number(defaults.idle_timeout.value), exec_timeout: Number(defaults.exec_timeout.value),
         storage_allowance: defaults.storage_allowance.value.trim(), memory_limit: defaults.memory_limit.value.trim(),
       };

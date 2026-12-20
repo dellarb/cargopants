@@ -734,6 +734,17 @@ pub async fn put_app(
     get_app(p, id).await
 }
 
+/// D110: whether the app is opted in to host mail right now.
+pub(crate) async fn enabled_for(p: &Platform, id: &str) -> Result<bool, ApiError> {
+    let idc = id.to_owned();
+    Ok(p.db.run(move |c| enabled(c, &idc)).await?)
+}
+
+/// D110: end the relay's access for the app in memory (the row goes with the access change).
+pub(crate) fn drop_access(p: &Platform, id: &str) {
+    set_access(p, id, false);
+}
+
 fn set_access(p: &Platform, id: &str, on: bool) {
     if let Some(rt) = p.existing_runtime(id) {
         rt.mail_relay.store(on, Ordering::Release);
@@ -756,6 +767,7 @@ async fn enable_app(
     caller: &Caller,
     name: String,
 ) -> Result<(), ApiError> {
+    delegated::require_access(p, id).await?;
     let from = p
         .mail
         .shared
@@ -801,8 +813,17 @@ async fn enable_app(
 
 /// Turn the app's mail off: the relay credential goes first, so access ends even if the app
 /// cannot be reached to clear its SMTP settings.
-async fn disable_app(p: &Arc<Platform>, id: &str, caller: &Caller) -> Result<(), ApiError> {
+pub(crate) async fn disable_app(
+    p: &Arc<Platform>,
+    id: &str,
+    caller: &Caller,
+) -> Result<(), ApiError> {
     forget(p, id).await?;
+    // D110: with managed access off nothing can reach the app's settings; the credential is
+    // already gone, which is all host mail owes the app.
+    if delegated::require_access(p, id).await.is_err() {
+        return Ok(());
+    }
     delegated::settings_session(p, id, caller, |s| async move {
         let off = json!({"smtp": {"enabled": false, "host": "", "username": "", "password": ""}});
         s.call(Method::PATCH, "/api/settings", Some(off)).await?;
