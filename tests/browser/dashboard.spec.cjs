@@ -1213,7 +1213,7 @@ async function main() {
     assert.equal((await warn.innerText()).trim(), "", "no warning for the default STARTTLS mode");
     await page.getByLabel("SMTP encryption").selectOption("none");
     await warn.getByText("Cleartext SMTP").waitFor();
-    await page.getByLabel("SMTP username").fill("synthetic-user");
+    await page.getByRole("dialog").getByLabel("SMTP username").fill("synthetic-user");
     await warn.getByText("Authenticated plain SMTP is not recommended").waitFor();
     await page.getByLabel("SMTP encryption").selectOption("starttls");
     await page.waitForFunction(() => document.querySelector("[data-testid=smtp-plain-warning]").innerText.trim() === "");
@@ -1451,6 +1451,11 @@ async function main() {
     await remote.waitFor();
     assert.match(await remote.innerText(), /Manual/);
     assert.match(await rows.filter({ hasText: "Local ZIP" }).first().innerText(), /Scheduled/);
+    await page.getByRole("heading", { name: "Current applications" }).waitFor();
+    await page.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();
+    const group = page.locator("details[open]").filter({ hasText: "notes · 1 snapshot" });
+    assert.match(await group.innerText(), /https:\/\/manage\.example\.test/);
+    await group.getByRole("link", { name: "Manage backups" }).waitFor();
     for (const width of [1920, 390, 1280]) {
       await page.setViewportSize({ width, height: 800 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
@@ -1459,8 +1464,6 @@ async function main() {
     const download = page.waitForEvent("download");
     await remote.getByRole("button", { name: "Download" }).click();
     assert.equal(await (await download).failure(), null);
-    await page.getByRole("heading", { name: "Current applications" }).waitFor();
-    await page.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();
     await page.getByRole("button", { name: "Recover app…" }).click();
     await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).waitFor();
     assert.match(await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).innerText(), /notes/);
