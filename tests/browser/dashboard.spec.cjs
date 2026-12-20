@@ -287,8 +287,8 @@ async function main() {
     await page.getByRole("heading", { name: "Host" }).waitFor();
     // Host settings are one neat table: a row per variable, with its value and
     // a one-sentence detail beside its name.
-    await page.locator(".host-settings-table").getByRole("columnheader", { name: "Variable" }).waitFor();
-    await page.locator(".host-settings-table").getByRole("columnheader", { name: "Details" }).waitFor();
+    await page.locator(".host-settings-table").first().getByRole("columnheader", { name: "Variable" }).waitFor();
+    await page.locator(".host-settings-table").first().getByRole("columnheader", { name: "Details" }).waitFor();
     const hostNames = ["Base domain", "Max apps running", "Min host storage free", "Max app request size", "Log max size per app", "Log retention", "Sleep apps with scheduled jobs", "Unknown app redirect", "Unknown host redirect"];
     const details = [];
     for (const name of hostNames) {

@@ -4789,14 +4789,21 @@
       "Where a name under the base domain with no app goes; blank shows a 404."));
     settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,
       "Where any other host with no app goes; blank shows a 404."));
-    settingsTable.appendChild(el("tr", null, el("th", {colSpan:"3"}, "Application Defaults (new apps)")));
+    // Application defaults are a sub-section with their own border and table.
+    var defaultsTable = el("table", { class: "host-settings-table app-defaults-table" },
+      el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
+    var defaultLabels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"Expose PocketBase admin UI on application host",managed_access:"Managed PocketBase access",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
     Object.keys(defaults).forEach(function (key) {
-      var labels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"PocketBase admin UI",managed_access:"Managed PocketBase access",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
       var node = defaults[key].label || defaults[key];
-      settingsTable.appendChild(hostRow(labels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null,
-        key === "managed_access" ? "Lets " + productLabel() + " manage users, data and email in new apps. Existing apps are unchanged." : "Applied to newly created apps. Existing app settings are unchanged."));
+      var details = key === "managed_access" ? "Lets " + productLabel() + " manage users, data and email in new apps. Existing apps are unchanged."
+        : key === "admin_ui" ? "If off, you can still open it from the app's page in the " + productLabel() + " management console."
+        : "Applied to newly created apps. Existing app settings are unchanged.";
+      defaultsTable.appendChild(hostRow(defaultLabels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null, details));
     });
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
+    settingsCard.appendChild(el("section", { class: "app-defaults" },
+      el("h3", null, "Application defaults (new apps)"),
+      el("div", { class: "table-wrap" }, defaultsTable)));
     settingsCard.appendChild(el("div", { class: "form-actions" }, saveBtn));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
