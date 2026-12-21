@@ -2,20 +2,30 @@
 //! (docs/naming.md). Everything else derives from these constants. The literal
 //! title may appear in this file and nowhere else in the code.
 
-pub const PRODUCT_NAME: &str = "Esky";
-pub const BINARY_NAME: &str = "esky";
-/// Sandbox launcher executable, derived from `BINARY_NAME`.
-pub const LAUNCHER_NAME: &str = concat!("esky", "-launcher");
+pub const PRODUCT_NAME: &str = "Cargo Pants";
+/// Gateway executable basename: neutral, not product-derived (`gateway`).
+pub const BINARY_NAME: &str = "gateway";
+/// D115: the branded process title (`PR_SET_NAME`), the `--version` product
+/// line and the prefix of generated managed-identity emails. Independent of
+/// the neutral executable name above.
+pub const PROCESS_TITLE: &str = "cargopants";
+/// Sandbox launcher executable, derived from `PROCESS_TITLE`.
+pub const LAUNCHER_NAME: &str = concat!("cargopants", "-launcher");
 /// Operator environment variable prefix; variables are `<ENV_PREFIX>_NAME`.
-pub const ENV_PREFIX: &str = "ESKY";
-pub const IMAGE_NAME: &str = "esky";
+pub const ENV_PREFIX: &str = "CARGOPANTS";
+/// Local image name; the Compose files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime`.
+pub const IMAGE_NAME: &str = "cargopants";
 /// Generated API keys look like `<KEY_TOKEN_PREFIX>_<43 base64url chars>`.
-pub const KEY_TOKEN_PREFIX: &str = "esky";
-pub const SESSION_COOKIE_SECURE: &str = "__Host-esky_session";
-pub const SESSION_COOKIE_INSECURE: &str = "esky_session";
+pub const KEY_TOKEN_PREFIX: &str = "cargopants";
+/// D115: keys issued under a previous working title keep authenticating (lookup
+/// is by hash) and keep being redacted from logs. Only new tokens use the
+/// current prefix.
+pub const LEGACY_KEY_TOKEN_PREFIXES: &[&str] = &["esky"];
+pub const SESSION_COOKIE_SECURE: &str = "__Host-cargopants_session";
+pub const SESSION_COOKIE_INSECURE: &str = "cargopants_session";
 /// D76: the host's native-admin grant cookie on an app hostname.
-pub const ADMIN_GRANT_COOKIE_SECURE: &str = "__Host-esky_admin_grant";
-pub const ADMIN_GRANT_COOKIE_INSECURE: &str = "esky_admin_grant";
+pub const ADMIN_GRANT_COOKIE_SECURE: &str = "__Host-cargopants_admin_grant";
+pub const ADMIN_GRANT_COOKIE_INSECURE: &str = "cargopants_admin_grant";
 /// D105: gateway-only path on an app hostname where a live D76 grant
 /// is exchanged, once, for a normal refreshable native superuser session in the stock UI.
 pub const ADMIN_HANDOFF_PATH: &str = "/_/handoff/start";
@@ -68,6 +78,7 @@ pub fn render_names() -> String {
     let rows = [
         ("PRODUCT_NAME", PRODUCT_NAME),
         ("BINARY_NAME", BINARY_NAME),
+        ("PROCESS_TITLE", PROCESS_TITLE),
         ("LAUNCHER_NAME", LAUNCHER_NAME),
         ("ENV_PREFIX", ENV_PREFIX),
         ("IMAGE_NAME", IMAGE_NAME),
@@ -97,8 +108,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launcher_name_derives_from_binary_name() {
-        assert_eq!(LAUNCHER_NAME, format!("{BINARY_NAME}-launcher"));
+    fn launcher_name_derives_from_process_title() {
+        assert_eq!(LAUNCHER_NAME, format!("{PROCESS_TITLE}-launcher"));
+    }
+
+    #[test]
+    fn legacy_prefix_differs_from_current() {
+        assert!(!LEGACY_KEY_TOKEN_PREFIXES.contains(&KEY_TOKEN_PREFIX));
     }
 
     #[test]

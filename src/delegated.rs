@@ -105,7 +105,7 @@ impl Identity {
             id,
             email: format!(
                 "{}-managed-{}@{}",
-                crate::naming::BINARY_NAME,
+                crate::naming::PROCESS_TITLE,
                 crypto::random_hex::<16>(),
                 crate::naming::MANAGED_IDENTITY_DOMAIN
             ),
@@ -2124,7 +2124,7 @@ mod tests {
         );
     }
 
-    // D74: a generated identity is `<BINARY_NAME>-managed-<32 hex>@<domain>`, a 15
+    // D74: a generated identity is `<PROCESS_TITLE>-managed-<32 hex>@<domain>`, a 15
     // character native record ID, and never repeats another identity's values.
     #[test]
     fn generated_identity_has_the_managed_email_shape() {
@@ -2134,7 +2134,7 @@ mod tests {
             .strip_suffix(&format!("@{}", crate::naming::MANAGED_IDENTITY_DOMAIN))
             .expect("managed domain");
         let suffix = local
-            .strip_prefix(&format!("{}-managed-", crate::naming::BINARY_NAME))
+            .strip_prefix(&format!("{}-managed-", crate::naming::PROCESS_TITLE))
             .expect("managed prefix");
         assert_eq!(suffix.len(), 32);
         assert!(

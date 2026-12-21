@@ -281,13 +281,30 @@ pub(crate) fn without_paths(text: &str) -> String {
     out
 }
 
-/// `<KEY_TOKEN_PREFIX>_` followed by token characters (D4): never kept in a log.
+/// `<KEY_TOKEN_PREFIX>_` or any legacy prefix followed by token characters (D4):
+/// never kept in a log. D115: keys issued before a rename keep being redacted.
 fn redact_key_tokens(text: &str) -> String {
-    let marker = format!("{}_", crate::naming::KEY_TOKEN_PREFIX);
+    let mut markers: Vec<String> = vec![format!("{}_", crate::naming::KEY_TOKEN_PREFIX)];
+    for prefix in crate::naming::LEGACY_KEY_TOKEN_PREFIXES {
+        markers.push(format!("{prefix}_"));
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(i) = rest.find(&marker) {
-        let after = &rest[i + marker.len()..];
+    loop {
+        // Redact the earliest-occurring marker first so an overlapping match
+        // cannot hide one of the others.
+        let mut found: Option<(usize, usize)> = None;
+        for marker in &markers {
+            if let Some(i) = rest.find(marker.as_str())
+                && found.is_none_or(|(fi, _)| i < fi)
+            {
+                found = Some((i, marker.len()));
+            }
+        }
+        let Some((i, marker_len)) = found else {
+            break;
+        };
+        let after = &rest[i + marker_len..];
         let n = after
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
             .unwrap_or(after.len());
@@ -297,7 +314,7 @@ fn redact_key_tokens(text: &str) -> String {
             out.push_str("[redacted]");
             rest = &after[n..];
         } else {
-            out.push_str(&rest[..i + marker.len()]);
+            out.push_str(&rest[..i + marker_len]);
             rest = after;
         }
     }
@@ -2987,6 +3004,20 @@ mod tests {
         );
         assert_eq!(broker_failure(Some(&starting)), None);
         assert_eq!(broker_failure(Some(&ready)), None);
+    }
+
+    #[test]
+    fn key_tokens_are_redacted_for_current_and_legacy_prefixes() {
+        let body = "a".repeat(43);
+        let current = format!("{}_{}", crate::naming::KEY_TOKEN_PREFIX, body);
+        let legacy = format!("{}_{}", crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0], body);
+        // D115: both prefixes are masked, and short non-tokens are left alone.
+        let got = redact(&format!("old {legacy} mid {current} end"));
+        assert_eq!(got, "old [redacted] mid [redacted] end");
+        assert_eq!(
+            redact(&format!("{}_short", crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0])),
+            format!("{}_short", crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0])
+        );
     }
 
     #[test]

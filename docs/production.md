@@ -132,7 +132,7 @@ unattended (CI, a disposable test host, a fresh VPS):
 | `MANAGEMENT_HOST` | *(required)* | Dedicated management hostname. |
 | `PLATFORM_DATA_PATH` | `./data` | Host data directory bind-mounted at `/data`. |
 | `PLATFORM_DATA_UID` / `PLATFORM_DATA_GID` | `10001` | Host owner the quickstart tries for a data directory it creates itself, and the owner it warns about (see user namespaces below). `docker compose up` on its own initializes a missing/empty directory to the in-container `10001:10001` regardless. |
-| `PLATFORM_IMAGE` | `platform:runtime` | Image reference for the single platform service. The default is the locally built tag; for a registry install set it to the published reference (see Registry-image installs below). |
+| `PLATFORM_IMAGE` | `cargopants:runtime` | Image reference for the single platform service. The default is the locally built tag; for a registry install set it to the published reference (see Registry-image installs below). |
 | `PLATFORM_ENV_FILE` | `.env` | Env file with the management hostname and (first boot only) the bootstrap key. |
 | `PLATFORM_HTTP_PORT` | `8080` | Host loopback port the container publishes. |
 | `PLATFORM_MEM_LIMIT`, `PLATFORM_CPUS`, `PLATFORM_PIDS_LIMIT` | see Resource limits | Passed through to Compose interpolation. |
@@ -268,7 +268,7 @@ container for one mitigation (D49).
 ### Registry-image installs (no build)
 
 The Compose files take the image reference from `PLATFORM_IMAGE`
-(default `platform:runtime`, the locally built tag) for the single
+(default `cargopants:runtime`, the locally built tag) for the single
 platform service. To install from a published registry image instead
 of building, copy the standalone production file to the deployment
 directory, point `PLATFORM_IMAGE` at the published reference, and
@@ -280,7 +280,7 @@ mkdir -p /srv/platform && cd /srv/platform
 cp </path/to/checkout>/compose.production.yaml .
 export PLATFORM_IMAGE=<registry>/<image>:<tag>
 # In the copied file, delete these three lines under platform (leave
-# its image: ${PLATFORM_IMAGE:-platform:runtime} line):
+# its image: ${PLATFORM_IMAGE:-cargopants:runtime} line):
 #     build:
 #       context: .
 #       target: runtime

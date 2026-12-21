@@ -12,7 +12,7 @@ with Docker, Compose 2.24+ and OpenSSL. For local browser access, add
 
 ```sh
 docker compose build
-prefix=$(docker run --rm platform:runtime names | sed -n 's/^ENV_PREFIX=//p')
+prefix=$(docker run --rm cargopants:runtime names | sed -n 's/^ENV_PREFIX=//p')
 (umask 077
  echo "${prefix}_MANAGEMENT_HOST=manage.example.test" > .env
  echo "${prefix}_MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env
@@ -24,7 +24,7 @@ Open [the dashboard](http://manage.example.test:8080/) and sign in with the
 management key on the second line of `.env` (copy only the value).
 Choose **Apps → New app** to create `notes`, then [deploy the sample app](examples/README.md#deploy-from-the-dashboard).
 
-[Compose](compose.yaml) builds the local `platform:runtime` image and mounts
+[Compose](compose.yaml) builds the local `cargopants:runtime` image and mounts
 `./data` at `/data`. Keep both `./data` and the private `.env` across restarts.
 
 **Local HTTP only.** The gateway listens on `127.0.0.1:8080` on the host and

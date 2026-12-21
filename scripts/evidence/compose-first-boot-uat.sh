@@ -89,12 +89,12 @@ root_cat() { # DIR FILE: print FILE (only the gateway can read private files)
 
 # --- Image + env file -------------------------------------------------------
 if [ -z "$IMAGE" ]; then
-  docker build -q -t platform:runtime --target runtime . >"$T/build.log" 2>&1 \
+  docker build -q -t cargopants:runtime --target runtime . >"$T/build.log" 2>&1 \
     || { tail -20 "$T/build.log" >&2; die "runtime image build failed"; }
-  image_name=$(docker run --rm --entrypoint /usr/local/bin/gateway platform:runtime names | sed -n 's/^IMAGE_NAME=//p')
+  image_name=$(docker run --rm --entrypoint /usr/local/bin/gateway cargopants:runtime names | sed -n 's/^IMAGE_NAME=//p')
   [ -n "$image_name" ] || die "no IMAGE_NAME from gateway names"
   IMAGE="${image_name}:runtime"
-  docker tag platform:runtime "$IMAGE" || die "tagging $IMAGE failed"
+  docker tag cargopants:runtime "$IMAGE" || die "tagging $IMAGE failed"
 fi
 echo "PASS image: $IMAGE (native bootstrap is in the gateway binary)"
 prefix=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names | sed -n 's/^ENV_PREFIX=//p')
@@ -171,7 +171,7 @@ for line in open(src):
     out.append(line)
 text = "".join(out)
 assert "\n    build:" not in text, "build block survived the registry transform"
-assert text.count("image: ${PLATFORM_IMAGE:-platform:runtime}") == 1
+assert text.count("image: ${PLATFORM_IMAGE:-cargopants:runtime}") == 1
 assert "data-init" not in text, "initializer service survived"
 open(dst, "w").write(text)
 PY

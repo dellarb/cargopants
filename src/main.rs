@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::{net::TcpListener, sync::watch};
 
 fn set_process_title() {
-    let name = std::ffi::CString::new(naming::BINARY_NAME).expect("no NUL");
+    let name = std::ffi::CString::new(naming::PROCESS_TITLE).expect("no NUL");
     unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr() as libc::c_ulong, 0, 0, 0) };
 }
 

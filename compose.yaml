@@ -3,7 +3,7 @@ services:
     build:
       context: .
       target: runtime
-    image: ${PLATFORM_IMAGE:-platform:runtime}
+    image: ${PLATFORM_IMAGE:-cargopants:runtime}
     # Operator settings and credentials come from the optional env file
     # (mode 0600, default .env; PLATFORM_ENV_FILE to change it). Never put a
     # key value in this checked-in file. The two operator credentials

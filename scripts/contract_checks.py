@@ -218,7 +218,8 @@ def tracked_files():
         for directory, subdirs, files in os.walk(ROOT):
             subdirs[:] = [d for d in subdirs if d not in {".git", "__pycache__"}
                           and not (Path(directory) == ROOT and
-                                   (d in {"build", "data", "target"} or d.startswith("target-")))]
+                                   (d in {"build", "data", "target", ".scratch"}
+                                    or d.startswith("target-")))]
             names.extend((Path(directory) / f).relative_to(ROOT).as_posix()
                          for f in files if f != ".env" and not f.endswith(".pyc"))
     return [ROOT / f for f in names if (ROOT / f).is_file()]

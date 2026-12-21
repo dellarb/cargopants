@@ -3759,7 +3759,7 @@ components:
         - type: object
           required: [token]
           properties:
-            token: {type: string, description: Shown once. `<KEY_TOKEN_PREFIX>_` + 43 base64url chars.}
+            token: {type: string, description: "Shown once. `<KEY_TOKEN_PREFIX>_` + 43 base64url chars (D115: tokens issued under an earlier prefix keep authenticating)."}
     KeyChange:
       type: object
       additionalProperties: false

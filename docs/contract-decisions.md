@@ -101,7 +101,9 @@ no second auth system and makes lockout through the API impossible.
 ### D4 — Keys: format, storage, expiry and management authority
 
 - Generated token: `<KEY_TOKEN_PREFIX>_` + 43 chars base64url (32 random
-  bytes from the OS CSPRNG). Shown only in the create response.
+  bytes from the OS CSPRNG). Shown only in the create response. D115: tokens
+  issued under an earlier title prefix (`LEGACY_KEY_TOKEN_PREFIXES`) remain
+  valid and redacted; only newly generated tokens use the current prefix.
 - Stored: `sha256(token)` (unique index), name, scope, app ID, created, expires,
   revoked, last-used (coarse, ≤ 1 write/min). High-entropy tokens make a
   fast hash sufficient; lookup is by hash.
@@ -3198,12 +3200,13 @@ operator and to an agent.
 ### D75 — The managed identity's email names the platform
 
 **Choice.** A generated managed PocketBase identity (D42, D70) uses the email
-address `<BINARY_NAME>-managed-<32 lowercase hex chars>@<MANAGED_IDENTITY_DOMAIN>`,
-i.e. `esky-managed-…@platform.invalid` under the current working title. Before this
-it was `managed-<32 hex>@platform.invalid`, which said nothing about who created the
-account when an operator or agent meets the row in a native `_superusers` list.
+address `<PROCESS_TITLE>-managed-<32 lowercase hex chars>@<MANAGED_IDENTITY_DOMAIN>`.
+Before this it was `managed-<32 hex>@platform.invalid`, which said nothing about who
+created the account when an operator or agent meets the row in a native `_superusers`
+list. D115: the prefix follows `PROCESS_TITLE`, not the neutral gateway executable
+name (`BINARY_NAME`).
 
-- **Derived, never spelled.** The local-part prefix is `BINARY_NAME` and the domain is
+- **Derived, never spelled.** The local-part prefix is `PROCESS_TITLE` and the domain is
   the fixed-spec constant `MANAGED_IDENTITY_DOMAIN`, both in the naming module
   (`docs/naming.md`), so a rename of the product carries the prefix and no file but
   the naming table spells the title.
@@ -4060,3 +4063,39 @@ connection, request and response failures.
 
 **Not silent.** The `app.pocketbase_delegation` log entry gains a `reason` field
 whenever the operation was refused with one, so the app log shows why.
+
+### D115 — Product rename and the dev-host cutover (extends D4, D74, D75)
+
+The working title changes (the current name and every value below are in
+`docs/naming.md`). Only product-derived surfaces change; every name fixed by
+the spec stays (`PLATFORM_*`, `platform.db`, `platform.key`, the app and
+backup layout, app hostnames, `/api/v1`).
+
+- **Renamed constants** (`docs/naming.md`, `src/naming.rs`): `PRODUCT_NAME`,
+  `ENV_PREFIX`, `IMAGE_NAME`, `KEY_TOKEN_PREFIX`, the four session and
+  admin-grant cookie names, and the launcher (`<PROCESS_TITLE>-launcher`).
+  `BINARY_NAME` stays the neutral gateway executable (and Compose healthcheck
+  target); the new `PROCESS_TITLE` carries the branded process title
+  (`PR_SET_NAME`), the `--version` product line and the D75 managed-identity
+  email prefix.
+- **Image reference:** `IMAGE_NAME` is the local image name; both Compose
+  files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime`. `IMAGE_NAME`
+  alone does not control Compose; the `image:` line in `compose.yaml` and
+  `compose.production.yaml` is edited with it.
+- **Old keys stay valid.** New tokens use `<KEY_TOKEN_PREFIX>_`; tokens issued
+  under an earlier prefix (`LEGACY_KEY_TOKEN_PREFIXES`) continue to
+  authenticate because lookup is by SHA-256 and the prefix is only a shape
+  hint (D4). Log redaction masks both the current and every legacy prefix
+  (D31). The D75 managed-identity email format is unchanged in shape; existing
+  stored emails stay as stored.
+- **No env alias.** The operator environment prefix is `ENV_PREFIX`
+  (`CARGOPANTS_`); the previous prefix's variables are unknown and ignored
+  (startup errors only on known suffixes of the current prefix), so the env
+  file is renamed with its image. The derived app-facing
+  `<ENV>_PUBLIC_URL_PRIMARY` follows the prefix (D72). New cookie names require
+  one dashboard sign-in and reopen any in-flight admin handoff (D10, D76, D105).
+- **Rehearsal before rollout:** restart an existing-data copy on a disposable
+  dev host with the renamed env file and unchanged values; verify old and new
+  keys authenticate, dashboard login works, existing apps and data are intact,
+  and no archive or path changes. Repo rename, image publication and live-host
+  cutover remain under explicit operator approval.

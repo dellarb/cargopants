@@ -16,6 +16,14 @@ symbolic names below, never the literal values.
   module, and the image/Compose name in packaging (which reads it from the
   same place). `tests/test_contract.py::test_naming_rule`, run through
   `scripts/check.sh`, enforces this.
+- D115: the neutral gateway executable (`BINARY_NAME`, `gateway`) and the
+  branded process title (`PROCESS_TITLE`, `cargopants`) are separate constants.
+  The process title, the `--version` product line and generated managed
+  identity emails derive from `PROCESS_TITLE`; keys issued under an earlier
+  title prefix (`LEGACY_KEY_TOKEN_PREFIXES`) keep authenticating and keep
+  being redacted, because lookup is by SHA-256 and the prefix is only a shape
+  hint. No `ESKY_` environment alias exists: old variables are unknown and
+  ignored by the new gateway, so an env file moves with its image.
 - Docs write operator variables as `<ENV>_NAME` (e.g. `<ENV>_BOOTSTRAP_KEY`).
   The served skill doc and OpenAPI description are rendered with the real
   prefix substituted at build time from the constant; the checked-in sources
@@ -25,21 +33,23 @@ symbolic names below, never the literal values.
 
 | Constant | Current value | Used for | Fixed by |
 | --- | --- | --- | --- |
-| `PRODUCT_NAME` | `Esky` | Display name in `/api/v1/info`, dashboard title, log banner | Contract set |
-| `BINARY_NAME` | `esky` | Gateway executable name, process title | Contract set |
-| `LAUNCHER_NAME` | `${BINARY_NAME}-launcher` | Sandbox launcher executable (derived) | Contract set |
-| `ENV_PREFIX` (`<ENV>`) | `ESKY` | Operator env vars `<ENV>_*` (table below) | Contract set |
-| `IMAGE_NAME` | `esky` | Local image / Compose service name | Contract set |
-| `KEY_TOKEN_PREFIX` | `esky` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
-| `SESSION_COOKIE_SECURE` | `__Host-esky_session` | Dashboard session cookie (secure mode) | D10 |
-| `SESSION_COOKIE_INSECURE` | `esky_session` | Dashboard session cookie (plain-HTTP local mode) | D10 |
-| `ADMIN_GRANT_COOKIE_SECURE` | `__Host-esky_admin_grant` | Native-admin grant cookie on an app hostname (secure mode) | D76 |
-| `ADMIN_GRANT_COOKIE_INSECURE` | `esky_admin_grant` | Native-admin grant cookie (plain-HTTP local mode) | D76 |
+| `PRODUCT_NAME` | `Cargo Pants` | Display name in `/api/v1/info`, dashboard title, log banner | Contract set |
+| `BINARY_NAME` | `gateway` | Gateway executable basename (neutral, not product-derived) | Contract set |
+| `PROCESS_TITLE` | `cargopants` | Branded process title (`PR_SET_NAME`), `--version` product line, managed-identity email prefix (D115) | Contract set |
+| `LAUNCHER_NAME` | `${PROCESS_TITLE}-launcher` | Sandbox launcher executable (derived) | Contract set |
+| `ENV_PREFIX` (`<ENV>`) | `CARGOPANTS` | Operator env vars `<ENV>_*` (table below) | Contract set |
+| `IMAGE_NAME` | `cargopants` | Local image name; the Compose files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime` | Contract set |
+| `KEY_TOKEN_PREFIX` | `cargopants` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
+| `LEGACY_KEY_TOKEN_PREFIXES` | `esky` | Earlier title prefixes still authenticating and redacted (D115) | D4, D115 |
+| `SESSION_COOKIE_SECURE` | `__Host-cargopants_session` | Dashboard session cookie (secure mode) | D10 |
+| `SESSION_COOKIE_INSECURE` | `cargopants_session` | Dashboard session cookie (plain-HTTP local mode) | D10 |
+| `ADMIN_GRANT_COOKIE_SECURE` | `__Host-cargopants_admin_grant` | Native-admin grant cookie on an app hostname (secure mode) | D76 |
+| `ADMIN_GRANT_COOKIE_INSECURE` | `cargopants_admin_grant` | Native-admin grant cookie (plain-HTTP local mode) | D76 |
 | `SKILL_NAME` | `pocketbase-hosting` | `name:` in `/SKILL.md` front matter (neutral, not product-derived) | Contract set |
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
 | `MANIFEST_FILE` | `manifest.json` | Release manifest at archive root | Spec (fixed) |
 | `RESERVED_VAR_PREFIX` | `PLATFORM_` | Reserved app-variable prefix (platform settings) | Spec (fixed) |
-| `MANAGED_IDENTITY_DOMAIN` | `platform.invalid` | Domain of every app's generated managed PocketBase identity, `<BINARY_NAME>-managed-<32 hex>@<domain>` (D42, D70, D75) | Spec (fixed) |
+| `MANAGED_IDENTITY_DOMAIN` | `platform.invalid` | Domain of every app's generated managed PocketBase identity, `<PROCESS_TITLE>-managed-<32 hex>@<domain>` (D42, D70, D75, D115) | Spec (fixed) |
 | `WORKER_ADDRESS_HEADER` | `Remote-Address` | Gateway-owned header that carries the resolved client address to a worker (D43) | D43 |
 | `ENCRYPTION_KEY_FILE` | `platform.key` | Generated secret-encryption key under the data dir (mode `0600`, D12) | D12 |
 | `BACKUP_DIR` | `backups` | The platform's private backup directory under the data dir (`<data>/backups/<app>/<trigger>/<id>.zip`, D59) | D59 |
