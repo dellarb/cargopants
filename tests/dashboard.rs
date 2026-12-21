@@ -64,6 +64,14 @@ async fn dashboard_is_served_on_the_management_host_with_locked_down_headers() {
     assert!(body.contains("/assets/api.js"), "{body}");
     assert!(body.contains("/assets/app.js"), "{body}");
     assert!(body.contains("/assets/config.js"), "{body}");
+    assert!(
+        body.contains("src=\"/assets/brand/mark-dark.svg\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("name=\"theme-color\" content=\"#27272A\""),
+        "{body}"
+    );
     // No credentials, inventory or config in the anonymous shell.
     assert!(!body.contains(BOOTSTRAP), "shell must not embed a key");
 
@@ -106,6 +114,8 @@ async fn dashboard_is_served_on_the_management_host_with_locked_down_headers() {
     let (_, _, manifest) = get_text(&h.shared, MGMT, "/assets/brand/site.webmanifest").await;
     let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
     assert_eq!(manifest["name"], naming::PRODUCT_NAME);
+    assert_eq!(manifest["theme_color"], "#27272A");
+    assert_eq!(manifest["background_color"], "#27272A");
 
     // Unknown assets keep the one JSON error shape; writes to the shell are 405.
     let (s, _, b) = raw(&h.shared, "GET", MGMT, "/assets/nope.js", None, None).await;

@@ -1,18 +1,22 @@
 :root {
-  --cp-deep-teal: #053B3E;
-  --cp-turquoise: #008C95;
-  --cp-outback-orange: #FF7900;
-  --cp-khaki: #D4A253;
-  --cp-sand: #FBE8CA;
-  --cp-font: Inter, system-ui, sans-serif;
-  --cp-surface: #FFF6E8;
-  --cp-text: #053B3E;
-  --cp-primary: #053B3E;
-  --cp-accent: #FF7900;
+  --cp-header: #27272A;
+  --cp-accent: #FF6900;
+  --cp-active: #C2410C;
+  --cp-canvas: #F6F7F9;
+  --cp-surface: #FFFFFF;
+  --cp-text: #18181B;
+  --cp-muted: #52525B;
+  --cp-border: #E4E4E7;
+  --cp-primary: #27272A;
+  --cp-on-primary: #FFFFFF;
 }
 [data-theme="dark"] {
-  --cp-surface: #053B3E;
-  --cp-text: #FFF6E8;
-  --cp-primary: #AEE5E1;
-  --cp-accent: #FF7900;
+  --cp-canvas: #18181B;
+  --cp-surface: #27272A;
+  --cp-text: #FAFAFA;
+  --cp-muted: #D4D4D8;
+  --cp-border: #45454B;
+  --cp-primary: #FAFAFA;
+  --cp-on-primary: #27272A;
+  --cp-active: #FF903D;
 }

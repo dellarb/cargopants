@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="Cargo Pants: a pocket for every app"></p>
+<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="CargoPants: a pocket for every app"></p>
 
 # Self-hosted PocketBase
 

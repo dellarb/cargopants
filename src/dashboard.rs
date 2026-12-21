@@ -100,8 +100,8 @@ fn manifest() -> String {
         "short_name": PRODUCT_NAME,
         "start_url": DASHBOARD_PATH,
         "display": "standalone",
-        "theme_color": "#053B3E",
-        "background_color": "#053B3E",
+        "theme_color": "#27272A",
+        "background_color": "#27272A",
         "icons": [
             icon("favicon-192.png", 192, "any"),
             icon("favicon-512.png", 512, "any"),

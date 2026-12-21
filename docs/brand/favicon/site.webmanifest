@@ -1,6 +1,6 @@
 {
-  "name": "CargoPants",
-  "short_name": "CargoPants",
+  "name": "Cargo Pants",
+  "short_name": "Cargo Pants",
   "icons": [
     {
       "src": "favicon-192.png",
@@ -25,7 +25,7 @@
       "purpose": "maskable"
     }
   ],
-  "theme_color": "#053B3E",
-  "background_color": "#053B3E",
+  "theme_color": "#27272A",
+  "background_color": "#27272A",
   "display": "standalone"
 }

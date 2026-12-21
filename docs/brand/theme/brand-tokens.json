@@ -1,32 +1,26 @@
 {
-  "name": "CargoPants",
-  "tagline": "A pocket for every app.",
-  "descriptor": "Self-hosted application platform for PocketBase.",
-  "colors": {
-    "deep-teal": "#053B3E",
-    "turquoise": "#008C95",
-    "outback-orange": "#FF7900",
-    "khaki": "#D4A253",
-    "sand": "#FBE8CA"
+  "light": {
+    "header": "#27272A",
+    "accent": "#FF6900",
+    "active": "#C2410C",
+    "canvas": "#F6F7F9",
+    "surface": "#FFFFFF",
+    "text": "#18181B",
+    "muted": "#52525B",
+    "border": "#E4E4E7",
+    "primary": "#27272A",
+    "on-primary": "#FFFFFF"
   },
-  "typography": {
-    "family": "Inter",
-    "fallback": "system-ui, sans-serif",
-    "headingWeight": 700,
-    "bodyWeight": 400
-  },
-  "semantic": {
-    "light": {
-      "surface": "#FFF6E8",
-      "text": "#053B3E",
-      "primary": "#053B3E",
-      "accent": "#FF7900"
-    },
-    "dark": {
-      "surface": "#053B3E",
-      "text": "#FFF6E8",
-      "primary": "#AEE5E1",
-      "accent": "#FF7900"
-    }
+  "dark": {
+    "header": "#27272A",
+    "accent": "#FF6900",
+    "active": "#FF903D",
+    "canvas": "#18181B",
+    "surface": "#27272A",
+    "text": "#FAFAFA",
+    "muted": "#D4D4D8",
+    "border": "#45454B",
+    "primary": "#FAFAFA",
+    "on-primary": "#27272A"
   }
 }

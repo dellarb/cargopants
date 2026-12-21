@@ -1,39 +1,16 @@
-# CargoPants brand assets
+# CargoPants · Graphite & Orange
+A pocket for every app.
 
-**A pocket for every app.**  
-Self-hosted application platform for PocketBase.
+Use logos/svg/horizontal-dark.svg on a graphite navigation bar. Use horizontal-light.svg on white. Light and dark describe the intended surface. All logos except the solid variants are transparent. The mono versions use cutouts. Wordmarks are outlined Inter.
 
-The marks are editable vector redraws of the approved concept. The vector outback illustration is a simplified interpretation, not a pixel-identical trace. The approved reference board is included unchanged.
+Use icons/svg/avatar-square-graphite.svg for a rounded tile, icons/svg/avatar-round-graphite.svg for a circle and full-bleed for platforms that crop their own avatars. The transparent pants work on either theme.
 
-| Use | Recommended file |
-|---|---|
-| App header on light surfaces | logos/svg/horizontal-light.svg |
-| App header on dark surfaces | logos/svg/horizontal-dark.svg |
-| Login / splash screen | logos/svg/stacked-light.svg (or dark) |
-| Compact mark | logos/svg/mark-light.svg (or dark) |
-| Square avatar | icons/png/avatar-square-teal-512.png |
-| Round avatar | icons/png/avatar-round-teal-512.png |
-| Browser favicon | favicon/favicon.svg and favicon/favicon.ico |
-| Apple touch icon | favicon/apple-touch-icon.png |
-| PWA icons | favicon/site.webmanifest and PNG files |
-| GitHub README | marketing/readme-banner.svg or .png |
-| Social sharing | marketing/social-card.png |
+Copy favicon/ together. The browser tab uses a simplified silhouette with larger pocket gaps. Use favicon.svg and favicon.ico for tabs, apple-touch-icon.png for iOS and site.webmanifest for PWA installation.
 
-## Variants
+Use white navigation text, orange active indicators and graphite buttons on the light theme. Reserve orange for accents. The darker active token is for text on white. Import theme/brand.css and apply data-theme="dark" for dark mode.
 
-- Light and dark refer to the surface the transparent artwork is designed for.
-- Mono-dark and mono-white are single-color alternatives.
-- Solid variants intentionally include a background.
-- Round avatars and rounded squares have transparent corners. Transparent icon variants have no tile.
-- PNGs are rendered natively from SVGs with alpha transparency rather than upscaled from a raster source.
-- SVG wordmarks are outlined Inter glyphs, requiring no installed font.
-- The favicon reduces stitching detail for small-size readability.
-- Use the palette and CSS theme tokens in theme/. Orange is best reserved for accents rather than small text.
+Marketing artwork retains the outback and server illustration. The dashboard uses the trousers alone.
 
-## Principles
+The dashboard embeds a curated subset from `src/dashboard/brand/`. Its stylesheet follows the system colour preference automatically, and the header stays graphite in both themes. The management API continues to supply the product name.
 
-Use the compact pocket/database mark inside the application. Reserve the landscape for marketing, documentation and README artwork. Preserve proportions and clear space. Do not introduce a CP monogram.
-
-The dashboard embeds a curated subset from `src/dashboard/brand/` (D117); this folder is the full source set for docs, the README and sharing.
-
-The pre-rendered logo and avatar PNG sizes are not copied here; render them from the SVGs, or take them from the original brand archive.
+For the repository, only SVG sources for logos and avatars are tracked; production favicon and marketing PNG exports are included.
