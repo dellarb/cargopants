@@ -1382,8 +1382,9 @@ async function main() {
     const dialog = page.getByRole("dialog");
     assert.equal(await dialog.getByLabel(/^Variables/).isChecked(), true, "variables default on");
     assert.equal(await dialog.getByLabel(/^Data/).isChecked(), true, "data default on");
-    assert.equal(await dialog.getByLabel("Download when done").isChecked(), true);
+    assert.equal(await dialog.getByLabel("Download when done").isChecked(), false, "download is off by default");
     assert.match(await dialog.innerText(), /Archives are unencrypted/);
+    await dialog.getByLabel("Download when done").check();
     const downloadPromise = page.waitForEvent("download");
     await dialog.getByRole("button", { name: "Create backup" }).click();
     const download = await downloadPromise;
@@ -1479,7 +1480,6 @@ async function main() {
     await page.getByRole("heading", { name: "Other applications" }).waitFor();
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("button", { name: "Create backup" }).click();
-    await dialog.getByLabel("Download when done").uncheck();
     await dialog.getByRole("button", { name: "Create backup" }).click();
     await page.locator(".backup-table").getByText("Remote Restic").waitFor();
     await page.goto(baseUrl + "/#/backups");

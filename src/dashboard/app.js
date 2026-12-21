@@ -1317,6 +1317,7 @@
     var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
     var modal = formDialog({
       title: "Create app",
+      confirmDiscard: true,
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
@@ -1404,6 +1405,7 @@
     var suPw = textInput({ type: "password", autocomplete: "new-password", placeholder: "optional superuser password (8–71 chars)" });
     var modal = formDialog({
       title: snapshot ? "Recover an app from Remote Restic" : "Import an app archive",
+      confirmDiscard: true,
       saveLabel: "Import app",
       busyLabel: "Importing…",
       nodes: [
@@ -2500,7 +2502,7 @@
       var variables = checkbox("Variables — every ordinary and secret value", true);
       var data = checkbox("Data — pb_data: PocketBase databases and local uploads", true);
       var notes = textInput({ maxlength: 500, placeholder: "optional" });
-      var dl = checkbox("Download when done", true);
+      var dl = checkbox("Download when done", false);
       formDialog({
         title: "Create backup",
         saveLabel: "Create backup",
@@ -2800,6 +2802,7 @@
       el("div", { class: "stack" }, autoBox.label, field("Apps", picker.node), field("Backups retained per app", keep, "Older deploy backups are removed after a new one is verified.")));
     formDialog({
       title: "Backup settings",
+      confirmDiscard: true,
       saveLabel: "Save settings",
       nodes: [storageSection, deploySection],
       action: async function () {
@@ -2982,6 +2985,7 @@
       var enabled = switchLine("Enabled", s ? s.enabled : true);
       formDialog({
         title: s ? "Edit schedule" : "Add schedule",
+        confirmDiscard: true,
         saveLabel: s ? "Save schedule" : "Add schedule",
         nodes: [
           field("Name", name),
@@ -3143,6 +3147,7 @@
       notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
       var modal = formDialog({
         title: "Upload release",
+        confirmDiscard: true,
         saveLabel: "Upload archive",
         busyLabel: "Uploading…",
         nodes: [
@@ -4471,6 +4476,8 @@
   }
 
   /* Generic modal with arbitrary content and an async save. */
+  /* Single-step forms close at once on Cancel, Esc or a backdrop click. Only complex flows
+   * (`confirmDiscard: true`) ask before throwing away typed edits. */
   function formDialog(opts) {
     closeModal();
     var errorSlot = el("div", null);
@@ -4503,7 +4510,7 @@
     }
     function close(skipped) {
       if (busy || prompting) return;
-      if (!skipped && formDialogDirty(controlState)) {
+      if (!skipped && opts.confirmDiscard && formDialogDirty(controlState)) {
         prompting = true;
         guardDiscard(opts.title, backdrop, function (discard) {
           prompting = false;
@@ -4761,6 +4768,7 @@
       var events = eventPicker(cfg[type] ? connectorEvents(cfg, type) : []);
       formDialog({
         title: (cfg[type] ? "Edit " : "Add ") + meta.short,
+        confirmDiscard: true,
         nodes: form.nodes.concat(events.nodes),
         saveLabel: "Save notification settings",
         action: async function () {
