@@ -42,10 +42,15 @@ def sha_file(path):
 # (the same value upstream's checksums.txt publishes), not of the extracted binary.
 for version, digests in lock["versions"].items():
     digest = digests[arch]
-    cached = f"/ctx/build/{arch}/runtimes/{version}/pocketbase"
+    cached = f"/ctx/{arch}/runtimes/{version}/pocketbase"
     out = f"/out/{version}/pocketbase"
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    if os.path.isfile(cached) and sha_file(cached) == digest:
+    # The host fetcher (scripts/fetch-pocketbase.sh) writes the zip's SHA-256 beside the
+    # extracted binary as .sha256 and has already verified it. Compare that marker to the lock
+    # digest; hashing the extracted binary can never match, which forced a re-download each build.
+    marker = f"/ctx/{arch}/runtimes/{version}/.sha256"
+    marked = os.path.isfile(marker) and open(marker).read().strip() == digest
+    if os.path.isfile(cached) and (marked or sha_file(cached) == digest):
         with open(cached, "rb") as src, open(out, "wb") as dst:
             while chunk := src.read(1 << 20):
                 dst.write(chunk)
