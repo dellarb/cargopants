@@ -56,6 +56,10 @@ pub const DASHBOARD_CONFIG_SCRIPT_PATH: &str = "/assets/config.js";
 pub const DASHBOARD_SCRIPT_PATH: &str = "/assets/app.js";
 pub const DASHBOARD_API_SCRIPT_PATH: &str = "/assets/api.js";
 pub const DASHBOARD_STYLE_PATH: &str = "/assets/app.css";
+/// D117: brand images, favicons and the generated web manifest live under this prefix.
+pub const DASHBOARD_BRAND_PREFIX: &str = "/assets/brand/";
+/// D117: browsers ask for `/favicon.ico` unprompted; it serves the same icon.
+pub const DASHBOARD_FAVICON_PATH: &str = "/favicon.ico";
 pub const CONTAINER_UID: u32 = 10001;
 
 /// D72/D116: the worker environment variable that publishes the app's primary public

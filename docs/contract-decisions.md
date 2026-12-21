@@ -4127,3 +4127,28 @@ stays launcher-controlled (D11) in any spelling.
 - **Scripts and tests** read bare names (`gateway names` no longer prints an
   `ENV_PREFIX`); the e2e harness keeps an `env_name()` helper that returns the
   bare name.
+
+### D117 — Brand assets in the dashboard and docs (extends D10, D115)
+
+The dashboard carries the brand identity: logo, favicon, web manifest and palette.
+
+- **Embedded subset.** `src/dashboard/brand/` holds the mark and stacked logo
+  (light and dark), the favicon (SVG, ICO), the Apple touch icon and the 192/512
+  and maskable PNGs. They are embedded in the binary and served from the
+  management host only, under `DASHBOARD_BRAND_PREFIX`; `/favicon.ico` serves
+  the same icon. They are documents like the other dashboard assets: no data,
+  no grant, not part of the OpenAPI contract, same CSP and `no-store` headers.
+- **Manifest from the constants.** `site.webmanifest` is generated at serve time
+  and takes its `name` and `short_name` from `PRODUCT_NAME`; no manifest file
+  repeats the name. The logo artwork is outlined glyphs and cannot be templated;
+  a rename replaces the files in `src/dashboard/brand/` and `docs/brand/`.
+- **Light and dark.** The header mark and the sign-in logo switch with
+  `prefers-color-scheme` (`<picture>`), the same signal the stylesheet uses. The
+  product name text beside the header mark still comes from `/api/v1/info`.
+- **Palette.** The dashboard colours follow the brand tokens: deep teal ink,
+  sand surfaces, a darkened turquoise accent in light mode (text contrast) and
+  light teal in dark mode. Orange is reserved for the active-tab underline. Inter
+  is listed first in the font stack and used when installed; it is not bundled.
+- **Docs.** `docs/brand/` is the full brand set (logos, icons, marketing art,
+  theme tokens) used by the README and sharing; the reference concept board is
+  not copied.

@@ -1,0 +1,18 @@
+:root {
+  --cp-deep-teal: #053B3E;
+  --cp-turquoise: #008C95;
+  --cp-outback-orange: #FF7900;
+  --cp-khaki: #D4A253;
+  --cp-sand: #FBE8CA;
+  --cp-font: Inter, system-ui, sans-serif;
+  --cp-surface: #FFF6E8;
+  --cp-text: #053B3E;
+  --cp-primary: #053B3E;
+  --cp-accent: #FF7900;
+}
+[data-theme="dark"] {
+  --cp-surface: #053B3E;
+  --cp-text: #FFF6E8;
+  --cp-primary: #AEE5E1;
+  --cp-accent: #FF7900;
+}

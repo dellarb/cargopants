@@ -768,13 +768,21 @@
 
   /* ---------- Login ---------- */
 
+  // D117: the stacked logo already carries the wordmark; the dark source follows the
+  // same prefers-color-scheme the stylesheet uses.
+  function brandLogo(name) {
+    var dark = el("source", { media: "(prefers-color-scheme: dark)", srcset: "/assets/brand/stacked-dark.svg" });
+    var img = el("img", { src: "/assets/brand/stacked-light.svg", alt: name || "Management", width: "640", height: "268" });
+    return el("picture", { class: "login-logo" }, dark, img);
+  }
+
   function renderLogin(message, retryLogout) {
     closeModal();
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
     var card = el("div", { class: "card agent-entry" });
     card.appendChild(
-      el("div", { class: "brand" }, el("span", { class: "brand-mark", "aria-hidden": "true" }), el("span", null, state.productName || "Management"))
+      brandLogo(state.productName)
     );
     card.appendChild(el("h1", null, "Sign in to the dashboard"));
     if (transport.mode === "session") {

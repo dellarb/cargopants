@@ -62,6 +62,7 @@ symbolic names below, never the literal values.
 | `CONTAINER_UID` | `10001` | Non-root runtime UID/GID (the gateway's early bootstrap drops to this pair and verifies it before serving) | Contract set (spike baseline) |
 | `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | D10 |
 | `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | D10 |
+| `DASHBOARD_BRAND_PREFIX` / `DASHBOARD_FAVICON_PATH` | `/assets/brand/`, `/favicon.ico` | Brand images, favicons and the generated web manifest (its name is `PRODUCT_NAME`) | D117 |
 
 ## Operator environment variables
 

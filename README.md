@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="Cargo Pants: a pocket for every app"></p>
+
 # Self-hosted PocketBase
 
 **Run multiple stock PocketBase apps on one server with one Docker container.**

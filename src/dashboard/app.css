@@ -1,20 +1,20 @@
-/* Management dashboard styles: dependency-free, system fonts, responsive.
-   Layout tokens only; brand identity comes from /api/v1/info at runtime. */
+/* Management dashboard styles: dependency-free, responsive. Palette and type follow the
+   brand tokens (D117); the product name itself comes from /api/v1/info at runtime. */
 
 :root {
   color-scheme: light;
-  --bg: #f5f6f8;
-  --panel: #ffffff;
-  --sunken: #f0f2f5;
-  --ink: #141820;
-  --ink-2: #303845;
-  --muted: #5b6573;
-  --line: #e2e5ea;
-  --line-strong: #cdd2da;
-  --accent: #2456c4;
-  --accent-hover: #1d47a6;
+  --bg: #fbf3e6;
+  --panel: #fffdf8;
+  --sunken: #f4ead8;
+  --ink: #053b3e;
+  --ink-2: #1f5558;
+  --muted: #4d6a6c;
+  --line: #e7dcc6;
+  --line-strong: #d4c4a6;
+  --accent: #00717a;
+  --accent-hover: #005961;
   --accent-ink: #ffffff;
-  --accent-soft: #e9effb;
+  --accent-soft: #dff0ee;
   --ok: #17703a;
   --ok-bg: #e6f4eb;
   --ok-dot: #22a352;
@@ -24,10 +24,10 @@
   --bad: #b8232b;
   --bad-bg: #fcebeb;
   --bad-dot: #dc3a42;
-  --neutral-bg: #eef0f3;
-  --chart-1: #2456c4;
-  --chart-2: #1f9e8f;
-  --chart-3: #d99214;
+  --neutral-bg: #f1e8d6;
+  --chart-1: #00717a;
+  --chart-2: #d4a253;
+  --chart-3: #ff7900;
   --radius: 14px;
   --radius-sm: 8px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 3px 10px -4px rgba(16, 24, 40, 0.08);
@@ -41,18 +41,18 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #0e1116;
-    --panel: #161a21;
-    --sunken: #1c2129;
-    --ink: #e8ebf0;
-    --ink-2: #c9cfd8;
-    --muted: #98a2b0;
-    --line: #262c36;
-    --line-strong: #353d4a;
-    --accent: #7ea6f6;
-    --accent-hover: #9dbcf8;
-    --accent-ink: #0b1221;
-    --accent-soft: #1b2740;
+    --bg: #042c2f;
+    --panel: #053b3e;
+    --sunken: #06464a;
+    --ink: #fff6e8;
+    --ink-2: #eadfca;
+    --muted: #a9c5c3;
+    --line: #0d5357;
+    --line-strong: #17696d;
+    --accent: #aee5e1;
+    --accent-hover: #c9f1ee;
+    --accent-ink: #042c2f;
+    --accent-soft: #0a4f53;
     --ok: #7fd19b;
     --ok-bg: #15301f;
     --ok-dot: #3fbf6a;
@@ -62,10 +62,10 @@
     --bad: #f4908f;
     --bad-bg: #3a1719;
     --bad-dot: #ec5a5f;
-    --neutral-bg: #222833;
-    --chart-1: #7ea6f6;
-    --chart-2: #4cc3b3;
-    --chart-3: #e0a53a;
+    --neutral-bg: #0a4a4e;
+    --chart-1: #aee5e1;
+    --chart-2: #d4a253;
+    --chart-3: #ff7900;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
   }
@@ -79,7 +79,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 0.9375rem;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -131,11 +131,8 @@ ul { padding-left: 1.2rem; }
   display: flex; align-items: center; gap: 0.55rem;
   font-weight: 650; letter-spacing: -0.01em; white-space: nowrap;
 }
-.brand-mark {
-  width: 1.1rem; height: 1.1rem; border-radius: 5px; flex: none;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 70%, #8fd3ff), var(--accent) 60%);
-  box-shadow: inset 0 -0.3rem 0 rgba(0, 0, 0, 0.14), 0 1px 2px rgba(16, 24, 40, 0.2);
-}
+.brand-mark { display: flex; flex: none; }
+.brand-mark img { height: 1.75rem; width: auto; display: block; }
 .topnav { display: flex; gap: 0.25rem; align-self: stretch; }
 .topnav a {
   display: flex; align-items: center;
@@ -146,7 +143,7 @@ ul { padding-left: 1.2rem; }
 .topnav a[aria-current="page"] { color: var(--ink); }
 .topnav a[aria-current="page"]::after {
   content: ""; position: absolute; left: 0.75rem; right: 0.75rem; bottom: -1px;
-  height: 2px; border-radius: 2px; background: var(--accent);
+  height: 2px; border-radius: 2px; background: #ff7900;
 }
 .session-box {
   margin-left: auto; display: flex; align-items: center; gap: 0.75rem; min-width: 0;
@@ -802,7 +799,7 @@ details.card > div > p:first-child { margin-top: 0; }
 .tabs a[aria-current="page"] { color: var(--ink); }
 .tabs a[aria-current="page"]::after {
   content: ""; position: absolute; left: 0.8rem; right: 0.8rem; bottom: -1px;
-  height: 2px; border-radius: 2px; background: var(--accent);
+  height: 2px; border-radius: 2px; background: #ff7900;
 }
 .tabs a:first-child[aria-current="page"]::after { left: 0.25rem; }
 
@@ -934,7 +931,8 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 /* --- Login --- */
 .login-wrap { max-width: 26rem; margin: 12vh auto 0; padding: 0 0 3rem; }
 .login-wrap .card { padding: 2rem; box-shadow: var(--shadow-pop); }
-.login-wrap .brand { margin-bottom: 1.5rem; }
+.login-logo { display: block; margin-bottom: 1.25rem; }
+.login-logo img { display: block; width: 100%; max-width: 15rem; height: auto; margin: 0 auto; }
 .login-wrap h1 { font-size: 1.375rem; margin-bottom: 0.4rem; }
 .login-wrap form { margin-top: 1.25rem; }
 .login-wrap form .button.primary { width: 100%; }

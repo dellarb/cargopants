@@ -5,6 +5,9 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Brand in the dashboard and docs (D117).** The dashboard shows the logo, favicon, touch icon and
+  web manifest, and uses the brand palette in light and dark. The README and `docs/brand/` carry the
+  full brand set.
 - **Dashboard no longer trips PocketBase's sign-in rate limit (D114).** The managed superuser
   token is reused for up to five minutes instead of signing in on every operation, a PocketBase
   429 is reported as `rate_limited` with `Retry-After`, and the app log records why an

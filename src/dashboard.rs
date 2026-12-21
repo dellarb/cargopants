@@ -9,8 +9,9 @@
 //! the session endpoints themselves are implemented server-side.
 
 use crate::naming::{
-    DASHBOARD_API_SCRIPT_PATH, DASHBOARD_CONFIG_SCRIPT_PATH, DASHBOARD_PATH, DASHBOARD_SCRIPT_PATH,
-    DASHBOARD_STYLE_PATH,
+    DASHBOARD_API_SCRIPT_PATH, DASHBOARD_BRAND_PREFIX, DASHBOARD_CONFIG_SCRIPT_PATH,
+    DASHBOARD_FAVICON_PATH, DASHBOARD_PATH, DASHBOARD_SCRIPT_PATH, DASHBOARD_STYLE_PATH,
+    PRODUCT_NAME,
 };
 use axum::{
     Router,
@@ -25,6 +26,92 @@ const APP_CSS: &str = include_str!("dashboard/app.css");
 const API_JS: &str = include_str!("dashboard/api.js");
 const APP_JS: &str = include_str!("dashboard/app.js");
 
+/// D117: the brand images served under `DASHBOARD_BRAND_PREFIX` (file name, media type, bytes).
+const BRAND_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "mark-light.svg",
+        "image/svg+xml",
+        include_bytes!("dashboard/brand/mark-light.svg"),
+    ),
+    (
+        "mark-dark.svg",
+        "image/svg+xml",
+        include_bytes!("dashboard/brand/mark-dark.svg"),
+    ),
+    (
+        "stacked-light.svg",
+        "image/svg+xml",
+        include_bytes!("dashboard/brand/stacked-light.svg"),
+    ),
+    (
+        "stacked-dark.svg",
+        "image/svg+xml",
+        include_bytes!("dashboard/brand/stacked-dark.svg"),
+    ),
+    (
+        "favicon.svg",
+        "image/svg+xml",
+        include_bytes!("dashboard/brand/favicon.svg"),
+    ),
+    (
+        "favicon.ico",
+        "image/x-icon",
+        include_bytes!("dashboard/brand/favicon.ico"),
+    ),
+    (
+        "apple-touch-icon.png",
+        "image/png",
+        include_bytes!("dashboard/brand/apple-touch-icon.png"),
+    ),
+    (
+        "favicon-192.png",
+        "image/png",
+        include_bytes!("dashboard/brand/favicon-192.png"),
+    ),
+    (
+        "favicon-512.png",
+        "image/png",
+        include_bytes!("dashboard/brand/favicon-512.png"),
+    ),
+    (
+        "maskable-192.png",
+        "image/png",
+        include_bytes!("dashboard/brand/maskable-192.png"),
+    ),
+    (
+        "maskable-512.png",
+        "image/png",
+        include_bytes!("dashboard/brand/maskable-512.png"),
+    ),
+];
+
+/// D117: the web manifest takes its name from the naming constants, never a literal.
+fn manifest() -> String {
+    let icon = |file: &str, size: u32, purpose: &str| {
+        serde_json::json!({
+            "src": format!("{DASHBOARD_BRAND_PREFIX}{file}"),
+            "sizes": format!("{size}x{size}"),
+            "type": "image/png",
+            "purpose": purpose,
+        })
+    };
+    serde_json::json!({
+        "name": PRODUCT_NAME,
+        "short_name": PRODUCT_NAME,
+        "start_url": DASHBOARD_PATH,
+        "display": "standalone",
+        "theme_color": "#053B3E",
+        "background_color": "#053B3E",
+        "icons": [
+            icon("favicon-192.png", 192, "any"),
+            icon("favicon-512.png", 512, "any"),
+            icon("maskable-192.png", 192, "maskable"),
+            icon("maskable-512.png", 512, "maskable"),
+        ],
+    })
+    .to_string()
+}
+
 /// A tight policy for a same-origin, dependency-free single-page app: code and styles
 /// only from this origin, connections only to this origin, no framing or plugins.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
@@ -32,7 +119,11 @@ img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
 form-action 'self'; frame-ancestors 'none'";
 
 fn asset(content_type: &'static str, body: &'static str) -> Response {
-    let mut resp = axum::response::Response::new(axum::body::Body::from(body));
+    asset_bytes(content_type, axum::body::Body::from(body))
+}
+
+fn asset_bytes(content_type: &'static str, body: axum::body::Body) -> Response {
+    let mut resp = axum::response::Response::new(body);
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(
@@ -55,7 +146,24 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 
 /// Attach the dashboard routes to the management router (before its JSON fallback).
 pub fn attach(router: Router) -> Router {
+    let mut router = router;
+    for &(file, content_type, bytes) in BRAND_ASSETS {
+        let serve = move || async move { asset_bytes(content_type, axum::body::Body::from(bytes)) };
+        router = router.route(&format!("{DASHBOARD_BRAND_PREFIX}{file}"), get(serve));
+        if file == "favicon.ico" {
+            router = router.route(DASHBOARD_FAVICON_PATH, get(serve));
+        }
+    }
     router
+        .route(
+            &format!("{DASHBOARD_BRAND_PREFIX}site.webmanifest"),
+            get(|| async {
+                asset_bytes(
+                    "application/manifest+json",
+                    axum::body::Body::from(manifest()),
+                )
+            }),
+        )
         .route(
             DASHBOARD_PATH,
             get(|| async { asset("text/html; charset=utf-8", INDEX_HTML) }),

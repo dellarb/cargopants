@@ -86,6 +86,27 @@ async fn dashboard_is_served_on_the_management_host_with_locked_down_headers() {
         );
     }
 
+    // D117: brand images, the favicon and the generated manifest are served too.
+    for (path, ct) in [
+        ("/assets/brand/mark-light.svg", "image/svg+xml"),
+        ("/assets/brand/stacked-dark.svg", "image/svg+xml"),
+        ("/assets/brand/favicon.svg", "image/svg+xml"),
+        ("/assets/brand/apple-touch-icon.png", "image/png"),
+        ("/assets/brand/maskable-512.png", "image/png"),
+        (naming::DASHBOARD_FAVICON_PATH, "image/x-icon"),
+        (
+            "/assets/brand/site.webmanifest",
+            "application/manifest+json",
+        ),
+    ] {
+        let (s, headers, _) = get_text(&h.shared, MGMT, path).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+        assert_eq!(headers["content-type"], ct, "{path}");
+    }
+    let (_, _, manifest) = get_text(&h.shared, MGMT, "/assets/brand/site.webmanifest").await;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest["name"], naming::PRODUCT_NAME);
+
     // Unknown assets keep the one JSON error shape; writes to the shell are 405.
     let (s, _, b) = raw(&h.shared, "GET", MGMT, "/assets/nope.js", None, None).await;
     assert_eq!((s, code_of(&b)), (StatusCode::NOT_FOUND, "not_found"));

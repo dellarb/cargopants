@@ -13,6 +13,7 @@ Start with the [local Compose quick start](../README.md#quick-start), then
 | [Backups](production.md#local-backups-d59) | Local ZIP, [Remote Restic](production.md#remote-restic-d106), scheduling, downloads and [fresh-host recovery](production.md#recover-an-app-on-a-fresh-host) |
 | [Threat model](threat-model.md) | What separates apps and what they share |
 | [Configuration names](naming.md) | Environment variables and naming defaults |
+| [Brand assets](brand/README.md) | Logos, icons, favicons and theme tokens |
 
 ## Deploy and automate
 
