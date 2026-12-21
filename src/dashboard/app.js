@@ -667,7 +667,7 @@
   function updateShell() {
     topbarEl.hidden = !state.authenticated;
     if (state.productName) {
-      productEl.textContent = state.productName + " dashboard";
+      productEl.textContent = state.productName;
       document.title = state.productName + " — management dashboard";
     }
     if (state.authenticated && state.caller) {
