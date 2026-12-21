@@ -482,7 +482,9 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .backup-actions { white-space: nowrap; }
 .backup-actions .button + .button { margin-left: 0.35rem; }
 .backup-table td, .backup-table th { padding-block: 0.35rem; }
-.backup-table td:nth-child(2), .backup-table td:nth-child(4), .backup-table td:nth-child(5) { white-space: nowrap; }
+.backup-table td:nth-child(2), .backup-table td:nth-child(3), .backup-table td:nth-child(4), .backup-table td:nth-child(5), .backup-table td:nth-child(6) { white-space: nowrap; }
+@media (max-width: 640px) { .backup-table td { white-space: normal; } }
+.backup-location { white-space: nowrap; }
 
 .backup-contents, .backup-table td:nth-child(1) { white-space: nowrap; }
 .backup-contents .badge + .badge { margin-left: 0.3rem; }

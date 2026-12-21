@@ -1416,7 +1416,9 @@ async function main() {
     await page.locator(".toast.success").filter({ hasText: /1 backed up/ }).waitFor({ timeout: 60000 });
     const history = page.locator(".backup-table tbody tr").first();
     await history.waitFor();
-    assert.match(await history.innerText(), /notes[\s\S]*Scheduled[\s\S]*Nightly/);
+    assert.match(await history.innerText(), /notes[\s\S]*Scheduled[\s\S]*Local ZIP[\s\S]*Nightly/);
+    assert.match(await history.locator("td").nth(2).innerText(), /^Scheduled$/);
+    assert.match(await history.locator("td").nth(3).innerText(), /^Local ZIP$/);
     await page.getByText(/^Total backup storage:/).waitFor();
     await page.getByRole("radiogroup", { name: "Filter by type" }).getByLabel("Manual", { exact: true }).check();
     await page.getByText("No backups match.").waitFor();
@@ -1468,6 +1470,7 @@ async function main() {
     const remote = rows.filter({ hasText: "Remote Restic" });
     await remote.waitFor();
     assert.match(await remote.innerText(), /Manual/);
+    assert.match(await remote.locator("td").nth(3).innerText(), /^Remote Restic$/);
     assert.match(await rows.filter({ hasText: "Local ZIP" }).first().innerText(), /Scheduled/);
     await page.getByRole("heading", { name: "Current applications" }).waitFor();
     await page.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();

@@ -240,7 +240,10 @@
       Memory: { kind: "number" },
       Data: { kind: "number" },
     },
-    "table backup-table": { Created: { kind: "text" } },
+    "table backup-table": {
+      Created: { kind: "text" },
+      Type: { kind: "rank", order: ["Manual", "Scheduled", "Deploy"] },
+    },
     "table schedule-table": {
       "Backups retained": { kind: "number" },
       Enabled: { kind: "rank", order: ["Enabled", "Disabled"] },
@@ -2286,7 +2289,7 @@
 
   /* The shared history table. `opts`: showApp, reload(), restored() (default reload), empty. */
   function backupTable(rows, opts) {
-    var heads = (opts.showApp ? ["App"] : []).concat(["Created", "Type", "Contents", "Size", "Notes", ""]);
+    var heads = (opts.showApp ? ["App"] : []).concat(["Created", "Type", "Location", "Contents", "Size", "Notes", ""]);
     var table = el("table", { class: "table backup-table" });
     table.appendChild(el("thead", null, el("tr", null, heads.map(function (h) {
       return el("th", { class: h ? null : "sort-blank" }, h);
@@ -2306,8 +2309,8 @@
       var tr = el("tr", null);
       if (opts.showApp) tr.appendChild(el("td", null, el("a", { href: "#/apps/" + encodeURIComponent(row.app_id) }, row.app_id)));
       tr.appendChild(datedCell(row.created_at, opts.offset === undefined ? api.formatDateTime(row.created_at) : api.formatHostTime(row.created_at, opts.offset)));
-      tr.appendChild(el("td", null, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type]),
-        el("div", { class: "small muted" }, storage)));
+      tr.appendChild(el("td", { "data-label": "Type" }, badge(BACKUP_TYPE_LABELS[row.type] || row.type, BACKUP_TYPE_KINDS[row.type])));
+      tr.appendChild(el("td", { "data-label": "Location", class: "backup-location" }, storage));
       tr.appendChild(backupContents(row.variables, row.data));
       tr.appendChild(el("td", { "data-sort": String(row.size_bytes), title: row.storage === "remote_restic" ? "Snapshot size before deduplication" : "Local ZIP size" }, api.formatBytes(row.size_bytes)));
       tr.appendChild(el("td", { class: "backup-notes", title: row.notes || "" }, row.notes || el("span", { class: "muted" }, "—")));
