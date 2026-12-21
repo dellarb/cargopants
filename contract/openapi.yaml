@@ -1440,7 +1440,9 @@ paths:
         continues the listing and is `null` at the end. Worker lifecycle
         entries (`app.worker_started`, `app.worker_stopped`,
         `app.start_failed`, `app.crashed`) carry `fields.reason`, a short
-        stable token naming the initiator of the transition (D55); the
+        stable token naming the initiator of the transition (D55).
+        `app.worker_started` also carries `fields.startup_ms`, the
+        milliseconds from the start of the launch to readiness (D118).
       x-status: implemented
       x-phase: 3
       x-scopes: [host, app]

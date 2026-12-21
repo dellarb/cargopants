@@ -4156,3 +4156,18 @@ The dashboard carries the brand identity: logo, favicon, web manifest and palett
 - **Docs.** `docs/brand/` is the full brand set (logos, icons, marketing art,
   theme tokens) used by the README and sharing; the reference concept board is
   not copied.
+
+### D118 — Worker startup time in the lifecycle log (extends D55)
+
+- **Choice**: `app.worker_started` records how long the start took. The
+  measure runs from the start of the launch (after the capacity slot is taken)
+  to readiness, the same point the worker is stamped ready (D40). It is
+  `fields.startup_ms` (integer milliseconds, additive) and the message reads
+  `worker started on release <v> (<reason>) in <n> ms`. The clock is monotonic
+  and is not persisted.
+- **Scope**: logging only. Failed starts, restarts and stops carry no new
+  field. Nothing about lifecycle behaviour, timing, retries, redaction,
+  retention or notifications changes. Notification text may now include the
+  duration because it reuses the message.
+- **Contract**: the `GET /api/v1/apps/{id}/logs` description names the field
+  (the paragraph previously ended mid-sentence and is completed here).

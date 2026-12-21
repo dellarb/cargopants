@@ -849,6 +849,8 @@ impl Platform {
         reason: StartReason,
     ) -> Result<Worker, (StartError, CapacityGuard)> {
         rt.state.store(RT_STARTING, Ordering::Release);
+        // D118: startup time, from the start of the launch to readiness.
+        let launched = Instant::now();
         let prepared = async {
             ensure!(!self.stopping.load(Ordering::Acquire), "gateway stopping");
             // Runtime compatibility (D9) is re-verified for every start, not only at upload
@@ -955,12 +957,16 @@ impl Platform {
                     s.cpu_percent = None;
                     s.prev_ticks = None;
                 }
+                let startup_ms = u64::try_from(launched.elapsed().as_millis()).unwrap_or(u64::MAX);
                 self.log_event(
                     id,
                     Event::WorkerStarted,
                     Level::Info,
-                    format!("worker started on release {version} ({})", reason.as_str()),
-                    serde_json::json!({"version": version, "generation": generation, "reason": reason.as_str()}),
+                    format!(
+                        "worker started on release {version} ({}) in {startup_ms} ms",
+                        reason.as_str()
+                    ),
+                    serde_json::json!({"version": version, "generation": generation, "reason": reason.as_str(), "startup_ms": startup_ms}),
                 );
                 // D36: the readiness check was the worker's first request, so its report exists.
                 self.collect_cron(rt, version, &tmp).await;
