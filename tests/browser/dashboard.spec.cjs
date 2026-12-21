@@ -764,6 +764,30 @@ async function main() {
     await user.getByText("Yes", { exact: true }).waitFor();
     await user.getByRole("button", { name: "Revoke tokens" }).click();
     await modal.getByRole("button", { name: "Revoke tokens" }).click();
+    const actions = user.locator("td").last();
+    for (const label of ["Edit", "Reset password", "Revoke tokens", "Delete"]) {
+      assert.equal(await actions.getByRole("button", { name: label }).count(), 1, "user row offers " + label);
+    }
+    // Geometry is read in the page: the row re-renders after the revoke reload, so a
+    // locator handle taken before it can go stale. The card spans its section and the
+    // row's buttons end at the card's right edge, not at the left beside the email.
+    const geom = await page.evaluate(() => {
+      const card = document.querySelector(".users-tab > section.card").getBoundingClientRect();
+      const row = Array.from(document.querySelectorAll(".users-tab tbody tr")).find((tr) => tr.textContent.includes("regular@example.test"));
+      const buttons = row.querySelector("td.row-actions .row-buttons").getBoundingClientRect();
+      return { card, section: document.querySelector(".users-tab").getBoundingClientRect().width, buttons };
+    });
+    assert.ok(Math.abs(geom.card.width - geom.section) <= 1, "the Regular users card spans the full width");
+    assert.ok(geom.card.x + geom.card.width - (geom.buttons.x + geom.buttons.width) < 60, "the row's buttons sit at the card's right edge");
+    const manage = page.getByRole("row").filter({ hasText: "Platform managed" });
+    assert.equal(await manage.getByRole("button", { name: "Reset password" }).count(), 0, "the managed superuser has no reset");
+    await user.getByRole("button", { name: "Reset password" }).click();
+    await modal.getByRole("button", { name: "Reset password" }).click();
+    await modal.getByText(/Enter a new password/).waitFor();
+    await modal.getByLabel("Generate a password and show it once").check();
+    await modal.getByRole("button", { name: "Reset password" }).click();
+    assert.equal((await page.getByLabel("Generated password", { exact: true }).inputValue()).length, 48);
+    await modal.getByText("Dismiss — I saved it").click();
     await user.getByRole("button", { name: "Delete" }).click();
     await modal.getByRole("button", { name: "Delete user" }).click();
     await user.waitFor({ state: "detached" });

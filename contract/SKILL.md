@@ -1046,6 +1046,8 @@ existing encrypted data.
 Host or Administer this app can GET `/api/v1/apps/{id}/pocketbase/accounts`
 for non-system auth collection IDs and editable fields. Append `/{collection}`
 to list or POST (email, password and required fields), then `/{record}`
-to GET, PATCH changed fields or DELETE permanently. PATCH only
-`{"@revokeTokens":true}` to revoke sessions. These routes wake the app
+to GET, PATCH changed fields or DELETE permanently. A PATCH carrying
+`password` resets the user's sign-in and ends their sessions (PocketBase
+rotates the token key). PATCH only `{"@revokeTokens":true}` to revoke
+sessions without changing the password. These routes wake the app
 independently of the record policy. Files and relations use native admin.

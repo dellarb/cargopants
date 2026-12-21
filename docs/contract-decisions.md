@@ -3794,7 +3794,11 @@ Like D69 these admin operations wake the enabled app without requiring a
 collection policy. The narrower Manage users interface retains its policy,
 permissions and field restrictions. Discovery returns names, IDs and editable
 field descriptors only. PocketBase enforces native constraints. A PATCH with
-only `{"@revokeTokens":true}` rotates the token key internally. The prefix
+only `{"@revokeTokens":true}` rotates the token key internally. A PATCH
+carrying `password` is the password reset: PocketBase hashes it and rotates the
+token key with it, so the old password and every existing session stop working
+(observed on 0.43.1: a refresh with the old token answers 401). The Users tab's
+Reset password dialog writes it, or generates one and shows it once. The prefix
 cannot collide with an allowed custom field. Passwords remain write-only.
 
 

@@ -5038,7 +5038,7 @@
       },
       "patch": {
         "operationId": "editDelegatedAccount",
-        "description": "Update editable fields or send @revokeTokens=true alone to invalidate sessions; needs Administer this app (D46, D104).",
+        "description": "Update editable fields (a new password resets the user's sign-in and ends their sessions) or send @revokeTokens=true alone to invalidate sessions; needs Administer this app (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [

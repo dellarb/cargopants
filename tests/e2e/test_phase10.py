@@ -306,6 +306,20 @@ class DelegatedAdministration(unittest.TestCase):
             self.assertNotEqual(gw.host(host, "POST", "/api/collections/users/auth-refresh",
                                         headers={"Authorization": token})[0], 200)
             login()
+            # A password reset is the same PATCH with a new password: the old password and
+            # any session opened with it both stop working, and the new one signs in.
+            token = login()
+            reset = "synthetic-reset-pw-2"
+            call("PATCH", path, 422, {"password": "short"}, key=admin)
+            call("PATCH", path, 204, {"password": reset}, key=admin)
+            self.assertEqual(gw.host(host, "POST", "/api/collections/users/auth-with-password",
+                                     body={"identity": body["email"], "password": password})[0], 400)
+            self.assertNotEqual(gw.host(host, "POST", "/api/collections/users/auth-refresh",
+                                        headers={"Authorization": token})[0], 200)
+            password = reset
+            login()
+            self.assertNotIn(reset, json.dumps(call("GET", path, 200, key=admin)))
+            self.assertNotIn(reset, gw.log_tail(10**6))
             call("DELETE", path, 403, key=manager)
             call("DELETE", path, 204, key=admin)
             call("GET", path, 404, key=admin)

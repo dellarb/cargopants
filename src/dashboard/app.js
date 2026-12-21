@@ -1525,10 +1525,10 @@
     function button(label, action, kind) {
       return el("button", { type: "button", class: "button small " + (kind || ""), onclick: action }, label);
     }
-    slot.appendChild(el("div", { class: "card" },
-      el("div", { class: "row card-head" }, el("h2", null, "Superusers"),
-        el("div", { class: "card-head-actions" }, button("Create superuser", function () { edit(null); }, "primary"))),
+    slot.appendChild(el("div", { class: "card stack" },
+      el("h2", null, "Superusers"),
       el("p", { class: "muted small" }, "Full PocketBase access to this app. The protected account is the one " + productLabel() + " uses to manage it."),
+      el("div", { class: "toolbar superusers-toolbar" }, button("Create superuser", function () { edit(null); }, "primary")),
       list));
 
     function edit(row) {
@@ -1587,18 +1587,21 @@
         var tbody = el("tbody");
         rows.forEach(function (row) {
           tbody.appendChild(el("tr", null,
-            el("td", null, row.email, el("div", { class: "mono small muted" }, row.id)),
+            el("td", { class: "account-id" }, row.email, el("div", { class: "mono small muted" }, row.id)),
             el("td", null, api.formatDateTime(row.created)),
             el("td", null, api.formatDateTime(row.updated)),
             el("td", null, row.managed ? badge("Platform managed") : "Manual"),
-            el("td", null, row.managed ? "Protected" : el("div", { class: "row" },
+            el("td", { class: "row-actions" }, row.managed ? "Protected" : el("div", { class: "row row-buttons" },
               button("Edit", function () { edit(row); }),
+              button("Reset password", function () { resetPassword(row); }),
               button("Revoke tokens", function () { confirmChange(row, false); }),
               button("Delete", function () { confirmChange(row, true); }, "danger")))));
         });
-        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", null,
-          el("thead", null, el("tr", null, ["Email / ID", "Created", "Updated", "Management", "Actions"].map(function (name) {
-            return el("th", null, name);
+        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", { class: "accounts-table" },
+          el("colgroup", null, el("col", { class: "col-id" }), el("col", { class: "col-when" }), el("col", { class: "col-when" }),
+            el("col", { class: "col-kind" }), el("col", { class: "col-actions" })),
+          el("thead", null, el("tr", null, ["Email / ID", "Created", "Updated", "Management", "Actions"].map(function (name, index) {
+            return el("th", { class: index === 4 ? "sort-blank" : null }, name);
           }))), tbody)) : el("p", null, "No more superusers."),
           el("div", { class: "row" },
             page > 1 ? button("Previous", function () { page--; load(); }) : null,
@@ -1626,8 +1629,7 @@
     var refresh = button("Refresh", discover);
     var create = button("Create user", function () { edit(null); }, "primary");
     var picker;
-    slot.appendChild(el("section", { class: "card" },
-      el("div", { class: "row card-head" }, el("h2", null, "Regular users")), toolbar, list));
+    slot.appendChild(el("section", { class: "card stack" }, el("h2", null, "Regular users"), toolbar, list));
 
     function endpoint(row) {
       return root + "/" + encodeURIComponent(collection.id) + (row ? "/" + encodeURIComponent(row.id) : "");
@@ -1741,6 +1743,44 @@
       });
     }
 
+    /* Reset password: a new password the user signs in with (D104). */
+    function resetPassword(row) {
+      var email = row.email || row.id;
+      var error = el("div");
+      var password = textInput({ type: "password", autocomplete: "new-password", maxlength: 71 });
+      var generate = checkbox("Generate a password and show it once", false);
+      generate.input.onchange = function () {
+        password.value = "";
+        password.disabled = generate.input.checked;
+      };
+      formDialog({
+        title: "Reset password for " + email + "?",
+        saveLabel: "Reset password",
+        nodes: [error, el("p", null, "The user signs in with the new password. Existing sessions end."),
+          field("New password (8–71 characters)", password), generate.label],
+        action: async function () {
+          var body = {};
+          if (generate.input.checked) body.password = generatePassword();
+          else if (password.value) {
+            var length = Array.from(password.value).length;
+            if (length < 8 || length > 71 || new TextEncoder().encode(password.value).length > 72) {
+              error.replaceChildren(alertBox("error", null, "Use 8–71 characters and at most 72 bytes."));
+              return false;
+            }
+            body.password = password.value;
+          } else {
+            error.replaceChildren(alertBox("error", null, "Enter a new password of at least 8 characters, or generate one."));
+            return false;
+          }
+          password.value = "";
+          await transport.request(endpoint(row), { method: "PATCH", body: body });
+          if (generate.input.checked) {
+            setTimeout(function () { showNewToken(null, body.password, email); }, 0);
+          } else toast("success", "Password reset. The user signs in with the new password.");
+        },
+      });
+    }
+
     function confirmChange(row, remove) {
       confirmDialog({
         title: (remove ? "Delete " : "Revoke tokens for ") + (row.email || row.id) + "?",
@@ -1767,18 +1807,21 @@
         var tbody = el("tbody");
         rows.forEach(function (row) {
           tbody.appendChild(el("tr", null,
-            el("td", null, row.email, el("div", { class: "mono small muted" }, row.id)),
+            el("td", { class: "account-id" }, row.email, el("div", { class: "mono small muted" }, row.id)),
             el("td", null, row.name || "—"),
             el("td", null, row.verified ? "Yes" : "No"),
             el("td", null, row.emailVisibility ? "Public" : "Private"),
-            el("td", null, el("div", { class: "row" },
+            el("td", { class: "row-actions" }, el("div", { class: "row row-buttons" },
               button("Edit", function () { edit(row); }),
+              button("Reset password", function () { resetPassword(row); }),
               button("Revoke tokens", function () { confirmChange(row, false); }),
               button("Delete", function () { confirmChange(row, true); }, "danger")))));
         });
-        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", null,
-          el("thead", null, el("tr", null, ["Email / ID", "Name", "Verified", "Email visibility", "Actions"].map(function (name) {
-            return el("th", null, name);
+        list.replaceChildren(rows.length ? el("div", { class: "table-wrap" }, el("table", { class: "accounts-table" },
+          el("colgroup", null, el("col", { class: "col-id" }), el("col", { class: "col-name" }), el("col", { class: "col-flag" }),
+            el("col", { class: "col-flag" }), el("col", { class: "col-actions" })),
+          el("thead", null, el("tr", null, ["Email / ID", "Name", "Verified", "Email visibility", "Actions"].map(function (name, index) {
+            return el("th", { class: index === 4 ? "sort-blank" : null }, name);
           }))), tbody)) : el("p", null, "No regular users."),
           el("div", { class: "row" },
             page > 1 ? button("Previous", function () { page--; load(); }) : null,
