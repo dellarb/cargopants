@@ -3108,7 +3108,44 @@
   async function renderReleasesTab(app, card, alertSlot, refreshHead) {
     var uploadBtn = el("button", { type: "button", class: "button primary small" }, "Upload release");
     var countNote = el("span", { class: "muted small card-count" });
-    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Releases"), countNote, el("div", { class: "card-head-actions" }, uploadBtn)));
+    var bulkDeleteBtn = el("button", { type: "button", class: "button danger small", hidden: "" }, "Delete selected");
+    card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Releases"), countNote, el("div", { class: "card-head-actions" }, bulkDeleteBtn, uploadBtn)));
+    var selected = [];
+    var selectAll = null;
+    var rowBoxes = [];
+    function syncSelection() {
+      selected = rowBoxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      bulkDeleteBtn.hidden = selected.length === 0;
+      bulkDeleteBtn.textContent = "Delete selected (" + selected.length + ")";
+      if (selectAll) {
+        selectAll.checked = rowBoxes.length > 0 && selected.length === rowBoxes.length;
+        selectAll.indeterminate = selected.length > 0 && selected.length < rowBoxes.length;
+      }
+    }
+    bulkDeleteBtn.addEventListener("click", function () {
+      var versions = selected.slice();
+      confirmDialog({
+        title: "Delete " + versions.length + (versions.length === 1 ? " release?" : " releases?"),
+        body: "Their files are removed: " + versions.map(function (v) { return "v" + v; }).join(", ") + ". Upload the same archives again to bring them back.",
+        confirmLabel: "Delete " + (versions.length === 1 ? "release" : "releases"),
+        danger: true,
+        action: async function () {
+          var failed = [];
+          for (var i = 0; i < versions.length; i++) {
+            try {
+              await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases/" + encodeURIComponent(versions[i]), { method: "DELETE" });
+            } catch (err) {
+              failed.push("v" + versions[i]);
+            }
+          }
+          var done = versions.length - failed.length;
+          if (done) toast("success", done + (done === 1 ? " release" : " releases") + " deleted.");
+          if (failed.length) toast("error", "Could not delete " + failed.join(", ") + ".");
+        },
+      }).then(function (done) {
+        if (done) loadReleases();
+      });
+    });
     var listSlot = el("div", null, el("p", { class: "muted small" }, "Loading releases…"));
     card.appendChild(listSlot);
     uploadBtn.addEventListener("click", openUploadDialog);
@@ -3212,16 +3249,30 @@
         }
         var tableWrap = el("div", { class: "table-wrap releases" });
         var table = el("table", null);
+        rowBoxes = [];
+        selectAll = el("input", { type: "checkbox", "aria-label": "Select all releases" });
+        selectAll.addEventListener("change", function () {
+          rowBoxes.forEach(function (b) { b.checked = selectAll.checked; });
+          syncSelection();
+        });
         table.appendChild(
-          el("thead", null, el("tr", null, el("th", null, "Version"), el("th", null, "Name / description"), el("th", null, "PocketBase"),
+          el("thead", null, el("tr", null, el("th", { class: "sort-blank select-col" }, selectAll), el("th", null, "Version"), el("th", null, "Name / description"), el("th", null, "PocketBase"),
             el("th", null, "Variables"), el("th", null, "Uploaded"),
             el("th", null, "Size"), el("th", { class: "sort-blank" }, "Actions")))
         );
         var body = table.createTBody();
         var verbs = api.releaseActions(releases);
         releases.forEach(function (rel, index) {
-          body.appendChild(buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases));
+          var tr = buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases);
+          if (verbs[index]) {
+            var box = el("input", { type: "checkbox", value: rel.version, "aria-label": "Select v" + rel.version });
+            box.addEventListener("change", syncSelection);
+            rowBoxes.push(box);
+            tr.firstChild.appendChild(box);
+          }
+          body.appendChild(tr);
         });
+        syncSelection();
         tableWrap.appendChild(table);
         listSlot.appendChild(tableWrap);
       } catch (err) {
@@ -3319,7 +3370,7 @@
       actionRow.appendChild(deleteBtn);
     }
     actions.appendChild(actionRow);
-    return el("tr", null, versionCell, details, runtime, variables, uploaded, sizeCell, actions);
+    return el("tr", null, el("td", { class: "select-col" }), versionCell, details, runtime, variables, uploaded, sizeCell, actions);
   }
 
   /* D85/D86: both actions use the same activation endpoint. */

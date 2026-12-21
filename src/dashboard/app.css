@@ -449,7 +449,8 @@ td.hash-cell { overflow-wrap: anywhere; }
 @media (min-width: 861px) {
   .releases td { vertical-align: middle; }
   .releases .hash-cell .mono { white-space: nowrap; }
-  .releases td:nth-child(n+4) { white-space: nowrap; }
+  .releases td:nth-child(n+5) { white-space: nowrap; }
+  .releases .select-col { width: 1%; }
   .releases td:last-child { width: 1%; }
   .releases td:last-child .row { justify-content: flex-end; }
 }
@@ -1387,9 +1388,13 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
   .table-wrap.releases tr { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: baseline; }
   .table-wrap.releases td { padding: 0; min-height: 0; width: auto; display: inline-flex; gap: 0.35rem; align-items: baseline; font-size: 0.8125rem; }
   .table-wrap.releases td::before { position: static; width: auto; top: auto; }
-  .table-wrap.releases td:first-child, .table-wrap.releases td:nth-child(2) { flex: 1 0 100%; display: block; font-size: 0.9375rem; }
-  .table-wrap.releases td:nth-child(2)::before { display: none; }
-  .table-wrap.releases td:first-child > div { display: inline; margin-left: 0.5rem; }
+  .table-wrap.releases td:nth-child(2) { flex: 1 1 0; display: block; font-size: 0.9375rem; }
+  .table-wrap.releases td:nth-child(3) { flex: 1 0 100%; display: block; font-size: 0.9375rem; }
+  .table-wrap.releases td:nth-child(3)::before { display: none; }
+  .table-wrap.releases td:nth-child(2) > div { display: inline; margin-left: 0.5rem; }
+  .table-wrap.releases td.select-col { flex: 0 0 auto; }
+  .table-wrap.releases td.select-col:empty { display: none; }
+  .table-wrap.releases th.select-col { display: none; }
   .table-wrap.releases td:last-child { flex: 1 0 100%; padding-top: 0.4rem; }
   .table-wrap.releases td:last-child:not(:has(button)) { display: none; }
 
