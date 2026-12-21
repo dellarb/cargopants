@@ -4964,7 +4964,7 @@
       managed_access: ["Managed PocketBase access", "Lets " + productLabel() + " manage users, data and email in the app."],
       egress: ["Outbound internet access", "Lets the app reach public internet addresses."],
       lan_egress: ["Private LAN access", "Lets the app reach services on your private network."],
-      admin_ui: ["PocketBase admin on the app's address", "Off still lets you open it from this dashboard."],
+      admin_ui: ["PocketBase admin on the app's address", "On allows access to /_/ on the app's URL; off allows access via this interface in the app page."],
       idle_timeout: ["Idle timeout", "An on-demand app sleeps after this long without requests."],
       exec_timeout: ["Execution timeout", "The longest one request may run."],
       storage_allowance: ["Storage allowance", "The most disk an app may use, in bytes."],
