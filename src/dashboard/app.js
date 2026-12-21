@@ -2245,7 +2245,7 @@
     var badges = [badge("Core", "")];
     if (variables) badges.push(badge("Variables", "warn"));
     if (data) badges.push(badge("Data", ""));
-    return el.apply(null, ["td", { class: "backup-contents" }].concat(badges));
+    return el.apply(null, ["td", { class: "backup-contents", "data-label": "Contents" }].concat(badges));
   }
 
   function wholeNumber(input, label, lo, hi) {
@@ -2623,15 +2623,20 @@
   function lastResultCell(s, offset) {
     // The row sorts by when the run happened, then by outcome; "Not run yet" has no
     // timestamp and so sorts as the smallest value.
-    var cell = el("td", { "data-sort": s.last_run_at || null });
+    var cell = el("td", { "data-sort": s.last_run_at || null, "data-label": "Last result" });
     if (!s.last_result) {
       cell.appendChild(el("span", { class: "muted" }, "Not run yet"));
       return cell;
     }
     var kind = s.last_result === "ok" ? "ok" : s.last_result === "failed" ? "bad" : "warn";
-    cell.appendChild(badge(s.last_result === "ok" ? "OK" : s.last_result === "failed" ? "Failed" : "Skipped", kind));
-    cell.appendChild(el("div", { class: "small muted" }, api.formatHostTime(s.last_run_at, offset)));
-    if (s.last_result !== "ok" && s.last_detail) cell.appendChild(el("div", { class: "small" }, s.last_detail));
+    cell.appendChild(el("div", { class: "last-result-head" },
+      badge(s.last_result === "ok" ? "OK" : s.last_result === "failed" ? "Failed" : "Skipped", kind),
+      el("span", { class: "small muted" }, api.formatHostTime(s.last_run_at, offset))));
+    if (s.last_result !== "ok" && s.last_detail) {
+      cell.appendChild(el("details", { class: "result-details" },
+        el("summary", { class: "small" }, "Details"),
+        el("p", { class: "small result-detail" }, s.last_detail)));
+    }
     return cell;
   }
 
@@ -2854,6 +2859,9 @@
     function drawSchedules() {
       schedSlot.textContent = "";
       var table = el("table", { class: "table schedule-table" });
+      table.appendChild(el("colgroup", null, ["col-name", "col-when", "col-apps", "col-contents", "col-keep", "col-enabled", "col-next", "col-result", "col-actions"].map(function (c) {
+        return el("col", { class: c });
+      })));
       table.appendChild(el("thead", null, el("tr", null, ["Name", "Schedule", "Apps", "Contents", "Backups retained", "Enabled", "Next run", "Last result", ""].map(function (h) { return el("th", { class: h ? null : "sort-blank" }, h); }))));
       var body = el("tbody");
       var list = schedulesBody.schedules || [];
@@ -2901,15 +2909,15 @@
         });
         body.appendChild(
           el("tr", null,
-            el("td", { "data-sort": s.name }, s.name),
-            el("td", null, api.describeCron(s.cron), el("div", { class: "mono small muted" }, s.cron)),
-            el("td", { class: "schedule-apps" }, api.selectionSummary(s.selection, s.apps)),
+            el("td", { "data-sort": s.name, "data-label": "Name", class: "schedule-name" }, s.name),
+            el("td", { "data-label": "Schedule", class: "schedule-when" }, el("span", null, api.describeCron(s.cron)), el("code", { class: "cron" }, s.cron)),
+            el("td", { class: "schedule-apps", "data-label": "Apps" }, api.selectionSummary(s.selection, s.apps)),
             backupContents(s.variables, s.data),
-            el("td", { "data-sort": String(s.keep) }, s.keep + " per app"),
-            el("td", null, badge(s.enabled ? "Enabled" : "Disabled", s.enabled ? "ok" : "")),
-            datedCell(s.next_run_at, s.next_run_at ? api.formatHostTime(s.next_run_at, schedulesBody.utc_offset_seconds) : "—", null),
+            el("td", { "data-sort": String(s.keep), "data-label": "Backups retained", class: "schedule-keep" }, s.keep + " per app"),
+            el("td", { "data-label": "Enabled", class: "schedule-enabled" }, badge(s.enabled ? "Enabled" : "Disabled", s.enabled ? "ok" : "")),
+            datedCell(s.next_run_at, s.next_run_at ? api.formatHostTime(s.next_run_at, schedulesBody.utc_offset_seconds) : "—", "schedule-next"),
             lastResultCell(s, schedulesBody.utc_offset_seconds),
-            el("td", { class: "schedule-actions" }, runBtn, editBtn, toggleBtn, deleteBtn))
+            el("td", { class: "schedule-actions", "data-label": "" }, runBtn, editBtn, toggleBtn, deleteBtn))
         );
       });
       table.appendChild(body);

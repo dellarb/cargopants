@@ -483,14 +483,9 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .backup-table td, .backup-table th { padding-block: 0.35rem; }
 .backup-table td:nth-child(2), .backup-table td:nth-child(4), .backup-table td:nth-child(5) { white-space: nowrap; }
 
-.backup-contents, .schedule-table td:nth-child(2), .backup-table td:nth-child(1) { white-space: nowrap; }
+.backup-contents, .backup-table td:nth-child(1) { white-space: nowrap; }
 .backup-contents .badge + .badge { margin-left: 0.3rem; }
-/* In the wide schedules table the badges may stack so the action buttons keep their room. */
-.schedule-table td.backup-contents { white-space: normal; max-width: 9rem; }
-.schedule-table .backup-contents .badge { margin: 0 0.3rem 0.25rem 0; }
 .backup-notes { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.schedule-apps { min-width: 7rem; max-width: 16rem; overflow-wrap: anywhere; }
-.schedule-table td:nth-child(7), .schedule-table td:nth-child(8) { white-space: nowrap; }
 /* The Backups settings dialog: storage choice cards, then the deploy policy. */
 .settings-section + .settings-section { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
 .settings-section > h3 { margin: 0 0 0.75rem; font-size: 0.8125rem; font-weight: 650; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
@@ -516,10 +511,52 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
   .choice-grid { grid-template-columns: 1fr; }
 }
 .backup-history-card .toolbar { margin: 0 0 0.5rem; }
-/* Four schedule actions are wider than a laptop's last column: they wrap in pairs. */
-.schedule-table td.schedule-actions { white-space: normal; min-width: 11.5rem; }
-.schedule-actions .button { margin: 0 0.35rem 0.35rem 0; }
-.schedule-actions .button + .button { margin-left: 0; }
+/* Schedules read as one grid: every column has a declared share, the actions and
+   pills never wrap, and the long result line is a disclosure in its own column. */
+.schedule-table col.col-name { width: 8%; }
+.schedule-table col.col-when { width: 13%; }
+.schedule-table col.col-apps { width: 10%; }
+.schedule-table col.col-contents { width: 14%; }
+.schedule-table col.col-keep { width: 8%; }
+.schedule-table col.col-enabled { width: 7%; }
+.schedule-table col.col-next { width: 13%; }
+.schedule-table col.col-result { width: 11%; }
+.schedule-table col.col-actions { width: 17%; }
+.schedule-table td { vertical-align: top; padding-inline: 0.6rem; }
+.schedule-table th { padding-inline: 0.6rem; }
+.schedule-table td:first-child, .schedule-table th:first-child { padding-left: 0; }
+.schedule-table td:last-child, .schedule-table th:last-child { padding-right: 0; }
+.schedule-table .schedule-when { display: grid; gap: 0.25rem; justify-items: start; white-space: nowrap; }
+.schedule-apps { overflow-wrap: anywhere; }
+.schedule-table .schedule-name, .schedule-table .schedule-keep, .schedule-table .schedule-enabled,
+.schedule-table .schedule-next, .schedule-table td.backup-contents { white-space: nowrap; }
+.schedule-actions { display: flex; flex-wrap: nowrap; gap: 0.35rem; justify-content: flex-end; }
+.schedule-actions .button { white-space: nowrap; }
+.schedule-table th:last-child { text-align: right; }
+.last-result-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.35rem; }
+.last-result-head .small { white-space: nowrap; }
+.result-details { margin-top: 0.25rem; }
+.result-details > summary { cursor: pointer; color: var(--accent); list-style: none; }
+.result-details > summary::-webkit-details-marker { display: none; }
+.result-details > summary::before { content: "▸ "; }
+.result-details[open] > summary::before { content: "▾ "; }
+.result-detail { margin: 0.35rem 0 0; max-width: 34rem; overflow-wrap: anywhere; line-height: 1.45; color: var(--ink-2); }
+/* Above a phone and below the width where the columns fit, the table keeps its
+   full layout and scrolls sideways in the wrap rather than crushing the Apps or
+   result cells. The stacked record layout at 640px and below needs no floor. */
+@media (min-width: 641px) and (max-width: 1180px) {
+  .schedule-table { min-width: 62rem; }
+}
+@media (max-width: 640px) {
+  /* The stacked record layout takes over here: no table floor, and the four
+     actions share one row under the record like every other record's controls. */
+  .schedule-table { min-width: 0; }
+  .schedule-table td.schedule-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; padding-top: 0.6rem; }
+  .schedule-table td.schedule-actions::before { display: none; }
+  .schedule-table .schedule-when { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+  .schedule-table td.backup-contents { white-space: normal; }
+  .schedule-table .schedule-apps { max-width: none; }
+}
 .backup-policies ul { margin: 0.25rem 0 0.75rem; padding-left: 1.1rem; }
 .field-block { display: grid; gap: 0.375rem; margin: 0 0 1rem; font-weight: 550; font-size: 0.875rem; color: var(--ink-2); }
 .app-picker {
