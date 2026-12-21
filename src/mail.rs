@@ -509,9 +509,54 @@ pub fn send_upstream(
             "the upstream's TLS certificate or handshake failed".into(),
         )),
         Err(e) if e.is_timeout() => Err(SendError::Temporary("the upstream timed out".into())),
-        Err(_) => Err(SendError::Temporary(
-            "the upstream mail server is unreachable".into(),
-        )),
+        Err(e) => {
+            let chain = error_chain(&e);
+            // The operator-visible message names the likely cause; the full chain goes to the log.
+            eprintln!(
+                "mail upstream: {}:{} send failed: {chain}",
+                up.host, up.port
+            );
+            Err(SendError::Temporary(connect_reason(&chain, up.port)))
+        }
+    }
+}
+
+/// The error and its sources, joined. Holds no credentials: lettre never puts them in errors.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(s) = cur {
+        out.push_str(": ");
+        out.push_str(&s.to_string());
+        cur = s.source();
+    }
+    out
+}
+
+/// A plain-language cause for a failure that never reached an SMTP reply.
+fn connect_reason(chain: &str, port: u16) -> String {
+    let c = chain.to_ascii_lowercase();
+    if c.contains("lookup address")
+        || c.contains("name or service not known")
+        || c.contains("name resolution")
+        || c.contains("nodename nor servname")
+        || c.contains("no address associated")
+    {
+        "the upstream host name could not be resolved (check the host)".into()
+    } else if c.contains("refused") {
+        format!("the upstream refused the connection on port {port} (check the host and port)")
+    } else if c.contains("starttls") {
+        format!(
+            "the upstream does not offer STARTTLS on port {port} (use 587, or 465 for implicit TLS)"
+        )
+    } else if c.contains("reset") || c.contains("unexpected eof") || c.contains("broken pipe") {
+        format!(
+            "the upstream closed the connection on port {port} (check the port and TLS mode)"
+        )
+    } else if c.contains("unreachable") || c.contains("no route") {
+        "the upstream mail server is unreachable from this host (check network or egress)".into()
+    } else {
+        "the upstream mail server could not be reached or did not complete the SMTP exchange (see the host log)".into()
     }
 }
 
@@ -910,5 +955,19 @@ mod tests {
             assert!(host_name(h, 2526).is_ok(), "{h}");
         }
         assert!(host_name("smtp.example.org", RELAY_PORT).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::connect_reason;
+
+    #[test]
+    fn causes_are_named() {
+        assert!(connect_reason("Connection error: failed to lookup address information: Name or service not known", 587).contains("resolved"));
+        assert!(connect_reason("Connection refused (os error 111)", 25).contains("refused the connection on port 25"));
+        assert!(connect_reason("Connection error: STARTTLS is not supported on this server", 25).contains("STARTTLS"));
+        assert!(connect_reason("Connection reset by peer", 465).contains("closed the connection"));
+        assert!(connect_reason("something odd", 587).contains("host log"));
     }
 }

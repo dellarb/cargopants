@@ -3936,6 +3936,11 @@ not widened. The relay rejects any credential that is not the app's own.
 `SSL_CERT_FILE` names a private CA for the upstream. Errors:
 `409 mail_not_configured`, `503 mail_upstream_failed`, `502 mail_upstream_failed`.
 
+A failure that never reached an SMTP reply (name lookup, refused or reset
+connection, no STARTTLS, no route) is `503 mail_upstream_failed` whose message
+names the likely cause and port, and the full error chain is written to the
+host log (stderr); credentials are never logged.
+
 ### D109 — Host-level application defaults
 
 `GET/PATCH /api/v1/host/settings` exposes `application_defaults`. Factory values
