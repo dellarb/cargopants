@@ -392,7 +392,7 @@ async function main() {
 
   await step("settings: platform settings are their own tab, with the danger zone", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
-    await page.getByRole("heading", { name: "Ordinary variables" }).waitFor();
+    await page.getByRole("heading", { name: "Variables", exact: true }).waitFor();
     assert.equal(await page.locator(".host-settings-table").count(), 0, "platform settings are not on the Variables tab");
     await page.locator('.tabs a[href*="tab=settings"]').click();
     await page.getByRole("heading", { name: "Platform settings" }).waitFor();
@@ -413,7 +413,7 @@ async function main() {
     assert.equal(await platformTable.getByText("PLATFORM_NOTIFY", { exact: true }).count(), 0,
       "the variable name is not a second visible label");
     await page.locator('.tabs a[href*="tab=variables"]').click();
-    await page.getByRole("heading", { name: "Ordinary variables" }).waitFor();
+    await page.getByRole("heading", { name: "Variables", exact: true }).waitFor();
     await page.getByRole("button", { name: "Add variable" }).click();
     const varDialog = page.getByRole("dialog");
     await varDialog.locator('input[placeholder="value"]').fill("hello-ui");
@@ -795,8 +795,14 @@ async function main() {
 
     const setAdminUi = async (value) => {
       await page.locator('.tabs a[href*="tab=settings"]').click();
-      await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
-      await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
+      const adminChoice = page.getByRole("radiogroup", { name: "Native admin (/_/)", exact: true });
+      await adminChoice.waitFor();
+      if (value === "on" || value === "off") {
+        await adminChoice.getByLabel(value === "on" ? "On" : "Off", { exact: true }).check();
+      } else {
+        await adminChoice.getByLabel("Allow list", { exact: true }).check();
+        await page.getByLabel("Native admin allow-list", { exact: true }).fill(value);
+      }
       await page.getByRole("button", { name: "Save platform settings" }).click();
       await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
     };
@@ -846,8 +852,14 @@ async function main() {
       const probe = (addr) => execFileSync(process.env.CLIENT_IP_PROBE, [addr, "notes.example.test", "/_/"], { encoding: "utf8" }).trim();
       const setAdminUi = async (value) => {
         await page.locator('.tabs a[href*="tab=settings"]').click();
-        await page.getByLabel("Native admin (/_/)", { exact: true }).waitFor();
-        await page.getByLabel("Native admin (/_/)", { exact: true }).fill(value);
+        const adminChoice = page.getByRole("radiogroup", { name: "Native admin (/_/)", exact: true });
+        await adminChoice.waitFor();
+        if (value === "on" || value === "off") {
+          await adminChoice.getByLabel(value === "on" ? "On" : "Off", { exact: true }).check();
+        } else {
+          await adminChoice.getByLabel("Allow list", { exact: true }).check();
+          await page.getByLabel("Native admin allow-list", { exact: true }).fill(value);
+        }
         await page.getByRole("button", { name: "Save platform settings" }).click();
         await page.locator(".toast.success").filter({ hasText: "Platform settings saved" }).last().waitFor();
       };
@@ -1199,6 +1211,8 @@ async function main() {
     await age.fill(before === "13" ? "14" : "13");
     await page.getByRole("button", { name: "Save host settings" }).click();
     await page.locator(".toast.success").filter({ hasText: "Host settings saved" }).waitFor();
+    // The enforcement detail sits behind a disclosure on the live status card.
+    await page.getByText("How limits are enforced", { exact: true }).click();
     const text = await page.locator("body").innerText();
     assert.match(text, /hard|reactive/, "limits table must label enforcement kinds");
   });
@@ -1404,9 +1418,9 @@ async function main() {
     await history.waitFor();
     assert.match(await history.innerText(), /notes[\s\S]*Scheduled[\s\S]*Nightly/);
     await page.getByText(/^Total backup storage:/).waitFor();
-    await page.getByLabel("Filter by type").selectOption("manual");
+    await page.getByRole("radiogroup", { name: "Filter by type" }).getByLabel("Manual", { exact: true }).check();
     await page.getByText("No backups match.").waitFor();
-    await page.getByLabel("Filter by type").selectOption("");
+    await page.getByRole("radiogroup", { name: "Filter by type" }).getByLabel("All", { exact: true }).check();
     await page.getByRole("button", { name: "Backup settings" }).click();
     await dialog.getByRole("heading", { name: "Backup settings" }).waitFor();
     assert.equal(await dialog.getByRole("radio", { name: "Local ZIP" }).isChecked(), true, "local ZIP is the default destination");
@@ -1477,7 +1491,7 @@ async function main() {
     assert.match(await page.locator("body").innerText(), /undeployed/);
     await page.goto(baseUrl + "/#/apps/notes-recovered?tab=settings");
     await page.locator(".danger-zone input[type=text]").first().fill("notes-recovered");
-    await page.getByRole("button", { name: "Arm deletion" }).click();
+    await page.getByRole("button", { name: "Delete app…" }).click();
     await page.locator(".modal .button.danger").click();
     await page.getByRole("heading", { name: "Apps", exact: true }).waitFor();
     await assertNoPersistentCredentials();
@@ -1525,7 +1539,7 @@ async function main() {
     await page.goto(baseUrl + "/#/apps/notes-copy?tab=settings");
     await page.getByRole("heading", { name: "Platform settings" }).waitFor();
     const typed = page.locator(".danger-zone input[type=text]").first();
-    const arm = page.getByRole("button", { name: "Arm deletion" });
+    const arm = page.getByRole("button", { name: "Delete app…" });
     await typed.fill("notes");
     assert.equal(await arm.isDisabled(), true, "wrong ID must not arm deletion");
     assert.match(await page.locator(".danger-zone").innerText(), /deletes its local backups\. Download a copy first/);
@@ -1610,7 +1624,7 @@ async function main() {
     assert.deepEqual(preselected, [], "no permission is preselected, so no app is in the set");
     assert.equal(await dialog.locator('input[type="checkbox"][aria-label^="Include "]').count(), 0,
       "inclusion is granular: a separate include checkbox would let a row be in the set with no permissions");
-    await dialog.locator("select").first().waitFor({ state: "visible" });
+    await dialog.getByRole("radiogroup", { name: "Expires" }).waitFor({ state: "visible" });
     await page.waitForTimeout(400); // let the dialog's fade-in finish before capturing
     await page.screenshot({ path: path.join(evidenceDir, "key-wizard-duties.png") });
     await dialog.getByLabel("Key name", { exact: true }).fill("nothing agent");

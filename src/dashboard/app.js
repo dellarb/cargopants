@@ -379,6 +379,15 @@
     return label;
   }
 
+  /* A labelled button group. Not a <label>: clicking a label's text would pick the
+   * group's first option. The group is named for assistive tech instead. */
+  function choiceField(labelText, control, hintText) {
+    (control.labelTarget || control).setAttribute("aria-label", labelText);
+    var block = el("div", { class: "field-block" }, el("span", { class: "field-label" }, labelText), control);
+    if (hintText) block.appendChild(el("span", { class: "hint" }, hintText));
+    return block;
+  }
+
   // Byte-valued host settings are stored in bytes but entered as whole MiB. The
   // input shows MiB, a note beside it shows the exact stored value, and the patch
   // converts back.
@@ -433,11 +442,58 @@
     return select;
   }
 
+  /* A short, fixed set of options reads better as one row of buttons than as a
+   * dropdown: every choice is visible and one click away. Real radios underneath
+   * (keyboard arrows, labels, form state); the group mirrors a <select>'s
+   * `value`, `disabled` and bubbling "change" so callers treat it as one. */
+  var choiceSeq = 0;
+  function choiceInput(options, current, onchange) {
+    var name = "choice-" + (++choiceSeq);
+    var group = el("div", { class: "segmented", role: "radiogroup" });
+    var radios = options.map(function (opt) {
+      var radio = el("input", { type: "radio", name: name, value: opt.value });
+      if (opt.value === current) radio.checked = true;
+      group.appendChild(el("label", { class: "segment", title: opt.title || null }, radio, el("span", null, opt.label)));
+      return radio;
+    });
+    if (!radios.some(function (r) { return r.checked; }) && radios.length) radios[0].checked = true;
+    Object.defineProperty(group, "value", {
+      get: function () {
+        var on = radios.filter(function (r) { return r.checked; })[0];
+        return on ? on.value : "";
+      },
+      set: function (v) { radios.forEach(function (r) { r.checked = r.value === String(v); }); },
+    });
+    Object.defineProperty(group, "disabled", {
+      get: function () { return group.classList.contains("is-disabled"); },
+      set: function (v) {
+        group.classList.toggle("is-disabled", !!v);
+        radios.forEach(function (r) { r.disabled = !!v; });
+      },
+    });
+    if (onchange) group.addEventListener("change", onchange);
+    return group;
+  }
+
+  /* An on/off setting is a switch. `value` reads "on"/"off" so it slots in where a
+   * two-option on/off select used to be. */
+  function switchInput(checked, valueMode) {
+    var input = el("input", { type: "checkbox", role: "switch", class: "switch" });
+    input.checked = !!checked;
+    if (valueMode) {
+      Object.defineProperty(input, "value", {
+        get: function () { return input.checked ? "on" : "off"; },
+        set: function (v) { input.checked = String(v) === "on"; },
+      });
+    }
+    return input;
+  }
+
   // One row of a settings table: name | value | details. Each control carries the
   // row's name as its aria-label, since the name cell is not a <label>. The host
   // settings page and an app's platform settings share this so they cannot drift.
   function settingRow(name, control, unit, details, note) {
-    control.setAttribute("aria-label", name);
+    (control.labelTarget || control).setAttribute("aria-label", name);
     var value = el("div", { class: "host-value" }, control);
     if (unit) value.appendChild(el("span", { class: "host-unit" }, unit));
     if (note) value.appendChild(el("span", { class: "host-note" }, note));
@@ -784,19 +840,19 @@
     card.appendChild(
       brandLogo(state.productName)
     );
-    card.appendChild(el("h1", null, "Sign in to the dashboard"));
+    card.appendChild(el("h1", null, "Sign in"));
     if (transport.mode === "session") {
       card.appendChild(
-        el("p", { class: "muted small" }, "Use a host key. It is exchanged for a browser session (8 hours at most, ended after 30 minutes idle); the key itself is not stored.")
+        el("p", { class: "muted small" }, "Use your host key. The session lasts up to 8 hours (30 minutes idle) and the key is never stored.")
       );
     } else {
       card.appendChild(
-        el("p", { class: "muted small" }, "Use a host key. It is kept only in this tab's memory — closing the tab signs you out. Nothing is saved in the browser and the key never appears in a URL.")
+        el("p", { class: "muted small" }, "Use your host key. It lives only in this tab; closing the tab signs you out.")
       );
     }
     var errorSlot = el("div", null);
     if (message) errorSlot.appendChild(alertBox("warning", null, message));
-    var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "host key token" });
+    var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "Paste your host key" });
     keyInput.setAttribute("aria-label", "Host key");
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Sign in");
     if (retryLogout) {
@@ -834,13 +890,7 @@
     });
     card.appendChild(errorSlot);
     card.appendChild(form);
-    card.appendChild(
-      el(
-        "p",
-        { class: "small muted" },
-        "Dashboard access is host-only: app keys are refused here (they can still use the API directly). "
-      )
-    );
+    card.appendChild(el("p", { class: "small muted login-note" }, "App keys work with the API, not here."));
     var links = el("p", { class: "small footer-links" });
     links.appendChild(el("a", { href: "/openapi.json" }, "API contract (JSON)"));
     links.appendChild(document.createTextNode(" · "));
@@ -880,7 +930,7 @@
     searchInput.setAttribute("aria-label", "Filter apps");
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
     var countEl = el("span", { class: "small muted count" });
-    var liveNote = el("span", { class: "small muted", role: "status" });
+    var liveNote = el("span", { class: "small muted live-note", role: "status" });
     page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, importBtn, newAppBtn));
 
     var columns = ["App", "Status", "Mode", "Release", "Releases", "CPU", "Memory", "Data", "Actions"];
@@ -1122,11 +1172,16 @@
     function cell(label, value, className) {
       return el("td", { role: "cell", "data-label": label, class: className }, value);
     }
-    var cellReleases = cell("Releases", staged);
+    var cellReleases = cell("Releases", staged, "app-releases");
+    var cellCpu = cell("CPU", cpu, "app-number");
+    var cellMemory = cell("Memory", memory, "app-number");
+    var cellData = cell("Data", data, "app-number");
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
-      cell("Status", [runtime, status]), cell("Mode", mode), cell("Release", release),
-      cellReleases, cell("CPU", cpu, "app-number"), cell("Memory", memory, "app-number"),
-      cell("Data", data, "app-number"), cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
+      cell("Status", [runtime, status], "app-status"), cell("Mode", mode, "app-mode"), cell("Release", release, "app-release"),
+      cellReleases, cellCpu, cellMemory, cellData,
+      cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
+    // A cell with nothing to say ("—") folds away on the phone layout.
+    function markEmpty(td, node) { td.classList.toggle("is-empty", node.textContent === "—"); }
 
     function applyAdminLink() {
       var vis = api.pocketBaseAdminLink({ caller: state.caller });
@@ -1167,6 +1222,10 @@
       updateText(memory, res.rss_bytes == null ? "—" : api.formatBytes(res.rss_bytes));
       var storage = app.resources && app.resources.storage_bytes;
       updateText(data, storage ? api.formatBytes(storage.data) : "—");
+      markEmpty(cellCpu, cpu);
+      markEmpty(cellMemory, memory);
+      markEmpty(cellData, data);
+      markEmpty(cellReleases, staged);
 
       var info = api.lifecycleActions(st).toggle;
       if (toggle.dataset.action !== info.action) {
@@ -1229,14 +1288,13 @@
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
     var hostInput = textInput({ placeholder: "notes.example.org" });
-    var modeSelect = selectInput([
-      { value: "", label: "Host default" },
-      { value: "on-demand", label: "on-demand (wake on request)" },
-      { value: "always-on", label: "always-on" },
-      { value: "disabled", label: "disabled" },
-    ], "");
+    var modeSelect = choiceInput([
+      { value: "on-demand", label: "On demand", title: "Starts on the first request and sleeps when idle" },
+      { value: "always-on", label: "Always on" },
+      { value: "disabled", label: "Disabled" },
+    ], "on-demand");
     var modeTouched = false;
-    var managedAccess = checkbox("Managed PocketBase access", true);
+    var managedAccess = switchLine("Managed PocketBase access", true);
     var managedAccessKnown = false;
     modeSelect.addEventListener("change", function () { modeTouched = true; });
     var hostDefaultsPromise = transport.request("/api/v1/host/settings").then(function (settings) {
@@ -1259,13 +1317,12 @@
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
-        el("p", { class: "muted small" }, "Deploy the first release to start serving requests."),
         alertSlot,
         el("div", { class: "form-grid" },
           field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
-          field("Custom hostnames (optional)", hostInput, "Enter hostnames with DNS pointed to this server, separated by commas."),
-          el("div", { class: "full" }, field("Mode", modeSelect)),
-          el("div", { class: "full" }, field("Managed access", managedAccess.label, "Lets " + productLabel() + " manage users, data and email; off starts stock PocketBase.")),
+          field("Custom hostnames (optional)", hostInput, "Comma-separated; point their DNS at this server."),
+          el("div", { class: "full" }, choiceField("Mode", modeSelect, "On demand sleeps when idle and wakes on the next request.")),
+          el("div", { class: "full" }, el("div", { class: "field-block" }, managedAccess.label, el("span", { class: "hint" }, "Lets " + productLabel() + " manage users, data and email; off starts stock PocketBase."))),
           versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
           el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
           field("Initial superuser password", pwInput, "Stored encrypted for PocketBase Admin access."),
@@ -1301,7 +1358,7 @@
         var hostnames = splitHostnames(hostInput.value);
         if (hostnames.length) payload.hostnames = hostnames;
         var app = await transport.request("/api/v1/apps", { method: "POST", body: payload });
-        toast("success", "App " + app.id + " created (undeployed). Upload and activate a release to serve it.");
+        toast("success", "App " + app.id + " created. Upload a release to bring it online.");
         location.hash = "#/apps/" + encodeURIComponent(app.id);
         if (onCreated) onCreated();
       },
@@ -1316,6 +1373,12 @@
       .split(/[\s,]+/)
       .map(function (h) { return h.trim(); })
       .filter(Boolean);
+  }
+
+  /* A labelled switch with checkbox()'s shape, for on/off settings in a form. */
+  function switchLine(labelText, checked) {
+    var input = switchInput(checked);
+    return { input: input, label: el("label", { class: "switch-line" }, input, el("span", null, labelText)) };
   }
 
   function checkbox(labelText, checked) {
@@ -1459,11 +1522,10 @@
     function button(label, action, kind) {
       return el("button", { type: "button", class: "button small " + (kind || ""), onclick: action }, label);
     }
-    slot.appendChild(el("div", { class: "card stack" },
-      el("h2", null, "Superusers"),
-      el("p", { class: "muted small" }, "These accounts have full access to this app in PocketBase. The platform uses its protected account to manage the app."),
-      el("div", { class: "toolbar superusers-toolbar" },
-        button("Create superuser", function () { edit(null); }, "primary")),
+    slot.appendChild(el("div", { class: "card" },
+      el("div", { class: "row card-head" }, el("h2", null, "Superusers"),
+        el("div", { class: "card-head-actions" }, button("Create superuser", function () { edit(null); }, "primary"))),
+      el("p", { class: "muted small" }, "Full PocketBase access to this app. The protected account is the one " + productLabel() + " uses to manage it."),
       list));
 
     function edit(row) {
@@ -1561,8 +1623,8 @@
     var refresh = button("Refresh", discover);
     var create = button("Create user", function () { edit(null); }, "primary");
     var picker;
-    slot.appendChild(el("section", { class: "card stack" },
-      el("h2", null, "Regular users"), toolbar, list));
+    slot.appendChild(el("section", { class: "card" },
+      el("div", { class: "row card-head" }, el("h2", null, "Regular users")), toolbar, list));
 
     function endpoint(row) {
       return root + "/" + encodeURIComponent(collection.id) + (row ? "/" + encodeURIComponent(row.id) : "");
@@ -1582,13 +1644,14 @@
         collection = items.find(function (c) { return c.id === previous; }) ||
           items.find(function (c) { return c.id === "_pb_users_auth_"; }) || items[0];
         if (previous !== collection.id) page = 1;
-        picker = selectInput(items.map(function (c) { return { label: c.name, value: c.id }; }), collection.id, function () {
+        picker = (items.length <= 4 ? choiceInput : selectInput)(items.map(function (c) { return { label: c.name, value: c.id }; }), collection.id, function () {
           collection = items.find(function (c) { return c.id === picker.value; });
           page = 1;
           load();
         });
         picker.setAttribute("aria-label", "User collection");
-        toolbar.replaceChildren(picker, refresh, create);
+        // One collection needs no picker: name it instead.
+        toolbar.replaceChildren(items.length === 1 ? el("span", { class: "muted small collection-name" }, "Collection: " + collection.name) : picker, refresh, create);
         await load();
       } catch (err) { list.replaceChildren(errorAlert(err)); }
       finally { refresh.disabled = false; }
@@ -1823,7 +1886,7 @@
       facts.replaceChildren();
       // Each fact is one pill: a muted label and its value, the full detail on hover.
       function fact(label, value, title) {
-        var item = el("span", { class: "fact-pill" }, el("span", { class: "fact-label" }, label), value);
+        var item = el("span", { class: "fact-pill" + (label ? "" : " bare") }, label ? el("span", { class: "fact-label" }, label) : null, value);
         if (title) item.title = title;
         facts.appendChild(item);
         return item;
@@ -1840,7 +1903,7 @@
       }
       fact("PocketBase", pb);
       if (st.active_version && a.staged_releases) {
-        fact("Staged", el("a", { href: tabHref(a.id, "releases"), class: "badge warn releases-pending",
+        fact("", el("a", { href: tabHref(a.id, "releases"), class: "badge warn releases-pending",
           "aria-label": a.staged_releases + " staged release" + (a.staged_releases === 1 ? "" : "s") + " pending for " + a.id },
           warningIcon(), document.createTextNode(a.staged_releases + " staged")), "Open Releases for " + a.id);
       }
@@ -1884,7 +1947,7 @@
     restartBtn.addEventListener("click", function () {
       confirmDialog({
         title: "Restart " + app.id + "?",
-        body: "The active release is stopped (draining ordinary requests for up to 5 s) and started again. On-demand and disabled apps are validated and stopped again afterwards; always-on apps keep running. A failed start is reported honestly and the mode is unchanged.",
+        body: "The app finishes open requests (up to 5 s), stops and starts again. Its mode is unchanged.",
         confirmLabel: "Restart",
         action: async function () {
           var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/restart", { method: "POST", body: {} });
@@ -2128,12 +2191,12 @@
       card.appendChild(el("p", { class: "muted" }, app.resources ? "This app reports no scheduled jobs." : "Refresh to check scheduled jobs."));
       return card;
     }
-    if (jobs.status) headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status));
+    if (jobs.status && jobs.status !== "none") headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status));
     if (jobs.running) headBadges.appendChild(badge(jobs.running + " running", "ok"));
     if (jobs.reason) card.appendChild(el("p", { class: "small muted" }, jobs.reason));
     var list = (jobs.jobs || []).map(function (job) { return { job: job, next: api.nextCronRun(job.expression) }; });
     if (!list.length) {
-      card.appendChild(el("p", { class: "muted empty-note" }, "No jobs registered by the active release."));
+      card.appendChild(el("p", { class: "muted empty-note" }, "The active release registers no scheduled jobs."));
       return card;
     }
     list.sort(function (a, b) { return (a.next === null ? Infinity : a.next) - (b.next === null ? Infinity : b.next); });
@@ -2193,11 +2256,11 @@
 
   /* All apps, or the chosen ones included or excluded. Returns the node and a reader. */
   function appSelector(appIds, current) {
-    var mode = selectInput(
+    var mode = choiceInput(
       [
         { value: "all", label: "All apps" },
-        { value: "include", label: "Include selected apps" },
-        { value: "exclude", label: "Exclude selected apps" },
+        { value: "include", label: "Only these" },
+        { value: "exclude", label: "All except these" },
       ],
       current.selection
     );
@@ -2663,7 +2726,7 @@
       el("div", { class: "form-grid" }, field("REST username (optional)", user), field("REST password (optional)", password)),
       field("Repository password", key, "An empty repository is initialized automatically."),
       alertBox("warning", null, "Save the URL, access credentials and repository password separately for recovery. Changing repositories leaves previous snapshots in their original location."));
-    var autoBox = checkbox("Auto backup on deploy", deploy.enabled);
+    var autoBox = switchLine("Auto backup on deploy", deploy.enabled);
     var picker = appSelector(appIds, { selection: deploy.selection, apps: deploy.apps });
     var keep = textInput({ type: "number", value: String(deploy.keep) });
     keep.min = "1";
@@ -2767,7 +2830,7 @@
     var settingsBtn = el("button", { type: "button", class: "button small" }, "Backup settings");
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add schedule");
     schedCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Scheduled backups"), el("div", { class: "card-head-actions" }, settingsBtn, addBtn)));
-    schedCard.appendChild(el("p", { class: "muted small" }, "Times use the host timezone: " + tz + ". New apps join all-apps schedules automatically."));
+    schedCard.appendChild(el("p", { class: "muted small" }, "Times are " + tz + ". New apps join all-apps schedules automatically."));
     settingsBtn.addEventListener("click", function () {
       openBackupSettingsDialog(destination, deploy, appIds, function (destChanged) {
         if (destChanged) { renderBackups(); return; }
@@ -2862,7 +2925,7 @@
       var keep = textInput({ type: "number", value: String(s ? s.keep : 3) });
       keep.min = "1";
       keep.max = "100";
-      var enabled = checkbox("Enabled", s ? s.enabled : true);
+      var enabled = switchLine("Enabled", s ? s.enabled : true);
       formDialog({
         title: s ? "Edit schedule" : "Add schedule",
         saveLabel: s ? "Save schedule" : "Add schedule",
@@ -2903,8 +2966,8 @@
     var histCard = el("div", { class: "card backup-history-card" });
     var appFilter = selectInput([{ value: "", label: "All apps" }].concat(appIds.map(function (id) { return { value: id, label: id }; })), "");
     appFilter.setAttribute("aria-label", "Filter by app");
-    var typeFilter = selectInput(
-      [{ value: "", label: "All types" }, { value: "manual", label: "Manual" }, { value: "scheduled", label: "Scheduled" }, { value: "deploy", label: "Deploy" }],
+    var typeFilter = choiceInput(
+      [{ value: "", label: "All" }, { value: "manual", label: "Manual" }, { value: "scheduled", label: "Scheduled" }, { value: "deploy", label: "Deploy" }],
       ""
     );
     typeFilter.setAttribute("aria-label", "Filter by type");
@@ -2939,22 +3002,20 @@
     var controls = el("div", { class: "danger-controls" });
     zone.appendChild(copy);
     zone.appendChild(controls);
-    copy.appendChild(el("h2", null, "Danger zone — delete this app"));
+    copy.appendChild(el("h2", null, "Delete this app"));
     copy.appendChild(
       el("p", null, "Deleting this app also deletes its local backups. Download a copy first if you may need to recover it.")
     );
     var alertSlot = el("div", null);
     copy.appendChild(alertSlot);
-    var typed = textInput({ placeholder: "type the exact app ID: " + app.id, autocomplete: "off" });
-    typed.setAttribute("aria-label", "Type the exact app ID to arm deletion");
-    var deleteBtn = el("button", { type: "button", class: "button danger" }, "Arm deletion");
+    var typed = textInput({ placeholder: app.id, autocomplete: "off" });
+    var deleteBtn = el("button", { type: "button", class: "button danger" }, "Delete app…");
     deleteBtn.disabled = true;
     typed.addEventListener("input", function () {
       deleteBtn.disabled = typed.value !== app.id;
     });
-    controls.appendChild(field("Type the exact app ID to enable the delete button", typed));
-    var row = el("div", { class: "row" }, deleteBtn, el("span", { class: "small muted" }, "The final confirmation appears in a separate dialog."));
-    controls.appendChild(row);
+    controls.appendChild(field("Type " + app.id + " to confirm", typed));
+    controls.appendChild(el("div", { class: "row" }, deleteBtn));
     deleteBtn.addEventListener("click", function () {
       confirmDialog({
         title: "Permanently delete " + app.id + "?",
@@ -3116,7 +3177,6 @@
   function releaseNote(note) {
     var text = String(note);
     var wrap = el("div", { class: "release-note" });
-    wrap.appendChild(el("span", { class: "release-note-label" }, "Release note"));
     if (text.length <= NOTES_PREVIEW) {
       wrap.appendChild(el("p", { class: "release-note-text" }, text));
       return wrap;
@@ -3149,7 +3209,7 @@
     var versionCell = el("td", { class: "hash-cell", "data-label": "Version" });
     versionCell.appendChild(el("strong", null, "v" + rel.version));
     if (rel.active || (rel.staged && verb === "Deploy")) versionCell.appendChild(document.createTextNode(" "));
-    if (rel.active) versionCell.appendChild(badge("active", "ok"));
+    if (rel.active) versionCell.appendChild(badge("Active", "ok dot"));
     if (rel.staged && verb === "Deploy") versionCell.appendChild(badge("Staged", "info"));
     var hash = rel.content_hash.replace(/^sha256:/, "");
     versionCell.appendChild(el("div", { class: "mono small muted", title: rel.content_hash }, hash.slice(0, 12)));
@@ -3163,7 +3223,7 @@
     var runtime = el("td", { "data-label": "PocketBase" }, manifest.pocketbase || "—");
     if (rel.runnable === false) runtime.appendChild(el("div", null, titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated.")));
     var names = manifest.required_variables || [];
-    var count = badge(names.length + (names.length === 1 ? " variable" : " variables"), names.length ? "info" : "");
+    var count = names.length ? badge(names.length + (names.length === 1 ? " variable" : " variables"), "info") : el("span", { class: "muted" }, "none");
     if (names.length) count.title = names.join("\n");
     var variables = el("td", { "data-sort": String(names.length), "data-label": "Variables" }, count);
     var uploaded = el("td", { "data-sort": rel.uploaded_at, "data-label": "Uploaded" }, api.formatDateTime(rel.uploaded_at));
@@ -3186,7 +3246,7 @@
       deleteBtn.addEventListener("click", function () {
         confirmDialog({
           title: "Delete release v" + rel.version + "?",
-          body: "Deletes this inactive release's files. The active release cannot be deleted. This cannot be undone (re-upload the same ZIP to restore it).",
+          body: "Its files are removed. Upload the same archive again to bring it back.",
           confirmLabel: "Delete release",
           danger: true,
           action: async function () {
@@ -3473,15 +3533,15 @@
   // PLATFORM_* name is the control's aria-label and the row's tooltip. `more` is the
   // full rule, shown on hover (title) so a row stays one line tall.
   var PLATFORM_FIELDS = {
-    PLATFORM_MODE: { label: "Mode", kind: "select", options: ["on-demand", "always-on", "disabled"], hint: "disabled drains and stops the worker; the hostname then answers 503.", more: "disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
-    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout", kind: "number", min: 1, max: 86400, unit: "s", hint: "No activity for this long stops an on-demand worker.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
-    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout", kind: "number", min: 1, max: 600, unit: "s", hint: "Bounds one ordinary response.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
-    PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "text", hint: "off, on, or an IP/CIDR allow-list.", more: "off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart.", reset: "off" },
-    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "Bytes or unlimited; hard for uploads, reactive for app writes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
-    PLATFORM_EGRESS: { label: "Outbound network", kind: "select", options: ["off", "on"], hint: "on: public TCP + DNS via container resolvers; LAN/metadata refused.", more: "on allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
-    PLATFORM_LAN_EGRESS: { label: "Allow LAN egress", kind: "select", options: ["off", "on"], dependsOn: "PLATFORM_EGRESS", warn: "Increases this application's trust level.", hint: "Allows this application to connect to private network services. Enable only for trusted applications.", more: "Adds RFC 1918 and IPv6 unique-local destinations to the outbound network permission of this app; loopback, link-local, cloud metadata and the platform's own endpoints stay refused. Only effective while Outbound network is on. Enabling LAN access increases this application's trust level: its code can then reach hosts, services and sibling containers on your private network. Changing it restarts a running app once, dropping its open connections.", reset: "off" },
-    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "Bytes or unlimited; reactive, not a hard quota.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
-    PLATFORM_NOTIFY: { label: "Event notifications", kind: "select", options: ["on", "off"], hint: "off suppresses this app's events; host-wide events still apply.", more: "on (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
+    PLATFORM_MODE: { label: "Mode", kind: "choice", options: [["on-demand", "On demand"], ["always-on", "Always on"], ["disabled", "Disabled"]], hint: "On demand sleeps when idle; disabled stops the app and its address answers 503.", more: "On demand starts on the first request and sleeps after the idle timeout. Always on keeps it running. Disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
+    PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout", kind: "number", min: 1, max: 86400, unit: "seconds", hint: "An on-demand app sleeps after this long without requests.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
+    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout", kind: "number", min: 1, max: 600, unit: "seconds", hint: "The longest one request may run.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
+    PLATFORM_EGRESS: { label: "Outbound network", kind: "switch", hint: "Lets the app reach public internet addresses.", more: "On allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
+    PLATFORM_LAN_EGRESS: { label: "Allow LAN egress", kind: "switch", dependsOn: "PLATFORM_EGRESS", warn: "Increases this application's trust level.", hint: "Allows this application to connect to private network services. Enable only for trusted applications.", more: "Adds RFC 1918 and IPv6 unique-local destinations to the outbound network permission of this app; loopback, link-local, cloud metadata and the platform's own endpoints stay refused. Only effective while Outbound network is on. Enabling LAN access increases this application's trust level: its code can then reach hosts, services and sibling containers on your private network. Changing it restarts a running app once, dropping its open connections.", reset: "off" },
+    PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "admin", hint: "Whether PocketBase's own admin answers on the app's address.", more: "Off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart. The host can always open it from this dashboard.", reset: "off" },
+    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "The most disk the app may use, in bytes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
+    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "The most memory the app may use, in bytes.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
+    PLATFORM_NOTIFY: { label: "Event notifications", kind: "switch", hint: "Sends this app's events to the host's notification channels.", more: "On (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
   };
 
   async function renderVariablesTab(app, slot, alertSlot) {
@@ -3506,9 +3566,9 @@
     /* --- Ordinary variables (staged, one atomic PATCH) --- */
     var ordinaryCard = el("div", { class: "card" });
     var addVariableBtn = el("button", { type: "button", class: "button primary small" }, "Add variable");
-    ordinaryCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Ordinary variables"), el("div", { class: "card-head-actions" }, addVariableBtn)));
+    ordinaryCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Variables"), el("div", { class: "card-head-actions" }, addVariableBtn)));
     addVariableBtn.addEventListener("click", openAddVariableDialog);
-    ordinaryCard.appendChild(el("p", { class: "muted small" }, "Apps read variables from their environment. Secrets are write-only; re-enter them to change. Changing ordinary values restarts a running app once."));
+    ordinaryCard.appendChild(el("p", { class: "muted small" }, "Your app reads these from its environment. Saving restarts a running app once; secret values are never shown again."));
     var dirty = new Map();
     var stagedDeletes = new Set();
     var adds = [];
@@ -3537,7 +3597,7 @@
       refreshCounter();
     }
     if (ordinary.length === 0) {
-      ordinaryCard.appendChild(el("p", { class: "muted" }, "No ordinary variables set yet. Add one with the Add variable button."));
+      ordinaryCard.appendChild(el("p", { class: "muted" }, "No variables yet."));
     }
     var tableWrap = el("div", { class: "table-wrap" });
     var table = el("table", null);
@@ -3667,6 +3727,36 @@
     wrap.appendChild(ordinaryCard);
   }
 
+  /* PLATFORM_ADMIN_UI is "off", "on" or an IP/CIDR allow-list: three buttons, and
+   * the list field appears only when it is the choice. `value` is the stored string. */
+  function adminUiInput(current) {
+    var listed = current !== "on" && current !== "off" && current !== "";
+    var choice = choiceInput([
+      { value: "off", label: "Off" },
+      { value: "on", label: "On" },
+      { value: "list", label: "Allow list" },
+    ], listed ? "list" : (current || "off"));
+    var list = textInput({ value: listed ? current : "", placeholder: "203.0.113.4, 10.0.0.0/8" });
+    list.setAttribute("aria-label", "Native admin allow-list");
+    var wrap = el("div", { class: "choice-with-field" }, choice, list);
+    function sync() { list.hidden = choice.value !== "list"; }
+    choice.addEventListener("change", function () {
+      sync();
+      if (choice.value === "list") list.focus();
+    });
+    sync();
+    Object.defineProperty(wrap, "value", {
+      get: function () { return choice.value === "list" ? list.value : choice.value; },
+    });
+    Object.defineProperty(wrap, "disabled", {
+      get: function () { return choice.disabled; },
+      set: function (v) { choice.disabled = v; list.disabled = v; },
+    });
+    // settingRow names the radio group, not the wrapper.
+    wrap.labelTarget = choice;
+    return wrap;
+  }
+
   /* Platform settings (host only; the dashboard is host-only): the reserved
    * PLATFORM_* fields in one table, one atomic patch. `data` is the app's
    * variables response, which carries both the ordinary and the reserved rows. */
@@ -3676,11 +3766,15 @@
     /* D72's read-only public URL is still listed by the API but not shown here: it is
      * derived from the primary hostname, which the Hostnames card above shows. */
     card.appendChild(el("h2", null, "Platform settings"));
-    card.appendChild(el("p", { class: "muted small" }, "Reserved PLATFORM_* settings, saved in one atomic patch; blank or unlimited restores the default. No restart, except for egress, LAN egress and memory limit on a running worker."));
+    card.appendChild(el("p", { class: "muted small" }, "Network and memory changes restart a running app once."));
     var editors = {};
     var platformTable = el("table", { class: "host-settings-table" },
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
-    reserved.forEach(function (variable) {
+    var fieldOrder = Object.keys(PLATFORM_FIELDS);
+    reserved.slice().sort(function (x, y) {
+      var i = fieldOrder.indexOf(x.name), j = fieldOrder.indexOf(y.name);
+      return (i < 0 ? 99 : i) - (j < 0 ? 99 : j);
+    }).forEach(function (variable) {
       var spec = PLATFORM_FIELDS[variable.name];
       var current = variable.value === null || variable.value === undefined ? "" : String(variable.value);
       if (!spec) {
@@ -3690,9 +3784,11 @@
         return;
       }
       var control;
-      if (spec.kind === "select") control = selectInput(spec.options.map(function (o) { return { value: o, label: o }; }), current || spec.reset);
+      if (spec.kind === "choice") control = choiceInput(spec.options.map(function (o) { return { value: o[0], label: o[1] }; }), current || spec.reset);
+      else if (spec.kind === "switch") control = switchInput((current || spec.reset) === "on", true);
+      else if (spec.kind === "admin") control = adminUiInput(current || spec.reset);
       else if (spec.kind === "number") control = textInput({ type: "number", value: current || spec.reset });
-      else control = textInput({ value: current });
+      else control = textInput({ value: current, placeholder: spec.kind === "limit" ? "unlimited" : "" });
       var unit = spec.unit || null;
       if (spec.kind === "limit" && current && /^\d+$/.test(current)) {
         unit = current + " bytes (" + api.formatBytes(Number(current)) + ")";
@@ -3715,7 +3811,7 @@
         var enabled = !parent || String(parent.control.value) === "on";
         ed.control.disabled = !enabled;
         ed.rowBlock.classList.toggle("is-disabled", !enabled);
-        ed.details.textContent = enabled ? ed.spec.hint : "Enable " + (parent ? parent.spec.label : "the permission it depends on") + " first: LAN egress only widens an existing outbound-network permission.";
+        ed.details.textContent = enabled ? ed.spec.hint : "Turn on " + (parent ? parent.spec.label : "the permission it depends on") + " first.";
       });
     }
     Object.keys(editors).forEach(function (name) {
@@ -3802,24 +3898,26 @@
     return details;
   }
 
+  var LOG_LEVEL_CHOICES = [
+    { value: "", label: "All" },
+    { value: "debug", label: "Debug+", title: "Debug and above" },
+    { value: "info", label: "Info+", title: "Info and above" },
+    { value: "warn", label: "Warn+", title: "Warn and above" },
+    { value: "error", label: "Error", title: "Errors only" },
+  ];
+
   function renderPlatformLogs(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
     card.appendChild(el("h2", null, "Platform logs"));
-    card.appendChild(el("p", { class: "muted small" }, "Worker output and lifecycle entries, newest first, redacted at ingest and bounded by the host retention settings. PocketBase's own log is on the “PocketBase logs” tab."));
+    card.appendChild(el("p", { class: "muted small" }, "Your app's output and its start, stop and deploy events, newest first."));
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
-    var levelSelect = selectInput([
-      { value: "", label: "any level" },
-      { value: "debug", label: "debug and above" },
-      { value: "info", label: "info and above" },
-      { value: "warn", label: "warn and above" },
-      { value: "error", label: "error only" },
-    ], "");
-    var sourceSelect = selectInput([
-      { value: "", label: "all sources" },
-      { value: "app", label: "app (worker output)" },
-      { value: "lifecycle", label: "lifecycle" },
+    var levelSelect = choiceInput(LOG_LEVEL_CHOICES, "");
+    var sourceSelect = choiceInput([
+      { value: "", label: "All" },
+      { value: "app", label: "App output" },
+      { value: "lifecycle", label: "Lifecycle" },
     ], "");
     var limitInput = textInput({ type: "number", value: "200" });
     var fetchBtn = el("button", { type: "button", class: "button primary" }, "Fetch logs");
@@ -3827,12 +3925,14 @@
     var copyBtn = el("button", { type: "button", class: "button" }, "Copy page");
     copyBtn.hidden = true;
     card.appendChild(
-      el("div", { class: "grid two" },
-        field("Since", sinceInput),
-        field("Until (exclusive)", untilInput),
-        field("Minimum level", levelSelect),
-        field("Source", sourceSelect),
-        field("Page size (1–1000)", limitInput))
+      el("div", { class: "log-filters" },
+        el("div", { class: "row log-choices" },
+          choiceField("Minimum level", levelSelect),
+          choiceField("Source", sourceSelect)),
+        el("div", { class: "log-range" },
+          field("Since", sinceInput),
+          field("Until", untilInput),
+          field("Entries per page", limitInput)))
     );
     card.appendChild(el("div", { class: "form-actions" }, fetchBtn, copyBtn, el("span", { class: "spacer" }), clearBtn));
     wrap.appendChild(card);
@@ -3950,10 +4050,13 @@
     fetchBtn.addEventListener("click", function () {
       fetchLogs(false);
     });
+    // A level or source chip is a filter: it applies at once.
+    levelSelect.addEventListener("change", function () { fetchLogs(false); });
+    sourceSelect.addEventListener("change", function () { fetchLogs(false); });
     clearBtn.addEventListener("click", function () {
       confirmDialog({
         title: "Clear logs for " + app.id + "?",
-        body: "Deletes the retained worker and lifecycle logs for this app. A single “logs cleared” entry remains. This cannot be undone.",
+        body: "Every retained entry for this app is deleted, leaving one “logs cleared” entry.",
         confirmLabel: "Clear logs",
         danger: true,
         action: async function () {
@@ -3980,23 +4083,18 @@
     card.appendChild(retentionNote);
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
-    var levelSelect = selectInput([
-      { value: "", label: "any level" },
-      { value: "debug", label: "debug and above" },
-      { value: "info", label: "info and above" },
-      { value: "warn", label: "warn and above" },
-      { value: "error", label: "error only" },
-    ], "");
+    var levelSelect = choiceInput(LOG_LEVEL_CHOICES, "");
     var limitInput = textInput({ type: "number", value: "200" });
     var fetchBtn = el("button", { type: "button", class: "button primary" }, "Fetch PocketBase logs");
     var copyBtn = el("button", { type: "button", class: "button" }, "Copy page");
     copyBtn.hidden = true;
     card.appendChild(
-      el("div", { class: "grid two" },
-        field("Since", sinceInput),
-        field("Until (exclusive)", untilInput),
-        field("Minimum level", levelSelect),
-        field("Page size (1–1000)", limitInput))
+      el("div", { class: "log-filters" },
+        el("div", { class: "row log-choices" }, choiceField("Minimum level", levelSelect)),
+        el("div", { class: "log-range" },
+          field("Since", sinceInput),
+          field("Until", untilInput),
+          field("Entries per page", limitInput)))
     );
     card.appendChild(el("div", { class: "form-actions" }, fetchBtn, copyBtn));
     wrap.appendChild(card);
@@ -4117,6 +4215,7 @@
     fetchBtn.addEventListener("click", function () {
       fetchLogs(false);
     });
+    levelSelect.addEventListener("change", function () { fetchLogs(false); });
     fetchLogs(false);
   }
 
@@ -4196,12 +4295,12 @@
     var nodes = [];
     if (type === "webhook") {
       var w = cfg.webhook;
-      var preset = selectInput([{ value: "custom", label: "Custom" }, { value: "ntfy", label: "ntfy" }], w ? w.preset : "custom");
+      var preset = choiceInput([{ value: "custom", label: "Custom" }, { value: "ntfy", label: "ntfy" }], w ? w.preset : "custom");
       var url = textInput({ placeholder: "https://example.test/hook or https://ntfy.sh/topic", value: w ? w.url : "" });
       var headers = el("textarea", { rows: 3, placeholder: "Authorization: Bearer …" });
       var tpl = el("textarea", { rows: 3, placeholder: "{\"text\": \"{{message}}\"}" });
       tpl.value = w ? w.body_template || "" : "";
-      nodes.push(field("Preset", preset));
+      nodes.push(choiceField("Preset", preset));
       nodes.push(field("Webhook URL", url, w && w.preset === "ntfy" ? "For ntfy, end the URL with the topic path segment." : "http:// is accepted only for loopback; otherwise https."));
       nodes.push(field("Webhook headers (one per line: Name: value)", headers, w && w.headers === null ? maskedHint(true) + " Enter new headers to replace them." : "May carry auth; treated as a credential and never shown back."));
       nodes.push(field("Webhook body template", tpl, "Placeholders {{event}}, {{category}}, {{app}}, {{message}}, {{time}} are substituted safely. Empty sends a structured JSON payload. Leave empty for ntfy."));
@@ -4413,7 +4512,7 @@
     var table = el("table", { class: "mail-table" },
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
     table.appendChild(settingRow("SMTP host", hostIn, null, "The upstream mail server."));
-    table.appendChild(settingRow("SMTP port", portIn, null, "465 uses TLS, anything else STARTTLS. Plain connections are not offered."));
+    table.appendChild(settingRow("SMTP port", portIn, null, "465 uses TLS; any other port uses STARTTLS."));
     table.appendChild(settingRow("SMTP username", userIn, null, "The upstream account."));
     table.appendChild(settingRow("SMTP password", passIn, null, "Kept on the host only."));
     table.appendChild(settingRow("From address", fromIn, null, "The one address every app message is sent from."));
@@ -4470,8 +4569,7 @@
       card.appendChild(errorAlert(err));
       return;
     }
-    var useIn = el("input", { type: "checkbox" });
-    useIn.checked = mail.use_host_mail;
+    var useIn = switchInput(mail.use_host_mail);
     useIn.disabled = !mail.use_host_mail && !mail.host_from;
     var fromIn = textInput({ value: mail.host_from || "" });
     fromIn.readOnly = true;
@@ -4511,7 +4609,7 @@
     var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
     var actions = el("div", { class: "card-head-actions" }, addBtn);
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), actions));
-    card.appendChild(el("p", { class: "muted small" }, "Host-level notifications run in the background. Credentials are write-only; apps can disable delivery in Variables & settings."));
+    card.appendChild(el("p", { class: "muted small" }, "Get told about host and app events. Each app can opt out in its settings."));
     wrap.appendChild(card);
     var cfg;
     try {
@@ -4711,7 +4809,7 @@
   async function renderHost() {
     markNav("host");
     var page = el("div", null);
-    page.appendChild(pageHeader("Host", "Host-wide settings apply to every app. Limits are warnings unless marked hard."));
+    page.appendChild(pageHeader("Host"));
     var wrap = el("div", { class: "stack" });
     var alertSlot = el("div", null);
     wrap.appendChild(alertSlot);
@@ -4740,15 +4838,15 @@
     settingsCard.appendChild(el("h2", null, "Host settings"));
     var appDefaults = settings.application_defaults;
     var defaults = {
-      egress: checkbox("Outbound internet access", appDefaults.egress),
-      lan_egress: checkbox("Private LAN access", appDefaults.lan_egress),
-      admin_ui: checkbox("PocketBase admin UI", appDefaults.admin_ui),
-      managed_access: checkbox("Managed PocketBase access", appDefaults.managed_access !== false),
-      mode: selectInput([{value:"on-demand",label:"On demand"},{value:"always-on",label:"Always on"},{value:"disabled",label:"Disabled"}], appDefaults.mode),
+      mode: choiceInput([{value:"on-demand",label:"On demand"},{value:"always-on",label:"Always on"},{value:"disabled",label:"Disabled"}], appDefaults.mode),
+      managed_access: switchInput(appDefaults.managed_access !== false),
+      egress: switchInput(appDefaults.egress),
+      lan_egress: switchInput(appDefaults.lan_egress),
+      admin_ui: switchInput(appDefaults.admin_ui),
       idle_timeout: textInput({type:"number",value:String(appDefaults.idle_timeout)}),
       exec_timeout: textInput({type:"number",value:String(appDefaults.exec_timeout)}),
-      storage_allowance: textInput({value:appDefaults.storage_allowance,placeholder:"unlimited or bytes"}),
-      memory_limit: textInput({value:appDefaults.memory_limit,placeholder:"unlimited or bytes"}),
+      storage_allowance: textInput({value:appDefaults.storage_allowance,placeholder:"unlimited"}),
+      memory_limit: textInput({value:appDefaults.memory_limit,placeholder:"unlimited"}),
     };
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
@@ -4756,8 +4854,7 @@
     var bodyInput = textInput({ type: "number", value: toMibString(settings.request_body_max_bytes) });
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
-    var sleepInput = el("input", { type: "checkbox" });
-    sleepInput.checked = !!settings.scheduled_jobs_may_sleep;
+    var sleepInput = switchInput(!!settings.scheduled_jobs_may_sleep);
     var unknownAppInput = textInput({ value: settings.unknown_app_redirect_url || "", placeholder: "(show 404)" });
     var unknownHostInput = textInput({ value: settings.unknown_host_redirect_url || "", placeholder: "(show 404)" });
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
@@ -4782,42 +4879,49 @@
     settingsTable.appendChild(hostRow("Base domain", baseInput, null,
       "The domain apps are published under; blank uses the management hostname."));
     settingsTable.appendChild(hostRow("Max apps running", workersInput, null,
-      "No platform limit; container and host limits still apply."));
+      "The most apps awake at once; blank means no limit."));
     settingsTable.appendChild(hostRow("Min host storage free", floorInput, "MiB",
-      "Uploads and activations stop below this much free space, and 0 disables it.", mibNote(settings.storage_floor_bytes)));
+      "Uploads and deploys pause below this much free disk; 0 turns it off.", mibNote(settings.storage_floor_bytes)));
     settingsTable.appendChild(hostRow("Max app request size", bodyInput, "MiB",
-      "The largest upload an app accepts in one request; default 128 MiB.", mibNote(settings.request_body_max_bytes)));
+      "The largest single request an app accepts.", mibNote(settings.request_body_max_bytes)));
     settingsTable.appendChild(hostRow("Log max size per app", logBytesInput, "MiB",
-      "Older log data is pruned past this size.", mibNote(settings.log_max_bytes)));
+      "Older entries are pruned past this size.", mibNote(settings.log_max_bytes)));
     settingsTable.appendChild(hostRow("Log retention", logAgeInput, "days",
-      "Log data older than this is pruned."));
+      "Older entries are pruned after this many days."));
     settingsTable.appendChild(hostRow("Sleep apps with scheduled jobs", sleepInput, null,
-      "Off keeps a scheduled app awake; on lets it sleep between runs (best effort)."));
+      "On lets an app with scheduled jobs sleep between runs."));
     settingsTable.appendChild(hostRow("Unknown app redirect", unknownAppInput, null,
-      "Where a name under the base domain with no app goes; blank shows a 404."));
+      "Where an unused name under the base domain goes; blank shows a 404."));
     settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,
-      "Where any other host with no app goes; blank shows a 404."));
+      "Where any other unmatched host goes; blank shows a 404."));
     // Application defaults are a sub-section with their own border and table.
     var defaultsTable = el("table", { class: "host-settings-table app-defaults-table" },
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
-    var defaultLabels = {egress:"Outbound internet access",lan_egress:"Private LAN access",admin_ui:"Expose PocketBase admin UI on application host",managed_access:"Managed PocketBase access",mode:"Runtime mode",idle_timeout:"Idle timeout",exec_timeout:"Execution timeout",storage_allowance:"Storage allowance",memory_limit:"Memory limit"};
+    var defaultRows = {
+      mode: ["Runtime mode", "On demand sleeps when idle; always on keeps the app running."],
+      managed_access: ["Managed PocketBase access", "Lets " + productLabel() + " manage users, data and email in the app."],
+      egress: ["Outbound internet access", "Lets the app reach public internet addresses."],
+      lan_egress: ["Private LAN access", "Lets the app reach services on your private network."],
+      admin_ui: ["PocketBase admin on the app's address", "Off still lets you open it from this dashboard."],
+      idle_timeout: ["Idle timeout", "An on-demand app sleeps after this long without requests."],
+      exec_timeout: ["Execution timeout", "The longest one request may run."],
+      storage_allowance: ["Storage allowance", "The most disk an app may use, in bytes."],
+      memory_limit: ["Memory limit", "The most memory an app may use, in bytes."],
+    };
     Object.keys(defaults).forEach(function (key) {
-      var node = defaults[key].label || defaults[key];
-      var details = key === "managed_access" ? "Lets " + productLabel() + " manage users, data and email in new apps. Existing apps are unchanged."
-        : key === "admin_ui" ? "If off, you can still open it from the app's page in the " + productLabel() + " management console."
-        : "Applied to newly created apps. Existing app settings are unchanged.";
-      defaultsTable.appendChild(hostRow(defaultLabels[key], node, key.indexOf("timeout") >= 0 ? "seconds" : null, details));
+      defaultsTable.appendChild(hostRow(defaultRows[key][0], defaults[key], key.indexOf("timeout") >= 0 ? "seconds" : null, defaultRows[key][1]));
     });
     settingsCard.appendChild(el("div", { class: "table-wrap" }, settingsTable));
     // Application defaults are their own card beside Host settings, not nested in it.
     var defaultsCard = el("div", { class: "card app-defaults" },
-      el("h2", null, "Application defaults (new apps)"),
+      el("h2", null, "New app defaults"),
+      el("p", { class: "muted small" }, "Each new app starts with these; existing apps keep their own settings."),
       el("div", { class: "table-wrap" }, defaultsTable));
     saveBtn.addEventListener("click", async function () {
       var patch = {};
       var nextDefaults = {
-        egress: defaults.egress.input.checked, lan_egress: defaults.lan_egress.input.checked,
-        admin_ui: defaults.admin_ui.input.checked, managed_access: defaults.managed_access.input.checked, mode: defaults.mode.value,
+        egress: defaults.egress.checked, lan_egress: defaults.lan_egress.checked,
+        admin_ui: defaults.admin_ui.checked, managed_access: defaults.managed_access.checked, mode: defaults.mode.value,
         idle_timeout: Number(defaults.idle_timeout.value), exec_timeout: Number(defaults.exec_timeout.value),
         storage_allowance: defaults.storage_allowance.value.trim(), memory_limit: defaults.memory_limit.value.trim(),
       };
@@ -4874,45 +4978,55 @@
     renderMailCard(wrap, alertSlot);
     renderNotificationsCard(wrap, alertSlot);
 
-    if (status) {
-      var statusCard = el("div", { class: "card" });
-      statusCard.appendChild(el("h2", null, "Live host status"));
-      statusCard.appendChild(
-        kvList([
-          ["Free space", api.formatBytes(status.free_bytes) + (status.below_floor ? " — BELOW FLOOR" : "")],
-          ["Total space", api.formatBytes(status.total_bytes)],
-          ["Storage floor", api.formatBytes(status.storage_floor_bytes)],
-          ["Active workers", status.max_active_workers == null ? status.active_workers + " (no cap)" : status.active_workers + " / " + status.max_active_workers],
-          ["Apps", String(status.apps)],
-        ])
-      );
-      if (status.below_floor) statusCard.appendChild(alertBox("error", "Below the storage floor", "Uploads, activations and portability operations are refused until free space recovers."));
-      if (status.limits && status.limits.length) {
-        statusCard.appendChild(el("h3", null, "Limits — true enforcement status"));
-        var tableWrap = el("div", { class: "table-wrap" });
+    if (status) wrap.insertBefore(hostStatusCard(status), settingsCard);
+  }
+
+  /* The host's live state, first on the page: four facts and a disk meter, with the
+     enforcement detail one click away rather than spread across the page. */
+  function hostStatusCard(status) {
+    var card = el("div", { class: "card host-status" });
+    var used = Math.max(0, (status.total_bytes || 0) - (status.free_bytes || 0));
+    var meter = status.total_bytes ? meterBar([{ value: used, className: status.below_floor ? "hot" : "" }], status.total_bytes, "Disk used") : null;
+    card.appendChild(el("div", { class: "card-head" }, el("h2", null, "Live host status")));
+    card.appendChild(el("div", { class: "host-stats" },
+      el("div", { class: "host-stat host-stat-disk" },
+        el("span", { class: "gauge-label" }, "Free disk"),
+        el("span", { class: "gauge-value" }, api.formatBytes(status.free_bytes)),
+        meter,
+        el("span", { class: "gauge-note" }, "of " + api.formatBytes(status.total_bytes) + " · uploads pause below " + api.formatBytes(status.storage_floor_bytes))),
+      el("div", { class: "host-stat" },
+        el("span", { class: "gauge-label" }, "Apps awake"),
+        el("span", { class: "gauge-value" }, String(status.active_workers)),
+        el("span", { class: "gauge-note" }, status.max_active_workers == null ? "no limit" : "of " + status.max_active_workers + " allowed")),
+      el("div", { class: "host-stat" },
+        el("span", { class: "gauge-label" }, "Apps"),
+        el("span", { class: "gauge-value" }, String(status.apps)),
+        el("span", { class: "gauge-note" }, "on this host"))));
+    if (status.below_floor) card.appendChild(alertBox("error", "Below the storage floor", "Uploads, activations and portability operations are refused until free space recovers."));
+    var hasLimits = status.limits && status.limits.length;
+    if (hasLimits || status.capabilities) {
+      var more = el("details", { class: "disclosure" }, el("summary", null, "How limits are enforced"));
+      if (hasLimits) {
         var table = el("table", { class: "limits-table" });
         table.appendChild(el("tr", null, el("th", null, "Limit"), el("th", null, "Kind"), el("th", null, "Note")));
         status.limits.forEach(function (limit) {
           var kindClass = limit.kind === "hard" ? "ok" : limit.kind === "unsupported" ? "bad" : "warn";
-          table.appendChild(el("tr", null, el("td", null, limit.name), el("td", null, badge(limit.kind, kindClass)), el("td", { class: "small" }, limit.note)));
+          table.appendChild(el("tr", null, el("td", { class: "mono" }, limit.name), el("td", null, badge(limit.kind, kindClass)), el("td", { class: "small" }, limit.note)));
         });
-        tableWrap.appendChild(table);
-        statusCard.appendChild(tableWrap);
+        more.appendChild(el("div", { class: "table-wrap" }, table));
       }
       if (status.capabilities) {
-        statusCard.appendChild(el("h3", null, "Capabilities"));
-        var capWrap = el("div", null);
+        more.appendChild(el("h3", null, "Capabilities"));
         Object.keys(status.capabilities).forEach(function (name) {
           var cap = status.capabilities[name];
-          var bits = [];
-          if (cap && cap.mode) bits.push(badge(cap.mode, cap.mode === "unsupported" ? "bad" : "info"));
-          if (cap && cap.reason) bits.push(el("span", { class: "small muted" }, cap.reason));
-          capWrap.appendChild(el("div", { class: "capability" }, el("div", { class: "row" }, el("strong", { class: "mono" }, name), bits.slice(0, 1)), bits.slice(1)));
+          more.appendChild(el("div", { class: "capability" },
+            el("div", { class: "row" }, el("strong", { class: "mono" }, name), cap && cap.mode ? badge(cap.mode, cap.mode === "unsupported" ? "bad" : "info") : null),
+            cap && cap.reason ? el("span", { class: "small muted" }, cap.reason) : null));
         });
-        statusCard.appendChild(capWrap);
       }
-      wrap.appendChild(statusCard);
+      card.appendChild(more);
     }
+    return card;
   }
 
   /* ---------- Keys page ---------- */
@@ -5248,11 +5362,9 @@
     var newHostKey = el("button", { type: "button", class: "button primary" }, "+ New key");
     newHostKey.addEventListener("click", function () { openKeyDialog(appOptions, null, "host"); });
     listCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Host Admin Keys"), el("div", { class: "card-head-actions" }, newHostKey)));
-    listCard.appendChild(el("p", { class: "muted small" }, liveHostKeys.length
-      ? liveHostKeys.length + (liveHostKeys.length === 1 ? " key reaches the whole platform." : " keys reach the whole platform.")
-      : "No host keys available."));
+    listCard.appendChild(el("p", { class: "muted small" }, "Full access to every app and this dashboard."));
     if (liveHostKeys.length === 0) {
-      listCard.appendChild(el("p", { class: "muted" }, "No host keys yet."));
+      listCard.appendChild(el("p", { class: "muted empty-note" }, "No host keys yet."));
     } else {
       var tableWrap = el("div", { class: "table-wrap" });
       tableWrap.appendChild(buildKeysTable(liveHostKeys, false, canRotate, appOptions));
@@ -5271,11 +5383,9 @@
       var newAppKey = el("button", { type: "button", class: "button primary" }, "+ New key");
       newAppKey.addEventListener("click", function () { openKeyDialog(appOptions, null, "apps"); });
       appCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "App keys"), el("div", { class: "card-head-actions" }, newAppKey)));
-      appCard.appendChild(el("p", { class: "muted small" }, liveAppKeys.length
-        ? liveAppKeys.length + (liveAppKeys.length === 1 ? " key reaches only the apps listed." : " keys reach only the apps listed.")
-        : "No app keys available."));
+      appCard.appendChild(el("p", { class: "muted small" }, "Scoped keys for agents and scripts; each reaches only the apps it lists."));
       if (liveAppKeys.length === 0) {
-        appCard.appendChild(el("p", { class: "muted" }, canCreateApps
+        appCard.appendChild(el("p", { class: "muted empty-note" }, canCreateApps
           ? "A key with Create apps can make its first app with the API; see the agent guide at /SKILL.md."
           : "No app keys yet."));
       } else {
@@ -5410,7 +5520,7 @@
         "Counts every app the key can reach: the ones you choose below plus any it creates. Deleting an app frees its slot."));
     limitWrap.hidden = true;
     var dutiesWrap = el("div", { class: "stack" },
-      el("strong", null, "What may this scoped app key do?"),
+      el("strong", null, "What can this key do?"),
       el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
       limitWrap,
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
@@ -5422,7 +5532,7 @@
     var inlineCreated = false;
     var savedSettings = false;
     var appsWrap = el("div", { class: "stack" },
-      el("strong", null, "Which existing apps may this scoped app key reach?"),
+      el("strong", null, "Which existing apps can it reach?"),
       appRowsStack,
       el("div", { class: "row" }, newAppBtn));
     if (editing) {
@@ -5548,9 +5658,9 @@
       expiryWrap.hidden = expirySelect.value !== "at";
       createBtn.textContent = editing ? "Save changes" : "Create key";
     }
-    var expirySelect = selectInput([
-      { value: "never", label: "Never expires" },
-      { value: "at", label: "Expires at…" },
+    var expirySelect = choiceInput([
+      { value: "never", label: "Never" },
+      { value: "at", label: "On a date" },
     ], "never", function () {
       expiryWrap.hidden = expirySelect.value !== "at";
     });
@@ -5560,7 +5670,7 @@
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
     var nameField = field("Key name", nameInput);
-    var expiryField = field("Expiry", expirySelect);
+    var expiryField = choiceField("Expires", expirySelect);
     // Only a newly created host key gets the red warning: it can change every app on
     // the host, where an app key is what an agent or deployment needs. Editing an
     // existing host key is not creating that reach, so it shows no warning.
