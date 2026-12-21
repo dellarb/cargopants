@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **Host log (D120).** A **Logs** page in the dashboard's top bar (and `GET`/`DELETE
+  /api/v1/host/logs`) records host-level events: start and stop, sign-ins, key, app and settings
+  changes, and every app's start, stop, crash and eviction with its reason. Each entry is also
+  written to the container's stdout as a JSON line, so `docker logs` and any Docker logging driver
+  (including `syslog`) receive it. No new setting; it uses the existing log size and retention.
+
 - **One-click PocketBase admin uses the managed superuser (D119).** **Open PocketBase Admin** signs
   in as the app's platform-managed superuser, so an app no longer needs a separate named superuser;
   existing and new apps with healthy managed access get it. Same D76 grant, tested-version gate,

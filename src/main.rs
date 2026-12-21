@@ -99,6 +99,20 @@ async fn serve(cfg: Config) -> Result<()> {
     if let Some((l, _)) = &management {
         println!("management_ready={}", l.local_addr()?);
     }
+    p.hostlog.event(
+        platform_gateway::hostlog::STARTED,
+        platform_gateway::logs::Level::Info,
+        format!(
+            "{} {} started",
+            platform_gateway::naming::PRODUCT_NAME,
+            env!("CARGO_PKG_VERSION")
+        ),
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "isolation": p.isolation.describe(),
+            "listen": p.cfg.listen.to_string(),
+        }),
+    );
     let (stop_tx, stop_rx) = watch::channel(false);
     let reconcile = tokio::spawn(p.clone().reconcile_loop());
     // D40: report-only wake monitor alongside the reconciler; aborted with it below.
@@ -113,8 +127,21 @@ async fn serve(cfg: Config) -> Result<()> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("SIGTERM handler");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+        signal_p.hostlog.event(
+            platform_gateway::hostlog::STOPPING,
+            platform_gateway::logs::Level::Info,
+            "shutdown signal received: stopping workers",
+            serde_json::json!({}),
+        );
         // Stopping workers ends their SSE streams, which lets graceful shutdown finish.
         signal_p.shutdown_workers().await;
+        signal_p.hostlog.event(
+            platform_gateway::hostlog::STOPPED,
+            platform_gateway::logs::Level::Info,
+            "workers stopped",
+            serde_json::json!({}),
+        );
+        signal_p.hostlog.flush();
         let _ = stop_tx.send(true);
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         std::process::exit(0);

@@ -345,6 +345,133 @@
         }
       }
     },
+    "/api/v1/host/logs": {
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "operationId": "getHostLogs",
+        "summary": "Query the host log (bounded, newest first).",
+        "description": "D120. Host-level events: process start and stop, sign-ins, key and app\nchanges, host settings changes, and a mirror of every app's start, stop,\ncrash and eviction with `fields.reason` (D55). Entries carry\n`fields.event` (`host.*`). The same entries are written to the\ncontainer's stdout as JSON lines for Docker logging drivers. Filters,\npaging and bounds are those of `GET /apps/{id}/logs`; the bounds are the\nhost's `log_max_bytes` and `log_max_age_days`. Credentials are never\nlogged.\n",
+        "x-status": "implemented",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogLevel"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogSource"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of host log entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "logs"
+        ],
+        "operationId": "clearHostLogs",
+        "summary": "Clear the host log (records one `host.logs_cleared` entry, D120).",
+        "description": "A 500 means completion could not be confirmed. Some entries may already be gone.",
+        "x-status": "implemented",
+        "x-phase": 3,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cleared."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/api/v1/host/status": {
       "get": {
         "tags": [

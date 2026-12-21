@@ -59,6 +59,7 @@ SHARDS = {
     "phase3-rest": ("test_phase3", [
         "DashboardPolicy",
         "Logs",
+        "HostLog",
         "LifecycleAndResources.test_disabling_drains_an_in_flight_request_and_the_exec_timeout_applies",
         "LifecycleAndResources.test_storage_protections_reactive_flag_and_the_raised_file_cap",
     ]),

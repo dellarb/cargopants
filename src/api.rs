@@ -343,6 +343,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "GET",
+        "/api/v1/host/logs",
+        &[Host],
+        get(get_host_logs).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/host/logs",
+        &[Host],
+        delete(clear_host_logs).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
         "/api/v1/host/status",
         &[Host],
         get(host_status).with_state(p.clone()),
@@ -1336,11 +1348,14 @@ async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, A
 
 async fn patch_host_settings(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     JsonBody(body): JsonBody<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
     if body.is_empty() {
         return Err(ApiError::bad_request("at least one setting is required"));
     }
+    let changed: Vec<String> = body.keys().cloned().collect();
+    let by = caller.key_id().map(str::to_string);
     let mut patch = db::SettingsPatch {
         application_defaults: None,
         base_domain: None,
@@ -1522,6 +1537,12 @@ async fn patch_host_settings(
         match p.db.run(move |c| db::update_host_settings(c, &patch, &mgmt)).await {
             Ok(s) => {
                 p.reload_routes().await?;
+                p.hostlog.event(
+                    crate::hostlog::SETTINGS_CHANGED,
+                    crate::logs::Level::Info,
+                    format!("host settings changed: {}", changed.join(", ")),
+                    json!({"changed": changed, "key_id": by}),
+                );
                 Ok(ok(settings_json(&s)))
             }
             Err(db::SettingsError::HostnameConflict(conflicts)) => Err(ApiError::new(
@@ -1758,6 +1779,41 @@ async fn get_logs(
     axum::extract::Query(params): axum::extract::Query<LogParams>,
 ) -> Result<Response, ApiError> {
     require_app(&p, &id).await?;
+    let query = parse_log_query(&params)?;
+    run_log_query(p.logs.clone(), id, query).await
+}
+
+/// D120: the host log, same filters and paging as an app's log. Host only.
+async fn get_host_logs(
+    State(p): State<Arc<Platform>>,
+    axum::extract::Query(params): axum::extract::Query<LogParams>,
+) -> Result<Response, ApiError> {
+    let query = parse_log_query(&params)?;
+    run_log_query(
+        p.hostlog.store().clone(),
+        crate::hostlog::HOST_ID.to_string(),
+        query,
+    )
+    .await
+}
+
+/// D120: clears the host log and leaves one `host.logs_cleared` entry.
+async fn clear_host_logs(
+    State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    let key_id = caller.key_id().map(str::to_string);
+    let store = p.hostlog.store().clone();
+    tokio::task::spawn_blocking(move || {
+        store.clear_blocking(crate::hostlog::HOST_ID, key_id.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::internal("host log clear task", e))?
+    .map_err(|e| ApiError::internal("host log clear", e))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn parse_log_query(params: &LogParams) -> Result<crate::logs::Query, ApiError> {
     let bad = |m: &str| ApiError::bad_request(m.to_string());
     let time = |name: &str, v: &Option<String>| -> Result<Option<u64>, ApiError> {
         match v {
@@ -1775,7 +1831,7 @@ async fn get_logs(
             .filter(|n| (1..=1000).contains(n))
             .ok_or_else(|| bad("limit must be an integer from 1 to 1000"))?,
     };
-    let query = crate::logs::Query {
+    Ok(crate::logs::Query {
         since: time("since", &params.since)?,
         until: time("until", &params.until)?,
         level: match &params.level {
@@ -1800,8 +1856,14 @@ async fn get_logs(
                     .map_err(|_| bad("cursor is not a cursor this API issued"))?,
             ),
         },
-    };
-    let store = p.logs.clone();
+    })
+}
+
+async fn run_log_query(
+    store: Arc<crate::logs::LogStore>,
+    id: String,
+    query: crate::logs::Query,
+) -> Result<Response, ApiError> {
     let task = tokio::task::spawn_blocking(move || store.query_blocking(&id, &query));
     // D23: a logs query is bounded at 5 s.
     let (entries, next) = tokio::time::timeout(std::time::Duration::from_secs(5), task)
@@ -1970,10 +2032,17 @@ async fn clear_logs(
     require_app(&p, &id).await?;
     let key_id = caller.key_id().map(str::to_string);
     let store = p.logs.clone();
+    let (app, by) = (id.clone(), key_id.clone());
     tokio::task::spawn_blocking(move || store.clear_blocking(&id, key_id.as_deref()))
         .await
         .map_err(|e| ApiError::internal("log clear task", e))?
         .map_err(|e| ApiError::internal("log clear", e))?;
+    p.hostlog.event(
+        crate::hostlog::APP_LOGS_CLEARED,
+        crate::logs::Level::Info,
+        format!("{app}: app logs cleared"),
+        json!({"app_id": app, "key_id": by}),
+    );
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1988,6 +2057,24 @@ struct SessionCreateReq {
 async fn create_session(
     State(p): State<Arc<Platform>>,
     JsonBody(req): JsonBody<SessionCreateReq>,
+) -> Result<Response, ApiError> {
+    let hostlog = p.hostlog.clone();
+    let result = create_session_inner(p, req).await;
+    if let Err(e) = &result {
+        // D120: anyone can repeat this, so it is written at most once a minute.
+        hostlog.event_throttled(
+            crate::hostlog::LOGIN_FAILED,
+            crate::logs::Level::Warn,
+            "dashboard sign-in refused",
+            json!({"code": e.code}),
+        );
+    }
+    result
+}
+
+async fn create_session_inner(
+    p: Arc<Platform>,
+    req: SessionCreateReq,
 ) -> Result<Response, ApiError> {
     if !keys::plausible_token(&req.key) {
         return Err(key_error(db::KeyError::Invalid));
@@ -2015,6 +2102,12 @@ async fn create_session(
     );
     p.db.run(move |c| db::insert_session(c, &i, &h, &k, &e))
         .await?;
+    p.hostlog.event(
+        crate::hostlog::LOGIN_SUCCEEDED,
+        crate::logs::Level::Info,
+        "dashboard sign-in",
+        json!({"key_id": row.id, "key_name": row.name}),
+    );
     let body = json!({
         "csrf_token": sessions::csrf_token(&token),
         "expires_at": expires_at,
@@ -2037,7 +2130,9 @@ async fn delete_session(
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, ApiError> {
     let Caller::Host {
-        session: Some(s), ..
+        key_id,
+        session: Some(s),
+        ..
     } = caller
     else {
         return Err(ApiError::unauthorized(
@@ -2046,6 +2141,12 @@ async fn delete_session(
         ));
     };
     p.db.run(move |c| db::delete_session(c, &s.id)).await?;
+    p.hostlog.event(
+        crate::hostlog::LOGOUT,
+        crate::logs::Level::Info,
+        "dashboard sign-out",
+        json!({"key_id": key_id}),
+    );
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
@@ -2539,6 +2640,12 @@ fn supplied_rotation_error(id: &str, name: &str) -> ApiError {
 
 /// The key's current metadata plus the one-time token, in the shape of a create response.
 async fn rotated_json(p: &Arc<Platform>, id: &str, token: String) -> Result<Value, ApiError> {
+    p.hostlog.event(
+        crate::hostlog::KEY_ROTATED,
+        crate::logs::Level::Info,
+        format!("key {id} rotated"),
+        json!({"key_id": id}),
+    );
     let idc = id.to_string();
     let (row, supplied) =
         p.db.run(move |c| {
@@ -3268,6 +3375,12 @@ async fn create_app_inner(
         "app created",
         json!({"mode": mode_for_notify, "imported": false}),
     );
+    p.hostlog.event(
+        crate::hostlog::APP_CREATED,
+        crate::logs::Level::Info,
+        format!("{id}: app created"),
+        json!({"app_id": id, "mode": mode_for_notify}),
+    );
     if let Some(email) = human_email {
         v["superuser"] = json!({"email": email, "created": true});
     }
@@ -3641,6 +3754,7 @@ async fn delete_app(
         } if management.delete => Some(key_id.clone()),
         _ => return Err(ApiError::forbidden_scope()),
     };
+    let by = caller.key_id().map(str::to_string);
     let idc = id.clone();
     if p.db.run(move |c| db::get_app(c, &idc)).await?.is_none() {
         return Err(ApiError::app_not_found());
@@ -3681,6 +3795,12 @@ async fn delete_app(
         .await?;
         p.reload_routes().await?;
         let done = p.finish_deletion(&id).await?;
+        p.hostlog.event(
+            crate::hostlog::APP_DELETED,
+            crate::logs::Level::Info,
+            format!("{id}: app deleted"),
+            json!({"app_id": id, "key_id": by}),
+        );
         Ok(ok(
             json!({"id": id, "deleted": true, "worker_stopped": done.worker_stopped, "keys_removed": done.keys_removed}),
         ))

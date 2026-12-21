@@ -4016,11 +4016,36 @@
     { value: "error", label: "Error", title: "Errors only" },
   ];
 
-  function renderPlatformLogs(app, slot, alertSlot) {
+  /* D120: the host log page. The same table as an app's platform logs, pointed at the host log:
+     * the source column becomes the app each entry is about, and a text box narrows the loaded
+     * entries (an app id, an event name, a reason). */
+  function renderHostLogs() {
+    markNav("logs");
+    var page = el("div", { class: "logs-page" });
+    page.appendChild(pageHeader("Logs", null));
+    var alertSlot = el("div", null);
+    var slot = el("div", null);
+    page.appendChild(alertSlot);
+    page.appendChild(slot);
+    replaceMain(page);
+    renderPlatformLogs({ id: "host" }, slot, alertSlot, {
+      host: true,
+      path: "/api/v1/host/logs",
+      title: "Host log",
+      blurb: "Starts, stops, sign-ins and changes on this host, newest first.",
+      clearTitle: "Clear the host log?",
+      clearBody: "Every retained host entry is deleted, leaving one “logs cleared” entry.",
+    });
+  }
+
+  function renderPlatformLogs(app, slot, alertSlot, cfg) {
+    cfg = cfg || {};
+    var logsPath = cfg.path || "/api/v1/apps/" + encodeURIComponent(app.id) + "/logs";
     var wrap = el("div", { class: "stack" });
     var card = el("div", { class: "card" });
-    card.appendChild(el("h2", null, "Platform logs"));
-    card.appendChild(el("p", { class: "muted small" }, "Your app's output and its start, stop and deploy events, newest first."));
+    card.appendChild(el("h2", null, cfg.title || "Platform logs"));
+    card.appendChild(el("p", { class: "muted small" }, cfg.blurb || "Your app's output and its start, stop and deploy events, newest first."));
+    var matchInput = textInput({ type: "text", placeholder: "app, event or reason" });
     var sinceInput = textInput({ type: "datetime-local" });
     var untilInput = textInput({ type: "datetime-local" });
     var levelSelect = choiceInput(LOG_LEVEL_CHOICES, "");
@@ -4038,7 +4063,7 @@
       el("div", { class: "log-filters" },
         el("div", { class: "row log-choices" },
           choiceField("Minimum level", levelSelect),
-          choiceField("Source", sourceSelect)),
+          cfg.host ? field("Match", matchInput) : choiceField("Source", sourceSelect)),
         el("div", { class: "log-range" },
           field("Since", sinceInput),
           field("Until", untilInput),
@@ -4085,7 +4110,8 @@
       return el("tr", { class: "logs-row" },
         el("td", { class: "logs-time", "data-sort": entry.time }, el("span", { class: "mono" }, api.formatDateTime(entry.time))),
         levelCell,
-        el("td", { class: "logs-source" }, el("span", { class: "mono" }, entry.source)),
+        el("td", { class: "logs-source" }, el("span", { class: "mono" },
+          cfg.host ? ((entry.fields && entry.fields.app_id) || "host") : entry.source)),
         messageCell,
         fieldsCell);
     }
@@ -4100,13 +4126,13 @@
       if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
       if (untilInput.value) params.push("until=" + encodeURIComponent(new Date(untilInput.value).toISOString()));
       if (levelSelect.value) params.push("level=" + encodeURIComponent(levelSelect.value));
-      if (sourceSelect.value) params.push("source=" + encodeURIComponent(sourceSelect.value));
+      if (!cfg.host && sourceSelect.value) params.push("source=" + encodeURIComponent(sourceSelect.value));
       var limit = Math.max(1, Math.min(1000, parseInt(limitInput.value || "200", 10) || 200));
       params.push("limit=" + limit);
       if (append && nextCursor) params.push("cursor=" + encodeURIComponent(nextCursor));
       setBusy(fetchBtn, true, "Loading…");
       try {
-        var page = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/logs?" + params.join("&"));
+        var page = await transport.request(logsPath + "?" + params.join("&"));
         var entries = (page && page.entries) || [];
         nextCursor = (page && page.next_cursor) || null;
         if (!append && entries.length === 0) {
@@ -4127,12 +4153,19 @@
             el("thead", null, el("tr", null,
               el("th", { scope: "col" }, "Time"),
               el("th", { scope: "col" }, "Level"),
-              el("th", { scope: "col" }, "Source"),
+              el("th", { scope: "col" }, cfg.host ? "App" : "Source"),
               el("th", { scope: "col" }, "Message"),
               el("th", { scope: "col" }, "Fields"))),
             el("tbody"));
           body = table.querySelector("tbody");
           results.appendChild(el("div", { class: "table-wrap" }, table));
+        }
+        var needle = cfg.host ? matchInput.value.trim().toLowerCase() : "";
+        if (needle) {
+          entries = entries.filter(function (entry) {
+            var hay = (entry.message + " " + JSON.stringify(entry.fields || {})).toLowerCase();
+            return hay.indexOf(needle) >= 0;
+          });
         }
         entries.forEach(function (entry) {
           body.appendChild(drawEntry(entry));
@@ -4163,14 +4196,17 @@
     // A level or source chip is a filter: it applies at once.
     levelSelect.addEventListener("change", function () { fetchLogs(false); });
     sourceSelect.addEventListener("change", function () { fetchLogs(false); });
+    matchInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); fetchLogs(false); }
+    });
     clearBtn.addEventListener("click", function () {
       confirmDialog({
-        title: "Clear logs for " + app.id + "?",
-        body: "Every retained entry for this app is deleted, leaving one “logs cleared” entry.",
+        title: cfg.clearTitle || "Clear logs for " + app.id + "?",
+        body: cfg.clearBody || "Every retained entry for this app is deleted, leaving one “logs cleared” entry.",
         confirmLabel: "Clear logs",
         danger: true,
         action: async function () {
-          await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/logs", { method: "DELETE" });
+          await transport.request(logsPath, { method: "DELETE" });
           toast("success", "Logs cleared.");
         },
       }).then(function (done) {
@@ -5933,6 +5969,7 @@
     if (route.view === "host") renderHost();
     else if (route.view === "keys") renderKeys();
     else if (route.view === "backups") renderBackups();
+    else if (route.view === "logs") renderHostLogs();
     else if (route.view === "app" && route.id) renderApp(route.id, route.tab || "overview", route.query && route.query.view);
     else renderApps();
   }

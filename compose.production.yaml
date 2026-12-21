@@ -83,6 +83,10 @@ services:
     stop_grace_period: 30s
     # Bound retained container logs on disk (10 MiB x 5 files). The
     # platform's own per-app log retention is separate (host settings).
+    # Host events (D120) are written to stdout as JSON lines, so this
+    # stream is also the host log's syslog feed: to send it to syslog,
+    # replace the driver with `syslog` and set `syslog-address`
+    # (for example `udp://127.0.0.1:514`) under options.
     logging:
       driver: json-file
       options:

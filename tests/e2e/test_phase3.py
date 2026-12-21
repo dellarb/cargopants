@@ -496,6 +496,55 @@ class Logs(unittest.TestCase):
                 gw.stop()
 
 
+class HostLog(unittest.TestCase):
+    """D120: host-level events are retained, host-only, mirrored to stdout, and clearable."""
+
+    def test_events_reasons_host_only_access_stdout_mirror_and_clear(self):
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["notes"], "logs-app")
+            try:
+                self.assertEqual(gw.host(f"notes.{BASE}", path="/api/test/log?m=wake")[0], 200)
+                time.sleep(0.5)
+
+                def host_entries(**params):
+                    q = "&".join(f"{k}={v}" for k, v in params.items())
+                    s, _, b = gw.api("GET", "/api/v1/host/logs" + (f"?{q}" if q else ""))
+                    self.assertEqual(s, 200, b)
+                    return b["entries"]
+
+                events = {e["fields"]["event"]: e for e in host_entries(limit=1000)}
+                self.assertIn("host.started", events)
+                self.assertIn("host.app_created", events)
+                started = events["host.app_started"]
+                self.assertEqual(started["fields"]["app_id"], "notes")
+                self.assertEqual(started["fields"]["reason"], "request")
+                self.assertTrue(started["message"].startswith("notes: "), started["message"])
+                self.assertEqual(started["source"], "lifecycle")
+
+                # Host only: an app key is refused, with no read and no clear.
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "notes agent", "scope": {"type": "app", "app": "notes"}})
+                self.assertEqual(s, 201, k)
+                for method in ("GET", "DELETE"):
+                    s, _, _ = http(gw.port, method, "/api/v1/host/logs", gw.mgmt_host, key=k["token"], raw=True)
+                    self.assertEqual(s, 403, method)
+                self.assertIn("host.key_created", {e["fields"]["event"] for e in host_entries(limit=1000)})
+
+                # The same entries are JSON lines on stdout; the token never is.
+                mirrored = [json.loads(l) for l in gw.log.read_text(errors="replace").splitlines() if l.startswith('{"')]
+                self.assertTrue(any(m["event"] == "host.app_started" and m["fields"]["reason"] == "request" for m in mirrored))
+                self.assertNotIn(k["token"], gw.log.read_text(errors="replace"))
+                self.assertNotIn(k["token"], json.dumps(host_entries(limit=1000)))
+
+                # Clear: one `host.logs_cleared` entry remains and the app's own log is untouched.
+                s, _, _ = gw.api("DELETE", "/api/v1/host/logs")
+                self.assertEqual(s, 204)
+                left = host_entries()
+                self.assertEqual([e["fields"]["event"] for e in left], ["host.logs_cleared"])
+                self.assertTrue(logs(gw, "notes")["entries"])
+            finally:
+                gw.stop()
+
+
 class LifecycleAndResources(unittest.TestCase):
     def test_eviction_modes_durability_restart_and_resources(self):
         with Workdir() as root:

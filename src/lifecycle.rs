@@ -832,6 +832,9 @@ impl Platform {
         // The handle only `try_send`s, so this never blocks the caller and
         // unsubscribed kinds are dropped before they reach the queue.
         let notification = crate::notify::Notification::from_event(app, event, &message, &fields);
+        // D120: the same entry, mirrored into the host log (and its stdout copy).
+        self.hostlog
+            .mirror_app(app, event, level, &message, &fields);
         self.logs.lifecycle(app, level, message, fields);
         if let Some(n) = notification {
             self.notify.enqueue(n);

@@ -540,7 +540,7 @@
     return days + " days ago";
   }
 
-  /* Hash routes: "#/apps", "#/apps/<id>?tab=logs", "#/host", "#/keys". */
+  /* Hash routes: "#/apps", "#/apps/<id>?tab=logs", "#/host", "#/keys", "#/logs". */
   function parseRoute(hash) {
     var raw = String(hash || "").replace(/^#/, "");
     var q = raw.indexOf("?");
@@ -579,6 +579,7 @@
     if (parts[0] === "host") return { view: "host", query: query };
     if (parts[0] === "keys") return { view: "keys", query: query };
     if (parts[0] === "backups") return { view: "backups", query: query };
+    if (parts[0] === "logs") return { view: "logs", query: query };
     return { view: "apps", query: query };
   }
 

@@ -4206,3 +4206,44 @@ password and MFA policy decide), the refreshable token handed to the stock bundl
 - **Named superuser.** `create app` with `superuser` and `POST /superusers` are unchanged and
   still seal the latest credential (D105), which the handoff no longer reads. Users → Create
   Superuser and public admin policy are untouched.
+
+### D120 — The host log (extends D31, D55)
+
+- **Choice**: host-level events are retained in a **host log** and mirrored to the container's
+  stdout. It is a second D31 store (same segment format, redaction, newest-first paging and
+  bounds) holding one pseudo-app, kept under `<data>/host-log/` outside `apps/`. It uses the same
+  `log_max_bytes` / `log_max_age_days` host settings as an app's log (no new setting), counted
+  separately from every app's storage. Entries are `source: lifecycle` and carry `fields.event`.
+- **API**: `GET /api/v1/host/logs` (same filters, paging and 5 s bound as the app log) and
+  `DELETE /api/v1/host/logs` (leaves one `host.logs_cleared` entry). Host key or dashboard
+  session only; an app-scoped key gets 403. The dashboard shows it as the top-bar **Logs** page.
+- **stdout mirror**: every entry is also written as one JSON object per line,
+  `{"time","level","event","message","fields"}`, so `docker logs` and any Docker logging driver
+  (`json-file`, `syslog`, `journald`, ...) receives it. The platform sends no syslog protocol
+  itself; `compose.production.yaml` documents selecting the `syslog` driver. A closed stdout is
+  ignored and never blocks a producer.
+- **Never logged**: credentials, tokens, key material, cookies or CSRF tokens. Key and session
+  ids, key names, app ids and setting *names* are logged.
+- **Events**:
+  - Process: `host.started` (version, isolation, listener), `host.stopping` (signal received),
+    `host.stopped` (workers stopped), `host.storage_floor_crossed` (D41, free space fell below
+    the floor).
+  - Sign-in: `host.login_succeeded` (key id and name), `host.login_failed` (**at most one per
+    minute**, with `suppressed` counting the rest), `host.logout`.
+  - Keys: `host.key_created`, `host.key_rotated`, `host.key_revoked` (metadata only).
+  - Settings and apps: `host.settings_changed` (changed field names and the key id),
+    `host.app_created`, `host.app_deleted`, `host.app_logs_cleared` (app id and key id),
+    `host.logs_cleared` (the host log itself).
+  - App lifecycle, mirrored from the D34 app events with the same `fields` (including D55's
+    `reason`, D118's `startup_ms`) plus `app_id`, and the message prefixed `<app id>: `:
+    `host.app_started`, `host.app_stopped`, `host.app_start_failed`, `host.app_crashed`,
+    `host.app_evicted`, `host.app_restarted`, `host.app_mode_changed`, `host.app_activated`,
+    `host.app_activation_failed`, `host.app_resource_limit_exceeded`,
+    `host.app_storage_allowance_exceeded`, `host.app_cron_wake_failed`,
+    `host.app_cron_wake_missed`, `host.app_backup_failed`.
+  - Not mirrored (too frequent, and still in the app's own log): cooldowns, dropped output,
+    late cron wakes, egress blocks and egress-broker failures, app log clears (reported as
+    `host.app_logs_cleared` instead).
+- **Scope**: logging only. App logs, D34 event names, notification delivery, retention and
+  lifecycle behaviour are unchanged. An entry is lost, not queued, when the writer queue is full.
+  Startup `eprintln!` lines and the `*_ready` lines stay on stderr/stdout as before.

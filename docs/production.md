@@ -621,6 +621,13 @@ inspected limits rather than assuming an override landed.
 - **Docker logs:** bounded to `10m × 5` files (`json-file`, 50 MiB
   retained per container). The platform's own per-app log retention
   (host settings) is separate and is what the API/dashboard serves.
+- **Host log and syslog (D120).** The dashboard's top-bar **Logs** page shows host-level
+  events (start and stop, sign-ins, key, app and settings changes, and every app's start, stop,
+  crash and eviction with its reason), bounded by the same host log settings. Each entry is also
+  a JSON line on the container's stdout, so `docker compose logs platform` shows it and a Docker
+  logging driver forwards it. For syslog, replace the `json-file` driver in the Compose file
+  with `driver: syslog` and `options: {syslog-address: "udp://127.0.0.1:514"}`; the platform
+  itself sends no syslog protocol.
 - **Two log sources.** The dashboard's Logs tab shows the platform log
   (worker output and lifecycle entries, bounded by the host settings) and, on
   its second sub-tab, PocketBase's own log read from the app's

@@ -266,6 +266,14 @@ pub async fn build(
         host.log_max_bytes,
         host.log_max_age_days,
     ));
+    let hostlog = Arc::new(
+        crate::hostlog::HostLog::new(
+            &data.join("host-log"),
+            host.log_max_bytes,
+            host.log_max_age_days,
+        )
+        .context("creating the host log directory")?,
+    );
     let mail = crate::mail::Mail::new(db.clone(), crypto.clone(), logs.clone());
     let p = Arc::new(Platform {
         isolation,
@@ -299,6 +307,7 @@ pub async fn build(
         scheduled_sleep: AtomicBool::new(host.scheduled_jobs_may_sleep),
         unknown_hosts: RwLock::new(Arc::new(unknown_hosts)),
         logs,
+        hostlog,
         below_floor: AtomicBool::new(false),
         notify: crate::notify::NotifyHandle::new(notify_transport),
         mail,

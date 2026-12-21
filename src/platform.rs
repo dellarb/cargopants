@@ -485,6 +485,8 @@ pub struct Platform {
     pub unknown_hosts: RwLock<Arc<UnknownHosts>>,
     /// D31: retained logs; one writer thread.
     pub logs: Arc<crate::logs::LogStore>,
+    /// D120: the host log (host-level events, mirrored to stdout).
+    pub hostlog: Arc<crate::hostlog::HostLog>,
     /// Edge detector for the host free-space floor event.
     pub below_floor: AtomicBool,
     /// D41: non-blocking enqueue point for notification delivery. The
@@ -648,6 +650,9 @@ impl Platform {
             self.logs
                 .set_limits(host.log_max_bytes, host.log_max_age_days);
         }
+        self.hostlog
+            .store()
+            .set_limits(host.log_max_bytes, host.log_max_age_days);
         *self.routes.write().expect("routes") = Arc::new(table);
         Ok(())
     }

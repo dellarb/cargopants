@@ -550,9 +550,7 @@ fn connect_reason(chain: &str, port: u16) -> String {
             "the upstream does not offer STARTTLS on port {port} (use 587, or 465 for implicit TLS)"
         )
     } else if c.contains("reset") || c.contains("unexpected eof") || c.contains("broken pipe") {
-        format!(
-            "the upstream closed the connection on port {port} (check the port and TLS mode)"
-        )
+        format!("the upstream closed the connection on port {port} (check the port and TLS mode)")
     } else if c.contains("unreachable") || c.contains("no route") {
         "the upstream mail server is unreachable from this host (check network or egress)".into()
     } else {
@@ -964,9 +962,24 @@ mod reason_tests {
 
     #[test]
     fn causes_are_named() {
-        assert!(connect_reason("Connection error: failed to lookup address information: Name or service not known", 587).contains("resolved"));
-        assert!(connect_reason("Connection refused (os error 111)", 25).contains("refused the connection on port 25"));
-        assert!(connect_reason("Connection error: STARTTLS is not supported on this server", 25).contains("STARTTLS"));
+        assert!(
+            connect_reason(
+                "Connection error: failed to lookup address information: Name or service not known",
+                587
+            )
+            .contains("resolved")
+        );
+        assert!(
+            connect_reason("Connection refused (os error 111)", 25)
+                .contains("refused the connection on port 25")
+        );
+        assert!(
+            connect_reason(
+                "Connection error: STARTTLS is not supported on this server",
+                25
+            )
+            .contains("STARTTLS")
+        );
         assert!(connect_reason("Connection reset by peer", 465).contains("closed the connection"));
         assert!(connect_reason("something odd", 587).contains("host log"));
     }

@@ -290,6 +290,7 @@ test("pure helpers: bytes, dates, routes and caller checks", () => {
   assert.deepEqual(api.parseRoute("#/apps/notes?tab=logs"), { view: "app", id: "notes", tab: "logs", query: { tab: "logs" } });
   assert.equal(api.parseRoute("#/host").view, "host");
   assert.equal(api.parseRoute("#/keys").view, "keys");
+  assert.equal(api.parseRoute("#/logs").view, "logs");
   assert.equal(api.parseRoute("").view, "apps");
   assert.equal(api.isHostCaller(hostInfo()), true);
   assert.equal(api.isHostCaller(appInfo()), false);

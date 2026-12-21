@@ -160,6 +160,21 @@ pub struct LogStore {
 impl LogStore {
     /// `root` is the `apps/` directory.
     pub fn new(root: PathBuf, max_bytes: u64, max_age_days: u64) -> LogStore {
+        Self::with_clear_event(
+            root,
+            max_bytes,
+            max_age_days,
+            crate::events::Event::LogsCleared.as_str(),
+        )
+    }
+
+    /// As `new`, naming the event a clear records (the host log uses `host.logs_cleared`).
+    pub fn with_clear_event(
+        root: PathBuf,
+        max_bytes: u64,
+        max_age_days: u64,
+        clear_event: &'static str,
+    ) -> LogStore {
         let limits = Arc::new(Limits {
             max_bytes: AtomicU64::new(max_bytes),
             max_age_days: AtomicU64::new(max_age_days),
@@ -174,6 +189,7 @@ impl LogStore {
             pending: pending.clone(),
             backlog: backlog.clone(),
             coalesced: HashMap::new(),
+            clear_event,
         };
         std::thread::Builder::new()
             .name("log-writer".into())
@@ -363,6 +379,8 @@ struct Writer {
     /// Drop runs seen but not yet written, per app: lines, bytes, and when the run was last
     /// extended. One summary is written per run, never one per report.
     coalesced: HashMap<String, (u64, u64, Instant)>,
+    /// The `fields.event` of the entry a clear leaves behind.
+    clear_event: &'static str,
 }
 
 fn seg_name(first: u64) -> String {
@@ -609,7 +627,7 @@ impl Writer {
                 return Err(io::Error::other("log removal failed"));
             }
         }
-        let mut fields = json!({"event": crate::events::Event::LogsCleared.as_str()});
+        let mut fields = json!({"event": self.clear_event});
         if let Some(k) = key {
             fields["key_id"] = json!(k);
         }

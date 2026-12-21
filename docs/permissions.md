@@ -48,6 +48,8 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
 | PATCH | /api/v1/host/settings | – | ✓ | – | 1 | atomic app-base move, 16 names per app (D51) | |
 | GET | /api/v1/host/status | – | ✓ | – | 3 | | |
+| GET | /api/v1/host/logs | – | ✓ | – | 3 | host log, mirrored to stdout (D120) | |
+| DELETE | /api/v1/host/logs | – | ✓ | – | 3 | leaves a `host.logs_cleared` entry (D120) | |
 | GET | /api/v1/host/notifications | – | ✓ | – | 6 | credentials masked | |
 | PATCH | /api/v1/host/notifications | – | ✓ | – | 6 | | |
 | POST | /api/v1/host/notifications/test | – | ✓ | – | 6 | | |

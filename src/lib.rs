@@ -19,6 +19,7 @@ pub mod error;
 pub mod events;
 pub mod fdtree;
 pub mod healthcheck;
+pub mod hostlog;
 pub mod isolation;
 pub mod keys;
 pub mod lifecycle;

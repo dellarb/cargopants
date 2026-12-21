@@ -721,6 +721,10 @@ operation on the same app is running: wait and re-read state.
   installer tokens, key tokens and your secret values are redacted when
   written (a secret you add later is not removed from earlier lines). A
   very chatty app has lines dropped (`app.output_dropped`).
+- **Host log** (`GET /api/v1/host/logs`, **host key/session only**, D120): host-level events
+  (`host.started`, sign-ins, key/app/settings changes) and a mirror of every app's start, stop,
+  crash and eviction with `fields.reason`. Same filters and paging as the app log;
+  `DELETE` clears it. Each entry is also a JSON line on the container's stdout.
 - **PocketBase's own log** (`GET /api/v1/apps/$APP/pocketbase-logs`, **host
   key/session only**, D74): PocketBase's native `_logs` table — request logs,
   hook and cron errors, `$app.logger()` output. Same filters (`since`, `until`,

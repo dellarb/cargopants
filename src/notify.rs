@@ -2463,6 +2463,16 @@ impl Platform {
             fields["permissions"] =
                 json!(crate::keys::AppPermissions::from_bits(key.app_permissions));
         }
+        self.hostlog.event(
+            if category == Category::KeyCreated {
+                crate::hostlog::KEY_CREATED
+            } else {
+                crate::hostlog::KEY_REVOKED
+            },
+            Level::Info,
+            format!("key {} ({}) {verb}", key.id, key.name),
+            fields.clone(),
+        );
         self.notify.enqueue(Notification::synthetic(
             event_type,
             category,

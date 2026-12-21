@@ -348,6 +348,12 @@ impl Platform {
                 "event {}: free space {free} bytes is below the floor of {floor} bytes",
                 Event::StorageFloorCrossed.as_str()
             );
+            self.hostlog.event(
+                crate::hostlog::STORAGE_FLOOR_CROSSED,
+                crate::logs::Level::Warn,
+                format!("free space {free} bytes is below the floor of {floor} bytes"),
+                json!({"free_bytes": free, "floor_bytes": floor}),
+            );
             // D41: the host low-storage kind (no app; toggles do not apply).
             if let Some(n) = crate::notify::Notification::host(
                 Event::StorageFloorCrossed,
