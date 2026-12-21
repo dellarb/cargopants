@@ -9,8 +9,8 @@ On first start, Docker can create the `./data` directory. The gateway initialize
 empty storage as root and drops to the supervisor user before listening.
 Each app runs under a separate user. See [data ownership](#data-directory-ownership-and-user-namespaces).
 
-The script reads the [environment prefix](naming.md) from the built image.
-This guide uses `<ENV>` for that prefix.
+Operator environment variables have bare, unprefixed names (D116;
+[the naming table](naming.md)): `MANAGEMENT_HOST`, `BOOTSTRAP_KEY` and so on.
 
 ## Prerequisites
 
@@ -25,13 +25,13 @@ This guide uses `<ENV>` for that prefix.
   runtime first for an offline build. Nothing is downloaded at run time.
 - AMD64 is the supported target; native ARM64 packaging is code-ready
   but ARM64 support is not claimed.
-- A hostname without a scheme or port for `<ENV>_MANAGEMENT_HOST`
+- A hostname without a scheme or port for `MANAGEMENT_HOST`
   (for example `manage.example.com`).
 
 ## Isolation and upgrades
 
 Keep the Docker default seccomp profile and both Compose capability lists
-as shipped. Select `<ENV>_ISOLATION` in the operator env file. Check
+as shipped. Select `ISOLATION` in the operator env file. Check
 `GET /api/v1/host/status` under `capabilities.isolation` for the requested
 mode, active mechanisms and Landlock probe result.
 
@@ -110,7 +110,7 @@ an env file (default `.env`, mode `0600`) holding the management
 hostname and a freshly generated bootstrap key, starts the stack
 detached, waits until the management hostname answers on the loopback
 port, and probes that the runtime user can write the data directory.
-It never prints the bootstrap key: save the `<ENV>_BOOTSTRAP_KEY` value
+It never prints the bootstrap key: save the `BOOTSTRAP_KEY` value
 from the env file in your credential store, then remove that line from
 the env file and recreate
 the container (`docker compose -f compose.production.yaml up -d
@@ -118,7 +118,7 @@ the container (`docker compose -f compose.production.yaml up -d
 variable and logs a warning while it is still set.
 
 If you would rather not do that one-time save-and-remove dance, use the
-standalone management key instead: put `<ENV>_MANAGEMENT_KEY` in the env
+standalone management key instead: put `MANAGEMENT_KEY` in the env
 file and keep it (no bootstrap variable at all). It is applied on every
 start, and changing it later replaces only that one key. Both credentials —
 the encryption key and the management key, including precedence, refusals and
@@ -285,14 +285,12 @@ export PLATFORM_IMAGE=<registry>/<image>:<tag>
 #       context: .
 #       target: runtime
 docker compose -f compose.production.yaml pull
-prefix=$(docker run --rm --entrypoint /usr/local/bin/gateway "$PLATFORM_IMAGE" names \
-  | sed -n 's/^ENV_PREFIX=//p')
-(umask 077; printf '%s_MANAGEMENT_HOST=%s\n%s_BOOTSTRAP_KEY=%s\n' \
-  "$prefix" "manage.example.com" "$prefix" "$(openssl rand -hex 32)" > .env)
+(umask 077; printf 'MANAGEMENT_HOST=%s\nBOOTSTRAP_KEY=%s\n' \
+  "manage.example.com" "$(openssl rand -hex 32)" > .env)
 docker compose -f compose.production.yaml up -d
 ```
 
-Save the `<ENV>_BOOTSTRAP_KEY` value written to `.env` in your
+Save the `BOOTSTRAP_KEY` value written to `.env` in your
 credential store (see [credentials.md](credentials.md)), then remove
 that line and recreate. If first start fails, the reason is in
 `docker compose -f compose.production.yaml logs platform` (the
@@ -315,7 +313,7 @@ missing-default case, plus an image-only `docker run` cold boot.
   version (D84): each app keeps its pin, and an image that no longer bundles a
   pinned version names the affected apps and stops before database migrations. Move an app to a newer PocketBase explicitly, per app, with
   Upgrade PocketBase on its page (`POST /api/v1/apps/{id}/runtime-upgrade`). The encryption key
-  (`<data>/platform.key`, or the `<ENV>_ENCRYPTION_KEY` value you supplied) is
+  (`<data>/platform.key`, or the `ENCRYPTION_KEY` value you supplied) is
   deliberately not in `platform.db`, so keep the key itself in your credential
   store, separate from the data backups: restoring a data backup without the
   matching key does not start, and no key is ever regenerated over existing
@@ -562,10 +560,10 @@ after every proxy change. Do not expose the plain-HTTP listener
 to other machines directly.
 
 **Trusted proxies are optional and off by default.** Leave
-`<ENV>_TRUSTED_PROXIES` unset: an ordinary HTTPS proxy that forwards
+`TRUSTED_PROXIES` unset: an ordinary HTTPS proxy that forwards
 `Host` needs no platform setting for the API, the dashboard or app
 traffic, and the defaults are served through the stock proxy unchanged.
-`<ENV>_TRUSTED_PROXIES` matters only when clients must be told apart
+`TRUSTED_PROXIES` matters only when clients must be told apart
 behind the proxy: the per-app native-admin IP allow-list
 (`PLATFORM_ADMIN_UI` set to a CIDR list, D28) and what an app's own
 PocketBase sees as its client (D43). Set it to the proxy's own address

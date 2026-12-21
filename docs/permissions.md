@@ -151,6 +151,6 @@ required key switch. App-key discovery is independent of switches.
 | Add, remove or make primary a hostname in the app base domain; change the app base (D51) | host |
 | See key tokens | only the creator, once, in the create response |
 | Edit a live key's name, expiry, scope and app duties without changing its token | host (D67); never the supplied management key and never a revoked or expired row |
-| Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `<ENV>_MANAGEMENT_KEY` and a restart |
+| Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `MANAGEMENT_KEY` and a restart |
 | Choose which apps a key reaches and which permissions it holds on each | host (D60); existing host, bootstrap/management and single-app keys keep their scope |
 | Enroll a PocketBase app, select native record fields or rotate the managed identity (D42) | host |

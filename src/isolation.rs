@@ -63,7 +63,7 @@ pub const SUPERVISOR_CAPS: &[(u32, &str)] = &[
 /// Landlock ABI the launcher's Landlock layer needs (file and TCP rules, scoping).
 pub const LANDLOCK_REQUIRED_ABI: i32 = 6;
 
-/// `<ENV>_ISOLATION`: which mechanisms every worker gets.
+/// `ISOLATION`: which mechanisms every worker gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Per-app identities and seccomp; Landlock as well when the kernel offers it.

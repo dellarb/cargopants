@@ -9,10 +9,7 @@
 //! listener, wrong status, timeout) is a non-zero exit; nothing operator
 //! supplied is printed beyond which variable was unusable.
 
-use crate::{
-    naming::{INFO_PATH, env_name},
-    validate,
-};
+use crate::{config::var_name, naming::INFO_PATH, validate};
 use std::{
     io::{Read, Write},
     net::{IpAddr, SocketAddr, TcpStream},
@@ -43,7 +40,7 @@ pub fn target(
     };
     let addr: SocketAddr = raw
         .parse()
-        .map_err(|_| format!("{} is not a socket address", env_name(named)))?;
+        .map_err(|_| format!("{} is not a socket address", var_name(named)))?;
     let addr = if addr.ip().is_unspecified() {
         let loopback: IpAddr = if addr.is_ipv6() {
             "::1".parse().expect("valid IPv6 loopback")
@@ -56,14 +53,14 @@ pub fn target(
     };
     let host = management_host
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| format!("{} is not set", env_name("MANAGEMENT_HOST")))?;
+        .ok_or_else(|| format!("{} is not set", var_name("MANAGEMENT_HOST")))?;
     let host = validate::normalise_fqdn(host)
-        .map_err(|e| format!("{}: {e}", env_name("MANAGEMENT_HOST")))?;
+        .map_err(|e| format!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
     Ok((addr, host))
 }
 
 fn target_from_env() -> Result<(SocketAddr, String), String> {
-    let get = |suffix: &str| std::env::var(env_name(suffix)).ok();
+    let get = |suffix: &str| std::env::var(var_name(suffix)).ok();
     target(
         get("LISTEN").as_deref(),
         get("MANAGEMENT_LISTEN").as_deref(),

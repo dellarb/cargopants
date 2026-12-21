@@ -102,7 +102,7 @@ impl KeySource {
     /// How the key is named in operator-facing messages, never its value.
     pub fn describe(&self, file: &Path) -> String {
         match self {
-            KeySource::Env => format!("the {} value", crate::naming::env_name("ENCRYPTION_KEY")),
+            KeySource::Env => format!("the {} value", crate::config::var_name("ENCRYPTION_KEY")),
             KeySource::File => format!("the {} file", file.display()),
         }
     }
@@ -139,7 +139,7 @@ pub fn load_or_create_key(
                      key through {}. Nothing was changed: no key was generated and no data was \
                      rewritten.",
                     file.display(),
-                    crate::naming::env_name("ENCRYPTION_KEY")
+                    crate::config::var_name("ENCRYPTION_KEY")
                 );
             }
             let key: [u8; 32] = random();

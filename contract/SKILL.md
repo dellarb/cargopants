@@ -301,7 +301,7 @@ create shape, with the new `token` shown once. The old token stops
 authenticating immediately and its dashboard sessions end, so store the new
 token before the next request. Only a host key or session can rotate (an app
 key gets `403 forbidden_scope`, even on itself). The configured management
-key is rotated by setting a new `<ENV>_MANAGEMENT_KEY` and restarting; the API
+key is rotated by setting a new `MANAGEMENT_KEY` and restarting; the API
 refuses it with `409 supplied_key`. To revoke and rotate in one step, send
 `DELETE /api/v1/keys/{key_id}` with `{"rotate": true}`.
 
@@ -534,7 +534,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   (`422 required_variable`); set a new value instead.
 - Only your app's ordinary variables are in the worker environment. Your
   code sees `HOME`/`TMPDIR` (a private temp directory), `TZ=UTC`, the
-  launcher-set directory variables below, `<ENV>_PUBLIC_URL_PRIMARY`, and nothing
+  launcher-set directory variables below, `PUBLIC_URL_PRIMARY`, and nothing
   else from the host.
 - Optional compatibility aid for custom hooks (D44): in serve mode the
   launcher sets these read-only variables to the exact paths it passes to
@@ -551,7 +551,7 @@ curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/j
   | `PLATFORM_APP_HOOKS_DIR` | the `--hooksDir` in use, same as `__hooks` |
 
   You cannot set them (`PLATFORM_` names are refused as reserved).
-- Your public URL (D72): every start sets `<ENV>_PUBLIC_URL_PRIMARY` to
+- Your public URL (D72): every start sets `PUBLIC_URL_PRIMARY` to
   `https://<the app's primary hostname>` (lowercase, no port, no trailing slash;
   custom or generated, whichever is primary). Use it to build absolute links
   (invites, password resets, OAuth callbacks, `settings.meta.appURL`) instead of a
@@ -702,7 +702,7 @@ operation on the same app is running: wait and re-read state.
   named superuser (D105). The PocketBase token can outlive the grant.
   Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
-  in `<ENV>_TRUSTED_PROXIES`; an IP allow-list without that cannot tell
+  in `TRUSTED_PROXIES`; an IP allow-list without that cannot tell
   clients apart. Your app's own PocketBase (`e.realIP()`, rate limits,
   `superuserIPs`, its request log) is given the address the platform
   resolved in every case, so behind a trusted proxy it sees each client
@@ -938,7 +938,7 @@ Open the management URL root `/` in a browser and sign in with a **host
 key**. That is the whole login: the dashboard exchanges the key once at
 `POST /api/v1/sessions` (body `{"key": "..."}`; app keys get
 `403 forbidden_scope`) for an `HttpOnly; SameSite=Strict; Path=/` session
-cookie (`Secure` and `__Host-` named unless `<ENV>_COOKIE_SECURE=false`)
+cookie (`Secure` and `__Host-` named unless `COOKIE_SECURE=false`)
 and forgets the key. Nothing is written to browser storage and no key ever
 appears in a URL or a log. A session ends after **8 hours** at most or
 **30 minutes** without a request, on `DELETE /api/v1/sessions/current`
@@ -1026,17 +1026,17 @@ policy.
 ## Operator appendix: first start
 
 First start (operator, once): run the container with
-`<ENV>_MANAGEMENT_HOST` (the management hostname) and either
-`<ENV>_BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
+`MANAGEMENT_HOST` (the management hostname) and either
+`BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
 ignored on every later start and never re-enabled by revoking all keys) or
-`<ENV>_MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
+`MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to
 revoke the last non-expiring host key (`409 last_host_key`) and refuses to edit
 it into an app key or give it an expiry (`409 last_host_key`), so create a
 second one before retiring the first; an ordinary host key can also be rotated
 in place with `POST /api/v1/keys/{key_id}/rotate` instead (D65). A revoked or expired row can be deleted outright
 with `?purge=true` on that same URL; a live key cannot.
-Leave `<ENV>_ENCRYPTION_KEY` unset or empty to use the key file in the data
+Leave `ENCRYPTION_KEY` unset or empty to use the key file in the data
 directory. If you supply it, it must encode a 32-byte key in base64url. An
 invalid value prevents startup, as does a key that does not match the
 existing encrypted data.

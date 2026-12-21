@@ -159,7 +159,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
             .starts_with("text/markdown")
     );
     let skill = skill.as_str().unwrap();
-    assert!(skill.contains(&naming::env_name("BOOTSTRAP_KEY")) && !skill.contains("<ENV>"));
+    assert!(skill.contains("BOOTSTRAP_KEY") && !skill.contains("<ENV>"));
     assert!(spec.to_string().contains(naming::SESSION_COOKIE_SECURE));
 }
 

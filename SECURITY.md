@@ -11,7 +11,7 @@ Include:
 
 - what an attacker can do, and what they need first (network access, a host key, an app key, a hosted app's own login, …)
 - steps or a request sequence that reproduces it
-- the version or commit you tested (`gateway --version` in the container) and the isolation mode (`<ENV>_ISOLATION` in the operator env file)
+- the version or commit you tested (`gateway --version` in the container) and the isolation mode (`ISOLATION` in the operator env file)
 
 You should get a reply within a week. Once a fix is released, the advisory will be published with credit to you, unless you'd rather stay anonymous.
 

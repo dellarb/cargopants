@@ -11,8 +11,8 @@ sandbox allows and never claims more.
 | --- | --- |
 | Host keys, app keys, session tokens | hashes in `platform.db` |
 | Secret variables | sealed in `platform.db` (D12) |
-| Encryption key | `<data>/platform.key` or `<ENV>_ENCRYPTION_KEY` (D12) |
-| Configured management key | `<ENV>_MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
+| Encryption key | `<data>/platform.key` or `ENCRYPTION_KEY` (D12) |
+| Configured management key | `MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
 | App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key, or an app key with Administer on that app, can download or delete them |
@@ -46,7 +46,7 @@ Each must be backed by a test.
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). |
 | I10 | Releases are immutable after publish; the active one cannot be deleted. |
 | I11 | A worker generation is never confused with its successor: no stale kill, no stale route, no ambiguous write replay (only bodyless GET/HEAD connect failures are retried once). |
-| I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`<ENV>_TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
+| I12 | `X-Forwarded-For` is read only from an explicitly trusted peer (`TRUSTED_PROXIES`, never `/0`); every forwarding header is stripped before the worker, and none affects routing, scheme or authentication (D28). The worker is told the resolved address only through the gateway-owned `Remote-Address` header, which PocketBase reads through its stock trusted-proxy setting; a caller's value for it is dropped and no app variable can set it (D43). Vanilla HTTPS needs no setting. |
 | I13 | Native `/_/`, superuser API routes, and batches carrying superuser or unclassifiable credentials require the app's dashboard policy to allow the client address, or a live host grant (a signed-in host's dashboard session; one hostname, 30 minutes, bounded by that session; D76). PocketBase authenticates every credential and applies ordinary collection rules. The management host never serves these app routes (D29). |
 | I14 | Logs are bounded by size and age, redacted at ingest (`pbinstall/` tokens, key tokens, the app's secret values matched ignoring ASCII case), and a slow reader or disk never blocks a worker (D31). Redaction is literal matching outside the central check, so only the accidental forms D31 lists are covered. |
 | I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
@@ -201,7 +201,7 @@ prevents two gateways on one data directory.
 - PocketBase sees the address the gateway resolves for each request (D43,
   I12): with no trusted proxies configured that is the proxy's own address
   for every client, so PocketBase's per-IP rate limiting and logs cannot
-  tell clients behind the proxy apart; with `<ENV>_TRUSTED_PROXIES` set to
+  tell clients behind the proxy apart; with `TRUSTED_PROXIES` set to
   the proxy, each client's own address is passed instead.
 - Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12; ABI 8 was tested in the spike; ABI 7 is untested.
 - The no-Landlock configuration is verified only for amd64/x86_64 on kernel

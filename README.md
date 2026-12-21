@@ -12,11 +12,10 @@ with Docker, Compose 2.24+ and OpenSSL. For local browser access, add
 
 ```sh
 docker compose build
-prefix=$(docker run --rm cargopants:runtime names | sed -n 's/^ENV_PREFIX=//p')
 (umask 077
- echo "${prefix}_MANAGEMENT_HOST=manage.example.test" > .env
- echo "${prefix}_MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env
- echo "${prefix}_COOKIE_SECURE=false" >> .env)
+ echo "MANAGEMENT_HOST=manage.example.test" > .env
+ echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env
+ echo "COOKIE_SECURE=false" >> .env)
 docker compose up -d
 ```
 

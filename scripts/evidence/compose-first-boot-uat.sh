@@ -97,12 +97,10 @@ if [ -z "$IMAGE" ]; then
   docker tag cargopants:runtime "$IMAGE" || die "tagging $IMAGE failed"
 fi
 echo "PASS image: $IMAGE (native bootstrap is in the gateway binary)"
-prefix=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names | sed -n 's/^ENV_PREFIX=//p')
-[ -n "$prefix" ] || die "no ENV_PREFIX from gateway names"
 BOOT=$(openssl rand -hex 32)
 mkdir -p "$T/reg"
-(umask 077; printf '%s_MANAGEMENT_HOST=%s\n%s_BOOTSTRAP_KEY=%s\n' \
-  "$prefix" "$MH" "$prefix" "$BOOT" > "$T/reg/platform.env")
+(umask 077; printf 'MANAGEMENT_HOST=%s\nBOOTSTRAP_KEY=%s\n' \
+  "$MH" "$BOOT" > "$T/reg/platform.env")
 cp "$T/reg/platform.env" "$T/platform.env"
 chmod 600 "$T/platform.env"
 
@@ -216,7 +214,7 @@ docker run -d --name "$IMG_NAME" --read-only --security-opt no-new-privileges:tr
   --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add FOWNER \
   --cap-add SETPCAP --cap-add SETGID --cap-add SETUID \
   -p "127.0.0.1:$PORT:8080" -v "$T/imgdata:/data" \
-  -e "${prefix}_MANAGEMENT_HOST=$MH" -e "${prefix}_BOOTSTRAP_KEY=$BOOT" \
+  -e "MANAGEMENT_HOST=$MH" -e "BOOTSTRAP_KEY=$BOOT" \
   "$IMAGE" >/dev/null || die "image-only docker run failed to start"
 wait_mgmt || { docker logs "$IMG_NAME" >&2 2>/dev/null || true; die "image-only cold boot gateway not ready"; }
 assert_owner_mode "$T/imgdata" "10001:10001 711" "image-only cold boot: absent ./data daemon-created and initialized"
@@ -283,7 +281,7 @@ mkdir -m 0700 "$T/rootempty"
 root_sh "$T/rootempty" 'chown 0:0 /data && chmod 0700 /data'
 before=$(owner_mode "$T/rootempty")
 if docker run --rm --user 10001:10001 --cap-drop ALL -v "$T/rootempty:/data" \
-    -e "${prefix}_MANAGEMENT_HOST=$MH" -e "${prefix}_BOOTSTRAP_KEY=$BOOT" \
+    -e "MANAGEMENT_HOST=$MH" -e "BOOTSTRAP_KEY=$BOOT" \
     "$IMAGE" >"$T/rootempty.out" 2>&1; then
   die "direct 10001 start on root-owned empty dir unexpectedly served"
 fi

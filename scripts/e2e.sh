@@ -27,7 +27,7 @@
 #                      container's seccomp profile makes every Landlock syscall fail with
 #                      ENOSYS at the kernel boundary, exactly what a kernel built without
 #                      Landlock returns (scripts/seccomp-no-landlock.json; D49 evidence)
-#   E2E_ISOLATION=<m>  <ENV>_ISOLATION for every gateway the tests start (auto|standard|strict)
+#   E2E_ISOLATION=<m>  ISOLATION for every gateway the tests start (auto|standard|strict)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 platform=()

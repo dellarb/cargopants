@@ -3015,7 +3015,10 @@ mod tests {
         let got = redact(&format!("old {legacy} mid {current} end"));
         assert_eq!(got, "old [redacted] mid [redacted] end");
         assert_eq!(
-            redact(&format!("{}_short", crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0])),
+            redact(&format!(
+                "{}_short",
+                crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0]
+            )),
             format!("{}_short", crate::naming::LEGACY_KEY_TOKEN_PREFIXES[0])
         );
     }

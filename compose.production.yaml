@@ -10,7 +10,7 @@
 # HTTPS reverse proxy on the host in front of it (it must forward the
 # original Host header to 127.0.0.1:${PLATFORM_HTTP_PORT:-8080}; see
 # docs/reverse-proxy.md and docs/production.md). No trusted-proxy setting
-# is needed for that — <ENV>_TRUSTED_PROXIES is optional and only matters
+# is needed for that — TRUSTED_PROXIES is optional and only matters
 # when clients must be told apart behind the proxy (per-app admin-UI IP
 # allow-list and what an app's own PocketBase sees as its client, D43).
 services:
@@ -20,15 +20,15 @@ services:
       target: runtime
     image: ${PLATFORM_IMAGE:-cargopants:runtime}
     # Credentials are operator settings in the env file (mode 0600), not in
-    # this file: a non-empty <ENV>_ENCRYPTION_KEY is authoritative over the
-    # persisted key file, and <ENV>_MANAGEMENT_KEY is re-applied on every
+    # this file: a non-empty ENCRYPTION_KEY is authoritative over the
+    # persisted key file, and MANAGEMENT_KEY is re-applied on every
     # start. Precedence, backup and replacement: docs/credentials.md.
     env_file:
       - path: ${PLATFORM_ENV_FILE:-.env}
         required: false
     ports:
       - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
-      # Optional dedicated management listener: set <ENV>_MANAGEMENT_LISTEN=0.0.0.0:8081
+      # Optional dedicated management listener: set MANAGEMENT_LISTEN=0.0.0.0:8081
       # in the env file and uncomment for a private HTTPS proxy on the host.
       # - "127.0.0.1:8081:8081"
     volumes:
@@ -43,7 +43,7 @@ services:
           create_host_path: true
     # Root bootstrap initializes empty storage, then drops FOWNER and SETPCAP.
     # The gateway serves as 10001 with the five supervisor capabilities.
-    # Workers run as distinct app users with no capabilities. Set <ENV>_ISOLATION
+    # Workers run as distinct app users with no capabilities. Set ISOLATION
     # in the env file to auto (default), standard or strict. See docs/production.md.
     user: "0:0"
     # Restart after a host reboot or daemon restart, but stay stopped if

@@ -70,7 +70,7 @@ product name is a working title (see `docs/naming.md`).
   the app object loses `unsatisfied_extensions` and `pending_extensions`, a release loses
   `extensions`, and `PUT /active` takes only `version` again. The worker variables
   `PLATFORM_EXTENSION_URL` and `PLATFORM_APP_WORKSPACE_DIR` and the setting
-  `<ENV>_EXTENSION_TIMEOUT_SECONDS` are gone, and the dashboard's Extensions page, app tab and
+  `EXTENSION_TIMEOUT_SECONDS` are gone, and the dashboard's Extensions page, app tab and
   release column are removed. Upgrade is automatic: migration 22 drops the extension tables
   (`extension_grants`, `extension_settings`, `extension_declines`,
   `legacy_release_extensions`) and the pre-extension `PLATFORM_ADDON_PDF_READER` setting;
@@ -203,7 +203,7 @@ product name is a working title (see `docs/naming.md`).
   that it can make major changes affecting all applications, pointing to an app
   key for agents or application management instead. Presentation only; no API change.
 
-- Every worker start is told its primary public URL in `<ENV>_PUBLIC_URL_PRIMARY`
+- Every worker start is told its primary public URL in `PUBLIC_URL_PRIMARY`
   (`https://<primary hostname>`, D72), so an app no longer needs a hand-kept
   `PB_PUBLIC_URL`-style variable to build absolute links. It is platform-set only (the
   name is reserved in any spelling), follows the primary at the next start without
@@ -467,7 +467,7 @@ product name is a working title (see `docs/naming.md`).
   on-demand app awake; on lets it sleep between runs and plans a wake before
   the due minute. It applies live without a restart, survives restarts with
   the platform DB, and never reaches workers. The env variable is removed
-  (an unknown `<ENV>_*` variable still fails startup loudly).
+  (an unknown operator variable still fails startup loudly; D116 makes the operator names bare).
 
 - A scheduled wake's worker now closes when its job is done (D36): once the
   due window has ended and no run marker remains, the reconciler stops it at
@@ -549,7 +549,7 @@ product name is a working title (see `docs/naming.md`).
   changes require an offline backup for rollback. See the
   [upgrade guide](docs/production.md#isolation-and-upgrades).
 - Operator credentials (D45): a standalone management key
-  (`<ENV>_MANAGEMENT_KEY`) configured from the environment and re-applied on
+  (`MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps
   the existing format and data compatibility, treats a non-empty supplied key
   as authoritative, an empty one as absent, publishes a generated key

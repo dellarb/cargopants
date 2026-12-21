@@ -49,14 +49,11 @@ wait_mgmt() {
 }
 
 # Start with the same missing bind source as a new installation.
-# The optional env file may be absent while discovering the prefix.
+# The optional env file may be absent on a fresh start.
 compose build >/dev/null 2>&1
-prefix=$(compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names \
-  | sed -n 's/^ENV_PREFIX=//p')
-[ -n "$prefix" ] || die "no ENV_PREFIX from gateway names"
 BOOT=$(openssl rand -hex 32)
-(umask 077; printf '%s_MANAGEMENT_HOST=%s\n%s_BOOTSTRAP_KEY=%s\n' \
-  "$prefix" "$MH" "$prefix" "$BOOT" > "$T/platform.env")
+(umask 077; printf 'MANAGEMENT_HOST=%s\nBOOTSTRAP_KEY=%s\n' \
+  "$MH" "$BOOT" > "$T/platform.env")
 compose up -d >/dev/null
 wait_mgmt || die "gateway not ready"
 echo "PASS up: /api/v1/info 200 on the plain HTTP normal port with no proxy/trusted-proxy settings (direct, no proxy in front)"
@@ -189,7 +186,7 @@ docker run --rm --network none --user root -v "$T:/t" --entrypoint /bin/sh caddy
   tar -C recovered -xpf host.tar
 '
 DATA="$T/recovered/data"
-printf '%s_MANAGEMENT_HOST=%s\n' "$prefix" "$MH" > "$T/platform.env"
+printf 'MANAGEMENT_HOST=%s\n' "$MH" > "$T/platform.env"
 compose up -d >/dev/null
 wait_mgmt || die "restored gateway not ready"
 [ "$(api GET /api/v1/apps/uat)" = 200 ] || die "original host key or app missing after restore"

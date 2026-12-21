@@ -22,12 +22,12 @@ symbolic names below, never the literal values.
   identity emails derive from `PROCESS_TITLE`; keys issued under an earlier
   title prefix (`LEGACY_KEY_TOKEN_PREFIXES`) keep authenticating and keep
   being redacted, because lookup is by SHA-256 and the prefix is only a shape
-  hint. No `ESKY_` environment alias exists: old variables are unknown and
-  ignored by the new gateway, so an env file moves with its image.
-- Docs write operator variables as `<ENV>_NAME` (e.g. `<ENV>_BOOTSTRAP_KEY`).
-  The served skill doc and OpenAPI description are rendered with the real
-  prefix substituted at build time from the constant; the checked-in sources
-  keep the `<ENV>` placeholder.
+  hint. D116 drops the operator environment prefix altogether: bare variable
+  names (`MANAGEMENT_HOST`, …) never change with the title, and the retired
+  prefixed names are ignored, so an env file is edited once with its image.
+- D116: operator variables have bare, unprefixed names (e.g. `BOOTSTRAP_KEY`);
+  docs and the contract spell them out. The cookie name is the one placeholder
+  (`"SESSION_COOKIE"`) substituted at serve time from the naming constants.
 
 ## Constants
 
@@ -37,7 +37,6 @@ symbolic names below, never the literal values.
 | `BINARY_NAME` | `gateway` | Gateway executable basename (neutral, not product-derived) | Contract set |
 | `PROCESS_TITLE` | `cargopants` | Branded process title (`PR_SET_NAME`), `--version` product line, managed-identity email prefix (D115) | Contract set |
 | `LAUNCHER_NAME` | `${PROCESS_TITLE}-launcher` | Sandbox launcher executable (derived) | Contract set |
-| `ENV_PREFIX` (`<ENV>`) | `CARGOPANTS` | Operator env vars `<ENV>_*` (table below) | Contract set |
 | `IMAGE_NAME` | `cargopants` | Local image name; the Compose files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime` | Contract set |
 | `KEY_TOKEN_PREFIX` | `cargopants` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
 | `LEGACY_KEY_TOKEN_PREFIXES` | `esky` | Earlier title prefixes still authenticating and redacted (D115) | D4, D115 |
@@ -59,30 +58,31 @@ symbolic names below, never the literal values.
 | `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
 | `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | D10 |
 | `NOTES_HEADER` | `X-Release-Notes` | Optional plain-text release note on release upload (D58) | D58 |
-| `PUBLIC_URL_PRIMARY` (`<ENV>_PUBLIC_URL_PRIMARY`) | — | Worker env var told the app's primary public URL at each start (D72) | D72 |
+| `PUBLIC_URL_PRIMARY` | — | Worker env var told the app's primary public URL at each start (D72, D116: unprefixed) | D72 |
 | `CONTAINER_UID` | `10001` | Non-root runtime UID/GID (the gateway's early bootstrap drops to this pair and verifies it before serving) | Contract set (spike baseline) |
 | `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | D10 |
 | `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | D10 |
 
 ## Operator environment variables
 
-All are read once at start. Unknown `<ENV>_*` variables are a startup error
-(typo protection). Nothing else in the process environment is read.
+All are read once at start. Nothing else in the process environment is read
+(D116: bare names; an unknown name passed to the config loader is an error, but
+unrelated process variables and retired prefixed names are ignored).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `<ENV>_ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
-| `<ENV>_DATA_DIR` | `/data` | The single bind mount. |
-| `<ENV>_LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
-| `<ENV>_MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
-| `<ENV>_MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
-| `<ENV>_BOOTSTRAP_KEY` | unset | First-start host key; ignored after that first registration (D3), regardless of other keys. |
-| `<ENV>_MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. |
-| `<ENV>_ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
-| `<ENV>_TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
-| `<ENV>_COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
+| `ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
+| `DATA_DIR` | `/data` | The single bind mount. |
+| `LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
+| `MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
+| `MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
+| `BOOTSTRAP_KEY` | unset | First-start host key; ignored after that first registration (D3), regardless of other keys. |
+| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. |
+| `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
+| `TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
+| `COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
 
 Host-level settings that may change at runtime (base domain, worker cap,
 storage floor, app request body limit D90, log retention, `scheduled_jobs_may_sleep` D36, and the unknown-host redirect URLs D88) live in
-the platform DB, not env vars; the reserved prefix (`<ENV>_`) applies only to
-startup-only operator variables.
+the platform DB, not env vars; `PLATFORM_` is the reserved prefix of app
+variables and settings, not of the operator environment.

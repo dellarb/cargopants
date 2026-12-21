@@ -575,11 +575,8 @@ async fn management_host_change_moves_generated_names_without_dropping_old_ones(
     h.create(json!({"id": "alpha"})).await;
     let dir = h.close();
     let mut pairs = env(dir.path(), &[]);
-    pairs.retain(|(k, _)| !k.ends_with("MANAGEMENT_HOST"));
-    pairs.push((
-        platform_gateway::naming::env_name("MANAGEMENT_HOST"),
-        "admin.example.test".into(),
-    ));
+    pairs.retain(|(k, _)| k != "MANAGEMENT_HOST");
+    pairs.push(("MANAGEMENT_HOST".to_string(), "admin.example.test".into()));
     let cfg = platform_gateway::config::Config::from_pairs(&pairs).unwrap();
     let again = platform_gateway::startup::build(
         cfg,

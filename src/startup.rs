@@ -154,7 +154,7 @@ pub async fn build(
             db::ManagementKeyOutcome::Collision { id, name } => bail!(
                 "{} is already the token of existing key {id} ({name:?}); set a different \
                  value or revoke that key first. Nothing was changed.",
-                naming::env_name("MANAGEMENT_KEY")
+                crate::config::var_name("MANAGEMENT_KEY")
             ),
         }
     }
@@ -165,7 +165,7 @@ pub async fn build(
         eprintln!(
             "{} is not set: the previously configured management key row is now an \
              ordinary host key",
-            naming::env_name("MANAGEMENT_KEY")
+            crate::config::var_name("MANAGEMENT_KEY")
         )
     }
 
@@ -180,14 +180,14 @@ pub async fn build(
         }
         (Some(_), true) => eprintln!(
             "warning: {} is still set but is ignored: bootstrap already happened. Remove it from the environment.",
-            naming::env_name("BOOTSTRAP_KEY")
+            crate::config::var_name("BOOTSTRAP_KEY")
         ),
         (None, false) => {
             if cfg.management_key.is_none() {
                 eprintln!(
                     "warning: no key exists and neither {} nor {} is set: the management API answers 503 not_bootstrapped",
-                    naming::env_name("BOOTSTRAP_KEY"),
-                    naming::env_name("MANAGEMENT_KEY")
+                    crate::config::var_name("BOOTSTRAP_KEY"),
+                    crate::config::var_name("MANAGEMENT_KEY")
                 )
             }
         }

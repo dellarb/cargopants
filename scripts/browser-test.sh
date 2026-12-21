@@ -50,12 +50,6 @@ E2E_BUILD_ONLY=1 scripts/e2e.sh
 # Naming constants come from the binary itself, never from literals here.
 names=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names)
 name_of() { printf '%s\n' "$names" | sed -n "s/^$1=//p"; }
-prefix=$(name_of ENV_PREFIX)
-if [ -z "$prefix" ]; then
-  echo "browser-test.sh: could not read ENV_PREFIX from the gateway" >&2
-  exit 2
-fi
-
 BOOTSTRAP="browser-test-synthetic-host-key-0123456789"
 # The management-key lane's value: an operator-supplied credential, synthetic and
 # used by lane https only (D45).
@@ -75,8 +69,8 @@ run_gateway() {
     --cap-add KILL --cap-add SETGID --cap-add SETPCAP --cap-add SETUID \
     --security-opt no-new-privileges:true \
     -v "$VOLUME:/data" \
-    -e "${prefix}_MANAGEMENT_HOST=${MGMT_HOST}" \
-    -e "${prefix}_BOOTSTRAP_KEY=${BOOTSTRAP}" \
+    -e "MANAGEMENT_HOST=${MGMT_HOST}" \
+    -e "BOOTSTRAP_KEY=${BOOTSTRAP}" \
     "$@" \
     --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
 }
@@ -113,7 +107,7 @@ for lane in $LANES; do
       # Local plain-HTTP testing mode (the documented insecure-cookie switch).
       PORT="${BROWSER_TEST_PORT:-18080}"
       echo "== lane http: plain HTTP loopback, session cookie not Secure"
-      start_gateway -p "127.0.0.1:${PORT}:8080" -e "${prefix}_COOKIE_SECURE=false"
+      start_gateway -p "127.0.0.1:${PORT}:8080" -e "COOKIE_SECURE=false"
       wait_ready "http://127.0.0.1:${PORT}/api/v1/info" -H "Host: ${MGMT_HOST}"
       # Loopback-only disposable Restic server, owned by the HTTP lane container.
       docker exec -d "$GATEWAY" restic-rest-server --listen 127.0.0.1:18001 --path /data/test-repository --no-auth
@@ -130,7 +124,7 @@ for lane in $LANES; do
       # One environment-supplied host key (the management key, D45) runs in this lane
       # alone, so the keys page's read-only "Docker supplied" pill is exercised for
       # real against a gateway that applied the variable on start.
-      start_gateway -e "${prefix}_MANAGEMENT_KEY=${SUPPLIED}"
+      start_gateway -e "MANAGEMENT_KEY=${SUPPLIED}"
       docker run -d --name "$PROXY" --network "$NET" -p "127.0.0.1:${SPORT}:443" \
         caddy:2-alpine caddy reverse-proxy --from "$MGMT_HOST" --to http://gw:8080 --internal-certs >/dev/null
       wait_ready "https://${MGMT_HOST}:${SPORT}/api/v1/info" -k --resolve "${MGMT_HOST}:${SPORT}:127.0.0.1"
@@ -165,8 +159,8 @@ for lane in $LANES; do
         CP="${CP%.*}"
       fi
       run_gateway --ip "${CP}.10" \
-        -e "${prefix}_COOKIE_SECURE=false" \
-        -e "${prefix}_TRUSTED_PROXIES=${CP}.11/32"
+        -e "COOKIE_SECURE=false" \
+        -e "TRUSTED_PROXIES=${CP}.11/32"
       docker run -d --name "$PROXY" --network "$NET" --ip "${CP}.11" --network-alias proxy \
         -p "127.0.0.1:${CPORT}:80" \
         caddy:2-alpine caddy reverse-proxy --from :80 --to http://gw:8080 >/dev/null

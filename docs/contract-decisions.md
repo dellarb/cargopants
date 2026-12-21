@@ -75,7 +75,7 @@ an atomic swap avoids a half-moved host.
 ### D3 — Bootstrap and the lockout rule
 
 - **Bootstrap**: at start, if the key table is empty (never had a row, tracked
-  by a `bootstrap_done` flag in the platform DB) and `<ENV>_BOOTSTRAP_KEY` is
+  by a `bootstrap_done` flag in the platform DB) and `BOOTSTRAP_KEY` is
   set, its SHA-256 is registered as host key `bootstrap` with no expiry, and
   the flag is set in the same transaction. The value must be 32–256 printable
   ASCII chars without whitespace; anything else is a startup error.
@@ -143,7 +143,7 @@ transaction as the write. See [permissions.md](permissions.md).
   body, never a URL.
 - Session token: 32 random bytes; only its hash is stored. Cookie:
   `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` and the `__Host-` name
-  when `<ENV>_COOKIE_SECURE=true` (default). Absolute lifetime 8 h, idle
+  when `COOKIE_SECURE=true` (default). Absolute lifetime 8 h, idle
   timeout 30 min, no refresh beyond the absolute lifetime.
 - The response carries a `csrf_token`. Every cookie-authenticated request
   other than `GET`/`HEAD` must send it in `X-CSRF-Token` and, if an `Origin`
@@ -159,14 +159,14 @@ transaction as the write. See [permissions.md](permissions.md).
   timestamp as usual.
 - TLS: the platform speaks plain HTTP behind a TLS-terminating proxy. Secure
   cookies are still set by default because browsers see HTTPS. Plain-HTTP
-  local testing needs `<ENV>_COOKIE_SECURE=false`, which is logged as a
+  local testing needs `COOKIE_SECURE=false`, which is logged as a
   warning at start.
 - Session endpoints are part of the contract.
 
 **Implementation notes (within the text above, none changes it):**
 
 - *Reverse proxies.* Nothing in session handling reads `X-Forwarded-*` or the
-  trusted-proxy list. HTTPS-ness is the `<ENV>_COOKIE_SECURE` setting
+  trusted-proxy list. HTTPS-ness is the `COOKIE_SECURE` setting
   (default true), and the cookie is host-only (no `Domain`; the `__Host-`
   prefix enforces it), so it is never sent to app hostnames. An ordinary TLS
   proxy that forwards `Host` works with defaults.
@@ -424,7 +424,7 @@ and no directory.
 ### D12 — Encryption key
 
 32-byte key, resolved at every start in this order: a **non-empty**
-`<ENV>_ENCRYPTION_KEY` (base64url) is authoritative and is never written to
+`ENCRYPTION_KEY` (base64url) is authoritative and is never written to
 disk; otherwise `<data>/platform.key` (`0600`) is loaded; otherwise, on a
 genuinely fresh install, a key is generated from the OS CSPRNG once and
 published atomically (a `0600` temporary file in the same directory, fsynced,
@@ -827,7 +827,7 @@ no force-HTTPS option and no trusted-proxy setting. The platform never reads
 `X-Real-IP` to decide anything about routing, scheme, origin or session
 handling, and never redirects to HTTPS. Host routing, management-host
 isolation (D19) and credentials are unchanged by any forwarding header.
-`<ENV>_COOKIE_SECURE` keeps its default `true`, which is correct behind an
+`COOKIE_SECURE` keeps its default `true`, which is correct behind an
 HTTPS proxy (the browser sees HTTPS); `false` is for plain-HTTP lab use only.
 
 **The client address** exists for exactly one purpose: the per-app native
@@ -837,7 +837,7 @@ routing) depends on it.
 - The *peer* is the TCP peer address of the connection. By default it is
   the client address, whatever headers say. Forwarding headers are stripped
   from every request before it reaches the worker (unchanged).
-- `<ENV>_TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty) is the
+- `TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty) is the
   only trust setting. It is optional, and only needed when an IP-restricted
   `PLATFORM_ADMIN_UI` must see the real client behind a proxy. Entries with
   prefix length 0 (`0.0.0.0/0`, `::/0`) are refused at startup: "trust every
@@ -1585,7 +1585,7 @@ address was simply lost at the worker boundary.
 
 **One policy, unchanged.** The client address is still resolved exactly as
 D28 says: the TCP peer, plus -- only when the peer is inside
-`<ENV>_TRUSTED_PROXIES` -- the `X-Forwarded-For` chain walked from the right.
+`TRUSTED_PROXIES` -- the `X-Forwarded-For` chain walked from the right.
 The default configuration is still "the proxy is the client", needs no
 setting, and plain HTTP and ordinary HTTPS (Caddy `reverse_proxy`, NPM,
 nginx) work without one. What changes is only what a worker is told.
@@ -1681,7 +1681,7 @@ credentials that exist are the ones the API issued. When those are lost, D3
 has no answer; the parked offline recovery command is superseded by this
 decision instead of being built.
 
-- `<ENV>_MANAGEMENT_KEY` (32–256 printable ASCII characters without
+- `MANAGEMENT_KEY` (32–256 printable ASCII characters without
   whitespace; an explicitly empty, short, long or whitespace value is a
   startup error) is a standalone host key. Every start, after the encryption
   key is resolved, the platform makes exactly one non-expiring `host` key row
@@ -1708,7 +1708,7 @@ decision instead of being built.
   that key id and display name (never the value); nothing is changed, so a
   token can never silently become two keys, and an API-issued key is never
   repurposed as the configured one.
-- `<ENV>_BOOTSTRAP_KEY` is unchanged (D3): if both are set on a first start,
+- `BOOTSTRAP_KEY` is unchanged (D3): if both are set on a first start,
   both apply and the bootstrap variable is ignored afterwards. Applying the
   management key also satisfies the `503 not_bootstrapped` precondition,
   because a live host key exists.
@@ -2698,7 +2698,7 @@ the layer that hides what UID separation cannot.
 - **The supplied key is not rotatable through the API.** `409 supplied_key`:
   the variable re-applies its value at every start (D45), so an API rotation
   would last until the next restart and then silently revert. The rotation path
-  for that credential is a new `<ENV>_MANAGEMENT_KEY` and a restart, which the
+  for that credential is a new `MANAGEMENT_KEY` and a restart, which the
   start already applies to the same row.
 - **Dashboard.** The keys page gains a Rotate button on every row it can
   rotate (every live key except the supplied one), behind a confirmation that
@@ -3043,7 +3043,7 @@ managed identity (D70). Verified drift of that identity does not block it.
 ### D72 — The worker is told its primary public URL
 
 **Choice.** Every serve start publishes one more platform-set variable,
-`<ENV>_PUBLIC_URL_PRIMARY`, whose value is `https://<primary hostname>`: the app's
+`PUBLIC_URL_PRIMARY`, whose value is `https://<primary hostname>`: the app's
 primary name (D51), lowercase, no port, path or trailing slash. An app that must build
 an absolute link (an invite, a password-reset or OAuth callback, `settings.meta.appURL`)
 reads it instead of keeping a hand-maintained variable that goes stale when names
@@ -3766,7 +3766,7 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   (and `/decline`) no longer exist and answer `404 not_found`. The app object loses
   `unsatisfied_extensions` and `pending_extensions`; a release loses `extensions`; promotion
   takes only `version` again. The `PLATFORM_EXTENSION_URL` and `PLATFORM_APP_WORKSPACE_DIR`
-  worker variables and `<ENV>_EXTENSION_TIMEOUT_SECONDS` are gone.
+  worker variables and `EXTENSION_TIMEOUT_SECONDS` are gone.
 - **Upgrade (migration 22).** Schema 22 adds one step that drops `extension_grants`,
   `extension_settings`, `extension_declines` and `legacy_release_extensions` with everything
   they held, and deletes the pre-extension `PLATFORM_ADDON_PDF_READER` setting. Steps 20 and
@@ -4088,14 +4088,42 @@ backup layout, app hostnames, `/api/v1`).
   hint (D4). Log redaction masks both the current and every legacy prefix
   (D31). The D75 managed-identity email format is unchanged in shape; existing
   stored emails stay as stored.
-- **No env alias.** The operator environment prefix is `ENV_PREFIX`
-  (`CARGOPANTS_`); the previous prefix's variables are unknown and ignored
-  (startup errors only on known suffixes of the current prefix), so the env
-  file is renamed with its image. The derived app-facing
-  `<ENV>_PUBLIC_URL_PRIMARY` follows the prefix (D72). New cookie names require
-  one dashboard sign-in and reopen any in-flight admin handoff (D10, D76, D105).
+- **No env alias.** D116 supersedes the prefix itself: operator variables are
+  bare, unprefixed names (`DATA_DIR`, `MANAGEMENT_HOST`, …), so no rename ever
+  touches the operator env file again. Retired prefixed names (working-title
+  and `CARGOPANTS_` forms) are ignored because unknown process variables are
+  never read. The app-facing
+  `PUBLIC_URL_PRIMARY` is bare too (D72). New cookie names require one
+  dashboard sign-in and reopen any in-flight admin handoff (D10, D76, D105).
 - **Rehearsal before rollout:** restart an existing-data copy on a disposable
   dev host with the renamed env file and unchanged values; verify old and new
   keys authenticate, dashboard login works, existing apps and data are intact,
   and no archive or path changes. Repo rename, image publication and live-host
   cutover remain under explicit operator approval.
+
+### D116 — Bare operator environment variable names (supersedes the D115 prefix)
+
+Operator configuration uses bare, unprefixed variable names: `DATA_DIR`,
+`LISTEN`, `MANAGEMENT_LISTEN`, `MANAGEMENT_HOST`, `BOOTSTRAP_KEY`,
+`MANAGEMENT_KEY`, `ISOLATION`, `ENCRYPTION_KEY`, `TRUSTED_PROXIES`,
+`COOKIE_SECURE` (`src/config.rs::OPERATOR_VARS`, docs/naming.md). The
+`ENV_PREFIX` constant, the `gateway names` `ENV_PREFIX` row and the
+`<ENV>_` doc placeholder are gone, so a future rename never changes the
+operator environment. The app-facing `PUBLIC_URL_PRIMARY` (D72) is bare and
+stays launcher-controlled (D11) in any spelling.
+
+- **What is read.** Only those names; `src/config.rs` reads them from the OS
+  environment by name, and unrelated process variables are never inspected.
+  `Config::from_pairs`, the test/embedded path, refuses any name outside the
+  list (typo protection stays for code that builds a config). A missing
+  required `MANAGEMENT_HOST` still fails startup; optional variables fall back
+  to their defaults.
+- **No compatibility shim.** Prefixed operator variables from earlier titles and
+  from `CARGOPANTS_` are ignored; an existing env file is edited with the image
+  (values unchanged,
+  including a supplied `ENCRYPTION_KEY`). Keys, cookies, managed identities,
+  app hostnames, data layout and archives are unaffected: nothing on disk
+  records the environment variable names.
+- **Scripts and tests** read bare names (`gateway names` no longer prints an
+  `ENV_PREFIX`); the e2e harness keeps an `env_name()` helper that returns the
+  bare name.

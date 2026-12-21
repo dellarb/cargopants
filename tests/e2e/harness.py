@@ -56,7 +56,6 @@ def _names():
 
 
 NAMES = _names()
-ENV_PREFIX = NAMES["ENV_PREFIX"]
 LAUNCHER = BIN / NAMES["LAUNCHER_NAME"]
 MGMT_HOST = "manage.example.test"
 BOOTSTRAP = "bootstrap-key-for-tests-0123456789-abcdef"
@@ -73,13 +72,15 @@ def _landlock_abi():
 
 LANDLOCK_ABI = _landlock_abi()
 # The launcher's LANDLOCK argument for direct launcher tests; the gateway decides its own
-# from <ENV>_ISOLATION (E2E_ISOLATION selects the mode for every gateway a test starts).
+# from ISOLATION (E2E_ISOLATION selects the mode for every gateway a test starts).
 LANDLOCK = "on" if LANDLOCK_ABI >= 6 and os.environ.get("E2E_ISOLATION") != "standard" else "off"
 ISOLATION = os.environ.get("E2E_ISOLATION")
 
 
 def env_name(suffix):
-    return f"{ENV_PREFIX}_{suffix}"
+    """D116: operator variables are bare, unprefixed names (the function stays so
+    tests keep naming the variable they mean)."""
+    return suffix
 
 
 def free_port():

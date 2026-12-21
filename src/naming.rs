@@ -11,8 +11,6 @@ pub const BINARY_NAME: &str = "gateway";
 pub const PROCESS_TITLE: &str = "cargopants";
 /// Sandbox launcher executable, derived from `PROCESS_TITLE`.
 pub const LAUNCHER_NAME: &str = concat!("cargopants", "-launcher");
-/// Operator environment variable prefix; variables are `<ENV_PREFIX>_NAME`.
-pub const ENV_PREFIX: &str = "CARGOPANTS";
 /// Local image name; the Compose files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime`.
 pub const IMAGE_NAME: &str = "cargopants";
 /// Generated API keys look like `<KEY_TOKEN_PREFIX>_<43 base64url chars>`.
@@ -60,16 +58,11 @@ pub const DASHBOARD_API_SCRIPT_PATH: &str = "/assets/api.js";
 pub const DASHBOARD_STYLE_PATH: &str = "/assets/app.css";
 pub const CONTAINER_UID: u32 = 10001;
 
-/// `<ENV_PREFIX>_<suffix>`.
-pub fn env_name(suffix: &str) -> String {
-    format!("{ENV_PREFIX}_{suffix}")
-}
-
-/// D72: the worker environment variable that publishes the app's primary public URL,
-/// `<ENV_PREFIX>_PUBLIC_URL_PRIMARY`. The launcher is built with this exact name
-/// (`PUBLIC_URL_ENV` in `gateway names`), so C never spells the product.
+/// D72/D116: the worker environment variable that publishes the app's primary public
+/// URL. The launcher is built with this exact name (`PUBLIC_URL_ENV` in
+/// `gateway names`), so C never spells it.
 pub fn public_url_env() -> String {
-    env_name("PUBLIC_URL_PRIMARY")
+    "PUBLIC_URL_PRIMARY".to_string()
 }
 
 /// `KEY=value` lines for packaging scripts and the test harness
@@ -80,7 +73,6 @@ pub fn render_names() -> String {
         ("BINARY_NAME", BINARY_NAME),
         ("PROCESS_TITLE", PROCESS_TITLE),
         ("LAUNCHER_NAME", LAUNCHER_NAME),
-        ("ENV_PREFIX", ENV_PREFIX),
         ("IMAGE_NAME", IMAGE_NAME),
         ("KEY_TOKEN_PREFIX", KEY_TOKEN_PREFIX),
         ("SESSION_COOKIE_SECURE", SESSION_COOKIE_SECURE),
@@ -115,10 +107,5 @@ mod tests {
     #[test]
     fn legacy_prefix_differs_from_current() {
         assert!(!LEGACY_KEY_TOKEN_PREFIXES.contains(&KEY_TOKEN_PREFIX));
-    }
-
-    #[test]
-    fn env_names_use_the_prefix() {
-        assert_eq!(env_name("DATA_DIR"), format!("{ENV_PREFIX}_DATA_DIR"));
     }
 }

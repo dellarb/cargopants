@@ -6,7 +6,7 @@ info:
   description: |
     Authoritative V1 contract. The product name is a
     working title; this document uses neutral names. Operator variables are
-    written `<ENV>_NAME` (see docs/naming.md).
+    written bare, unprefixed (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
     `planned`) and `x-phase` (the phase that implements it). `x-scopes` lists
@@ -608,7 +608,7 @@ paths:
 
         The configured management key cannot be rotated here: the variable would restore
         its own value at the next start (`409 supplied_key`). Set a new
-        `<ENV>_MANAGEMENT_KEY` and restart instead (D45).
+        `MANAGEMENT_KEY` and restart instead (D45).
       x-status: implemented
       x-phase: 1
       x-scopes: [host]
@@ -1344,7 +1344,7 @@ paths:
         `PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and
         `PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,
         no variable can set. The worker is also told its primary public
-        URL, `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),
+        URL, `PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),
         read at each start (a primary change restarts nothing); that name is
         launcher-controlled in any spelling, so setting it is
         `422 reserved_variable`. After commit, if an ordinary variable
@@ -3485,7 +3485,7 @@ components:
         secret: {type: boolean}
         value: {type: [string, "null"], description: "`null` when `secret` is true, or for the platform-set public URL when the app has no valid primary hostname."}
         reserved: {type: boolean, description: True for `PLATFORM_*` settings and the platform-set public URL.}
-        read_only: {type: boolean, description: "True for platform-set values no caller can write (D72: `<ENV>_PUBLIC_URL_PRIMARY`, listed with the URL the next start publishes; `updated_at` is the app's creation time). Clients should show it disabled."}
+        read_only: {type: boolean, description: "True for platform-set values no caller can write (D72: `PUBLIC_URL_PRIMARY`, listed with the URL the next start publishes; `updated_at` is the app's creation time). Clients should show it disabled."}
         updated_at: {type: string, format: date-time}
     Variables:
       type: object
@@ -3916,7 +3916,7 @@ components:
           properties:
             isolation:
               type: object
-              description: "D49: the isolation mode from `<ENV>_ISOLATION` and the mechanisms every worker actually gets. Landlock is `active` (a second layer on every worker), `disabled` (mode standard) or `unavailable` (auto on a host without a usable Landlock; `reason` says why). Mode strict never reports `unavailable`: the platform refuses to start instead."
+              description: "D49: the isolation mode from `ISOLATION` and the mechanisms every worker actually gets. Landlock is `active` (a second layer on every worker), `disabled` (mode standard) or `unavailable` (auto on a host without a usable Landlock; `reason` says why). Mode strict never reports `unavailable`: the platform refuses to start instead."
               required: [mode, mechanisms, app_identities, landlock, reason]
               properties:
                 mode: {type: string, enum: [auto, standard, strict]}

@@ -14,12 +14,12 @@ private administrative access, enable the existing dedicated management
 listener in the container's env file:
 
 ```dotenv
-<ENV>_MANAGEMENT_HOST=manage.example.com
-<ENV>_LISTEN=0.0.0.0:8080
-<ENV>_MANAGEMENT_LISTEN=0.0.0.0:8081
+MANAGEMENT_HOST=manage.example.com
+LISTEN=0.0.0.0:8080
+MANAGEMENT_LISTEN=0.0.0.0:8081
 ```
 
-Omit `<ENV>_MANAGEMENT_LISTEN` (or leave it empty) for shared mode. The
+Omit `MANAGEMENT_LISTEN` (or leave it empty) for shared mode. The
 addresses must not overlap. Both listeners use plain HTTP; use HTTPS at
 the reverse proxy, including for private management traffic. Changing the
 listener configuration requires recreating the container.
@@ -104,9 +104,9 @@ every restart, revert or wake without any further action.
 | --- | --- |
 | Plain HTTP, no proxy | the client itself |
 | A proxy in front, trusted-proxy list empty (the default) | the proxy's own address (the gateway's TCP peer) |
-| A proxy in front, `<ENV>_TRUSTED_PROXIES` = the proxy's address/network | each client's own address, from the proxy's `X-Forwarded-For` |
+| A proxy in front, `TRUSTED_PROXIES` = the proxy's address/network | each client's own address, from the proxy's `X-Forwarded-For` |
 
-`<ENV>_TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty, never `/0`)
+`TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty, never `/0`)
 is the one switch. It makes the gateway read `X-Forwarded-For` **only** from
 peers in that list, walking it from the right (D28); it also lets the per-app
 native-admin IP allow-list (`PLATFORM_ADMIN_UI` set to a CIDR list) see real
@@ -128,7 +128,7 @@ points at it — no trusted-proxy value is set out of the box.
 
 ## Hostnames and wildcard DNS
 
-- The **management hostname** (`<ENV>_MANAGEMENT_HOST`, for example
+- The **management hostname** (`MANAGEMENT_HOST`, for example
   `manage.example.com`) serves the API and dashboard.
 - Each app is served on its own **generated hostname**,
   `<app-id>.<app base>` (D51). The app ID is the name: there is no second name
@@ -254,7 +254,7 @@ notes.apps.example.com {
 The one-line form used in the browser test is
 `caddy reverse-proxy --from manage.example.com --to http://127.0.0.1:8080`.
 Tested here: stock Caddy 2 `reverse-proxy` with internal test certificates (the
-`https` browser lane), the same proxy with `<ENV>_TRUSTED_PROXIES` set (the
+`https` browser lane), the same proxy with `TRUSTED_PROXIES` set (the
 `clientip` lane for the dashboard allow-list), and the same one-liner for app
 traffic, where two separate synthetic clients kept their own addresses in
 PocketBase under the D43 channel. The wildcard `Caddyfile` above is **not
@@ -286,5 +286,5 @@ service name), forward port `8080`, a certificate for that name (a wildcard
 certificate needs NPM's DNS challenge), "Websockets Support" **on** (apps use
 SSE/realtime), and no custom `Host` override. If you want the native-admin IP
 allow-list -- and your apps' own PocketBase -- to see real client addresses,
-also set `<ENV>_TRUSTED_PROXIES` to the NPM container's address on that network
+also set `TRUSTED_PROXIES` to the NPM container's address on that network
 (a `/32`, never `/0`).

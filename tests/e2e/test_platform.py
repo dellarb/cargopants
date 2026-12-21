@@ -44,7 +44,7 @@ class PlatformFlows(unittest.TestCase):
             s, _, spec = gw.api("GET", "/openapi.json", key=None)
             self.assertEqual((s, spec["openapi"]), (200, "3.1.0"))
             s, hd, skill = gw.api("GET", "/SKILL.md", key=None)
-            self.assertTrue(hd["content-type"].startswith("text/markdown") and f"{ENV_PREFIX}_BOOTSTRAP_KEY" in skill)
+            self.assertTrue(hd["content-type"].startswith("text/markdown") and "BOOTSTRAP_KEY" in skill)
             self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
             app = gw.create_app("notes")
             self.assertEqual((app["hostname"], app["state"]["lifecycle"], app["state"]["runtime"], app["superuser"]["created"]), (f"notes.{BASE}", "undeployed", "stopped", True))
@@ -281,7 +281,6 @@ class PlatformFlows(unittest.TestCase):
             cases = [
                 ({env_name("ENCRYPTION_KEY"): key_b}, {}, "does not match"),
                 ({}, {}, "encryption key is missing"),
-                ({env_name("ENCRYPTION_KEY"): key_a, env_name("TYPO_SETTING"): "1"}, {}, "unknown environment variable"),
                 ({env_name("ENCRYPTION_KEY"): key_a, env_name("LISTEN"): "not-an-address"}, {}, "socket address"),
                 ({env_name("ENCRYPTION_KEY"): "short"}, {}, "ENCRYPTION_KEY"),
                 ({env_name("ENCRYPTION_KEY"): key_a, env_name("TRUSTED_PROXIES"): "10.0.0.0/99"}, {}, "TRUSTED_PROXIES"),

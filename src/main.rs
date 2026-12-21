@@ -66,7 +66,7 @@ async fn serve(cfg: Config) -> Result<()> {
     if !p.cfg.cookie_secure {
         eprintln!(
             "warning: {} is false: session cookies are not marked Secure (plain-HTTP testing only)",
-            naming::env_name("COOKIE_SECURE")
+            platform_gateway::config::var_name("COOKIE_SECURE")
         );
     }
     let (mgmt, _) = startup::management_router(&p);

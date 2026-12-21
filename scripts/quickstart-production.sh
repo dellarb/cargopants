@@ -52,7 +52,7 @@ esac
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable (is the daemon running and are you allowed to use it?)"
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not available ('docker compose version' failed)"
 
-# --- Management hostname (the container env var is derived after build) --
+# --- Management hostname (the container env var name is fixed, D116) ---
 : "${MANAGEMENT_HOST:?set MANAGEMENT_HOST to the dedicated management hostname, e.g. MANAGEMENT_HOST=manage.example.com}"
 case "$MANAGEMENT_HOST" in
   *.*) ;;
@@ -81,16 +81,13 @@ if [ -d "$PLATFORM_DATA_PATH" ] && [ "$actual_owner" != "$DATA_UID:$DATA_GID" ];
   echo "quickstart: if a user-namespace/rootless mapping applies, set PLATFORM_DATA_UID/PLATFORM_DATA_GID to the host UID/GID mapped to the container user; the writability probe below is authoritative" >&2
 fi
 
-# --- Build, then learn the env prefix from the built binary --------------
+# --- Build, then create the env file (D116: the variable names are bare) --
 if ! compose build >/dev/null; then
   die "image build failed (see output above)"
 fi
-prefix=$(compose run --rm --no-deps --entrypoint /usr/local/bin/gateway platform names 2>/dev/null \
-  | sed -n 's/^ENV_PREFIX=//p')
-[ -n "$prefix" ] || die "could not read ENV_PREFIX from the built gateway binary"
-mgmt_var="${prefix}_MANAGEMENT_HOST"
-boot_var="${prefix}_BOOTSTRAP_KEY"
-mgmt_key_var="${prefix}_MANAGEMENT_KEY"
+mgmt_var="MANAGEMENT_HOST"
+boot_var="BOOTSTRAP_KEY"
+mgmt_key_var="MANAGEMENT_KEY"
 
 # No initializer step: the gateway binary bootstraps a missing/empty
 # directory itself on first start (and fails closed, with the reason in

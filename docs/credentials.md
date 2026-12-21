@@ -6,8 +6,8 @@ They do different jobs and neither one implies the other:
 
 | Credential | Variable | What it protects | Where it lives |
 | --- | --- | --- | --- |
-| Encryption key | `<ENV>_ENCRYPTION_KEY` | Secret variables and notification settings at rest in `platform.db` | The variable, or `<data>/platform.key` |
-| Management API key | `<ENV>_MANAGEMENT_KEY` | Authenticating to the management API as a host key | The variable only; the DB keeps its SHA-256 hash |
+| Encryption key | `ENCRYPTION_KEY` | Secret variables and notification settings at rest in `platform.db` | The variable, or `<data>/platform.key` |
+| Management API key | `MANAGEMENT_KEY` | Authenticating to the management API as a host key | The variable only; the DB keeps its SHA-256 hash |
 
 Neither is a one-time secret: both are read at every start. This guide is
 about operator handling only — the [naming table](naming.md) lists the
@@ -22,7 +22,7 @@ credentials below are the recovery path.
 
 Resolution order at every start:
 
-1. A **non-empty** `<ENV>_ENCRYPTION_KEY` (base64url, exactly 32 bytes) is
+1. A **non-empty** `ENCRYPTION_KEY` (base64url, exactly 32 bytes) is
    authoritative. It is used as supplied and is never written to the data
    directory.
 2. Otherwise `<data>/platform.key` is loaded (created by an earlier start,
@@ -57,7 +57,7 @@ exists.
 
 ## The management API key: applied on every start
 
-`<ENV>_MANAGEMENT_KEY` is a standalone host key, not a one-time seed. On each
+`MANAGEMENT_KEY` is a standalone host key, not a one-time seed. On each
 start the platform makes sure exactly one key row — a non-expiring `host` key
 named `management` in `GET /api/v1/keys` — carries the configured value's
 hash. The value is never stored, logged or returned.
@@ -88,7 +88,7 @@ hash. The value is never stored, logged or returned.
   the start reports the collision and changes nothing, so one token can never
   silently become two keys.
 
-The `<ENV>_BOOTSTRAP_KEY` first-start behaviour is unchanged (D3): it is
+The `BOOTSTRAP_KEY` first-start behaviour is unchanged (D3): it is
 registered once, if ever, and ignored afterwards. The management key can
 replace that flow entirely — keep the variable set instead of saving a key and
 deleting the line.
@@ -215,10 +215,10 @@ the checked-in Compose file and never committed:
 
 ```sh
 # .env — placeholders only; fill in from your password manager
-<ENV>_MANAGEMENT_HOST=manage.example.com
-<ENV>_MANAGEMENT_KEY=<32-256 printable characters, no whitespace>
+MANAGEMENT_HOST=manage.example.com
+MANAGEMENT_KEY=<32-256 printable characters, no whitespace>
 # Optional: use your own encryption key instead of the generated file.
-# <ENV>_ENCRYPTION_KEY=<43 characters of base64url, no padding>
+# ENCRYPTION_KEY=<43 characters of base64url, no padding>
 ```
 
 - A value in `environment:` in a Compose file ends up in `docker compose
@@ -238,7 +238,7 @@ somewhere else.
 
 - Copy the key into your password manager or secret store right after the
   first start — the generated `<data>/platform.key` content (or the value you
-  supplied through `<ENV>_ENCRYPTION_KEY`).
+  supplied through `ENCRYPTION_KEY`).
 - Keep that copy **separate** from backups of the data directory, so a stolen
   data backup does not come with the key that opens it.
 - Keep it out of Git, tickets, chat, logs and the Compose files under version
@@ -294,7 +294,7 @@ Keep the matching image available. A later restore loses intervening writes.
    a separate staging directory first. Verify the inner directory before
    placing it at the configured bind source.
 2. Put the matching `platform.key` back into the restored data directory, or
-   set `<ENV>_ENCRYPTION_KEY` to the key that encrypted it. Either is fine;
+   set `ENCRYPTION_KEY` to the key that encrypted it. Either is fine;
    the variable wins when it is non-empty. Restore the file with the original
    mapped owner and mode `0600` when using the file.
 3. Select the saved image before starting the container. Check `GET /api/v1/info` on the management
@@ -329,7 +329,7 @@ before it replaces any data, and the same archive imports as a new app.
 ## Replacing the management key
 
 1. Generate a new value (for example `openssl rand -hex 32`).
-2. Update `<ENV>_MANAGEMENT_KEY` in the env file.
+2. Update `MANAGEMENT_KEY` in the env file.
 3. Recreate the container (`docker compose up -d --force-recreate`).
 4. Check that the management API answers with the new value and that any keys
    you issued through the API still work.

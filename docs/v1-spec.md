@@ -211,7 +211,7 @@ GET    /api/v1/apps/{id}/logs
     settings, which only host admins can write. Only ordinary variables reach
     the worker environment, beside platform-set values the launcher adds: the
     app's directories (D44) and its primary public URL
-    `<ENV>_PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72), read at each
+    `PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72), read at each
     start, never settable by an app.
   - There is no inheritance engine and no external secrets provider.
   - Platform settings cover hostname, mode, idle/execution timeouts, egress

@@ -319,7 +319,7 @@ def main():
         results["original_client_without_proxy_trust"] = s
         assert s == 403, (s, b)
         gw.stop()
-        gw.extra_env = {f"{NAMES['ENV_PREFIX']}_TRUSTED_PROXIES": "127.0.0.1/32"}
+        gw.extra_env = {"TRUSTED_PROXIES": "127.0.0.1/32"}
         gw.start()
         s, _, b = tls(tls_port, "GET", "/_/", HOST, ca=ca, sni=HOST, source_address=browser)
         results["allow_list_via_trusted_proxy"] = s

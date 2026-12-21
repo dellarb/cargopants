@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use futures_util::future::BoxFuture;
-use platform_gateway::{api, config::Config, naming, platform::*, server, startup};
+use platform_gateway::{api, config::Config, platform::*, server, startup};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -134,16 +134,14 @@ pub fn paths(dir: &Path) -> Paths {
 }
 
 pub fn env(dir: &Path, extra: &[(&str, String)]) -> Vec<(String, String)> {
+    // D116: operator variables are bare names; the harness passes each extra
+    // under its operator name (or as given when it is already a full env name).
     let mut v = vec![
-        (naming::env_name("DATA_DIR"), dir.display().to_string()),
-        (naming::env_name("MANAGEMENT_HOST"), MGMT.to_string()),
-        (naming::env_name("LISTEN"), "127.0.0.1:0".to_string()),
+        ("DATA_DIR".to_string(), dir.display().to_string()),
+        ("MANAGEMENT_HOST".to_string(), MGMT.to_string()),
+        ("LISTEN".to_string(), "127.0.0.1:0".to_string()),
     ];
-    v.extend(
-        extra
-            .iter()
-            .map(|(k, val)| (naming::env_name(k), val.clone())),
-    );
+    v.extend(extra.iter().map(|(k, val)| (k.to_string(), val.clone())));
     v
 }
 
