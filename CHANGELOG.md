@@ -5,6 +5,12 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D103)
 
+- **One-click PocketBase admin uses the managed superuser (D119).** **Open PocketBase Admin** signs
+  in as the app's platform-managed superuser, so an app no longer needs a separate named superuser;
+  existing and new apps with healthy managed access get it. Same D76 grant, tested-version gate,
+  PocketBase sign-in (MFA and password rules apply) and normal-login fallback. The attempt names the
+  initiating key and session in the app log. No new setting.
+
 - **Brand in the dashboard and docs (D117).** The dashboard shows the logo, favicon, touch icon and
   web manifest, and uses the brand palette in light and dark. The README and `docs/brand/` carry the
   full brand set.

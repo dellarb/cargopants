@@ -330,8 +330,8 @@ missing-default case, plus an image-only `docker run` cold boot.
 | 0.43.1 | Verified | Verified | Newest bundled version | One click for eligible apps, otherwise normal login |
 
 The [runtime lock](../pocketbase.lock) identifies the bundled binaries.
-One-click sign-in requires a saved named superuser and a tested dashboard
-version. PocketBase can still require normal login, including for MFA.
+One-click sign-in requires healthy managed PocketBase access and a tested dashboard
+version; no named superuser is needed. PocketBase can still require normal login, including for MFA.
 
 ## Local backups (D59)
 

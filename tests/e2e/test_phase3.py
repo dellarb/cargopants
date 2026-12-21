@@ -66,14 +66,15 @@ def open_stream(gw, host):
     return c, r
 
 
-def deployed_gateway(root, apps, fixture="basic", env=None):
-    """A gateway with `apps` (id list) provisioned for real and a release seeded into each."""
+def deployed_gateway(root, apps, fixture="basic", env=None, named=True):
+    """A gateway with `apps` (id list) provisioned for real and a release seeded into each.
+    `named=False` creates them with no named superuser (only the platform-managed one)."""
     gw = Gateway(root / "data", env=env)
     gw.start()
     s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
     assert s == 200, b
     for a in apps:
-        gw.create_app(a)
+        gw.create_app(a, **({} if named else {"email": None}))
     gw.stop()
     for a in apps:
         seed_release(root / "data", a, "1", fixture)
@@ -229,7 +230,7 @@ class DashboardPolicy(unittest.TestCase):
                 self.assertRegex(path, r"^/_/grant/[A-Za-z0-9_-]{43}$")
                 # Redeem on the app hostname: a redirect to /_/ and a hardened host-only cookie.
                 s, hd, _ = gw.host(host, path=path)
-                # An app with a stored named superuser (D105) goes through the handoff path first.
+                # An app with healthy managed access (D119) goes through the handoff path first.
                 self.assertEqual((s, hd["location"]), (303, "/_/handoff/start"))
                 self.assertEqual(hd["cache-control"], "no-store")
                 set_cookie = hd["set-cookie"]
@@ -263,19 +264,22 @@ class DashboardPolicy(unittest.TestCase):
             finally:
                 gw.stop()
 
-    def test_handoff_signs_the_stock_admin_in_as_the_named_superuser_once(self):
-        """D105: a redeemed grant (the default for an app with a stored named superuser) starts one ordinary refreshable session for
-        the app's named superuser; replay, other apps and an absent credential fall back to the
-        stock sign-in, and nothing sensitive lands in the platform's logs or the database in the
-        clear."""
+    def test_handoff_signs_the_stock_admin_in_as_the_managed_superuser_once(self):
+        """D119: a redeemed grant starts one ordinary refreshable session for the app's
+        platform-managed superuser, whether or not the app has a named superuser; replay, other
+        apps, MFA, a drifted account and managed access removed fall back to the stock sign-in,
+        and nothing sensitive lands in the platform's logs or the database in the clear."""
         import base64
-        grant_cookie = NAMES["ADMIN_GRANT_COOKIE_SECURE"]
         csrf_header = NAMES["CSRF_HEADER"]
         start = "/_/handoff/start"
         with Workdir() as root:
-            gw = deployed_gateway(root, ["notes", "other"])
-            host, other_host = f"notes.{BASE}", f"other.{BASE}"
+            # "notes" has a named superuser; "plain" does not (an upgraded app looks like this).
+            gw = deployed_gateway(root, ["notes", "plain"], named=False)
+            host, plain_host = f"notes.{BASE}", f"plain.{BASE}"
             try:
+                s, _, b = gw.api("POST", "/api/v1/apps/notes/superusers",
+                                 {"email": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual(s, 201, b)
                 s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
                 self.assertEqual(s, 201, body)
                 session = {"Cookie": hd["set-cookie"].split(";")[0], csrf_header: body["csrf_token"]}
@@ -288,59 +292,98 @@ class DashboardPolicy(unittest.TestCase):
                     self.assertEqual((s, hd["location"]), (303, start if eligible else "/_/"))
                     return {"Cookie": hd["set-cookie"].split(";")[0]}
 
-                with gw.db() as c:
-                    rows = c.execute("SELECT key, value FROM meta WHERE key LIKE 'admin_handoff:%'").fetchall()
-                self.assertEqual(sorted(r["key"] for r in rows), ["admin_handoff:notes", "admin_handoff:other"])
-                for r in rows:
-                    self.assertNotIn(SUPERUSER_PASSWORD.encode(), bytes(r["value"]), "sealed, not plain")
+                def signed_in(host_name, jar):
+                    s, hd, page = gw.host(host_name, path=start, headers=jar)
+                    self.assertEqual(s, 200, page)
+                    self.assertEqual(hd["cache-control"], "no-store")
+                    self.assertIn("nonce-", hd["content-security-policy"])
+                    token = re.search(r'"token":"([^"]+)"', page).group(1)
+                    claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+                    self.assertEqual((claims["type"], claims["refreshable"]), ("auth", True))
+                    self.assertIn("__pb_superusers__/_", page)
+                    self.assertNotIn(SUPERUSER_PASSWORD, page)
+                    s, _, renewed = gw.host(host_name, "POST", "/api/collections/_superusers/auth-refresh",
+                                            headers={**jar, "Authorization": token})
+                    self.assertEqual(s, 200, renewed)
+                    return token, renewed
 
-                jar = grant(host)
+                with gw.db() as c:
+                    rows = c.execute("SELECT key FROM meta WHERE key LIKE 'admin_handoff:%'").fetchall()
+                self.assertEqual([r["key"] for r in rows], ["admin_handoff:notes"], "only notes has a named one")
+
+                # The app with no named superuser signs in as the managed account.
+                jar = grant(plain_host)
                 # Another app's host refuses this app's grant cookie, spending nothing here.
-                self.assertEqual(code(gw.host(other_host, path=start, headers=jar)[2]), "forbidden")
-                s, hd, page = gw.host(host, path=start, headers=jar)
-                self.assertEqual(s, 200, page)
-                self.assertEqual(hd["cache-control"], "no-store")
-                self.assertIn("nonce-", hd["content-security-policy"])
-                token = re.search(r'"token":"([^"]+)"', page).group(1)
-                claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
-                self.assertEqual((claims["type"], claims["refreshable"]), ("auth", True))
-                self.assertIn("__pb_superusers__/_", page)
-                self.assertNotIn(SUPERUSER_PASSWORD, page)
-                # The stock dashboard's own refresh (a bodyless POST) renews it through the gateway.
-                s, _, renewed = gw.host(host, "POST", "/api/collections/_superusers/auth-refresh",
-                                        headers={**jar, "Authorization": token})
-                self.assertEqual(s, 200, renewed)
-                self.assertEqual(renewed["record"]["email"], "admin@example.test")
+                self.assertEqual(code(gw.host(host, path=start, headers=jar)[2]), "forbidden")
+                token, renewed = signed_in(plain_host, jar)
+                self.assertIn("-managed-", renewed["record"]["email"])
+                self.assertEqual(renewed["record"]["collectionName"], "_superusers")
                 # Single use: the same grant gets the stock sign-in the second time.
-                s, hd, _ = gw.host(host, path=start, headers=jar)
+                s, hd, _ = gw.host(plain_host, path=start, headers=jar)
                 self.assertEqual((s, hd["location"]), (303, "/_/"))
                 # No grant cookie: no session either.
-                self.assertEqual(code(gw.host(host, path=start)[2]), "forbidden")
+                self.assertEqual(code(gw.host(plain_host, path=start)[2]), "forbidden")
 
-                # A named superuser removed through the API takes the stored credential with it.
-                s, _, b = gw.api("POST", "/api/v1/apps/notes/superusers",
-                                 {"email": "second@example.test", "password": SUPERUSER_PASSWORD})
-                self.assertEqual(s, 201, b)
-                with gw.db() as c:
-                    self.assertEqual(c.execute("SELECT COUNT(*) FROM meta WHERE key = 'admin_handoff:notes'").fetchone()[0], 1)
-                s, _, listing = gw.api("GET", "/api/v1/apps/notes/pocketbase/superusers")
-                self.assertEqual(s, 200, listing)
-                second = [i for i in listing["items"] if i["email"] == "second@example.test"][0]
-                s, _, b = gw.api("DELETE", f"/api/v1/apps/notes/pocketbase/superusers/{second['id']}")
+                # The named superuser no longer matters: the managed account is used for both.
+                jar_notes = grant(host)
+                token_notes, renewed_notes = signed_in(host, jar_notes)
+                self.assertIn("-managed-", renewed_notes["record"]["email"])
+                s, _, b = gw.api("GET", "/api/v1/apps/notes/pocketbase/superusers")
+                self.assertEqual(s, 200, b)
+                named = [i for i in b["items"] if i["email"] == "admin@example.test"][0]
+                s, _, b = gw.api("DELETE", f"/api/v1/apps/notes/pocketbase/superusers/{named['id']}")
                 self.assertEqual(s, 204, b)
-                with gw.db() as c:
-                    self.assertEqual(c.execute("SELECT COUNT(*) FROM meta WHERE key = 'admin_handoff:notes'").fetchone()[0], 0)
-                jar = grant(host, eligible=False)
-                s, hd, _ = gw.host(host, path=start, headers=jar)
-                self.assertEqual((s, hd["location"]), (303, "/_/"), "no credential: stock sign-in")
+                signed_in(host, grant(host))
 
-                # Deleting an app removes its credential.
-                s, _, b = gw.api("DELETE", "/api/v1/apps/other?confirm=other")
-                self.assertIn(s, (200, 202, 204), b)
-                def gone():
-                    with gw.db() as c:
-                        return c.execute("SELECT COUNT(*) FROM meta WHERE key = 'admin_handoff:other'").fetchone()[0] == 0
-                wait_for(gone, 20, "deleted app's handoff credential")
+                # The app log names the dashboard key and session, never a credential or token.
+                entries = [e for e in logs(gw, "plain", source="lifecycle", limit=1000)["entries"]
+                           if e.get("fields", {}).get("operation") == "admin_signin"]
+                ok = [e for e in entries if e["fields"]["status"] == 200]
+                self.assertEqual(len(ok), 1, entries)
+                self.assertTrue(ok[0]["fields"]["actor_key_id"] and ok[0]["fields"]["actor_session_id"])
+                self.assertEqual([e["fields"]["reason"] for e in entries if e["fields"]["status"] != 200], [],
+                                 "no fallback happened for plain yet")
+
+                # MFA is PocketBase's decision: the sign-in is not completed, the stock login is.
+                s, _, su = gw.host(plain_host, "POST", "/api/collections/_superusers/auth-refresh",
+                                   headers={**jar, "Authorization": token})
+                self.assertEqual(s, 200, su)
+                s, _, b = gw.host(plain_host, "PATCH", "/api/collections/_superusers",
+                                  headers={**jar, "Authorization": su["token"]},
+                                  body={"otp": {"enabled": True, "duration": 300, "length": 6}, "mfa": {"enabled": True, "duration": 1800}})
+                self.assertEqual(s, 200, b)
+                s, hd, _ = gw.host(plain_host, path=start, headers=grant(plain_host))
+                self.assertEqual((s, hd["location"]), (303, "/_/"), "MFA: stock sign-in")
+                s, _, b = gw.host(plain_host, "PATCH", "/api/collections/_superusers",
+                                  headers={**jar, "Authorization": su["token"]},
+                                  body={"mfa": {"enabled": False}, "otp": {"enabled": False}})
+                self.assertEqual(s, 200, b)
+
+                # Managed access removed: no one-click admin (D110); restored: it works again.
+                s, _, b = gw.api("PUT", "/api/v1/apps/plain/managed-access", {"enabled": False})
+                self.assertEqual(s, 200, b)
+                s, _, b = gw.api("POST", "/api/v1/apps/plain/admin-access", {}, key=None, headers=session)
+                self.assertEqual((s, code(b)), (409, "managed_access_disabled"))
+                self.assertEqual(code(gw.host(plain_host, path=start, headers=jar)[2]), "forbidden",
+                                 "the live grant ended with the access")
+                s, _, b = gw.api("PUT", "/api/v1/apps/plain/managed-access", {"enabled": True})
+                self.assertEqual(s, 200, b)
+                signed_in(plain_host, grant(plain_host))
+
+                # A drifted managed account (password changed natively) falls back and nothing breaks.
+                s, _, listing = gw.host(host, path="/api/collections/_superusers/records",
+                                        headers={**jar_notes, "Authorization": token_notes})
+                self.assertEqual(s, 200, listing)
+                managed = [i for i in listing["items"] if "-managed-" in i["email"]][0]
+                s, _, b = gw.host(host, "PATCH", f"/api/collections/_superusers/records/{managed['id']}",
+                                  headers={**jar_notes, "Authorization": token_notes},
+                                  body={"password": "another-password-123", "passwordConfirm": "another-password-123"})
+                self.assertEqual(s, 200, b)
+                s, hd, _ = gw.host(host, path=start, headers=grant(host))
+                self.assertEqual((s, hd["location"]), (303, "/_/"), "drift: stock sign-in")
+                reasons = [e["fields"].get("reason") for e in logs(gw, "notes", source="lifecycle", limit=1000)["entries"]
+                           if e.get("fields", {}).get("operation") == "admin_signin"]
+                self.assertIn("sign_in_refused", reasons)
 
                 # The platform log carries neither the password nor any token.
                 log = gw.log.read_bytes()

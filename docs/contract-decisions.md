@@ -3228,8 +3228,8 @@ name (`BINARY_NAME`).
 admin from **Open PocketBase Admin**, whatever that app's `PLATFORM_ADMIN_UI` says. The gate
 of D29 is not removed or weakened for anyone else: a request to the native administration
 surface now passes if the policy allows the client address **or** the request carries a live
-host grant for that app. D105 adds sign-in with the stored named superuser on eligible
-apps and falls back to normal login. The managed identity is never used.
+host grant for that app. D105 adds sign-in on eligible
+apps and falls back to normal login; since D119 that sign-in uses the managed superuser.
 
 - **Why a link cannot do it.** The block is in the gateway before any worker wakes, and the
   dashboard session cookie is host-only for the management hostname (D10), so the browser
@@ -3840,6 +3840,8 @@ available. Managing or injecting superusers beyond what is below is deliberately
   never in a log, a URL, an export, a backup (host state is never captured, D80/D83) or a
   response to the browser; the only thing the browser receives is the token PocketBase issued.
   The managed identity is not used (D72).
+- **Superseded in part by D119.** The sign-in credential is now the managed superuser; the
+  stored named credential below is kept as before but no longer read by the handoff.
 - **Retention and reset.** It is deleted when: the app is deleted; a native superuser of the
   app is edited or deleted through the platform API (`PATCH`/`DELETE
   …/pocketbase/superusers/{record}`, D69), whichever account it was; PocketBase refuses it
@@ -4171,3 +4173,31 @@ The dashboard carries the brand identity: logo, favicon, web manifest and palett
   duration because it reuses the message.
 - **Contract**: the `GET /api/v1/apps/{id}/logs` description names the field
   (the paragraph previously ended mid-sentence and is completed here).
+
+### D119 — One-click admin signs in as the managed superuser (amends D105)
+
+D105's one-click sign-in used a sealed named superuser, so apps without one (including every
+app that predates it) got the stock login. It now uses the app's platform-managed superuser
+(D42, D110). Nothing else about D105 changes: the D76 grant, the single-use 30-second ticket,
+the tested-version gate (`TESTED_VERSIONS`), PocketBase's own `auth-with-password` (its
+password and MFA policy decide), the refreshable token handed to the stock bundle, and the
+`303` to the stock `/_/` for every other outcome. There is no setting or toggle.
+
+- **Eligible** when managed access is on and settled (no pending D111 change, no pending
+  rotation), the app has a managed identity and the PocketBase version is tested. Otherwise
+  the grant lands on `/_/` exactly as before.
+- **Checked at sign-in.** The record PocketBase returns must be the managed account's id in
+  `_superusers`. A refusal (drifted password, MFA, rate limit, worker gone) falls back and
+  changes nothing: unlike a named credential, the managed one is never deleted by the handoff
+  (repair is the D71 rotation).
+- **Credential handling.** Opened inside `/_/handoff/start`, held in memory for that request
+  and zeroized; never returned, logged, put in a URL or given to a worker. The browser only
+  receives the token PocketBase issued. Removing managed access (D110) already ends grants
+  and the handoff, so it revokes this path.
+- **Audit.** Each attempt writes an `app.pocketbase_delegation` entry to the app log with
+  `operation: admin_signin`, `status` (200 started; 303 fell back, with a `reason`),
+  `actor_key_id` and `actor_session_id` of the dashboard session that minted the grant. IDs
+  only, never a credential or token.
+- **Named superuser.** `create app` with `superuser` and `POST /superusers` are unchanged and
+  still seal the latest credential (D105), which the handoff no longer reads. Users → Create
+  Superuser and public admin policy are untouched.

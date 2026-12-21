@@ -665,8 +665,8 @@ paths:
         is published, with its credentials encrypted in the platform database and
         no delegated policy. No worker runs afterwards. On failure
         the app is not created. The platform keeps the latest supplied human
-        superuser credential encrypted per app for one-click admin sign-in
-        (D105). The password is never logged or echoed.
+        superuser credential encrypted per app (D105; one-click admin signs in as the
+        managed superuser instead, D119). The password is never logged or echoed.
 
         An app-set key (D64) may call this only when it was issued with
         `scope.app_management.create_apps`. It sends the ID (and optionally `mode` and
@@ -2245,8 +2245,8 @@ paths:
       description: >
         Host only. The app worker is stopped for provisioning and can wake on
         the next request. Existing accounts are preserved. The platform keeps the
-        latest credential encrypted per app for one-click admin sign-in (D105).
-        The password is never logged or returned. Authorized
+        latest credential encrypted per app (D105; one-click admin uses the managed
+        superuser, D119). The password is never logged or returned. Authorized
         independently of the app's managed identity (D71): verified drift of
         that identity is reported for repair and does not refuse this request,
         and the stored identity is never altered by it. An email that already
@@ -2347,8 +2347,10 @@ paths:
         sets a grant cookie scoped to that one hostname and opens the native admin. While the
         grant is live (30 minutes, never past the issuing session, and only while that
         session is neither expired nor idle) the app's native administration surface is
-        reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Eligible apps attempt
-        sign-in as the stored named superuser (D105), falling back to normal login.
+        reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Apps with healthy managed
+        access on a tested PocketBase version attempt sign-in as the platform-managed superuser
+        (D119, through PocketBase's own sign-in), falling back to normal login. Each attempt
+        names the initiating key and session in the app log, never a credential or token.
         The PocketBase token can outlive the grant. The policy, other addresses and
         other apps are unchanged. The code is shown once, stored only as a hash, and never logged.
         An unknown app is `404 app_not_found`. With managed access off (D110) it is
@@ -3236,7 +3238,7 @@ components:
           minLength: 8
           maxLength: 71
           writeOnly: true
-          description: Provisioned through D6. The latest named credential is encrypted for one-click admin sign-in (D105). Never logged or returned.
+          description: Provisioned through D6. The latest named credential is encrypted per app (D105; not used for one-click admin, D119). Never logged or returned.
     AppCreate:
       type: object
       additionalProperties: false

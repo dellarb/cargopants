@@ -302,7 +302,9 @@ class Gateway:
         return http(self.port, method, path, hostname, **kw)
 
     def create_app(self, app_id, hostname=None, mode=None, email="admin@example.test", password=SUPERUSER_PASSWORD):
-        body = {"id": app_id, "superuser": {"email": email, "password": password}}
+        body = {"id": app_id}
+        if email is not None:  # None: no named superuser, only the platform-managed one
+            body["superuser"] = {"email": email, "password": password}
         if hostname:
             body["hostnames"] = [hostname]
         if mode:

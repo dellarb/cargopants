@@ -191,8 +191,8 @@ GET    /api/v1/apps/{id}/logs
 - **Initial superuser:** a caller may supply a native PocketBase superuser
   email and password through the API. If omitted, the platform provisions a
   private managed superuser with encrypted credentials before creation commits.
-  - The platform encrypts the latest named credential for one-click admin
-    sign-in (D105). The password never appears in argv, logs,
+  - The platform encrypts the latest named credential (D105); one-click
+    admin signs in as the managed superuser (D119). The password never appears in argv, logs,
     responses or process metadata.
   - Native superusers can be managed later through the API: by host
     callers, and by an app key holding Administer this app (D69), including

@@ -1075,7 +1075,7 @@
         ],
         "operationId": "createApp",
         "summary": "Provision an empty app (D1, D6).",
-        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. A supplied superuser creates a human account. Every app\nalso gets its own private managed identity (D70), created before the app\nis published, with its credentials encrypted in the platform database and\nno delegated policy. No worker runs afterwards. On failure\nthe app is not created. The platform keeps the latest supplied human\nsuperuser credential encrypted per app for one-click admin sign-in\n(D105). The password is never logged or echoed.\n\nAn app-set key (D64) may call this only when it was issued with\n`scope.app_management.create_apps`. It sends the ID (and optionally `mode` and\n`pocketbase`, D84) and nothing else: custom `hostnames` and a `superuser` are host-only (`403 forbidden_scope`). The\nnew app and the key's grant to it publish in one transaction; the grant is Deploy\nonly, never PocketBase records, users or settings. The key's `max_apps` counts every\ndistinct app it reaches; at the limit the answer is `409 app_limit_reached` and\nnothing is created. A single-app key never creates apps.\n",
+        "description": "Synchronous (≤ 20 s). Creates directories, provisions the PocketBase\nsuperuser through the sandboxed bootstrap step, then commits the app\nas `undeployed`. A supplied superuser creates a human account. Every app\nalso gets its own private managed identity (D70), created before the app\nis published, with its credentials encrypted in the platform database and\nno delegated policy. No worker runs afterwards. On failure\nthe app is not created. The platform keeps the latest supplied human\nsuperuser credential encrypted per app (D105; one-click admin signs in as the\nmanaged superuser instead, D119). The password is never logged or echoed.\n\nAn app-set key (D64) may call this only when it was issued with\n`scope.app_management.create_apps`. It sends the ID (and optionally `mode` and\n`pocketbase`, D84) and nothing else: custom `hostnames` and a `superuser` are host-only (`403 forbidden_scope`). The\nnew app and the key's grant to it publish in one transaction; the grant is Deploy\nonly, never PocketBase records, users or settings. The key's `max_apps` counts every\ndistinct app it reaches; at the limit the answer is `409 app_limit_reached` and\nnothing is created. A single-app key never creates apps.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -3768,7 +3768,7 @@
         ],
         "operationId": "createSuperuser",
         "summary": "Create an additional native PocketBase superuser (D6).",
-        "description": "Host only. The app worker is stopped for provisioning and can wake on the next request. Existing accounts are preserved. The platform keeps the latest credential encrypted per app for one-click admin sign-in (D105). The password is never logged or returned. Authorized independently of the app's managed identity (D71): verified drift of that identity is reported for repair and does not refuse this request, and the stored identity is never altered by it. An email that already exists is `409 superuser_exists`, never a silent reset. Any other managed-identity failure is `409 managed_identity_conflict`.\n",
+        "description": "Host only. The app worker is stopped for provisioning and can wake on the next request. Existing accounts are preserved. The platform keeps the latest credential encrypted per app (D105; one-click admin uses the managed superuser, D119). The password is never logged or returned. Authorized independently of the app's managed identity (D71): verified drift of that identity is reported for repair and does not refuse this request, and the stored identity is never altered by it. An email that already exists is `409 superuser_exists`, never a silent reset. Any other managed-identity failure is `409 managed_identity_conflict`.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -3932,7 +3932,7 @@
         ],
         "operationId": "createAdminAccess",
         "summary": "Mint a one-time code that opens the app's native admin for a signed-in host (D76).",
-        "description": "Host scope through a dashboard session cookie only (with the CSRF token); a bearer key of any scope is `403 forbidden_scope`. Returns a gateway path to open on any hostname of that app. Redeeming it (`GET`, once, within `expires_in` seconds) sets a grant cookie scoped to that one hostname and opens the native admin. While the grant is live (30 minutes, never past the issuing session, and only while that session is neither expired nor idle) the app's native administration surface is reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Eligible apps attempt sign-in as the stored named superuser (D105), falling back to normal login. The PocketBase token can outlive the grant. The policy, other addresses and other apps are unchanged. The code is shown once, stored only as a hash, and never logged. An unknown app is `404 app_not_found`. With managed access off (D110) it is `409 managed_access_disabled`.\n",
+        "description": "Host scope through a dashboard session cookie only (with the CSRF token); a bearer key of any scope is `403 forbidden_scope`. Returns a gateway path to open on any hostname of that app. Redeeming it (`GET`, once, within `expires_in` seconds) sets a grant cookie scoped to that one hostname and opens the native admin. While the grant is live (30 minutes, never past the issuing session, and only while that session is neither expired nor idle) the app's native administration surface is reachable from that browser whatever `PLATFORM_ADMIN_UI` says. Apps with healthy managed access on a tested PocketBase version attempt sign-in as the platform-managed superuser (D119, through PocketBase's own sign-in), falling back to normal login. Each attempt names the initiating key and session in the app log, never a credential or token. The PocketBase token can outlive the grant. The policy, other addresses and other apps are unchanged. The code is shown once, stored only as a hash, and never logged. An unknown app is `404 app_not_found`. With managed access off (D110) it is `409 managed_access_disabled`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
@@ -6071,7 +6071,7 @@
             "minLength": 8,
             "maxLength": 71,
             "writeOnly": true,
-            "description": "Provisioned through D6. The latest named credential is encrypted for one-click admin sign-in (D105). Never logged or returned."
+            "description": "Provisioned through D6. The latest named credential is encrypted per app (D105; not used for one-click admin, D119). Never logged or returned."
           }
         }
       },

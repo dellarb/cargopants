@@ -1,5 +1,5 @@
-//! D105: one-click stock PocketBase admin for a trusted host administrator (native default for
-//! eligible apps; no flag).
+//! D105/D119: one-click stock PocketBase admin for a trusted host administrator (native default
+//! for eligible apps; no flag).
 //!
 //! The D76 host-session, CSRF-protected, app-bound, single-use grant is unchanged. For an
 //! eligible app, redeeming it additionally issues a **ticket** (in memory, bound to the app and to
@@ -9,18 +9,19 @@
 //!
 //! 1. consumes the ticket (none, spent, expired or another app's: fall back);
 //! 2. requires the app's PocketBase to be a version this handoff was tested against;
-//! 3. opens the app's sealed named-superuser credential;
+//! 3. opens the app's platform-managed superuser credential (D119), only while managed access
+//!    is on, settled and not mid-rotation;
 //! 4. posts it to the worker's own `auth-with-password` over the worker loopback. That is
 //!    PocketBase's ordinary sign-in: its password and MFA policy decide, and it issues its
-//!    ordinary refreshable `auth` token for that named superuser;
+//!    ordinary refreshable `auth` token for that managed superuser;
 //! 5. answers with a tiny `no-store` page that writes the stock bundle's own auth-store entry
 //!    and goes to `/_/`. The bundle is untouched; from there its own `auth-refresh` renews the
 //!    session.
 //!
-//! Any other outcome (no stored credential, unsupported version, MFA required,
-//! sign-in refused, worker gone, spent ticket) falls back to the stock `/_/` sign-in. The
-//! credential is never returned, logged, put in a URL, passed into a worker's environment or
-//! exported (D105).
+//! Any other outcome (no managed account, unsupported version, MFA required, sign-in refused,
+//! worker gone, spent ticket) falls back to the stock `/_/` sign-in. The credential is never
+//! returned, logged, put in a URL, passed into a worker's environment or exported (D105). The
+//! initiating dashboard session and key are recorded in the app log (D119), never a secret.
 
 use crate::platform::Platform;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -40,18 +41,6 @@ pub const TESTED_VERSIONS: &[&str] = &["0.43.1"];
 
 /// The stock dashboard's own auth-store key for the `_superusers` store at `/_` (0.43.1).
 const STORE_KEY: &str = "__pb_superusers__/_";
-
-/// The named superuser credential, sealed in the platform's own store. Zeroized on drop.
-pub struct Named {
-    pub email: String,
-    pub password: String,
-}
-
-impl Drop for Named {
-    fn drop(&mut self) {
-        self.password.zeroize();
-    }
-}
 
 /// Single-use handoff tickets, keyed by the hash of the grant cookie they were issued with.
 #[derive(Default)]
@@ -85,7 +74,8 @@ fn now() -> i64 {
 }
 
 /// Remembers the named superuser just provisioned for the app (one credential per app; the
-/// latest wins). The password is sealed and bound to the app.
+/// latest wins). The password is sealed and bound to the app. Since D119 the sign-in uses the
+/// managed superuser instead and does not read this.
 pub async fn remember(p: &Platform, app: &str, email: &str, password: &str) {
     let mut plain = serde_json::json!({"email": email, "password": password}).to_string();
     let sealed = p
@@ -98,46 +88,20 @@ pub async fn remember(p: &Platform, app: &str, email: &str, password: &str) {
             .await;
 }
 
-/// True when a click can start a session: a stored credential and a tested PocketBase version.
-/// Anything else keeps the stock `/_/` sign-in without waking the worker for the handoff.
+/// True when a click can start a session: healthy managed access and a tested PocketBase
+/// version. Anything else keeps the stock `/_/` sign-in without waking the worker for the handoff.
 pub async fn eligible(p: &Platform, app: &str) -> bool {
     let Ok(row) = p.app_row(app).await else {
         return false;
     };
-    if !TESTED_VERSIONS.contains(&row.pocketbase.as_str()) {
-        return false;
-    }
-    let key = crate::db::handoff_key(app);
-    matches!(
-        p.db.run(move |c| crate::db::meta_get(c, &key)).await,
-        Ok(Some(_))
-    )
+    TESTED_VERSIONS.contains(&row.pocketbase.as_str())
+        && crate::delegated::handoff_login(p, app).await.is_some()
 }
 
 /// Drops the app's stored credential (superuser edited or deleted, sign-in refused, app deleted).
 pub async fn forget(p: &Platform, app: &str) {
     let app = app.to_string();
     let _ = p.db.run(move |c| crate::db::handoff_forget(c, &app)).await;
-}
-
-async fn credential(p: &Platform, app: &str) -> Option<Named> {
-    let key = crate::db::handoff_key(app);
-    let sealed =
-        p.db.run(move |c| crate::db::meta_get(c, &key))
-            .await
-            .ok()
-            .flatten()?;
-    let mut plain = p
-        .crypto
-        .open(&sealed, &crate::crypto::aad(app, "admin-handoff"))
-        .ok()?;
-    let parsed = serde_json::from_slice::<Value>(&plain).ok();
-    plain.zeroize();
-    let v = parsed?;
-    Some(Named {
-        email: v.get("email")?.as_str()?.to_string(),
-        password: v.get("password")?.as_str()?.to_string(),
-    })
 }
 
 /// Serves `/_/handoff/start` for a live D76 grant (the caller has checked the gate and has the
@@ -149,47 +113,89 @@ pub async fn start(p: &Platform, app: &str, port: u16, grant_hash: &str) -> Opti
     let row = p.app_row(app).await.ok()?;
     if !TESTED_VERSIONS.contains(&row.pocketbase.as_str()) {
         eprintln!("app {app}: handoff fallback: PocketBase version not tested for it");
+        audit(p, app, grant_hash, None, "version_not_tested").await;
         return None;
     }
-    let Some(named) = credential(p, app).await else {
-        eprintln!("app {app}: handoff fallback: no stored named superuser");
+    let Some(login) = crate::delegated::handoff_login(p, app).await else {
+        eprintln!("app {app}: handoff fallback: managed access is not available");
+        audit(p, app, grant_hash, None, "managed_access_unavailable").await;
         return None;
     };
     let url = format!("http://127.0.0.1:{port}/api/collections/_superusers/auth-with-password");
     let sent = p
         .client
         .post(url)
-        .json(&serde_json::json!({"identity": named.email, "password": named.password}))
+        .json(&serde_json::json!({"identity": login.email, "password": *login.password}))
         .timeout(std::time::Duration::from_secs(8))
         .send()
         .await;
-    drop(named);
+    let managed_id = login.id.clone();
+    drop(login);
     let resp = match sent {
         Ok(r) => r,
         Err(_) => {
             eprintln!("app {app}: handoff fallback: the sign-in request failed");
+            audit(p, app, grant_hash, None, "sign_in_request_failed").await;
             return None;
         }
     };
     let status = resp.status();
-    if status == StatusCode::BAD_REQUEST {
-        // PocketBase refused the credential itself: stale (password changed, data restored,
-        // account removed). Keep nothing that can no longer work.
-        forget(p, app).await;
-    }
     if status != StatusCode::OK {
         // 401 with an MFA id is PocketBase asking for a second factor: the stock sign-in does.
+        // A refusal changes nothing stored: the managed account is repaired by its own flows.
         eprintln!("app {app}: handoff fallback: sign-in answered {status}");
+        audit(p, app, grant_hash, None, "sign_in_refused").await;
         return None;
     }
     let body: Value = resp.json().await.ok()?;
     let token = body.get("token")?.as_str()?;
     let record = body.get("record")?;
-    if token.is_empty() || record.get("collectionName")?.as_str()? != "_superusers" {
+    if token.is_empty()
+        || record.get("collectionName")?.as_str()? != "_superusers"
+        || record.get("id")?.as_str()? != managed_id
+    {
+        audit(p, app, grant_hash, None, "unexpected_account").await;
         return None;
     }
     eprintln!("app {app}: native admin session started through the normal superuser sign-in");
+    audit(p, app, grant_hash, Some(200), "").await;
     Some(page(token, record))
+}
+
+/// D119: one app-log entry per attempt naming the dashboard key and session that opened the
+/// grant (ids only, never a credential or token). `status` is `Some(200)` for a started session,
+/// otherwise the attempt fell back to the stock sign-in for `reason`.
+async fn audit(p: &Platform, app: &str, grant_hash: &str, status: Option<u16>, reason: &str) {
+    let (hash, id) = (grant_hash.to_owned(), app.to_owned());
+    let actor =
+        p.db.run(move |c| crate::db::admin_grant_actor(c, &hash, &id))
+            .await
+            .ok()
+            .flatten();
+    let mut fields = serde_json::json!({
+        "event": "app.pocketbase_delegation",
+        "operation": "admin_signin",
+        "status": status.unwrap_or(303),
+    });
+    if let Some((session, key)) = actor {
+        fields["actor_key_id"] = key.into();
+        fields["actor_session_id"] = session.into();
+    }
+    if status.is_none() {
+        fields["reason"] = reason.into();
+    }
+    let (level, message) = if status.is_some() {
+        (
+            crate::logs::Level::Info,
+            "native admin signed in as the managed superuser",
+        )
+    } else {
+        (
+            crate::logs::Level::Warn,
+            "native admin sign-in fell back to the stock login",
+        )
+    };
+    p.logs.lifecycle(app, level, message.into(), fields);
 }
 
 /// JSON safe to embed in a script element.

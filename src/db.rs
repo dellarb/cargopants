@@ -1276,6 +1276,26 @@ pub fn admin_grant_valid(
     .map(|r| r.is_some())
 }
 
+/// D119: the dashboard session and key behind a live grant cookie, for the audit entry. Ids only.
+pub fn admin_grant_actor(
+    c: &Connection,
+    cookie_hash: &str,
+    app_id: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let (stamp, idle) = (now_string(), idle_cutoff());
+    c.query_row(
+        &format!(
+            "SELECT s.id, s.key_id FROM admin_grants g \
+             JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+             WHERE g.cookie_hash = ?3 AND g.app_id = ?4 AND g.expires_at > ?1 \
+             AND {GRANT_SESSION_LIVE}"
+        ),
+        params![stamp, idle, cookie_hash, app_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 pub enum RevokeOutcome {
     Revoked(Box<KeyRow>),
     NotFound,
@@ -4744,6 +4764,12 @@ mod tests {
                 .is_some()
         );
         assert!(admin_grant_valid(&c, "cookie1", "alpha").unwrap());
+        // D119: the audit lookup names the session and key (ids only) while the grant is live.
+        assert_eq!(
+            admin_grant_actor(&c, "cookie1", "alpha").unwrap(),
+            Some(("s1".to_string(), "k_aaaaaaaaaaaaaaaa".to_string()))
+        );
+        assert_eq!(admin_grant_actor(&c, "cookie1", "beta").unwrap(), None);
 
         let none = KeyAppManagement::default();
         let mut demoted = host_key("k_aaaaaaaaaaaaaaaa", "h1", None);
@@ -4753,6 +4779,7 @@ mod tests {
             UpdateOutcome::Updated
         ));
         assert!(!admin_grant_valid(&c, "cookie1", "alpha").unwrap());
+        assert_eq!(admin_grant_actor(&c, "cookie1", "alpha").unwrap(), None);
         // The ordinary session survives; only the grants went.
         assert!(session_by_hash(&c, "sh1").unwrap().is_some());
 

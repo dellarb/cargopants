@@ -342,9 +342,10 @@ taking that key over; pick a value that is not used by any key.
 When a host supplies a superuser at app creation or through
 `POST /api/v1/apps/{id}/superusers`, the platform keeps the most recent
 email and password encrypted in the platform DB. **Open PocketBase Admin**
-uses that account on eligible apps. Signing out of the platform ends the
+signs in as the app's managed superuser instead (D119), so no named superuser
+is needed. Signing out of the platform ends the
 grant but a PocketBase token can remain valid until expiry or revocation.
-See [D105](contract-decisions.md) for retention and reset rules.
+See [D105](contract-decisions.md) and [D119](contract-decisions.md) for retention, reset and the managed sign-in.
 
 Open an app’s **Users** tab with a host session. A management client
 can also use a host key or an app key with `administer_app: true` for that app.

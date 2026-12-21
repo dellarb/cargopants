@@ -354,6 +354,38 @@ pub(crate) fn insert_stored_identity(
     Ok(())
 }
 
+/// D119: what the one-click native-admin sign-in needs from the managed superuser.
+pub(crate) struct HandoffLogin {
+    pub id: String,
+    pub email: String,
+    pub password: Zeroizing<String>,
+}
+
+/// D119: the managed superuser's credential for the one-click sign-in, only while managed
+/// access is on and settled (no pending D111 change, no pending rotation). `None` for an app
+/// with no managed account yet; the caller then falls back to the stock sign-in.
+pub(crate) async fn handoff_login(p: &Platform, app: &str) -> Option<HandoffLogin> {
+    let id = app.to_owned();
+    let settled =
+        p.db.run(move |c| -> rusqlite::Result<bool> {
+            Ok(db::managed_access(c, &id)? && read_pending(c, &id)?.is_none())
+        })
+        .await
+        .ok()?;
+    if !settled {
+        return None;
+    }
+    let identity = enrollment(p, app).await.ok().flatten()?.identity;
+    if identity.next.is_some() {
+        return None;
+    }
+    Some(HandoffLogin {
+        id: identity.id.clone(),
+        email: identity.email.clone(),
+        password: Zeroizing::new(identity.password.clone()),
+    })
+}
+
 /// Identity existence is separate from policy. An app that predates default provisioning
 /// gets its identity (no policy, no access) the first time an authorized operation that
 /// already stops its worker needs it; an existing identity is never replaced. The sealed
