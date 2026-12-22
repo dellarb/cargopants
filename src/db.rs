@@ -779,24 +779,11 @@ pub fn any_key(c: &Connection) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM keys)", [], |r| r.get(0))
 }
 
-/// D3: register the operator-supplied key exactly once, ever.
-pub fn bootstrap(c: &mut Connection, token_hash: &str, key_id: &str) -> rusqlite::Result<bool> {
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if meta_get(&tx, "bootstrap_done")?.is_some() {
-        return Ok(false);
-    }
-    tx.execute(
-        "INSERT INTO keys(id,name,token_hash,scope_type,created_at) VALUES(?1,'bootstrap',?2,'host',?3)",
-        params![key_id, token_hash, now_string()],
-    )?;
-    meta_set(&tx, "bootstrap_done", b"1")?;
-    tx.commit()?;
-    Ok(true)
-}
-
 /// D45: the name of the host key the management-key variable owns. It is visible in
 /// `GET /keys` like any other key name; the value is never stored, only its hash.
 pub const MANAGEMENT_KEY_NAME: &str = "management";
+/// D122: the name D3 gave a key registered once under the retired first-start variable.
+const RETIRED_KEY_NAME: &str = "bootstrap";
 /// Meta row holding the id of that key, so a start knows which row it owns.
 const MANAGEMENT_KEY_META: &str = "management_key";
 
@@ -824,6 +811,8 @@ pub enum ManagementKeyOutcome {
     Created { id: String },
     /// The row this variable owns now carries the configured value (or was restored).
     Applied { id: String },
+    /// D122: an unowned row that already carries the configured value is now this variable's.
+    Adopted { id: String },
     /// The row already carries the configured value; nothing was written.
     Unchanged { id: String },
     /// The value is the token of a key this variable does not own: refuse, change nothing.
@@ -847,6 +836,22 @@ pub fn apply_management_key(
     // A token hash is unique: either it is our row already, or the value collides with a
     // key the operator manages through the API. Refuse rather than shadow or repurpose it.
     if let Some(other) = key_by_hash(&tx, token_hash)? {
+        // D122: the key registered under the retired first-start variable, or left behind when
+        // this variable was unset, is the same operator-held credential: take it over.
+        let adopt = owned.is_none()
+            && [MANAGEMENT_KEY_NAME, RETIRED_KEY_NAME].contains(&other.name.as_str())
+            && other.scope_type == "host"
+            && other.revoked_at.is_none()
+            && other.enabled;
+        if adopt {
+            meta_set(&tx, MANAGEMENT_KEY_META, other.id.as_bytes())?;
+            tx.execute(
+                "UPDATE keys SET expires_at=NULL, name=?2 WHERE id=?1",
+                params![other.id, MANAGEMENT_KEY_NAME],
+            )?;
+            tx.commit()?;
+            return Ok(ManagementKeyOutcome::Adopted { id: other.id });
+        }
         if owned.as_deref() != Some(other.id.as_str()) {
             return Ok(ManagementKeyOutcome::Collision {
                 id: other.id,
@@ -3919,41 +3924,54 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_registers_once_and_never_again_even_after_revocation() {
+    fn the_production_guide_states_the_current_schema() {
+        let guide = include_str!("../docs/production.md");
+        let current = format!("current database schema is {}.", MIGRATIONS.len());
+        assert!(guide.contains(&current), "docs/production.md: {current}");
+    }
+
+    /// D122: an install whose first key was registered under the retired variable.
+    fn legacy_first_key(c: &mut Connection) -> KeyRow {
+        let mut key = host_key("k_aaaaaaaaaaaaaaaa", "hash1", None);
+        key.name = RETIRED_KEY_NAME.into();
+        insert_key(c, &key).unwrap();
+        meta_set(c, "bootstrap_done", b"1").unwrap();
+        key
+    }
+
+    #[test]
+    fn the_first_key_of_an_older_install_can_become_the_management_key() {
         let mut c = mem();
-        assert!(!bootstrap_done(&c).unwrap());
-        assert!(!any_key(&c).unwrap());
-        assert!(bootstrap(&mut c, "hash1", "k_aaaaaaaaaaaaaaaa").unwrap());
-        assert!(bootstrap_done(&c).unwrap());
-        assert!(any_key(&c).unwrap());
-        assert!(!bootstrap(&mut c, "hash2", "k_bbbbbbbbbbbbbbbb").unwrap());
-        // Add a second host key so the bootstrap key can be revoked, then revoke it.
-        insert_key(
-            &mut c,
-            &KeyRow {
-                id: "k_cccccccccccccccc".into(),
-                name: "n".into(),
-                token_hash: "h3".into(),
-                scope_type: "host".into(),
-                app_id: None,
-                created_at: now_string(),
-                expires_at: None,
-                revoked_at: None,
-                last_used_at: None,
-                app_permissions: 0,
-                enabled: true,
-            },
-        )
-        .unwrap();
+        let key = legacy_first_key(&mut c);
+        // Same value under the new name: the same row, so its sessions and audit trail stay.
+        assert_eq!(
+            apply_management_key(&mut c, "hash1", "k_bbbbbbbbbbbbbbbb").unwrap(),
+            ManagementKeyOutcome::Adopted { id: key.id.clone() }
+        );
+        assert!(is_supplied_key(&c, &key.id).unwrap());
+        assert_eq!(list_keys(&c, None).unwrap().len(), 1);
+        // Unsetting the variable and setting it again is not a collision either.
+        assert!(release_management_key(&c).unwrap());
+        assert_eq!(
+            apply_management_key(&mut c, "hash1", "k_bbbbbbbbbbbbbbbb").unwrap(),
+            ManagementKeyOutcome::Adopted { id: key.id }
+        );
+    }
+
+    #[test]
+    fn a_revoked_first_key_is_never_brought_back() {
+        let mut c = mem();
+        let key = legacy_first_key(&mut c);
+        insert_key(&mut c, &host_key("k_cccccccccccccccc", "h3", None)).unwrap();
         assert!(matches!(
-            revoke_key(&mut c, "k_aaaaaaaaaaaaaaaa").unwrap(),
+            revoke_key(&mut c, &key.id).unwrap(),
             RevokeOutcome::Revoked(_)
         ));
-        assert!(
-            !bootstrap(&mut c, "hash2", "k_bbbbbbbbbbbbbbbb").unwrap(),
-            "no silent re-bootstrap"
-        );
-        assert_eq!(list_keys(&c, None).unwrap().len(), 2);
+        assert!(matches!(
+            apply_management_key(&mut c, "hash1", "k_bbbbbbbbbbbbbbbb").unwrap(),
+            ManagementKeyOutcome::Collision { .. }
+        ));
+        assert!(supplied_key_id(&c).unwrap().is_none());
     }
 
     #[test]

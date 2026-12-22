@@ -208,6 +208,7 @@ impl Platform {
             "active_workers": self.capacity.active.load(Ordering::Acquire),
             // D54: null when no cap is configured (counter sentinel 0).
             "max_active_workers": (max_workers != 0).then_some(max_workers),
+            "suggested_max_active_workers": memory_total().map(suggested_workers),
             "apps": apps,
             "limits": limits_json(max_workers != 0),
             "capabilities": capabilities_json(self.net.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),
@@ -402,6 +403,28 @@ pub fn capabilities_json(
     })
 }
 
+/// D124: the memory the platform may use: the container's limit, or the machine's when none is
+/// set or the limit is larger (cgroup v2, then v1).
+fn memory_total() -> Option<u64> {
+    let machine = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| {
+        let kb = t.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+        Some(kb.trim().strip_suffix(" kB")?.parse::<u64>().ok()? * 1024)
+    });
+    let container = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok());
+    machine.into_iter().chain(container).min()
+}
+
+/// D124: 512 MiB for the gateway, 256 MiB for each app awake. Advice only, never enforced.
+fn suggested_workers(memory: u64) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    (memory.saturating_sub(512 * MIB) / (256 * MIB)).clamp(1, 256)
+}
+
 /// D33/D37: every limit with its honest kind. `capped` is false when the
 /// operator has configured no worker cap (D54): then no platform limit is
 /// enforced on workers, so the entry says so instead of claiming `hard`.
@@ -428,6 +451,19 @@ pub fn limits_json(capped: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_suggested_worker_cap_follows_the_memory_available() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(suggested_workers(3 * GIB), 10, "the Compose default");
+        assert_eq!(suggested_workers(GIB / 4), 1);
+        assert_eq!(
+            suggested_workers(1024 * GIB),
+            256,
+            "the largest cap accepted"
+        );
+        assert!(memory_total().is_some_and(|m| m > GIB / 4));
+    }
 
     /// Fake clock: instants are supplied explicitly, so no sleeping and no
     /// live targets. An observation just before the deadline must not defer

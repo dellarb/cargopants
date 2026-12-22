@@ -148,6 +148,9 @@ pub async fn build(
                 "management key applied to host key {id}: the previously configured value \
                  (and its sessions) no longer authenticates"
             ),
+            db::ManagementKeyOutcome::Adopted { id } => {
+                eprintln!("management key now manages existing host key {id}")
+            }
             db::ManagementKeyOutcome::Unchanged { id } => {
                 eprintln!("management key matches host key {id}")
             }
@@ -169,33 +172,31 @@ pub async fn build(
         )
     }
 
-    // Bootstrap (D3): once, ever. The management key does not consume this seed, so both
-    // apply on a first start and the bootstrap variable is ignored from then on.
-    let bootstrap_done = db.with(|c| db::bootstrap_done(c))?;
-    match (&cfg.bootstrap_key, bootstrap_done) {
-        (Some(k), false) => {
-            let (hash, id) = (keys::hash(k), keys::new_key_id());
-            db.with(|c| db::bootstrap(c, &hash, &id))?;
-            eprintln!("bootstrap host key registered as {id}");
-        }
-        (Some(_), true) => eprintln!(
-            "warning: {} is still set but is ignored: bootstrap already happened. Remove it from the environment.",
-            crate::config::var_name("BOOTSTRAP_KEY")
-        ),
-        (None, false) => {
-            if cfg.management_key.is_none() {
-                eprintln!(
-                    "warning: no key exists and neither {} nor {} is set: the management API answers 503 not_bootstrapped",
-                    crate::config::var_name("BOOTSTRAP_KEY"),
-                    crate::config::var_name("MANAGEMENT_KEY")
-                )
-            }
-        }
-        (None, true) => {}
+    // Any key row (live or an audit stub), or a key registered once under the retired variable,
+    // makes the API authenticatable; without one the management API answers 503
+    // not_bootstrapped to anonymous callers (D3).
+    let bootstrapped = db.with(|c| db::bootstrap_done(c))? || db.with(|c| db::any_key(c))?;
+    if cfg.retired_key_name {
+        // D122: with a key registered the old variable was already ignored, so an existing
+        // install keeps starting. A new one would come up with no way in: refuse instead.
+        ensure!(
+            bootstrapped,
+            "{old} was replaced by {new}: rename the variable, keep its value, and start again",
+            old = crate::config::RETIRED_KEY_VAR,
+            new = crate::config::var_name("MANAGEMENT_KEY")
+        );
+        eprintln!(
+            "warning: {} is ignored; keys registered with it keep working. Remove it from the \
+             environment, or rename it to {} to keep managing that key from there.",
+            crate::config::RETIRED_KEY_VAR,
+            crate::config::var_name("MANAGEMENT_KEY")
+        );
+    } else if !bootstrapped {
+        eprintln!(
+            "warning: no key exists and {} is not set: the management API answers 503 not_bootstrapped",
+            crate::config::var_name("MANAGEMENT_KEY")
+        );
     }
-    // Any key row (live or an audit stub) makes the API authenticatable; without one the
-    // management API answers 503 not_bootstrapped to anonymous callers (D3).
-    let bootstrapped = bootstrap_done || db.with(|c| db::any_key(c))?;
 
     // D51: bring every app's generated hostname up to date with the app base and the
     // management host, and copy any primary that is missing from the routing table. A

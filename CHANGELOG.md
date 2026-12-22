@@ -5,6 +5,15 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D121)
 
+- **One key and one Compose file (D122).** `MANAGEMENT_KEY` replaces `BOOTSTRAP_KEY`, and
+  `compose.yaml` replaces `compose.production.yaml`. **When upgrading:** rename `BOOTSTRAP_KEY` to
+  `MANAGEMENT_KEY` and keep its value (your key keeps working either way), and use `compose.yaml`.
+  Published images need no edits to it. `examples/Caddyfile` is a tested HTTPS proxy.
+- **Upgrade PocketBase without a new upload (D123).** An upgrade keeps the app's current release
+  unless you pick another.
+- **Suggested app limit (D124).** The Host page shows how many awake apps fit the host's memory.
+- **Shorter production guide.** Install, limits, backup, upgrade and rollback on one page; the detail
+  is in the operations and backup references.
 - **Releases wait for every test.** Publishing an image now needs the complete suite, including the
   slow tests and the install rehearsals. Every push runs all fast end-to-end groups.
 - **Limits sized for real traffic (D121).** An app serves up to 128 requests at once (was 16) and
@@ -481,7 +490,7 @@ product name is a working title (see `docs/naming.md`).
   container through the supported runtime contract, and the rewrite would
   either weaken a shared mount or refuse to start on ordinary Docker. Nothing
   mounted at `/dev/shm` blocks startup; keep secrets and inter-app signals out
-  of it. See `docs/production.md#devshm-isolation`.
+  of it. See `docs/operations.md#devshm-isolation`.
 
 - Scheduled-job sleep is a host setting (D36/D21): `scheduled_jobs_may_sleep`
   on `GET/PATCH /api/v1/host/settings` and the dashboard Host page replaces
@@ -569,7 +578,7 @@ product name is a working title (see `docs/naming.md`).
   storage and serves as 10001 with five supervisor capabilities.
   **Upgrade image and Compose together.** Schema 7 and data ownership
   changes require an offline backup for rollback. See the
-  [upgrade guide](docs/production.md#isolation-and-upgrades).
+  [upgrade guide](docs/operations.md#isolation).
 - Operator credentials (D45): a standalone management key
   (`MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps

@@ -36,7 +36,7 @@ automatically probes the management listener with the correct Host header.
 ### Docker and private HTTPS proxy
 
 For a proxy on the Docker host, keep both upstream ports on loopback.
-Uncomment the optional management mapping in either supplied Compose file,
+Uncomment the optional management mapping in `compose.yaml`,
 or use these mappings in your own Compose configuration:
 
 ```yaml
@@ -121,7 +121,7 @@ sends, and no app variable can set the channel it uses.
 
 Do not expose the plain-HTTP listener to other machines directly.
 
-The production Compose example and quickstart
+The Compose file and quickstart
 ([production.md](production.md)) use exactly these defaults: the
 container port is published on host loopback only, and the HTTPS proxy
 points at it — no trusted-proxy value is set out of the box.
@@ -202,18 +202,10 @@ Expected: the control prints `401`, and the other two reply `HTTP/1.1 400` or
 `421` (or the connection is closed). Anything else, in particular a `200` or
 `401` from the absolute-form request, means the edge must be fixed.
 
-For Caddy, turn on strict SNI/Host matching in the global options block (a
-`Host` that differs from the TLS server name is answered `421`, and so is
-`CONNECT`); the stock-Caddy end-to-end case in `tests/e2e/test_hostnames.py`
-runs with exactly this and asserts those answers:
-
-```caddyfile
-{
-	servers {
-		strict_sni_host on
-	}
-}
-```
+For Caddy, use the shipped [Caddyfile](../examples/Caddyfile). Its
+`servers { strict_sni_host on }` answers a `Host` that differs from the TLS
+server name with `421`, and `CONNECT` too. The end-to-end case in
+`tests/e2e/test_hostnames.py` runs that file and asserts those answers.
 
 For any other proxy (Nginx Proxy Manager, nginx, a cloud load balancer) the
 equivalent is "reject a `Host` or request target that does not match the
@@ -222,43 +214,22 @@ behaviour is **not tested here** for those proxies.
 
 ## Plain stock Caddy
 
-Caddy sets `Host` and `X-Forwarded-*` itself. Minimal `Caddyfile` for a proxy on
-the same host as the published loopback port:
+Caddy sets `Host` and `X-Forwarded-*` itself. On the platform's own host, run the
+shipped [Caddyfile](../examples/Caddyfile):
 
-```caddyfile
-{
-	servers {
-		strict_sni_host on
-	}
-}
-
-manage.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
-
-# One site per app hostname (automatic HTTPS per name) ...
-notes.apps.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
-
-# ... or a wildcard (needs the DNS-01 challenge; requires a Caddy build that
-# includes your DNS provider module, see the Caddy documentation).
-*.apps.example.com {
-	tls {
-		dns <provider> <credentials>
-	}
-	reverse_proxy 127.0.0.1:8080
-}
+```sh
+MANAGEMENT_HOST=manage.example.com APP_HOSTS="notes.example.com, blog.example.com" \
+  caddy run --config examples/Caddyfile
 ```
 
-The one-line form used in the browser test is
-`caddy reverse-proxy --from manage.example.com --to http://127.0.0.1:8080`.
-Tested here: stock Caddy 2 `reverse-proxy` with internal test certificates (the
-`https` browser lane), the same proxy with `TRUSTED_PROXIES` set (the
-`clientip` lane for the dashboard allow-list), and the same one-liner for app
-traffic, where two separate synthetic clients kept their own addresses in
-PocketBase under the D43 channel. The wildcard `Caddyfile` above is **not
-tested here**.
+It gets a certificate for each name, so each must resolve to this host first.
+Add a name to `APP_HOSTS` for every new app, or use a wildcard: that needs the
+DNS-01 challenge, and so a Caddy build that includes your DNS provider's module.
+
+Tested here with stock Caddy 2 and internal test certificates: this file, the
+one-line `caddy reverse-proxy --from … --to http://127.0.0.1:8080`, and
+the latter with `TRUSTED_PROXIES` set, where two synthetic clients kept their own
+addresses in PocketBase (D43). A wildcard certificate is **not tested here**.
 
 ## Nginx Proxy Manager (NPM) on a shared Docker network
 

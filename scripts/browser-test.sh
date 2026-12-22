@@ -70,7 +70,7 @@ run_gateway() {
     --security-opt no-new-privileges:true \
     -v "$VOLUME:/data" \
     -e "MANAGEMENT_HOST=${MGMT_HOST}" \
-    -e "BOOTSTRAP_KEY=${BOOTSTRAP}" \
+    -e "MANAGEMENT_KEY=${BOOTSTRAP}" \
     "$@" \
     --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
 }

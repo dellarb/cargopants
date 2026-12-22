@@ -164,7 +164,18 @@ pub struct Harness {
 
 impl Harness {
     pub async fn new() -> Harness {
-        Harness::with(&[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())]).await
+        Harness::with(&[("MANAGEMENT_KEY", BOOTSTRAP.to_string())]).await
+    }
+    /// The first host key's id, no longer owned by `MANAGEMENT_KEY`: an ordinary key that can be
+    /// revoked and edited like any other (D45).
+    pub fn ordinary_first_key(&self) -> String {
+        self.p.db.with(|c| {
+            assert!(platform_gateway::db::release_management_key(c).unwrap());
+            c.query_row("SELECT id FROM keys WHERE name = 'management'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        })
     }
     pub async fn with(extra: &[(&str, String)]) -> Harness {
         let dir = tempfile::tempdir().unwrap();

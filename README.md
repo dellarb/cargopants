@@ -29,7 +29,7 @@ Choose **Apps → New app** to create `notes`, then [deploy the sample app](exam
 `./data` at `/data`. Keep both `./data` and the private `.env` across restarts.
 
 **Local HTTP only.** The gateway listens on `127.0.0.1:8080` on the host and
-routes by hostname. For remote access, use the [production setup](docs/production.md#quickstart)
+routes by hostname. For remote access, use the [production setup](docs/production.md#install)
 with [HTTPS and DNS](docs/reverse-proxy.md) and leave secure cookies enabled.
 
 ## Documentation

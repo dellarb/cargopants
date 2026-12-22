@@ -14,8 +14,9 @@ import socket
 import ssl
 import subprocess
 import unittest
+from pathlib import Path
 
-from harness import (SUPERUSER_PASSWORD, Gateway, Workdir, code, free_port, http, note,
+from harness import (MGMT_HOST, SUPERUSER_PASSWORD, Gateway, Workdir, code, free_port, http, note,
                      wait_for, worker_pid, zip_release)
 from test_client_address import CADDY, Procs, _Proc
 from test_phase5 import BASE, export, import_app
@@ -312,16 +313,20 @@ class Hostnames(unittest.TestCase):
         port, http_port = free_port(), free_port()
         # The proxy is configured ahead of the platform: a site per name, as an operator
         # would have done before the custom name exists anywhere.
+        # This is the shipped examples/Caddyfile. Only what a test host needs is added to its global
+        # options: certificates from Caddy's own CA and a free port for the HTTP redirect.
+        shipped = Path("/opt/tests/Caddyfile").read_text()
+        self.assertEqual(shipped.count("\n{\n\tservers {"), 1)
         caddyfile = self.root / "Caddyfile"
-        caddyfile.write_text(
-            "{\n\thttp_port %d\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n\n" % http_port
-            + "".join("https://%s:%d {\n\ttls internal\n\treverse_proxy 127.0.0.1:%d\n}\n\n" % (h, port, gw.port)
-                      for h in (HOST, CUSTOM)))
+        caddyfile.write_text(shipped.replace(
+            "\n{\n\tservers {", "\n{\n\tlocal_certs\n\thttp_port %d\n\tservers {" % http_port))
         log = open(self.root / "caddy.log", "wb")
         proxy = subprocess.Popen(
             [CADDY, "run", "--config", str(caddyfile), "--adapter", "caddyfile"], stdout=log, stderr=log,
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
-                 "XDG_CONFIG_HOME": str(self.root / "cfg"), "TMPDIR": str(self.root)})
+                 "XDG_CONFIG_HOME": str(self.root / "cfg"), "TMPDIR": str(self.root),
+                 "GATEWAY": f"127.0.0.1:{gw.port}", "MANAGEMENT_HOST": f"https://{MGMT_HOST}:{port}",
+                 "APP_HOSTS": f"https://{HOST}:{port}, https://{CUSTOM}:{port}"})
         self.procs.add(_Proc(proxy))
 
         def tls_get(sni, method="GET", path="/api/health", body=None):
@@ -402,7 +407,11 @@ class Hostnames(unittest.TestCase):
                 pass
             sock.close()
             return data.decode(errors="replace")
-        for request in (f"GET https://{CUSTOM}:{port}/api/v1/info HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n",
+        # The management site works on its own name, and only there.
+        self.assertEqual(tls_get(MGMT_HOST, path="/api/v1/info")[0], 200)
+        for request in (f"GET https://{MGMT_HOST}:{port}/api/v1/info HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n",
+                        f"GET /api/v1/info HTTP/1.1\r\nHost: {MGMT_HOST}\r\nConnection: close\r\n\r\n",
+                        f"GET https://{CUSTOM}:{port}/api/v1/info HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n",
                         f"GET /api/v1/info HTTP/1.1\r\nHost: {CUSTOM}\r\nConnection: close\r\n\r\n",
                         f"CONNECT example.com:443 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"):
             reply = tls_raw(HOST, request)

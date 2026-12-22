@@ -84,14 +84,15 @@ hash. The value is never stored, logged or returned.
   any other) so removing the variable never locks you out silently.
 - **Unsafe values are refused**: empty, shorter than 32 characters, longer
   than 256 or containing whitespace fails startup. So does a value that is
-  already the token of another key (for example a key issued through the API):
+  already the token of another key (for example a key issued through the API, or
+  a first key you have since revoked):
   the start reports the collision and changes nothing, so one token can never
   silently become two keys.
 
-The `BOOTSTRAP_KEY` first-start behaviour is unchanged (D3): it is
-registered once, if ever, and ignored afterwards. The management key can
-replace that flow entirely — keep the variable set instead of saving a key and
-deleting the line.
+`BOOTSTRAP_KEY`, the older first-start variable, is gone (D122). A key registered
+with it keeps working. To manage that key from the env file, rename the variable
+to `MANAGEMENT_KEY` and keep the value: the platform takes the same key over.
+A new install that still sets only `BOOTSTRAP_KEY` refuses to start.
 
 ## Scoped keys: one app, or an explicit set of apps
 
@@ -209,7 +210,7 @@ Edit button, because their settings cannot change (`409 supplied_key` /
 
 ## Compose and env-file setup
 
-Both Compose files already load an optional env file (`.env` by default,
+The Compose file loads an optional env file (`.env` by default,
 `PLATFORM_ENV_FILE` to change it). Keep secrets there, mode `0600`, never in
 the checked-in Compose file and never committed:
 
@@ -241,12 +242,12 @@ somewhere else.
   supplied through `ENCRYPTION_KEY`).
 - Keep that copy **separate** from backups of the data directory, so a stolen
   data backup does not come with the key that opens it.
-- Keep it out of Git, tickets, chat, logs and the Compose files under version
+- Keep it out of Git, tickets, chat, logs and the Compose file under version
   control.
 
 ## Stopped data backup
 
-For local Docker on Linux, run from the production Compose directory.
+For local Docker on Linux, run from the directory that holds `compose.yaml`.
 Verify your separate copy of the effective key first. Choose a private
 backup location outside the data mount. This example uses the home directory.
 Keep the image ID, archive path, checksum and absolute mount source in your
@@ -255,13 +256,13 @@ recovery records. Never print the full container environment.
 ```sh
 set -eu
 umask 077
-container=$(docker compose -f compose.production.yaml ps -q platform)
+container=$(docker compose ps -q platform)
 data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
 test -n "$data" && test "$data" != / || exit 1
 docker inspect --format '{{.Image}}' "$container"
 archive=$(mktemp "$HOME/platform-backup.XXXXXXXX.tar")
 printf 'Data directory %s\nArchive %s\n' "$data" "$archive"
-docker compose -f compose.production.yaml stop
+docker compose stop
 sudo tar -C "$data" --exclude='./platform.key' -cpf - . > "$archive"
 sha256sum "$archive"
 ```
@@ -280,7 +281,7 @@ Keep the matching image available. A later restore loses intervening writes.
 
    ```sh
    set -eu
-   docker compose -f compose.production.yaml stop
+   docker compose stop
    test -n "$data" && test "$data" != / || exit 1
    previous="$data.rolled-forward-$(date +%s)"
    sudo test ! -e "$previous"

@@ -951,7 +951,7 @@ async fn authorize(
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_bootstrapped",
-                "no key has been registered yet; start the platform with the bootstrap key variable set (first start) or the management key variable set (applied on every start)",
+                "no key has been registered yet; start the platform with the management key variable set",
             ));
         }
         return Err(ApiError::unauthorized(

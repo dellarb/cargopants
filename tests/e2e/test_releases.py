@@ -146,7 +146,7 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual((s, code(b), b["error"]["details"]["missing"]), (422, "missing_variables", ["NOTES_GREETING"]), b)
             self.assertEqual(code(gw.host(HOST)[2]), "app_undeployed")
             s, _, b = gw.set_vars("notes", {"NOTES_GREETING": {"value": "hello"}, "NOTES_SECRET": {"value": SECRET, "secret": True},
-                                            "NOTES_PROBE": {"value": json.dumps([env_name("BOOTSTRAP_KEY"), env_name("ENCRYPTION_KEY"), "OTHER_APP_VAR"])}}, key)
+                                            "NOTES_PROBE": {"value": json.dumps([env_name("MANAGEMENT_KEY"), env_name("ENCRYPTION_KEY"), "OTHER_APP_VAR"])}}, key)
             self.assertEqual((s, b["restart"]["outcome"]), (200, "dormant"), b)
             # D85: a release that was uploaded and never activated is Staged (the failed
             # attempt above did not change that), and promoting it is the same activation.

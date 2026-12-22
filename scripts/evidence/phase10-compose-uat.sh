@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bounded disposable Compose UAT on native AMD64.
-# Synthetic data only; the bootstrap value stays in a temp env file and is
+# Synthetic data only; the management key stays in a temp env file and is
 # never printed. Follows the documented flows in examples/curl-workflow.sh.
 #
 # Talks to the gateway's plain-HTTP port DIRECTLY: no reverse proxy is in front
@@ -52,7 +52,7 @@ wait_mgmt() {
 # The optional env file may be absent on a fresh start.
 compose build >/dev/null 2>&1
 BOOT=$(openssl rand -hex 32)
-(umask 077; printf 'MANAGEMENT_HOST=%s\nBOOTSTRAP_KEY=%s\n' \
+(umask 077; printf 'MANAGEMENT_HOST=%s\nMANAGEMENT_KEY=%s\n' \
   "$MH" "$BOOT" > "$T/platform.env")
 compose up -d >/dev/null
 wait_mgmt || die "gateway not ready"
@@ -177,7 +177,7 @@ docker run --rm --network none --user root -v "$DATA:/data:ro" --entrypoint /bin
   done
 ' || die "secret marker found or platform DB unreadable"
 echo "PASS secrets: synthetic secret and superuser password absent from platform.db"
-# 7. Restore the stopped host into an empty directory with no bootstrap key.
+# 7. Restore the stopped host into an empty directory with no management key set.
 compose down >/dev/null
 mkdir "$T/recovered"
 docker run --rm --network none --user root -v "$T:/t" --entrypoint /bin/sh caddy:2-alpine -ec '

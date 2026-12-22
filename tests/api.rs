@@ -159,7 +159,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
             .starts_with("text/markdown")
     );
     let skill = skill.as_str().unwrap();
-    assert!(skill.contains("BOOTSTRAP_KEY") && !skill.contains("<ENV>"));
+    assert!(skill.contains("MANAGEMENT_KEY") && !skill.contains("<ENV>"));
     assert!(spec.to_string().contains(naming::SESSION_COOKIE_SECURE));
 }
 
@@ -1024,12 +1024,7 @@ async fn key_lifecycle_and_lockout_rule() {
         .get("/api/v1/keys", "/api/v1/keys?app=nope", Some(BOOTSTRAP))
         .await;
     assert!(l["keys"].as_array().unwrap().is_empty());
-    let boot_id = h.p.db.with(|c| {
-        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .unwrap()
-    });
+    let boot_id = h.ordinary_first_key();
     let (s, _, b) = h
         .api(
             "DELETE",
@@ -1110,27 +1105,57 @@ async fn key_lifecycle_and_lockout_rule() {
         )
         .await;
     assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "key_not_found"));
-    // Revoking the bootstrap key never re-enables bootstrap: restarting with the variable set changes nothing.
+    // A revoked key is not brought back by configuring it again: that start is refused.
     let dir = h.close();
-    let again = start(
+    let err = start(
         dir.path(),
-        &[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())],
+        &[("MANAGEMENT_KEY", BOOTSTRAP.to_string())],
         std::sync::Arc::new(FakeProvisioner::default()),
     )
     .await
-    .unwrap();
-    let router = Harness::shared_router(&again);
-    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None).await;
-    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "key_revoked"));
-    let n: i64 = again.db.with(|c| {
-        c.query_row(
-            "SELECT COUNT(*) FROM keys WHERE name = 'bootstrap'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+    .err()
+    .expect("refuses")
+    .to_string();
+    assert!(err.contains("already the token of existing key"), "{err}");
+}
+
+/// D122: `BOOTSTRAP_KEY` is gone. A new install that still uses it is told the new name; an
+/// install whose key was registered with it keeps starting and keeps its key.
+#[tokio::test]
+async fn the_retired_first_key_variable_is_refused_only_where_it_would_lock_the_operator_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let prov = || std::sync::Arc::new(FakeProvisioner::default());
+    let old = || ("BOOTSTRAP_KEY", BOOTSTRAP.to_string());
+    let err = start(dir.path(), &[old()], prov())
+        .await
+        .err()
+        .expect("refuses")
+        .to_string();
+    assert!(
+        err.contains("MANAGEMENT_KEY") && !err.contains(BOOTSTRAP),
+        "{err}"
+    );
+    let works = async |p: &std::sync::Arc<platform_gateway::platform::Platform>| {
+        let router = Harness::shared_router(p);
+        raw(&router, "GET", MGMT, "/api/v1/apps", Some(BOOTSTRAP), None)
+            .await
+            .0
+    };
+    let new = ("MANAGEMENT_KEY", BOOTSTRAP.to_string());
+    let p = start(dir.path(), std::slice::from_ref(&new), prov())
+        .await
+        .unwrap();
+    // What an older version left behind: a key called `bootstrap` that no variable owns.
+    p.db.with(|c| {
+        platform_gateway::db::release_management_key(c).unwrap();
+        c.execute("UPDATE keys SET name = 'bootstrap'", []).unwrap();
     });
-    assert_eq!(n, 1);
+    drop(p);
+    let p = start(dir.path(), &[old()], prov()).await.unwrap();
+    assert_eq!(works(&p).await, StatusCode::OK);
+    drop(p);
+    let p = start(dir.path(), &[new], prov()).await.unwrap();
+    assert_eq!(works(&p).await, StatusCode::OK);
 }
 
 /// D77: a key can be switched off and on again; a disabled key is refused, keeps its
@@ -1206,16 +1231,7 @@ async fn a_key_can_be_disabled_and_enabled_again() {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
-    let (_, b) = h.get("/api/v1/keys", "/api/v1/keys", Some(BOOTSTRAP)).await;
-    let boot = b["keys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|k| k["id"] != id)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let boot = h.ordinary_first_key();
     let (s, b) = h
         .send(
             "PATCH",
@@ -1361,12 +1377,7 @@ async fn dead_key_rows_can_be_deleted_but_live_ones_cannot() {
 
     // The one live host key still protects itself: revoking it stays refused (D3), so
     // the delete path can never empty the platform of its last administrator.
-    let boot_id: String = h.p.db.with(|c| {
-        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
-            r.get(0)
-        })
-        .unwrap()
-    });
+    let boot_id = h.ordinary_first_key();
     let (s, _, b) = h
         .api(
             "DELETE",
@@ -2898,7 +2909,7 @@ async fn startup_failures_are_clean() {
     let prov = || std::sync::Arc::new(FakeProvisioner::default());
     // Bad config.
     let dir = tempfile::tempdir().unwrap();
-    assert!(Config::from_pairs(&env(dir.path(), &[("BOOTSTRAP_KEY", "short".into())])).is_err());
+    assert!(Config::from_pairs(&env(dir.path(), &[("MANAGEMENT_KEY", "short".into())])).is_err());
     assert!(Config::from_pairs(&env(dir.path(), &[("NOT_A_SETTING", "1".into())])).is_err());
     // A leftover JSON fixture config is refused, not ignored.
     std::fs::write(dir.path().join("gateway.json"), "{}").unwrap();
@@ -2910,7 +2921,7 @@ async fn startup_failures_are_clean() {
     assert!(err.contains("gateway.json"), "{err}");
     std::fs::remove_file(dir.path().join("gateway.json")).unwrap();
     // Second instance on the same data dir.
-    let first = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+    let first = start(dir.path(), &[("MANAGEMENT_KEY", BOOTSTRAP.into())], prov())
         .await
         .unwrap();
     let err = start(dir.path(), &[], prov())
@@ -2944,7 +2955,7 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
     let p = start(
         dir.path(),
         &[
-            ("BOOTSTRAP_KEY", BOOTSTRAP.into()),
+            ("MANAGEMENT_KEY", BOOTSTRAP.into()),
             ("ENCRYPTION_KEY", key_a.clone()),
         ],
         prov(),
@@ -3367,7 +3378,7 @@ async fn unsafe_or_colliding_management_key_refuses_startup() {
         "a rejected value never reaches the data dir"
     );
     // A value that already belongs to an API-issued key is refused, and nothing changes.
-    let p = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", BOOTSTRAP.into())], prov())
         .await
         .unwrap();
     let router = Harness::shared_router(&p);
@@ -3396,7 +3407,7 @@ async fn unsafe_or_colliding_management_key_refuses_startup() {
     assert!(err.contains("already the token of existing key"), "{err}");
     assert!(!err.contains(&existing), "never echoes key material: {err}");
     // The inventory is unchanged and both keys still work.
-    let p = start(dir.path(), &[("BOOTSTRAP_KEY", BOOTSTRAP.into())], prov())
+    let p = start(dir.path(), &[("MANAGEMENT_KEY", BOOTSTRAP.into())], prov())
         .await
         .unwrap();
     let router = Harness::shared_router(&p);
@@ -4305,12 +4316,7 @@ async fn key_settings_edit_in_place_without_changing_the_token() {
 async fn editing_the_last_non_expiring_host_key_is_refused() {
     let h = Harness::new().await;
     h.create_app("alpha").await;
-    let boot_id = h.p.db.with(|c| {
-        c.query_row("SELECT id FROM keys WHERE name = 'bootstrap'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .unwrap()
-    });
+    let boot_id = h.ordinary_first_key();
     async fn patch(h: &Harness, key: &str, id: &str, body: Value) -> (StatusCode, Value) {
         h.send(
             "PATCH",

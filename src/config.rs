@@ -21,7 +21,8 @@ pub struct Config {
     /// `None` = shared mode: the management host is served on the main listener.
     pub management_listen: Option<SocketAddr>,
     pub management_host: String,
-    pub bootstrap_key: Option<String>,
+    /// D122: `RETIRED_KEY_VAR` is still set.
+    pub retired_key_name: bool,
     /// D45: a standalone host key taken from the environment on every start, not a
     /// one-time seed. Replaces only the key row it owns; other keys are untouched.
     pub management_key: Option<String>,
@@ -37,14 +38,17 @@ pub struct Config {
     pub isolation: crate::isolation::Mode,
 }
 
+/// D122: the first-start key's old variable. Its value is never read.
+pub const RETIRED_KEY_VAR: &str = "BOOTSTRAP_KEY";
+
 /// The operator environment variables, in the order of docs/naming.md.
 pub const OPERATOR_VARS: &[&str] = &[
     "DATA_DIR",
     "LISTEN",
     "MANAGEMENT_LISTEN",
     "MANAGEMENT_HOST",
-    "BOOTSTRAP_KEY",
     "MANAGEMENT_KEY",
+    RETIRED_KEY_VAR,
     "ISOLATION",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
@@ -119,14 +123,9 @@ impl Config {
         };
         let management_host = validate::normalise_fqdn(&management_host)
             .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
-        let bootstrap_key = match get("BOOTSTRAP_KEY").filter(|v| !v.is_empty()) {
-            None => None,
-            Some(k) => {
-                validate::bootstrap_key(&k)
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("BOOTSTRAP_KEY")))?;
-                Some(k)
-            }
-        };
+        // D122: the name this key had before `MANAGEMENT_KEY` replaced it. Only its presence
+        // matters: startup says what to do about it.
+        let retired_key_name = get(RETIRED_KEY_VAR).is_some_and(|v| !v.is_empty());
         let management_key = match get("MANAGEMENT_KEY") {
             None => None,
             Some(k) => {
@@ -173,7 +172,7 @@ impl Config {
             listen,
             management_listen,
             management_host,
-            bootstrap_key,
+            retired_key_name,
             management_key,
             encryption_key,
             trusted_proxies,
@@ -302,7 +301,7 @@ mod tests {
         assert_eq!(c.listen.port(), 8080);
         assert!(c.management_listen.is_none());
         assert!(c.cookie_secure);
-        assert!(c.bootstrap_key.is_none());
+        assert!(!c.retired_key_name);
         assert!(c.management_key.is_none());
     }
 
@@ -379,20 +378,29 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_key_shape_is_checked_and_not_echoed() {
-        let mut v = base();
-        v.push((var_name("BOOTSTRAP_KEY"), "short".into()));
-        let err = Config::from_pairs(&v).unwrap_err().to_string();
+    fn management_key_shape_is_checked_and_not_echoed() {
+        let with = |name: &str, value: &str| {
+            let mut v = base();
+            v.push((var_name(name), value.into()));
+            Config::from_pairs(&v)
+        };
+        let err = with("MANAGEMENT_KEY", "short").unwrap_err().to_string();
         assert!(!err.contains("short\""), "{err}");
-        let mut v = base();
-        v.push((var_name("BOOTSTRAP_KEY"), "k".repeat(40)));
-        assert!(Config::from_pairs(&v).unwrap().bootstrap_key.is_some());
-        let mut v = base();
-        v.push((
-            var_name("BOOTSTRAP_KEY"),
-            format!("{} {}", "a".repeat(20), "b".repeat(20)),
-        ));
-        assert!(Config::from_pairs(&v).is_err(), "whitespace refused");
+        assert!(
+            with("MANAGEMENT_KEY", &"k".repeat(40))
+                .unwrap()
+                .management_key
+                .is_some()
+        );
+        let spaced = format!("{} {}", "a".repeat(20), "b".repeat(20));
+        assert!(
+            with("MANAGEMENT_KEY", &spaced).is_err(),
+            "whitespace refused"
+        );
+        // D122: the old name is only noticed, never read as a key.
+        let c = with(RETIRED_KEY_VAR, "short").unwrap();
+        assert!(c.retired_key_name && c.management_key.is_none());
+        assert!(!with(RETIRED_KEY_VAR, "").unwrap().retired_key_name);
     }
 
     #[test]

@@ -50,7 +50,7 @@ Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs
 | `examples/` | Runnable synthetic examples: curl workflow, packaging script, sample app, GitHub Actions templates |
 | `scripts/` | Test wrappers (`test.sh`, `cargo.sh`, `check.sh`, `e2e.sh`, `test-ui.sh`, `browser-test.sh`), contract checks, PocketBase runtime fetch and verification, production quickstart, evidence scripts |
 | `tests/` | Contract tests (`test_contract.py`), Rust integration tests (`tests/*.rs`), end-to-end tests (`tests/e2e/`), dashboard unit tests (`tests/ui/`) and browser spec (`tests/browser/`) |
-| `Dockerfile`, `compose.yaml`, `compose.production.yaml` | Image (runtime + test stages) and the local and production Compose files |
+| `Dockerfile`, `compose.yaml` | Image (runtime + test stages) and the Compose file |
 | `pocketbase.lock` | The pinned stock PocketBase runtimes and their SHA-256 digests |
 
 ```bash

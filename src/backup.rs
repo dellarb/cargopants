@@ -905,7 +905,8 @@ fn runtime_mismatch(captured: &str, pinned: &str) -> ApiError {
 /// onto `pocketbase` with `release`.
 pub(crate) struct Upgrade {
     pub pocketbase: String,
-    pub release: String,
+    /// `None`: the active release's own files, republished for the new version (D123).
+    pub release: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -913,8 +914,10 @@ pub(crate) struct Upgrade {
 pub struct UpgradeRequest {
     /// The exact supported target version.
     pocketbase: String,
-    /// A stored release whose manifest declares exactly `pocketbase`.
-    release: String,
+    /// A stored release whose manifest declares exactly `pocketbase`; absent, the app keeps the
+    /// files of its active release (D123).
+    #[serde(default)]
+    release: Option<String>,
     /// Required: the upgrade migrates the app's data with the newer runtime.
     confirm: bool,
 }
@@ -1315,6 +1318,51 @@ fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<BackupMetadata
 
 /// Make a fresh release tree read-only and durable (`0555` directories, deepest first), like
 /// a published upload. Its files are already `0444` from the extraction.
+/// D123: the version a release gets when an upgrade reuses the files of `current`:
+/// `1.4.0` becomes `1.4.0-pb0.43.1`, and `1.4.0-pb0.42.0` does too.
+fn derived_version(
+    current: &str,
+    from: &str,
+    to: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let base = current
+        .strip_suffix(&format!("-pb{from}"))
+        .unwrap_or(current);
+    (1..100).find_map(|n| {
+        let suffix = match n {
+            1 => format!("-pb{to}"),
+            n => format!("-pb{to}.{n}"),
+        };
+        // A version is ASCII and at most 64 characters; the suffix is the part that matters.
+        let keep = base.len().min(64usize.checked_sub(suffix.len())?);
+        let candidate = format!("{}{suffix}", base[..keep].trim_end_matches('.'));
+        (crate::validate::release_version(&candidate).is_ok() && !taken(&candidate))
+            .then_some(candidate)
+    })
+}
+
+/// Copy a verified release tree (regular files and directories only); returns the bytes copied.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<u64> {
+    fs::DirBuilder::new().mode(0o700).create(to)?;
+    let mut size = 0;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, target) = (entry.file_type()?, to.join(entry.file_name()));
+        size += if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?
+        } else if kind.is_file() {
+            let n = fs::copy(entry.path(), &target)?;
+            File::open(&target)?.sync_all()?;
+            n
+        } else {
+            return Err(std::io::Error::other("a release holds only files"));
+        };
+    }
+    File::open(to)?.sync_all()?;
+    Ok(size)
+}
+
 fn seal_tree(root: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
@@ -1748,7 +1796,13 @@ impl Platform {
 
     /// D84: an upgrade goes to a strictly newer supported runtime, with a stored release
     /// built for exactly that runtime. Checked under the operation lock.
-    async fn check_upgrade(&self, app: &db::AppRow, u: &Upgrade) -> Result<(), ApiError> {
+    /// D84: whether the upgrade is one, and the release version it ends on.
+    async fn check_upgrade(
+        &self,
+        app: &db::AppRow,
+        current: &str,
+        u: &Upgrade,
+    ) -> Result<String, ApiError> {
         crate::api::supported_runtime(&u.pocketbase)?;
         if !crate::runtime::is_upgrade(&app.pocketbase, &u.pocketbase) {
             return Err(ApiError::new(
@@ -1761,14 +1815,21 @@ impl Platform {
             )
             .details(json!({"pocketbase": app.pocketbase, "requested": u.pocketbase})));
         }
-        crate::validate::release_version(&u.release)
+        let Some(release) = &u.release else {
+            let idc = app.id.clone();
+            let stored = self.db.run(move |c| db::list_releases(c, &idc)).await?;
+            let taken = |v: &str| stored.iter().any(|r| r.version == v);
+            return derived_version(current, &app.pocketbase, &u.pocketbase, taken)
+                .ok_or_else(|| ApiError::internal("runtime upgrade", "no free release version"));
+        };
+        crate::validate::release_version(release)
             .map_err(|m| ApiError::validation(m).details(json!({"field": "release"})))?;
-        let (idc, v) = (app.id.clone(), u.release.clone());
+        let (idc, v) = (app.id.clone(), release.clone());
         let row = self
             .db
             .run(move |c| db::get_release(c, &idc, &v))
             .await?
-            .ok_or_else(|| crate::activation::release_not_found(&u.release))?;
+            .ok_or_else(|| crate::activation::release_not_found(release))?;
         let declared = serde_json::from_str::<Value>(&row.manifest)
             .ok()
             .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
@@ -1780,13 +1841,71 @@ impl Platform {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "incompatible_runtime",
                 format!(
-                    "release {} is built for PocketBase {declared}, not {}; upload a release built for the target runtime",
-                    u.release, u.pocketbase
+                    "release {release} is built for PocketBase {declared}, not {}; upload a release built for the target runtime, or leave `release` out to keep the active release's files",
+                    u.pocketbase
                 ),
             )
             .details(json!({"required": declared, "available": u.pocketbase})));
         }
-        Ok(())
+        Ok(release.clone())
+    }
+
+    /// D123: the active release's files as a new release for `pocketbase`, built below the
+    /// staging directory and published like a recovered release (D81): only its manifest's
+    /// `version` and `pocketbase` differ.
+    async fn derive_release(
+        &self,
+        id: &str,
+        staged: &Staged,
+        current: &str,
+        version: &str,
+        pocketbase: &str,
+    ) -> Result<Recovered, ApiError> {
+        // A damaged stored copy was just rebuilt from the checkpoint: use that one.
+        let source = match &staged.recovered {
+            Some(r) => r.dir.clone(),
+            None => self.app_dir(id).join("releases").join(current),
+        };
+        let (idc, v) = (id.to_string(), current.to_string());
+        let row = self
+            .db
+            .run(move |c| db::get_release(c, &idc, &v))
+            .await?
+            .ok_or_else(|| crate::activation::release_not_found(current))?;
+        let _space = self.reserve_space(row.size_bytes.max(0) as u64 + (1 << 20))?;
+        let dir = staged.dir.join("upgraded-release");
+        let (version, pocketbase) = (version.to_string(), pocketbase.to_string());
+        let notes = format!("v{current} moved to PocketBase {pocketbase} by a runtime upgrade");
+        tokio::task::spawn_blocking(move || -> std::io::Result<Recovered> {
+            let size = copy_tree(&source, &dir)?;
+            let path = dir.join("manifest.json");
+            let old = fs::read(&path)?;
+            let mut manifest: release::Manifest = serde_json::from_slice(&old)?;
+            manifest.version = version.clone();
+            manifest.pocketbase = pocketbase;
+            let mode = fs::metadata(&path)?.permissions();
+            fs::remove_file(&path)?;
+            let new = serde_json::to_vec(&manifest)?;
+            let mut file = File::create(&path)?;
+            file.write_all(&new)?;
+            file.set_permissions(mode)?;
+            file.sync_all()?;
+            Ok(Recovered {
+                row: db::ReleaseRow {
+                    version,
+                    content_hash: release::hash_tree(&dir)?,
+                    size_bytes: (size - old.len() as u64 + new.len() as u64) as i64,
+                    manifest: String::from_utf8(new).map_err(std::io::Error::other)?,
+                    uploaded_at: db::now_string(),
+                    notes: Some(notes),
+                    activated_at: None,
+                },
+                dir,
+            })
+        })
+        .await
+        .map_err(|e| ApiError::internal("runtime upgrade", e))?
+        .map_err(|e| ApiError::internal("preparing the release for the new runtime", e))
     }
 
     /// A recorded archive to restore, with what the app itself still stores of its release.
@@ -2284,6 +2403,14 @@ impl Platform {
         else {
             return Err(app_undeployed());
         };
+        // D123: a release derived for an upgrade picks a free version now and is published later;
+        // no upload may take that version in between.
+        let derive = upgrade.is_some_and(|u| u.release.is_none());
+        let _publishing = if derive {
+            Some(rt.releases.lock().await)
+        } else {
+            None
+        };
         let (recorded, want_data, want_variables, release) = match upgrade {
             None => {
                 let (row, archive_path, stored, tmp) = self.recorded_restore(id, &req.id).await?;
@@ -2312,8 +2439,8 @@ impl Platform {
             }
             // D84: the checkpoint holds everything, and all of it is restored.
             Some(u) => {
-                self.check_upgrade(&app, u).await?;
-                (None, true, true, u.release.clone())
+                let release = self.check_upgrade(&app, &current, u).await?;
+                (None, true, true, release)
             }
         };
         let app_dir = self.app_dir(id);
@@ -2440,6 +2567,24 @@ impl Platform {
         let staged = self
             .stage_restore(&app_dir, id, &archive_path, &row, &stored, want_data, uid)
             .await;
+        let staged = match (staged, upgrade.filter(|_| derive)) {
+            (Ok(mut staged), Some(u)) => {
+                match self
+                    .derive_release(id, &staged, &current, &release, &u.pocketbase)
+                    .await
+                {
+                    Ok(derived) => {
+                        staged.recovered = Some(derived);
+                        Ok(staged)
+                    }
+                    Err(e) => {
+                        release::remove_tree(&staged.dir).ok();
+                        Err(e)
+                    }
+                }
+            }
+            (staged, _) => staged,
+        };
         let staged = match staged {
             Ok(v) => v,
             Err(e) => {
@@ -2666,7 +2811,7 @@ impl Platform {
                         "release": release,
                         "previous_release": current,
                         "trigger": row.trigger,
-                        "release_recovered": recovered.is_some(),
+                        "release_recovered": recovered.is_some() && !derive,
                     }),
                 );
                 let pocketbase = self.app_row(id).await?.pocketbase;
@@ -2697,7 +2842,7 @@ impl Platform {
                     "previous_release": current,
                     "variables": want_variables,
                     "data": want_data,
-                    "release_recovered": recovered.is_some(),
+                    "release_recovered": recovered.is_some() && !derive,
                     "pocketbase": pocketbase,
                     "previous_pocketbase": app.pocketbase,
                     "outcome": if upgrade.is_some() { "upgraded" } else { "restored" },

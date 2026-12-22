@@ -990,7 +990,7 @@ async fn the_clock_runs_due_schedules_once_and_survives_a_restart() {
     let data = h.close();
     let again = start(
         data.path(),
-        &[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())],
+        &[("MANAGEMENT_KEY", BOOTSTRAP.to_string())],
         std::sync::Arc::new(FakeProvisioner::default()),
     )
     .await

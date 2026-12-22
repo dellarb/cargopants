@@ -42,7 +42,7 @@ Known gaps:
   mount blocks startup. The shipped Compose files mount their own
   root-owned `0700` tmpfs there, which closes it for workers on hosts
   without Landlock (D68). See
-  [production](production.md#devshm-isolation).
+  [production](operations.md#devshm-isolation).
 - There is no hard per-app RAM or disk quota.
 
 ## 1. Architecture and persistence

@@ -2,11 +2,11 @@
 # Disposable first-boot UAT on the native host architecture (synthetic data only).
 #
 # Proves the gateway binary's own bootstrap (src/bootstrap.rs) in
-# compose.yaml / compose.production.yaml against stock Docker Compose in
+# compose.yaml against stock Docker Compose in
 # throwaway directories — one platform service, no initializer service,
 # no custom entrypoint, no manual mkdir/chown:
-#   * registry shape (standalone production file, build: removed from the
-#     single service, only a prebuilt image tag) boots with NO ./data;
+#   * registry shape (compose.yaml copied unedited beside an env file naming a
+#     prebuilt image, no checkout) boots with NO ./data;
 #   * image-only `docker run` cold boot with absent ./data (daemon-created
 #     root-owned empty directory) initializes it and serves;
 #   * restart preserves seeded data and the encryption key, and stays
@@ -28,7 +28,7 @@
 # it: Compose and image move together (see docs/production.md).
 #
 # Writes .scratch/evidence/compose-first-boot-uat-<sha>[-dirty].txt
-# (override: EVIDENCE_OUT). The bootstrap value stays in temp files.
+# (override: EVIDENCE_OUT). The management key stays in temp files.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sha=$(git rev-parse HEAD)
@@ -58,7 +58,7 @@ IMG_NAME=firstboot-img
 
 cleanup() {
   PLATFORM_IMAGE="$IMAGE" PLATFORM_ENV_FILE="$T/reg/platform.env" PLATFORM_HTTP_PORT=$PORT \
-    docker compose -p "$REG_PROJECT" -f "$T/reg/compose.production.yaml" down >/dev/null 2>&1 || true
+    docker compose -p "$REG_PROJECT" -f "$T/reg/compose.yaml" down >/dev/null 2>&1 || true
   for d in custom/data empty-wrong empty-loose correct-data bad-data link-data; do
     PLATFORM_IMAGE="$IMAGE" PLATFORM_DATA_PATH="$T/$d" PLATFORM_ENV_FILE="$T/platform.env" PLATFORM_HTTP_PORT=$PORT \
       docker compose -p "$LOC_PROJECT" -f compose.yaml down >/dev/null 2>&1 || true
@@ -99,14 +99,14 @@ fi
 echo "PASS image: $IMAGE (native bootstrap is in the gateway binary)"
 BOOT=$(openssl rand -hex 32)
 mkdir -p "$T/reg"
-(umask 077; printf 'MANAGEMENT_HOST=%s\nBOOTSTRAP_KEY=%s\n' \
+(umask 077; printf 'MANAGEMENT_HOST=%s\nMANAGEMENT_KEY=%s\n' \
   "$MH" "$BOOT" > "$T/reg/platform.env")
 cp "$T/reg/platform.env" "$T/platform.env"
 chmod 600 "$T/platform.env"
 
 compose_reg() {
   PLATFORM_IMAGE="$IMAGE" PLATFORM_ENV_FILE="$T/reg/platform.env" PLATFORM_HTTP_PORT=$PORT \
-    docker compose -p "$REG_PROJECT" -f "$T/reg/compose.production.yaml" "$@"
+    docker compose -p "$REG_PROJECT" -f "$T/reg/compose.yaml" "$@"
 }
 compose_loc() { # DATA_PATH [args...]
   local data=$1; shift
@@ -153,26 +153,8 @@ assert_gateway_state() { # CID LABEL
   echo "PASS $label: gateway process uid/gid 10001, groups [10001], supervisor capabilities verified, NoNewPrivs 1"
 }
 
-# --- 1. Registry shape: standalone file, build: removed, no ./data ---------
-python3 - "$PWD/compose.production.yaml" "$T/reg/compose.production.yaml" <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-out, skip_build = [], False
-for line in open(src):
-    if line.rstrip() == "    build:":
-        skip_build = True
-        continue
-    if skip_build:
-        if line.startswith("      "):  # build block children (context/target)
-            continue
-        skip_build = False
-    out.append(line)
-text = "".join(out)
-assert "\n    build:" not in text, "build block survived the registry transform"
-assert text.count("image: ${PLATFORM_IMAGE:-cargopants:runtime}") == 1
-assert "data-init" not in text, "initializer service survived"
-open(dst, "w").write(text)
-PY
+# --- 1. Registry shape: the file as shipped, no checkout, no ./data ---------
+cp compose.yaml "$T/reg/compose.yaml"
 [ ! -e "$T/reg/Dockerfile" ] || die "registry dir unexpectedly has a Dockerfile"
 [ ! -e "$T/reg/data" ] || die "registry dir unexpectedly already has data/"
 compose_reg config --quiet || die "registry compose file does not validate"
@@ -214,7 +196,7 @@ docker run -d --name "$IMG_NAME" --read-only --security-opt no-new-privileges:tr
   --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add FOWNER \
   --cap-add SETPCAP --cap-add SETGID --cap-add SETUID \
   -p "127.0.0.1:$PORT:8080" -v "$T/imgdata:/data" \
-  -e "MANAGEMENT_HOST=$MH" -e "BOOTSTRAP_KEY=$BOOT" \
+  -e "MANAGEMENT_HOST=$MH" -e "MANAGEMENT_KEY=$BOOT" \
   "$IMAGE" >/dev/null || die "image-only docker run failed to start"
 wait_mgmt || { docker logs "$IMG_NAME" >&2 2>/dev/null || true; die "image-only cold boot gateway not ready"; }
 assert_owner_mode "$T/imgdata" "10001:10001 711" "image-only cold boot: absent ./data daemon-created and initialized"
@@ -281,7 +263,7 @@ mkdir -m 0700 "$T/rootempty"
 root_sh "$T/rootempty" 'chown 0:0 /data && chmod 0700 /data'
 before=$(owner_mode "$T/rootempty")
 if docker run --rm --user 10001:10001 --cap-drop ALL -v "$T/rootempty:/data" \
-    -e "MANAGEMENT_HOST=$MH" -e "BOOTSTRAP_KEY=$BOOT" \
+    -e "MANAGEMENT_HOST=$MH" -e "MANAGEMENT_KEY=$BOOT" \
     "$IMAGE" >"$T/rootempty.out" 2>&1; then
   die "direct 10001 start on root-owned empty dir unexpectedly served"
 fi

@@ -74,7 +74,7 @@ an atomic swap avoids a half-moved host.
 
 ### D3 — Bootstrap and the lockout rule
 
-- **Bootstrap**: at start, if the key table is empty (never had a row, tracked
+- **Bootstrap** (superseded by D122: `BOOTSTRAP_KEY` is gone): at start, if the key table is empty (never had a row, tracked
   by a `bootstrap_done` flag in the platform DB) and `BOOTSTRAP_KEY` is
   set, its SHA-256 is registered as host key `bootstrap` with no expiry, and
   the flag is set in the same transaction. The value must be 32–256 printable
@@ -1708,8 +1708,7 @@ decision instead of being built.
   that key id and display name (never the value); nothing is changed, so a
   token can never silently become two keys, and an API-issued key is never
   repurposed as the configured one.
-- `BOOTSTRAP_KEY` is unchanged (D3): if both are set on a first start,
-  both apply and the bootstrap variable is ignored afterwards. Applying the
+- `BOOTSTRAP_KEY` no longer exists (D122). Applying the
   management key also satisfies the `503 not_bootstrapped` precondition,
   because a live host key exists.
 - No new endpoint and no new CLI command; `409 supplied_key` is the only new
@@ -1896,7 +1895,7 @@ including after failure or deletion. Exhaustion or a malformed stored counter
 stops new allocations. Creation and import check for known ID and hostname
 conflicts before reserving an identity and check again at publication.
 Back up the entire stopped data tree before upgrading. See
-[production](production.md#isolation-and-upgrades) for recovery.
+[production](operations.md#isolation) for recovery.
 
 The gateway starts as root and switches to 10001 before creating runtime
 threads. CHOWN transfers data, DAC_OVERRIDE permits backup and removal,
@@ -1927,7 +1926,7 @@ the exposure is documented instead of paid for with that capability (D52
 records why the cheaper alternative of rewriting the mode from the bootstrap
 was rejected).
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
-[production](production.md#isolation-and-upgrades). Those layers were
+[production](operations.md#isolation). Those layers were
 inspected directly on a host without Landlock, where they carried isolation
 alone and no cross-app breach was found; the exposure that remains there is
 unchanged. See [deep inspection without
@@ -2015,7 +2014,7 @@ the layer that hides what UID separation cannot.
   variable rows. An older binary refuses a newer database. For rollback,
   preserve post-upgrade writes separately and restore the complete stopped
   pre-upgrade snapshot with matching credentials, image and Compose file
-  ([upgrade instructions](production.md#isolation-and-upgrades)). Restoring
+  ([upgrade instructions](operations.md#isolation)). Restoring
   only `platform.db` can leave app data and ownership out of sync. Archives
   keep their legacy hostname fields, now carrying the primary name (D18).
 - *Rationale*: the app ID is already unique, immutable and a valid label, so
@@ -2028,7 +2027,7 @@ the layer that hides what UID separation cannot.
   the container, mounted by the runtime as a root-owned tmpfs at mode `1777`,
   and every app identity can create and read entries in it. The exposure is
   documented as a residual risk ([threat model](threat-model.md#residual-exposure),
-  [production](production.md#devshm-isolation)) and app code must keep
+  [production](operations.md#devshm-isolation)) and app code must keep
   secrets and inter-app signals out of it. Landlock, when active, already
   denies workers `/dev/shm` by omission.
 - **Rejected alternative**: rewriting it to `0700` from the root bootstrap
@@ -4091,8 +4090,7 @@ backup layout, app hostnames, `/api/v1`).
   email prefix.
 - **Image reference:** `IMAGE_NAME` is the local image name; both Compose
   files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime`. `IMAGE_NAME`
-  alone does not control Compose; the `image:` line in `compose.yaml` and
-  `compose.production.yaml` is edited with it.
+  alone does not control Compose; the `image:` line in `compose.yaml` is edited with it.
 - **Old keys stay valid.** New tokens use `<KEY_TOKEN_PREFIX>_`; tokens issued
   under an earlier prefix (`LEGACY_KEY_TOKEN_PREFIXES`) continue to
   authenticate because lookup is by SHA-256 and the prefix is only a shape
@@ -4115,7 +4113,7 @@ backup layout, app hostnames, `/api/v1`).
 ### D116 — Bare operator environment variable names (supersedes the D115 prefix)
 
 Operator configuration uses bare, unprefixed variable names: `DATA_DIR`,
-`LISTEN`, `MANAGEMENT_LISTEN`, `MANAGEMENT_HOST`, `BOOTSTRAP_KEY`,
+`LISTEN`, `MANAGEMENT_LISTEN`, `MANAGEMENT_HOST`,
 `MANAGEMENT_KEY`, `ISOLATION`, `ENCRYPTION_KEY`, `TRUSTED_PROXIES`,
 `COOKIE_SECURE` (`src/config.rs::OPERATOR_VARS`, docs/naming.md). The
 `ENV_PREFIX` constant, the `gateway names` `ENV_PREFIX` row and the
@@ -4220,7 +4218,7 @@ password and MFA policy decide), the refreshable token handed to the stock bundl
 - **stdout mirror**: every entry is also written as one JSON object per line,
   `{"time","level","event","message","fields"}`, so `docker logs` and any Docker logging driver
   (`json-file`, `syslog`, `journald`, ...) receives it. The platform sends no syslog protocol
-  itself; `compose.production.yaml` documents selecting the `syslog` driver. A closed stdout is
+  itself; `compose.yaml` documents selecting the `syslog` driver. A closed stdout is
   ignored and never blocks a producer.
 - **Never logged**: credentials, tokens, key material, cookies or CSRF tokens. Key and session
   ids, key names, app ids and setting *names* are logged.
@@ -4269,3 +4267,41 @@ password and MFA policy decide), the refreshable token handed to the stock bundl
   killed its healthy worker on the next write. The storage allowance stays the budget.
 - **Descriptors.** A worker may have 1,024 open files instead of 512: 128 requests, 128 realtime
   streams and PocketBase's own SQLite connections no longer fit in 512.
+
+### D122 — One first key, one Compose file (amends D3, D45)
+
+- **First key.** `MANAGEMENT_KEY` is the only way to supply a host key from the environment.
+  `BOOTSTRAP_KEY` is gone: two variables for one job meant a save-and-delete step that the
+  other did not need. Its value is never read.
+- **Existing installs.** A key registered with it stays an ordinary host key, and the platform
+  starts with a warning while the old variable is still set. Setting `MANAGEMENT_KEY` to the
+  same value takes that key over: the same row, id and sessions, now named `management` and
+  marked `supplied`. The same applies to a `management` key released by unsetting the variable.
+  Only a live host key that no variable owns is taken over; a revoked one is refused as before,
+  so a revocation cannot be undone by accident.
+- **New installs.** `BOOTSTRAP_KEY` with no key registered and no `MANAGEMENT_KEY` refuses to
+  start and names the new variable, instead of coming up with no way to sign in.
+- **Compose.** `compose.yaml` is the only Compose file, with the limits, restart policy and
+  health check the production file had. It runs unedited from a checkout or beside an env file
+  that sets `PLATFORM_IMAGE`: Compose reads its `build:` section only when it has to build.
+- **Proxy.** `examples/Caddyfile` is the supported Caddy configuration and is what the
+  end-to-end test runs.
+
+### D123 — A runtime upgrade can keep the active release (amends D84)
+
+- `POST /apps/{id}/runtime-upgrade` no longer needs `release`. A release names one exact
+  PocketBase version, so before this every upgrade meant building and uploading the same code
+  again.
+- Without `release` the active release's files are stored as a new release that differs only in
+  its manifest: `pocketbase` is the target and `version` is `<version>-pb<target>` (an earlier
+  `-pb` suffix is replaced; `.2`, `.3` … when the name is taken; the base is shortened to fit 64
+  characters). An existing release is never changed.
+- Everything else is D84: the mandatory checkpoint, readiness, and putting everything back on
+  failure, which now includes removing the release that was made.
+
+### D124 — A suggested worker cap (amends D54)
+
+- `GET /host/status` returns `suggested_max_active_workers`: the smaller of the container's
+  memory limit and the machine's memory, less 512 MiB for the gateway, divided by 256 MiB, between
+  1 and 256. The dashboard shows it beside **Max apps running**.
+- It is advice. There is still no cap unless the operator sets one.

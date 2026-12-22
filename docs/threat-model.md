@@ -142,7 +142,7 @@ prevents two gateways on one data directory.
   can be listed. App IDs are the public host labels, so existence is not a
   secret. The deployment trust model is: apps are isolated from each other, not
   invisible to each other; instances that must not learn of each other should be
-  separate ([production](production.md#what-workers-can-still-see-without-landlock-trust-model)).
+  separate ([production](operations.md#what-workers-can-still-see-without-landlock-trust-model)).
 - Without Landlock, a worker can see other workers' `/proc` metadata:
   cmdline (data paths, ports, UIDs and the `--encryptionEnv` *name*, no
   secret values — the launcher never passes a key in argv), status

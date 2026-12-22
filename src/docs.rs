@@ -27,7 +27,7 @@ mod tests {
         assert!(!o.contains("\"SESSION_COOKIE\""));
         assert!(o.contains(SESSION_COOKIE_SECURE));
         assert!(render(OPENAPI_JSON, false).contains(&format!("\"{SESSION_COOKIE_INSECURE}\"")));
-        assert!(render(SKILL_MD, true).contains("BOOTSTRAP_KEY"));
+        assert!(render(SKILL_MD, true).contains("MANAGEMENT_KEY"));
         serde_json::from_str::<serde_json::Value>(&o).expect("served contract is valid JSON");
     }
 }

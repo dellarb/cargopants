@@ -44,7 +44,7 @@ class PlatformFlows(unittest.TestCase):
             s, _, spec = gw.api("GET", "/openapi.json", key=None)
             self.assertEqual((s, spec["openapi"]), (200, "3.1.0"))
             s, hd, skill = gw.api("GET", "/SKILL.md", key=None)
-            self.assertTrue(hd["content-type"].startswith("text/markdown") and "BOOTSTRAP_KEY" in skill)
+            self.assertTrue(hd["content-type"].startswith("text/markdown") and "MANAGEMENT_KEY" in skill)
             self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
             app = gw.create_app("notes")
             self.assertEqual((app["hostname"], app["state"]["lifecycle"], app["state"]["runtime"], app["superuser"]["created"]), (f"notes.{BASE}", "undeployed", "stopped", True))
@@ -183,8 +183,12 @@ class PlatformFlows(unittest.TestCase):
             s, _, k2 = gw.api("POST", "/api/v1/keys", {"name": "second", "scope": {"type": "host"}})
             self.assertEqual(gw.api("DELETE", f"/api/v1/keys/{k2['id']}")[0], 200)
             self.assertEqual(code(gw.api("GET", "/api/v1/apps", key=k2["token"])[2]), "key_revoked")
-            # Bootstrap key is the only live non-expiring host key now.
-            boot = next(x for x in gw.api("GET", "/api/v1/keys")[2]["keys"] if x["name"] == "bootstrap")
+            # The first key is the only live non-expiring host key now. Without its variable it is
+            # an ordinary key, so only the lockout rule protects it (D3, D45).
+            gw.stop()
+            gw.bootstrap = None
+            gw.start()
+            boot = next(x for x in gw.api("GET", "/api/v1/keys")[2]["keys"] if x["name"] == "management")
             s, _, b = gw.api("DELETE", f"/api/v1/keys/{boot['id']}")
             self.assertEqual((s, code(b)), (409, "last_host_key"))
             self.assertEqual(gw.api("GET", "/api/v1/apps")[0], 200)
@@ -202,7 +206,7 @@ class PlatformFlows(unittest.TestCase):
                 s, _, b = gw.api("PATCH", f"/api/v1/keys/{boot['id']}", body)
                 self.assertEqual((s, code(b)), (409, "last_host_key"), b)
             s, _, b = gw.api("PATCH", f"/api/v1/keys/{boot['id']}",
-                             {"name": "bootstrap", "scope": {"type": "host"}})
+                             {"name": "management", "scope": {"type": "host"}})
             self.assertEqual(s, 200, b)
             self.assertIsNone(b["expires_at"])
             self.assertEqual(gw.api("GET", "/api/v1/apps")[0], 200)
@@ -312,7 +316,7 @@ class PlatformFlows(unittest.TestCase):
             self.addCleanup(gw.stop)
             self.assertEqual(gw.api("GET", "/api/v1/apps/alpha")[0], 200)
 
-    def test_bootstrap_registers_once_and_never_silently_again(self):
+    def test_a_first_key_is_required_and_a_revoked_one_stays_revoked(self):
         with Workdir() as root:
             gw = Gateway(root / "data", bootstrap=None)
             gw.start()
@@ -321,18 +325,28 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual((s, code(b)), (503, "not_bootstrapped"))
             self.assertEqual(gw.api("GET", "/api/v1/info", key=None)[0], 200)
             gw.stop()
-            gw.bootstrap = BOOTSTRAP
+            # D122: the retired variable name is refused on a new install, naming the new one.
+            gw.bootstrap, gw.extra_env = None, {"BOOTSTRAP_KEY": BOOTSTRAP}
+            rc, log = gw.start(expect_failure=True)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("MANAGEMENT_KEY", log)
+            self.assertNotIn(BOOTSTRAP, log)
+            gw.bootstrap, gw.extra_env = BOOTSTRAP, {}
             gw.start()
             self.assertEqual(gw.api("GET", "/api/v1/apps")[0], 200)
-            # Add a second key so the bootstrap key can be revoked, then revoke it.
+            # With the variable gone the first key keeps working and can be revoked like any other.
+            gw.stop()
+            gw.bootstrap = None
+            gw.start()
             second = gw.api("POST", "/api/v1/keys", {"name": "second", "scope": {"type": "host"}})[2]["token"]
-            boot = next(x for x in gw.api("GET", "/api/v1/keys")[2]["keys"] if x["name"] == "bootstrap")
+            boot = next(x for x in gw.api("GET", "/api/v1/keys")[2]["keys"] if x["name"] == "management")
             self.assertEqual(gw.api("DELETE", f"/api/v1/keys/{boot['id']}", key=second)[0], 200)
             gw.stop()
-            # The variable is ignored on later starts: revoking all keys never re-enables bootstrap.
+            # An existing install that still sets the retired name starts, warned, and nothing revives.
+            gw.extra_env = {"BOOTSTRAP_KEY": BOOTSTRAP}
             gw.start()
-            self.assertEqual(code(gw.api("GET", "/api/v1/apps")[2]), "key_revoked")
-            self.assertIn("ignored", gw.log_tail())
+            self.assertEqual(code(gw.api("GET", "/api/v1/apps", key=BOOTSTRAP)[2]), "key_revoked")
+            self.assertIn("BOOTSTRAP_KEY is ignored", gw.log_tail())
             self.assertNotIn(BOOTSTRAP, gw.log_tail(10**6))
             self.assertEqual(gw.api("GET", "/api/v1/apps", key=second)[0], 200)
 

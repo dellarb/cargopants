@@ -167,7 +167,7 @@ runs for it. Read what happened with `GET /api/v1/apps/$APP/logs`
 which is normal for a sleeping `on-demand` app, not a failed deploy.
 
 ```sh
-API=https://manage.example.com KEY=<bootstrap or management key>
+API=https://manage.example.com KEY=<management key>
 # Optional: an app base. Without one, apps are <id>.<management hostname>.
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
@@ -340,7 +340,9 @@ pb_public/       # built static frontend
   `POST /api/v1/apps` to choose). An app never changes version on its own
   (D84). Upload also accepts a release for a newer supported version
   (`runnable: false`) so a host can run `POST /api/v1/apps/$APP/runtime-upgrade`
-  `{"pocketbase": "<newer>", "release": "<version>", "confirm": true}`: a
+  `{"pocketbase": "<newer>", "confirm": true}`. Without `"release"` the app keeps
+  its active release's files, stored as `<version>-pb<newer>` (D123); name an
+  uploaded release to change code in the same step. A
   verified checkpoint is taken first, and a failed start puts the previous
   version, release, data and variables back. There is no downgrade except
   restoring that checkpoint with its data. App keys cannot upgrade.
@@ -1032,9 +1034,7 @@ policy.
 ## Operator appendix: first start
 
 First start (operator, once): run the container with
-`MANAGEMENT_HOST` (the management hostname) and either
-`BOOTSTRAP_KEY` (32-256 printable characters; registered once, then
-ignored on every later start and never re-enabled by revoking all keys) or
+`MANAGEMENT_HOST` (the management hostname) and
 `MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to
 revoke the last non-expiring host key (`409 last_host_key`) and refuses to edit

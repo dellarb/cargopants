@@ -883,7 +883,7 @@
         errorSlot.appendChild(errorAlert(err));
         if (err && err.code === "not_bootstrapped") {
           errorSlot.appendChild(
-            el("p", { class: "small" }, "This platform has no host key yet. The operator must start it once with the bootstrap key variable set; there is no setup wizard.")
+            el("p", { class: "small" }, "This platform has no host key yet. The operator must start it with MANAGEMENT_KEY set; there is no setup wizard.")
           );
         }
         keyInput.focus();
@@ -3496,11 +3496,11 @@
     function fillReleases() {
       while (releaseSelect.firstChild) releaseSelect.removeChild(releaseSelect.firstChild);
       var matching = api.releasesFor(releases, targetSelect.value);
+      releaseSelect.appendChild(el("option", { value: "" }, "Keep the current release"));
       matching.forEach(function (r) {
         releaseSelect.appendChild(el("option", { value: r.version }, "v" + r.version));
       });
-      releaseSelect.disabled = !matching.length;
-      hint.textContent = matching.length ? "" : "Upload a release built for PocketBase " + targetSelect.value + " on the Releases tab first.";
+      hint.textContent = "The current release keeps its files and is stored as a new version for PocketBase " + targetSelect.value + ". If your code needs changes for it, upload a release built for that version and pick it here.";
     }
     fillReleases();
     formDialog({
@@ -3518,13 +3518,10 @@
       ],
       action: async function () {
         while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-        if (!releaseSelect.value) {
-          alertSlot.appendChild(alertBox("error", null, hint.textContent));
-          return false;
-        }
         var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/runtime-upgrade", {
           method: "POST",
-          body: { pocketbase: targetSelect.value, release: releaseSelect.value, confirm: true },
+          body: Object.assign({ pocketbase: targetSelect.value, confirm: true },
+            releaseSelect.value ? { release: releaseSelect.value } : {}),
         });
         toast("success", "Now on PocketBase " + result.pocketbase + " with v" + result.release + ".");
         renderRoute();
@@ -5028,7 +5025,8 @@
     settingsTable.appendChild(hostRow("Base domain", baseInput, null,
       "The domain apps are published under; blank uses the management hostname."));
     settingsTable.appendChild(hostRow("Max apps running", workersInput, null,
-      "The most apps awake at once; blank means no limit."));
+      "The most apps awake at once; blank means no limit.",
+      status && status.suggested_max_active_workers ? "This host's memory fits about " + status.suggested_max_active_workers + "." : null));
     settingsTable.appendChild(hostRow("Min host storage free", floorInput, "MiB",
       "Uploads and deploys pause below this much free disk; 0 turns it off.", mibNote(settings.storage_floor_bytes)));
     settingsTable.appendChild(hostRow("Max app request size", bodyInput, "MiB",

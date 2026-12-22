@@ -241,7 +241,7 @@ class Gateway:
         if self.mgmt_port:
             e[env_name("MANAGEMENT_LISTEN")] = f"127.0.0.1:{self.mgmt_port}"
         if self.bootstrap:
-            e[env_name("BOOTSTRAP_KEY")] = self.bootstrap
+            e[env_name("MANAGEMENT_KEY")] = self.bootstrap
         if ISOLATION:
             e[env_name("ISOLATION")] = ISOLATION
         e.update(self.extra_env)

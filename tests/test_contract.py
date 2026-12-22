@@ -172,17 +172,24 @@ class ComposeNativeBootstrap(unittest.TestCase):
     def setUpClass(cls):
         import yaml
         root = cc.ROOT
-        cls.local = yaml.safe_load((root / "compose.yaml").read_text())
-        cls.prod = yaml.safe_load((root / "compose.production.yaml").read_text())
+        cls.platform = yaml.safe_load((root / "compose.yaml").read_text())["services"]
         cls.docs = (root / "docs" / "production.md").read_text()
 
     def _both(self):
-        return (self.local["services"], self.prod["services"])
+        return (self.platform,)
+
+    def test_one_compose_file_with_limits_restart_and_health_check(self):
+        self.assertEqual([p.name for p in cc.ROOT.glob("*compose*.y*ml")], ["compose.yaml"])
+        platform = self.platform["platform"]
+        self.assertEqual(platform["restart"], "unless-stopped")
+        self.assertEqual(platform["healthcheck"]["test"], ["CMD", "/usr/local/bin/gateway", "healthcheck"])
+        for limit in ("mem_limit", "memswap_limit", "cpus", "pids_limit", "ulimits", "logging"):
+            self.assertIn(limit, platform)
 
     def test_exactly_one_service_no_initializer(self):
         for services in self._both():
             self.assertEqual(set(services), {"platform"})
-        for text in ("compose.yaml", "compose.production.yaml"):
+        for text in ("compose.yaml",):
             body = (cc.ROOT / text).read_text()
             self.assertNotIn("data-init", body, text)
             self.assertNotIn("depends_on", body, text)
@@ -223,11 +230,10 @@ class ComposeNativeBootstrap(unittest.TestCase):
             self.assertTrue(port.startswith("127.0.0.1:"), port)
 
     def test_docs_cover_registry_and_userns_caveat(self):
-        for required in ("early bootstrap", "PLATFORM_IMAGE", "Registry-image installs",
-                         "docker compose -f compose.production.yaml up -d",
-                         "image and\nthe Compose file must move together", "untested"):
+        for required in ("PLATFORM_IMAGE", "docker compose pull", "docker compose up -d", "untested"):
             self.assertIn(required, self.docs)
-        self.assertNotIn("data-init", self.docs)
+        for gone in ("data-init", "compose.production"):
+            self.assertNotIn(gone, self.docs)
 
 
 class ChecksCatchDefects(unittest.TestCase):

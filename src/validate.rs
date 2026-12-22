@@ -92,25 +92,20 @@ pub fn generated_hostname(app_id: &str, base: &str) -> Result<String, String> {
     normalise_fqdn(&format!("{app_id}.{base}"))
 }
 
-pub fn bootstrap_key(k: &str) -> Result<(), String> {
-    if (32..=256).contains(&k.len()) && k.bytes().all(|c| (0x21..=0x7e).contains(&c)) {
-        Ok(())
-    } else {
-        Err("must be 32-256 printable ASCII characters without whitespace".into())
-    }
-}
-
-/// D45: a configured management key. Same shape rule as the bootstrap key, but an
-/// explicitly empty value is refused instead of being treated as absent: an empty
-/// bearer token must never authenticate, and silently ignoring the variable would
-/// leave the operator believing it is in force.
+/// D45: a configured management key. An explicitly empty value is refused instead of being
+/// treated as absent: an empty bearer token must never authenticate, and silently ignoring the
+/// variable would leave the operator believing it is in force.
 pub fn management_key(k: &str) -> Result<(), String> {
     if k.is_empty() {
         return Err(
             "must not be empty; remove the variable instead of setting an empty value".into(),
         );
     }
-    bootstrap_key(k)
+    if (32..=256).contains(&k.len()) && k.bytes().all(|c| (0x21..=0x7e).contains(&c)) {
+        Ok(())
+    } else {
+        Err("must be 32-256 printable ASCII characters without whitespace".into())
+    }
 }
 
 pub fn email(e: &str) -> Result<(), String> {
@@ -304,9 +299,7 @@ mod tests {
 
     #[test]
     fn credentials_shape() {
-        assert!(bootstrap_key(&"x".repeat(32)).is_ok());
-        assert!(bootstrap_key(&"x".repeat(31)).is_err());
-        assert!(bootstrap_key(&"x".repeat(257)).is_err());
+        assert!(management_key(&"x".repeat(257)).is_err());
         assert!(management_key(&"x".repeat(32)).is_ok());
         assert!(
             management_key("")

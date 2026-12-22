@@ -680,7 +680,7 @@ async fn garbage_cookies_are_stale_sessions_not_server_errors() {
 #[tokio::test]
 async fn insecure_mode_uses_the_plain_cookie_and_http_origin() {
     let h = Harness::with(&[
-        ("BOOTSTRAP_KEY", BOOTSTRAP.to_string()),
+        ("MANAGEMENT_KEY", BOOTSTRAP.to_string()),
         ("COOKIE_SECURE", "false".into()),
     ])
     .await;

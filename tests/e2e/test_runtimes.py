@@ -196,6 +196,34 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(OLDEST)))
             self.assertEqual(self.titles(gw, "alpha"), ["kept"])
 
+    def test_an_upgrade_can_keep_the_active_release(self):
+        """D123: no release named: the same files run on the newer PocketBase, twice over."""
+        with Workdir() as root:
+            gw = self.gateway(root)
+            self.deploy(gw, "alpha", OLDEST)
+            self.note(gw, "alpha", "kept")
+            releases = gw.data / "apps" / "alpha" / "releases"
+
+            def files(version):
+                base = releases / version
+                return {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*")
+                        if p.is_file() and p.name != "manifest.json"}
+
+            for expected in (f"1-pb{LATEST}", f"1-pb{LATEST}.2"):
+                s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
+                                 {"pocketbase": LATEST, "confirm": True})
+                self.assertEqual((s, b.get("outcome"), b.get("release"), b.get("release_recovered")),
+                                 (200, "upgraded", expected, False), b)
+                self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(LATEST)))
+                self.assertEqual(self.titles(gw, "alpha"), ["kept"])
+                self.assertEqual(files(expected), files("1"), "only the manifest differs")
+                stored = gw.api("GET", "/api/v1/apps/alpha/releases")[2]["releases"]
+                row = next(r for r in stored if r["version"] == expected)
+                self.assertEqual((row["manifest"]["pocketbase"], row["active"]), (LATEST, True), row)
+                # Back to the checkpoint, so that the second round finds the version taken.
+                s, _, r = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": b["id"], "confirm": True})
+                self.assertEqual((s, r.get("pocketbase"), r.get("release")), (200, OLDEST, "1"), r)
+
     def test_archives_carry_their_runtime_across_hosts(self):
         with Workdir() as root:
             source = self.gateway(root, "source")

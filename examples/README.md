@@ -54,4 +54,4 @@ Only host keys can sign in to the dashboard.
 To roll back code, select an earlier release under **Releases**. This leaves
 data and migrations in place. To recover data too, restore a backup that
 includes it from **Backup history**. Download any archives you need before
-deleting the app. Deletion removes its [local backups](../docs/production.md#local-backups-d59).
+deleting the app. Deletion removes its [local backups](../docs/backups.md#local-backups-d59).

@@ -7,10 +7,11 @@ Start with the [local Compose quick start](../README.md#quick-start), then
 
 | Guide | What you'll find |
 | --- | --- |
-| [Production deployment](production.md) | Host requirements, Compose setup, isolation, upgrades and health checks |
+| [Production guide](production.md) | Install, limits, host backup, upgrade and rollback |
+| [Operations reference](operations.md) | Isolation, the data directory, sizing, health, logs and host mail |
 | [Reverse proxy](reverse-proxy.md) | Wildcard DNS, HTTPS, Caddy, Nginx Proxy Manager and a private management listener |
 | [Credentials](credentials.md) | Host and app keys, encryption, rotation and recovery |
-| [Backups](production.md#local-backups-d59) | Local ZIP, [Remote Restic](production.md#remote-restic-d106), scheduling, downloads and [fresh-host recovery](production.md#recover-an-app-on-a-fresh-host) |
+| [Backups](backups.md) | Local ZIP, [Remote Restic](backups.md#remote-restic-d106), scheduling, downloads and [fresh-host recovery](backups.md#recover-an-app-on-a-fresh-host) |
 | [Threat model](threat-model.md) | What separates apps and what they share |
 | [Configuration names](naming.md) | Environment variables and naming defaults |
 | [Brand assets](brand/README.md) | Logos, icons, favicons and theme tokens |

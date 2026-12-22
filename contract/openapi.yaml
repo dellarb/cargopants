@@ -63,8 +63,8 @@ info:
     `Host`), `404 not_found` (no such endpoint), `405 method_not_allowed`,
     `413 payload_too_large` and `415 unsupported_media_type` (JSON bodies are
     limited to 1 MiB and must be `application/json`), and `503
-    not_bootstrapped` (no host key exists yet: neither the first-start
-    bootstrap variable nor the configured management key is in force, D3/D45).
+    not_bootstrapped` (no host key exists yet because `MANAGEMENT_KEY` was
+    never set, D45, D122).
     Discovery stays available in that state.
     App hostnames are not described by this contract, but their gateway-level
     answers use the same `Error` shape: a request body over the host's
@@ -2242,9 +2242,11 @@ paths:
       operationId: upgradeAppRuntime
       summary: Move a deployed app to a newer PocketBase runtime (D84). Host only.
       description: |
-        Requires an exact supported `pocketbase` newer than the app's, a stored
-        `release` whose manifest declares exactly that version, and
-        `confirm: true`. Under the app's exclusive operation and `maintenance`
+        Requires an exact supported `pocketbase` newer than the app's and
+        `confirm: true`. Without `release` the app keeps the files of its active
+        release: they are stored as a new release for that version, named
+        `<version>-pb<pocketbase>` (D123). To move to different code, name a
+        stored `release` whose manifest declares exactly that version. Under the app's exclusive operation and `maintenance`
         lifecycle, ordinary requests drain, the worker stops and a mandatory
         **checkpoint** is taken: a verified manual archive (never pruned) of the
         current runtime, release, data and variables. That checkpoint is then
@@ -3945,7 +3947,7 @@ components:
         unknown_host_redirect_url: {type: [string, "null"], maxLength: 2048, description: "Absolute http(s) URL of printable ASCII, no credentials; null unsets (D88)."}
     HostStatus:
       type: object
-      required: [free_bytes, total_bytes, storage_floor_bytes, below_floor, active_workers, max_active_workers, apps, limits, capabilities]
+      required: [free_bytes, total_bytes, storage_floor_bytes, below_floor, active_workers, max_active_workers, suggested_max_active_workers, apps, limits, capabilities]
       properties:
         free_bytes: {type: integer}
         total_bytes: {type: integer}
@@ -3953,6 +3955,7 @@ components:
         below_floor: {type: boolean}
         active_workers: {type: integer}
         max_active_workers: {type: [integer, "null"], description: "The configured worker cap, or null when none is configured (D54)."}
+        suggested_max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "A cap that fits the container's memory at 512 MiB for the gateway and 256 MiB per app awake (D124). Advice only; null when the memory cannot be read."}
         apps: {type: integer}
         limits:
           type: array
@@ -4283,8 +4286,8 @@ components:
     RuntimeUpgradeRequest:
       type: object
       additionalProperties: false
-      required: [pocketbase, release, confirm]
-      description: D84. An exact newer supported runtime and a stored release built for it.
+      required: [pocketbase, confirm]
+      description: D84, D123. An exact newer supported runtime and, optionally, a stored release built for it.
       properties:
         pocketbase: {type: string, maxLength: 64, description: "A version from `pocketbase_versions`, newer than the app's."}
         release: {$ref: "#/components/schemas/Version"}

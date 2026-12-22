@@ -25,7 +25,7 @@ symbolic names below, never the literal values.
   hint. D116 drops the operator environment prefix altogether: bare variable
   names (`MANAGEMENT_HOST`, …) never change with the title, and the retired
   prefixed names are ignored, so an env file is edited once with its image.
-- D116: operator variables have bare, unprefixed names (e.g. `BOOTSTRAP_KEY`);
+- D116: operator variables have bare, unprefixed names (e.g. `MANAGEMENT_KEY`);
   docs and the contract spell them out. The cookie name is the one placeholder
   (`"SESSION_COOKIE"`) substituted at serve time from the naming constants.
 
@@ -77,8 +77,7 @@ unrelated process variables and retired prefixed names are ignored).
 | `LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
 | `MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
-| `BOOTSTRAP_KEY` | unset | First-start host key; ignored after that first registration (D3), regardless of other keys. |
-| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. |
+| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
 | `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
 | `TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
 | `COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |

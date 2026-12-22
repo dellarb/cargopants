@@ -74,6 +74,56 @@ fn read_marker(pb_data: &Path) -> String {
         .unwrap()
 }
 
+async fn stored_releases(h: &Harness, app: &str) -> Vec<Value> {
+    let (s, b) = h
+        .get(
+            "/api/v1/apps/{id}/releases",
+            &format!("/api/v1/apps/{app}/releases"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b["releases"].as_array().unwrap().clone()
+}
+
+/// D123: with no release named, a failed upgrade leaves nothing of the one it derived.
+#[tokio::test]
+async fn a_failed_upgrade_that_kept_the_release_files_leaves_no_new_release() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    deployed(&h, "alpha", oldest(), "before").await;
+    let (s, e) = upgrade(
+        &h,
+        "alpha",
+        BOOTSTRAP,
+        json!({"pocketbase": runtime::latest(), "confirm": true}),
+    )
+    .await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("runtime_upgrade_failed")
+        ),
+        "{e}"
+    );
+    assert_eq!(
+        e["error"]["details"]["release"],
+        format!("1-pb{}", runtime::latest())
+    );
+    assert_eq!(stored_releases(&h, "alpha").await.len(), 1);
+    let on_disk = std::fs::read_dir(h.p.app_dir("alpha").join("releases"))
+        .unwrap()
+        .count();
+    assert_eq!(on_disk, 1);
+    let app = row(&h, "alpha").await.unwrap();
+    assert_eq!(
+        (app.pocketbase.as_str(), app.active_version.as_deref()),
+        (oldest(), Some("1"))
+    );
+    assert_eq!(read_marker(&h.p.app_dir("alpha").join("pb_data")), "before");
+}
+
 /// A deployed app pinned to `pocketbase`, release `1` built for it, disabled (no launcher
 /// here) and with a consistent database holding `marker`.
 async fn deployed(h: &Harness, id: &str, pocketbase: &str, marker: &str) {

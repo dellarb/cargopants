@@ -306,7 +306,7 @@ async fn spoofed_forwarding_headers_are_never_trusted_without_a_trusted_proxy() 
 #[tokio::test]
 async fn a_trusted_proxy_supplies_the_client_address_and_nothing_else() {
     let h = Harness::with(&[
-        ("BOOTSTRAP_KEY", BOOTSTRAP.to_string()),
+        ("MANAGEMENT_KEY", BOOTSTRAP.to_string()),
         ("TRUSTED_PROXIES", "10.0.0.0/8, 172.16.0.0/12".to_string()),
     ])
     .await;
@@ -1154,7 +1154,7 @@ async fn lifecycle_reasons_name_the_initiator_once_per_transition() {
 
 #[tokio::test]
 async fn eviction_takes_only_the_least_recently_used_genuinely_idle_worker() {
-    let h = Harness::with(&[("BOOTSTRAP_KEY", BOOTSTRAP.to_string())]).await;
+    let h = Harness::with(&[("MANAGEMENT_KEY", BOOTSTRAP.to_string())]).await;
     h.create_app_with_base("requester").await;
     let busy = seed_running(&h, "busy", "on-demand").await;
     let sse = seed_running(&h, "sse", "on-demand").await;

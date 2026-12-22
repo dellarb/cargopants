@@ -2,13 +2,14 @@
 # Minimal production quickstart for the single-container platform.
 #
 # Checks the Linux architecture, data-directory ownership and env file
-# before starting anything, builds the runtime image, writes the env
-# file, starts the single platform service from compose.production.yaml
+# before starting anything, builds the runtime image (or pulls
+# PLATFORM_IMAGE), writes the env file, starts the single platform
+# service from compose.yaml
 # (the gateway's native early bootstrap initializes a missing or
 # verified-empty ./data and drops to the runtime user before serving),
 # probes that the runtime user can actually write the data directory
 # (this is what catches user-namespace UID mapping mistakes), and waits
-# until the management hostname answers. It never prints the bootstrap
+# until the management hostname answers. It never prints the management
 # key.
 #
 # Inputs (all environment variables; no prompts):
@@ -17,10 +18,13 @@
 #   PLATFORM_DATA_UID    default 10001 (host UID mapped to the container user)
 #   PLATFORM_DATA_GID    default 10001
 #   PLATFORM_ENV_FILE    default .env
+#   PLATFORM_IMAGE       a published image to pull instead of building
 #   PLATFORM_HTTP_PORT   default 8080 (published on loopback only)
 #   PLATFORM_MEM_LIMIT / PLATFORM_CPUS / PLATFORM_PIDS_LIMIT
 #                        passed through to Compose (see docs/production.md)
 #   COMPOSE_PROJECT_NAME passed through to Compose
+#
+# The PLATFORM_* values given are written to a newly created env file.
 #
 # See docs/production.md for the full guide. Synthetic/local testing can
 # point every path at a disposable directory; nothing here assumes sudo
@@ -29,15 +33,34 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-COMPOSE_FILE="$ROOT/compose.production.yaml"
-compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+COMPOSE_FILE="$ROOT/compose.yaml"
+# The same file feeds the container and Compose itself (PLATFORM_IMAGE, limits, paths).
+compose() {
+  local env=()
+  if [ -f "$PLATFORM_ENV_FILE" ]; then env=(--env-file "$PLATFORM_ENV_FILE"); fi
+  docker compose -f "$COMPOSE_FILE" "${env[@]}" "$@"
+}
 
 die() { echo "quickstart: $*" >&2; exit 1; }
 note() { echo "quickstart: $*"; }
 
-export PLATFORM_DATA_PATH="${PLATFORM_DATA_PATH:-./data}"
 export PLATFORM_ENV_FILE="${PLATFORM_ENV_FILE:-.env}"
-export PLATFORM_HTTP_PORT="${PLATFORM_HTTP_PORT:-8080}"
+# A value given here wins, then the env file's, then the default: the same order a later
+# plain `docker compose up -d` resolves, so both use the same data directory and port.
+setting() { # NAME DEFAULT
+  local value="${!1:-}"
+  if [ -z "$value" ] && [ -f "$PLATFORM_ENV_FILE" ]; then
+    value=$(sed -n "s/^$1=//p" "$PLATFORM_ENV_FILE" | tail -1)
+  fi
+  printf '%s' "${value:-$2}"
+}
+given=()
+for name in PLATFORM_IMAGE PLATFORM_DATA_PATH PLATFORM_HTTP_PORT PLATFORM_MEM_LIMIT PLATFORM_CPUS PLATFORM_PIDS_LIMIT; do
+  [ -z "${!name:-}" ] || given+=("$name=${!name}")
+done
+PLATFORM_DATA_PATH=$(setting PLATFORM_DATA_PATH ./data)
+PLATFORM_HTTP_PORT=$(setting PLATFORM_HTTP_PORT 8080)
+export PLATFORM_DATA_PATH PLATFORM_HTTP_PORT
 DATA_UID="${PLATFORM_DATA_UID:-10001}"
 DATA_GID="${PLATFORM_DATA_GID:-10001}"
 
@@ -81,33 +104,35 @@ if [ -d "$PLATFORM_DATA_PATH" ] && [ "$actual_owner" != "$DATA_UID:$DATA_GID" ];
   echo "quickstart: if a user-namespace/rootless mapping applies, set PLATFORM_DATA_UID/PLATFORM_DATA_GID to the host UID/GID mapped to the container user; the writability probe below is authoritative" >&2
 fi
 
-# --- Build, then create the env file (D116: the variable names are bare) --
-if ! compose build >/dev/null; then
-  die "image build failed (see output above)"
-fi
-mgmt_var="MANAGEMENT_HOST"
-boot_var="BOOTSTRAP_KEY"
-mgmt_key_var="MANAGEMENT_KEY"
-
 # No initializer step: the gateway binary bootstraps a missing/empty
 # directory itself on first start (and fails closed, with the reason in
 # its logs, for non-empty data with the wrong owner or an unsupported
 # user-namespace mapping). The writability probe runs after `up` below,
 # once that bootstrap has had its chance.
 
-# --- Env file: create with a fresh bootstrap key on first run ------------
+# --- Env file: create with a fresh management key on first run -----------
 if [ ! -f "$PLATFORM_ENV_FILE" ]; then
-  command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate the first bootstrap key (or create $PLATFORM_ENV_FILE yourself with $boot_var set)"
+  command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate the management key (or create $PLATFORM_ENV_FILE yourself with MANAGEMENT_KEY set)"
   (umask 077
-   printf '%s=%s\n%s=%s\n' "$mgmt_var" "$MANAGEMENT_HOST" "$boot_var" "$(openssl rand -hex 32)" > "$PLATFORM_ENV_FILE")
-  note "created $PLATFORM_ENV_FILE (mode 0600) with the management hostname and a fresh bootstrap key"
-  note "save the $boot_var value from that file into your credential store now; it is never printed here"
-elif grep -q "^${boot_var}=" "$PLATFORM_ENV_FILE"; then
-  note "warning: $PLATFORM_ENV_FILE still contains $boot_var; after first boot the gateway ignores it — save the key, remove that line, and recreate the container"
+   {
+     printf 'MANAGEMENT_HOST=%s\nMANAGEMENT_KEY=%s\n' "$MANAGEMENT_HOST" "$(openssl rand -hex 32)"
+     # Kept so that a later `docker compose up -d` starts the same thing.
+     [ "${#given[@]}" -eq 0 ] || printf '%s\n' "${given[@]}"
+   } > "$PLATFORM_ENV_FILE")
+  note "created $PLATFORM_ENV_FILE (mode 0600) with the management hostname and a fresh management key"
+elif grep -q "^BOOTSTRAP_KEY=" "$PLATFORM_ENV_FILE"; then
+  note "warning: $PLATFORM_ENV_FILE sets BOOTSTRAP_KEY, which is no longer read; rename it to MANAGEMENT_KEY and keep its value"
 fi
 env_mode=$(stat -c '%a' "$PLATFORM_ENV_FILE" 2>/dev/null || echo unknown)
 if [ "$env_mode" != "600" ]; then
-  echo "quickstart: warning: $PLATFORM_ENV_FILE has mode $env_mode; recommend chmod 600 on it (it holds the bootstrap key until first boot)" >&2
+  echo "quickstart: warning: $PLATFORM_ENV_FILE has mode $env_mode; run chmod 600 on it (it holds the management key)" >&2
+fi
+
+# --- Image: pull a published one, or build this checkout -----------------
+if [ -n "${PLATFORM_IMAGE:-}" ] || grep -q "^PLATFORM_IMAGE=." "$PLATFORM_ENV_FILE"; then
+  compose pull -q || die "the image could not be pulled (see output above)"
+else
+  compose build >/dev/null || die "image build failed (see output above)"
 fi
 
 # --- Start and wait for the management hostname to answer ----------------
@@ -146,6 +171,5 @@ if ! compose run --rm --no-deps --user 10001:10001 --entrypoint /bin/sh platform
 fi
 
 note "gateway is answering on the management hostname via the loopback port"
-note "alternative to the one-time bootstrap key: keep $mgmt_key_var in the env file instead; it is applied on every start (see docs/credentials.md)"
-note "next: put an HTTPS reverse proxy in front of 127.0.0.1:$PLATFORM_HTTP_PORT (see docs/production.md); do not expose the plain-HTTP port"
-note "after saving the bootstrap key from $PLATFORM_ENV_FILE, remove its $boot_var line and run: docker compose -f compose.production.yaml up -d --force-recreate"
+note "sign in with the MANAGEMENT_KEY value in $PLATFORM_ENV_FILE; keep that file private and backed up"
+note "next: put an HTTPS reverse proxy in front of 127.0.0.1:$PLATFORM_HTTP_PORT (examples/Caddyfile, docs/reverse-proxy.md); do not expose the plain-HTTP port"
