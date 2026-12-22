@@ -294,7 +294,7 @@ check_tier() {
       }' "$REPO/tests/e2e/test_phase4.py"; \
     awk '/^class LocalBackups/{inc=1} /^class /&&!/^class LocalBackups/{inc=0}
       inc && /    def test_/{name=$0; sub(/^    def /,"",name); sub(/\(.*/,"",name)}
-      inc && /^            .*(self\.schedule\(|wait_for_archive\()/ && !(name in seen){
+      inc && /^            .*(self\.schedule\(|wait_for_archive\()/ && !/enabled=False/ && !(name in seen){
         seen[name] = 1;
         print (name == "test_scheduled_backup_and_restore_round_trip" ? "backups-scheduled" : "backups-restore")
       }' "$REPO/tests/e2e/test_backups.py")

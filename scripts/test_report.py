@@ -42,6 +42,7 @@ TIMEOUT = re.compile(r"^@@TIMEOUT@@ ")
 RUST_RUNNING = re.compile(r"^running (\d+) tests?$")
 RUST_BINARY = re.compile(r"^\s*(Running|Doc-tests)\b")
 RUST_TEST = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)$")
+HOST_LOG = re.compile(r'\{"event":"host\.[^\n]*\}$')
 RUST_RESULT = re.compile(
     r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 RUST_FINISHED = re.compile(r"finished in ([0-9.]+)s")
@@ -135,7 +136,24 @@ def generic_suite_error(seg, label, location="-", message=""):
     return rec
 
 
+def without_host_log(lines):
+    """Drop the host log's stdout mirror (D120), which bypasses libtest's capture and lands
+    between a test's name and its status. Each entry ends its line, so the line continues
+    on the next one."""
+    out, held = [], ""
+    for lineno, text in lines:
+        text = held + text
+        at = HOST_LOG.search(text)
+        held = text[:at.start()] if at else ""
+        if not at:
+            out.append((lineno, text))
+    if held:
+        out.append((lines[-1][0], held))
+    return out
+
+
 def parse_rust(seg):
+    seg.lines = without_host_log(seg.lines)
     lines = seg.lines
     texts = [t for _, t in lines]
     # Failure sections (_grouped at the end by libtest), keyed by test name.
