@@ -50,10 +50,7 @@ E2E_BUILD_ONLY=1 scripts/e2e.sh
 # Naming constants come from the binary itself, never from literals here.
 names=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names)
 name_of() { printf '%s\n' "$names" | sed -n "s/^$1=//p"; }
-BOOTSTRAP="browser-test-synthetic-host-key-0123456789"
-# The management-key lane's value: an operator-supplied credential, synthetic and
-# used by lane https only (D45).
-SUPPLIED="browser-test-synthetic-management-key-0123456789"
+KEY="browser-test-synthetic-host-key-0123456789"
 MGMT_HOST="manage.example.test"
 
 start_gateway() { # extra docker args (env, ports) are passed through
@@ -70,7 +67,7 @@ run_gateway() {
     --security-opt no-new-privileges:true \
     -v "$VOLUME:/data" \
     -e "MANAGEMENT_HOST=${MGMT_HOST}" \
-    -e "MANAGEMENT_KEY=${BOOTSTRAP}" \
+    -e "MANAGEMENT_KEY=${KEY}" \
     "$@" \
     --entrypoint /usr/local/bin/gateway "$IMAGE" >/dev/null
 }
@@ -90,7 +87,7 @@ wait_ready() { # curl args after the URL
 run_spec() { # url, secure-expected, cookie name, evidence subdir
   mkdir -p "$EVIDENCE_DIR/$4"
   DASHBOARD_URL="$1" \
-  HOST_KEY="$BOOTSTRAP" \
+  HOST_KEY="$KEY" \
   COOKIE_SECURE_EXPECTED="$2" \
   COOKIE_NAME_EXPECTED="$3" \
   CSRF_HEADER_NAME="$(name_of CSRF_HEADER)" \
@@ -121,10 +118,7 @@ for lane in $LANES; do
       # trusted certificate, as a public CA could not issue one for it.
       SPORT="${BROWSER_TEST_HTTPS_PORT:-18443}"
       echo "== lane https: stock HTTPS reverse proxy, gateway at defaults"
-      # One environment-supplied host key (the management key, D45) runs in this lane
-      # alone, so the keys page's read-only "Docker supplied" pill is exercised for
-      # real against a gateway that applied the variable on start.
-      start_gateway -e "MANAGEMENT_KEY=${SUPPLIED}"
+      start_gateway
       docker run -d --name "$PROXY" --network "$NET" -p "127.0.0.1:${SPORT}:443" \
         caddy:2-alpine caddy reverse-proxy --from "$MGMT_HOST" --to http://gw:8080 --internal-certs >/dev/null
       wait_ready "https://${MGMT_HOST}:${SPORT}/api/v1/info" -k --resolve "${MGMT_HOST}:${SPORT}:127.0.0.1"

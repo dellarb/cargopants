@@ -763,7 +763,11 @@ async function main() {
     await user.getByText("New name").waitFor();
     await user.getByText("Yes", { exact: true }).waitFor();
     await user.getByRole("button", { name: "Revoke tokens" }).click();
+    // The table is cleared and filled again after the revoke: read it only once refilled.
+    const refilled = page.waitForResponse((r) => r.request().method() === "GET" && /\/(users|accounts\/[^/?]+)\?page=/.test(r.url()));
     await modal.getByRole("button", { name: "Revoke tokens" }).click();
+    await refilled;
+    await user.waitFor();
     const actions = user.locator("td").last();
     for (const label of ["Edit", "Reset password", "Revoke tokens", "Delete"]) {
       assert.equal(await actions.getByRole("button", { name: label }).count(), 1, "user row offers " + label);
@@ -1438,7 +1442,29 @@ async function main() {
     assert.match(await row.innerText(), /Weekdays at 02:00/);
     assert.match(await row.innerText(), /3 per app/);
     await row.getByRole("button", { name: "Run now" }).click();
-    await page.locator(".toast.success").filter({ hasText: /1 backed up/ }).waitFor({ timeout: 60000 });
+    const notice = page.locator(".toast.success").filter({ hasText: /1 backed up/ });
+    await notice.waitFor({ timeout: 60000 });
+    // A notice never sits on a row's actions, and it can be dismissed.
+    const covered = await page.evaluate(() => {
+      const boxes = Array.from(document.querySelectorAll(".toast"), (t) => t.getBoundingClientRect());
+      return Array.from(document.querySelectorAll("td .button"), (b) => b.getBoundingClientRect())
+        .filter((b) => boxes.some((t) => b.left < t.right && b.right > t.left && b.top < t.bottom && b.bottom > t.top)).length;
+    });
+    assert.equal(covered, 0, "a notice covers a row's buttons");
+    await page.screenshot({ path: path.join(evidenceDir, "backup-notice.png") });
+    await notice.getByRole("button", { name: "Hide notice" }).click();
+    await notice.waitFor({ state: "detached" });
+    // The whole schedule table fits without sideways scrolling.
+    await row.getByText("Finished").or(row.locator(".last-result-head")).first().waitFor();
+    for (const width of [1920, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const over = await page.evaluate(() => {
+        const wrap = document.querySelector(".schedule-table").closest(".table-wrap");
+        const cells = Array.from(wrap.querySelectorAll("td, th"), (c) => c.scrollWidth - c.clientWidth);
+        return Math.max(wrap.scrollWidth - wrap.clientWidth, ...cells);
+      });
+      assert.ok(over <= 1, `the schedule table overflows by ${over}px at ${width}px`);
+    }
     const history = page.locator(".backup-table tbody tr").first();
     await history.waitFor();
     assert.match(await history.innerText(), /notes[\s\S]*Scheduled[\s\S]*Local ZIP[\s\S]*Nightly/);

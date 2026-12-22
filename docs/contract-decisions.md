@@ -1825,8 +1825,8 @@ does it.
 
 ### D48 — Notification delivery reliability: bounded retry, honest counters, standards-compliant mail
 
-A reliability fix for D41 delivery that changes no destination, no TLS
-setting and no trust behaviour.
+A reliability fix for D41 delivery that changes no destination and no TLS
+setting. The SMTP connection and message encoding are D125's.
 
 - **Retry classification.** Background delivery makes at most three attempts
   per channel (the first, then backoff delays of 1 s and 4 s), under the
@@ -1840,8 +1840,8 @@ setting and no trust behaviour.
   Receivers should tolerate duplicate effects.
   **Never retried:** permanent rejections (other HTTP codes, SMTP 5xx, TLS
   trust failures, malformed configuration) and **uncertain acceptance** — a
-  timeout, or a transport failure at or after the SMTP end-of-data
-  terminator, which is classified `Ambiguous` and reported as "delivery
+  timeout, or anything but the server's own refusal once the SMTP message is
+  being sent, which is classified `Ambiguous` and reported as "delivery
   outcome uncertain". Retrying those could deliver a message twice, so they
   are reported once and counted as failed. There is still no persistent queue
   and no silent fallback: a delivery that is not attempted is a counted drop.
@@ -1863,10 +1863,9 @@ setting and no trust behaviour.
   including when it also counts in `retry_succeeded`.
 - **Standards-compliant message shape.** The SMTP DATA payload is built by
   one function from the existing notification (no template engine, no shell):
-  a generated `Subject`, then `Date` (RFC 5322, always UTC, from the `time`
-  crate already used for timestamps), `Message-ID`, `MIME-Version: 1.0`,
-  `Content-Type: text/plain; charset=utf-8` and
-  `Content-Transfer-Encoding: 8bit`. The `Message-ID` is
+  a generated `Subject`, `Date` (RFC 5322, always UTC), `Message-ID`,
+  `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and a transfer
+  encoding that keeps the message ASCII. The `Message-ID` is
   `<timestamp>.<event>.<delivery-id>@<sender-domain>`, where the delivery id
   is random per delivery and therefore identical on every attempt of the same
   delivery, so a receiving server can deduplicate a retried message; its
@@ -1875,11 +1874,9 @@ setting and no trust behaviour.
   encoded as RFC 2047 `UTF-8` base64 encoded-words folded at character
   boundaries, so no multi-byte character is split and every encoded-word stays
   within 75 characters. CR/LF (and NUL) in any header or address field are
-  still refused — in either encoding path — before a socket is opened
-  (`Rejected("header injection refused")`), dot-stuffing and the 32 KiB DATA
-  bound are unchanged, and both the TLS modes (`starttls` still fails closed
-  when not advertised, `tls`, `none`) and the WebPKI trust configuration are
-  untouched.
+  refused before a socket is opened (`Rejected("header injection refused")`),
+  the message is at most 32 KiB, and `starttls` fails closed when the server
+  does not advertise it.
 - **Scope.** No new endpoint, no new setting, no change to `NotificationSettings`
   PATCH semantics, no durable queue, no new network destination, and no
   change to app egress (D35) or to the sandbox. All evidence is produced with
@@ -4305,3 +4302,13 @@ password and MFA policy decide), the refreshable token handed to the stock bundl
   memory limit and the machine's memory, less 512 MiB for the gateway, divided by 256 MiB, between
   1 and 256. The dashboard shows it beside **Max apps running**.
 - It is advice. There is still no cap unless the operator sets one.
+
+### D125 — One SMTP client (amends D41, D48)
+
+- Notification email uses `lettre`, the SMTP client the mail relay already uses (D108). The
+  platform's own SMTP, STARTTLS and header-encoding code is gone.
+- The commands are still sent one by one, because D48's retry rule depends on how far the
+  conversation got: before the message is sent, a dropped connection, a garbled reply or a 4xx
+  may be retried; afterwards only the server's own 4xx may.
+- Certificates are checked against the container's system store, as for the relay, instead of a
+  list compiled into the gateway. A private CA works through `SSL_CERT_FILE` for both.

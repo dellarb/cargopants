@@ -233,3 +233,4 @@ switching off disables them. Apps never hold the upstream credential: they send 
 forwards each message synchronously from that From address. Nothing is queued: while the upstream
 is down, apps' sends fail visibly. No port is published and no Compose change is needed. For an
 upstream with a private CA, mount the bundle and set `SSL_CERT_FILE` to it for the gateway container.
+Notification email trusts the same certificates (D125).

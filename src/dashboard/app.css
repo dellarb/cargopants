@@ -549,10 +549,10 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .backup-history-card .toolbar { margin: 0 0 0.5rem; }
 /* Schedules read as one grid: every column has a declared share, the actions and
    pills never wrap, and the long result line is a disclosure in its own column. */
-.schedule-table col.col-name { width: 8%; }
+.schedule-table col.col-name { width: 7%; }
 .schedule-table col.col-when { width: 13%; }
-.schedule-table col.col-apps { width: 10%; }
-.schedule-table col.col-contents { width: 14%; }
+.schedule-table col.col-apps { width: 9%; }
+.schedule-table col.col-contents { width: 16%; }
 .schedule-table col.col-keep { width: 8%; }
 .schedule-table col.col-enabled { width: 7%; }
 .schedule-table col.col-next { width: 13%; }
@@ -563,9 +563,12 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .schedule-table td:first-child, .schedule-table th:first-child { padding-left: 0; }
 .schedule-table td:last-child, .schedule-table th:last-child { padding-right: 0; }
 .schedule-table .schedule-when { display: grid; gap: 0.25rem; justify-items: start; white-space: nowrap; }
-.schedule-apps { overflow-wrap: anywhere; }
-.schedule-table .schedule-name, .schedule-table .schedule-keep, .schedule-table .schedule-enabled,
-.schedule-table .schedule-next, .schedule-table td.backup-contents { white-space: nowrap; }
+.schedule-apps { overflow-wrap: break-word; }
+.schedule-table .schedule-name, .schedule-table .schedule-keep, .schedule-table .schedule-enabled { white-space: nowrap; }
+/* These may take a second line, which every row has anyway, so the table fits at 1280px. */
+.schedule-table th, .schedule-table .schedule-next, .schedule-table td.backup-contents { white-space: normal; }
+.schedule-table th { vertical-align: bottom; }
+.schedule-table td.backup-contents .badge { margin: 0 0.3rem 0.25rem 0; }
 .schedule-actions { display: flex; flex-wrap: nowrap; gap: 0.35rem; justify-content: flex-end; }
 .schedule-actions .button { white-space: nowrap; }
 .schedule-table th:last-child { text-align: right; }
@@ -919,15 +922,24 @@ details.card > div > p:first-child { margin-top: 0; }
 .details-box pre { flex: 1; min-width: 0; }
 .details-copy { flex: none; margin-top: 0.5rem; }
 .toasts {
-  position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 60;
+  position: fixed; left: 1.25rem; bottom: 1.25rem; z-index: 60; pointer-events: none;
   display: grid; gap: 0.5rem; width: min(24rem, calc(100vw - 2rem));
 }
+/* A notice sits away from the row actions on the right, lets clicks through,
+   and leaves room below the page so the last row can be scrolled clear of it. */
+body:has(.toast) .page { padding-bottom: 14rem; }
 .toast {
   display: flex; gap: 0.65rem; align-items: flex-start;
   background: var(--panel); border: 1px solid var(--line);
   border-radius: 10px; box-shadow: var(--shadow-pop); padding: 0.75rem 1rem;
   font-size: 0.875rem; animation: toast-in 0.35s var(--ease-out);
 }
+.toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast-close {
+  flex: none; pointer-events: auto; cursor: pointer; border: 0; background: none; color: var(--muted);
+  font-size: 1.125rem; line-height: 1; padding: 0.15rem 0.3rem; margin: -0.05rem -0.4rem 0 0; border-radius: 4px;
+}
+.toast-close:hover { color: var(--ink); }
 .toast::before {
   content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; margin-top: 0.4rem; flex: none;
   background: var(--accent);

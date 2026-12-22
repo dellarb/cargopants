@@ -20,7 +20,6 @@ use crate::{
     platform::Platform,
 };
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -33,11 +32,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
-    sync::{Mutex, Semaphore, mpsc},
-};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 
 pub const QUEUE: usize = 256;
 const CONCURRENCY: usize = 4;
@@ -1558,7 +1553,8 @@ fn http_err(e: &reqwest::Error) -> DeliveryError {
 
 pub struct RealTransport {
     http: reqwest::Client,
-    extra_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+    /// Test CAs; production trusts the system store (D125).
+    extra_roots: Vec<lettre::transport::smtp::client::Certificate>,
 }
 
 impl RealTransport {
@@ -1580,26 +1576,10 @@ impl RealTransport {
     #[cfg(test)]
     fn with_extra_roots(
         mut self,
-        roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+        roots: Vec<lettre::transport::smtp::client::Certificate>,
     ) -> RealTransport {
         self.extra_roots = roots;
         self
-    }
-
-    fn smtp_config(&self) -> Result<Arc<rustls::ClientConfig>, DeliveryError> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        for der in &self.extra_roots {
-            let _ = roots.add(der.clone());
-        }
-        let cfg = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|_| DeliveryError::Tls)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Ok(Arc::new(cfg))
     }
 
     async fn post_json(
@@ -1758,152 +1738,6 @@ impl Transport for RealTransport {
 
 // ------------------------------------------------------------------ SMTP
 
-trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
-
-struct SmtpConn {
-    // `None` only momentarily inside the STARTTLS upgrade.
-    stream: Option<Box<dyn IoStream>>,
-}
-
-impl SmtpConn {
-    async fn write_all(&mut self, bytes: &[u8]) -> Result<(), DeliveryError> {
-        match self.stream.as_mut() {
-            Some(s) => s.write_all(bytes).await.map_err(|_| DeliveryError::Connect),
-            None => Err(DeliveryError::Connect),
-        }
-    }
-
-    async fn read_line(&mut self) -> Result<String, DeliveryError> {
-        let mut buf = Vec::new();
-        loop {
-            let mut byte = [0u8; 1];
-            let n = match self.stream.as_mut() {
-                Some(s) => s
-                    .read(&mut byte)
-                    .await
-                    .map_err(|_| DeliveryError::Connect)?,
-                None => return Err(DeliveryError::Connect),
-            };
-            if n == 0 {
-                return Err(DeliveryError::Connect);
-            }
-            buf.push(byte[0]);
-            if byte[0] == b'\n' {
-                break;
-            }
-            if buf.len() > 8192 {
-                return Err(DeliveryError::rejected("oversize server reply"));
-            }
-        }
-        Ok(String::from_utf8_lossy(&buf)
-            .trim_end_matches(['\r', '\n'])
-            .to_string())
-    }
-
-    async fn read_reply(&mut self) -> Result<(u16, Vec<String>), DeliveryError> {
-        let mut lines = Vec::new();
-        loop {
-            let line = self.read_line().await?;
-            if line.len() < 3 || !line.as_bytes()[..3].iter().all(|b| b.is_ascii_digit()) {
-                return Err(DeliveryError::rejected("malformed server reply"));
-            }
-            let code: u16 = line[..3]
-                .parse()
-                .map_err(|_| DeliveryError::rejected("malformed server reply"))?;
-            let last = line.len() == 3 || line.as_bytes()[3] == b' ';
-            let cont = line.len() > 3 && line.as_bytes()[3] == b'-';
-            lines.push(line);
-            if last {
-                return Ok((code, lines));
-            }
-            if !cont || lines.len() > 100 {
-                return Err(DeliveryError::rejected("malformed server reply"));
-            }
-        }
-    }
-
-    async fn expect(&mut self, want: &[u16]) -> Result<Vec<String>, DeliveryError> {
-        let (code, lines) = self.read_reply().await?;
-        if want.contains(&code) {
-            Ok(lines)
-        } else {
-            // D48: a 4xx reply is a transient rejection (nothing accepted);
-            // every other unexpected code is permanent for this attempt.
-            Err(DeliveryError::smtp_reply(code))
-        }
-    }
-
-    async fn cmd(&mut self, line: &str, want: &[u16]) -> Result<Vec<String>, DeliveryError> {
-        self.write_all(format!("{line}\r\n").as_bytes()).await?;
-        self.expect(want).await
-    }
-
-    async fn ehlo(&mut self) -> Result<Vec<String>, DeliveryError> {
-        self.cmd("EHLO platform.local", &[250]).await
-    }
-
-    async fn upgrade(
-        &mut self,
-        transport: &RealTransport,
-        server_name: rustls::pki_types::ServerName<'static>,
-    ) -> Result<(), DeliveryError> {
-        let connector = tokio_rustls::TlsConnector::from(transport.smtp_config()?);
-        let stream = self.stream.take().ok_or(DeliveryError::Connect)?;
-        let tls = connector
-            .connect(server_name, stream)
-            .await
-            .map_err(|_| DeliveryError::Tls)?;
-        self.stream = Some(Box::new(tls));
-        Ok(())
-    }
-}
-
-fn smtp_server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, DeliveryError> {
-    use rustls::pki_types::{DnsName, IpAddr as PkiIp, ServerName};
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(ServerName::IpAddress(match ip {
-            IpAddr::V4(v4) => PkiIp::V4(v4.into()),
-            IpAddr::V6(v6) => PkiIp::V6(v6.into()),
-        }));
-    }
-    DnsName::try_from(host.to_string())
-        .map(ServerName::from)
-        .map_err(|_| DeliveryError::rejected("invalid smtp host"))
-}
-
-fn auth_mechanisms(ehlo_lines: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in ehlo_lines {
-        let text = line.get(4..).unwrap_or(line).trim_start_matches('-');
-        let upper = text.to_ascii_uppercase();
-        if let Some(rest) = upper.strip_prefix("AUTH") {
-            let rest = rest.trim_start_matches(['=', ' ']);
-            out.extend(rest.split_whitespace().map(str::to_string));
-        }
-    }
-    out
-}
-
-/// RFC 5322 `Date` header value for an instant (D48): `Mon, 05 Jan 2026
-/// 12:34:56 +0000`. Always UTC, computed with the existing `time` crate.
-fn smtp_date(t: time::OffsetDateTime) -> String {
-    let t = t.to_offset(time::UtcOffset::UTC);
-    let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        [t.weekday().number_days_from_sunday() as usize];
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][(t.month() as u8).max(1) as usize - 1];
-    format!(
-        "{weekday}, {:02} {month} {:04} {:02}:{:02}:{:02} +0000",
-        t.day(),
-        t.year(),
-        t.hour(),
-        t.minute(),
-        t.second(),
-    )
-}
-
 /// A stable per-delivery `Message-ID` (D48): derived from the delivery's
 /// random id, the event and the delivery timestamp, so every attempt of the
 /// same delivery presents the same id and a receiving server can deduplicate
@@ -1917,167 +1751,180 @@ fn message_id(n: &Notification, id: u64, domain: Option<&str>) -> String {
     format!("<{stamp}.{}.{id}@{domain}>", n.event.as_str())
 }
 
-/// Encode one header value (D48). Pure ASCII without `?` passes through;
-/// anything else becomes RFC 2047 encoded-words over UTF-8 bytes, split on
-/// character boundaries so every word stays within the 75-character limit
-/// and never splits a multi-byte sequence. CR/LF or other control characters
-/// are refused outright: a header value may never start a new line.
-fn header_value(s: &str) -> Result<String, DeliveryError> {
-    if s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return Err(DeliveryError::rejected("header injection refused"));
-    }
-    if s.is_ascii() && !s.contains('?') {
-        return Ok(s.to_string());
-    }
-    // 75 chars total: "=?UTF-8?B?" (10) + base64 + "?=" (2) => 63 data chars
-    // => 45 bytes per word (multiple of 3, so no internal padding).
-    const CHUNK: usize = 45;
-    let mut words = Vec::new();
-    let mut buf = String::new();
-    let mut len = 0usize;
-    for ch in s.chars() {
-        let n = ch.len_utf8();
-        if len + n > CHUNK && !buf.is_empty() {
-            words.push(std::mem::take(&mut buf));
-            len = 0;
-        }
-        buf.push(ch);
-        len += n;
-    }
-    if !buf.is_empty() {
-        words.push(buf);
-    }
-    Ok(words
-        .iter()
-        .map(|w| format!("=?UTF-8?B?{}?=", B64.encode(w.as_bytes())))
-        .collect::<Vec<_>>()
-        .join("\r\n "))
-}
-
-fn header_value_or_invalid(s: &str) -> Result<String, DeliveryError> {
-    header_value(s).map_err(|_| DeliveryError::rejected("header injection refused"))
-}
-
-/// Build the SMTP DATA payload (headers, blank line, dot-stuffed body, and
-/// the terminating line) for one notification (D48). `Date` and a stable
-/// `Message-ID` are added, the body is sent as UTF-8, and the subject is
-/// RFC 2047-encoded when it is not plain ASCII. Header/address fields still
-/// refuse CR/LF (header injection) before anything touches the network, and
-/// the whole payload stays under `MAX_SMTP_DATA`.
+/// Build the message for one notification (D48, D125). `Date` and a stable
+/// `Message-ID` are set here; header and body encoding are lettre's. A CR, LF
+/// or NUL in a header or address field is refused before anything touches the
+/// network, and the whole message stays under `MAX_SMTP_DATA`.
 fn smtp_message(
     cfg: &SmtpCfg,
     n: &Notification,
     now: time::OffsetDateTime,
-) -> Result<String, DeliveryError> {
-    let subject = header_value_or_invalid(&n.title())?;
-    let mut headerish = [cfg.from.as_str()]
+) -> Result<lettre::Message, DeliveryError> {
+    use lettre::message::{Mailbox, header::ContentType};
+    let subject = n.title();
+    let mut headerish = [cfg.from.as_str(), cfg.username.as_str(), subject.as_str()]
         .into_iter()
-        .chain(cfg.to.iter().map(String::as_str))
-        .chain(std::iter::once(cfg.username.as_str()));
-    if headerish.any(|s| s.contains(['\r', '\n'])) {
+        .chain(cfg.to.iter().map(String::as_str));
+    if headerish.any(|s| s.contains(['\r', '\n', '\0'])) {
         return Err(DeliveryError::rejected("header injection refused"));
     }
-    let normalized = n.body_text().replace("\r\n", "\n").replace('\r', "\n");
-    let stuffed: Vec<String> = normalized
-        .split('\n')
-        .map(|line| {
-            if line.starts_with('.') {
-                format!(".{line}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    let data = format!(
-        "From: {}\r\nTo: {}\r\nSubject: {subject}\r\nDate: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{}",
-        cfg.from,
-        cfg.to.join(", "),
-        smtp_date(now),
-        message_id(n, n.id, sender_domain_of(cfg).as_deref()),
-        stuffed.join("\r\n"),
-    );
-    if data.len() > MAX_SMTP_DATA {
+    let mailbox = |address: &str, why: &str| {
+        address
+            .parse()
+            .map(|a| Mailbox::new(None, a))
+            .map_err(|_| DeliveryError::rejected(why))
+    };
+    let mut builder = lettre::Message::builder()
+        .from(mailbox(&cfg.from, "invalid sender address")?)
+        .subject(subject.as_str())
+        .date(now.into())
+        .message_id(Some(message_id(n, n.id, sender_domain_of(cfg).as_deref())))
+        .header(ContentType::TEXT_PLAIN);
+    for to in &cfg.to {
+        builder = builder.to(mailbox(to, "invalid recipient address")?);
+    }
+    let message = builder
+        .body(n.body_text())
+        .map_err(|_| DeliveryError::rejected("message could not be built"))?;
+    if message.formatted().len() > MAX_SMTP_DATA {
         return Err(DeliveryError::rejected("payload too large"));
     }
-    Ok(data)
+    Ok(message)
+}
+
+/// An SMTP failure before the message was handed over (D48): nothing was
+/// accepted, so only the reply code or the kind of failure decides a retry.
+fn smtp_err(e: lettre::transport::smtp::Error) -> DeliveryError {
+    if let Some(code) = e.status() {
+        return DeliveryError::smtp_reply(code.into());
+    }
+    // lettre reports a hang-up between commands this way as well.
+    if e.is_response() {
+        return DeliveryError::transient("incomplete or malformed server reply");
+    }
+    if e.is_client() {
+        return DeliveryError::rejected("the server lacks a required SMTP feature");
+    }
+    // An implicit-TLS handshake reports its failure as an I/O error of this kind.
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::InvalidData
+        {
+            return DeliveryError::Tls;
+        }
+        source = cause.source();
+    }
+    if e.is_tls() {
+        DeliveryError::Tls
+    } else {
+        DeliveryError::Connect
+    }
 }
 
 impl RealTransport {
+    fn smtp_tls(
+        &self,
+        host: &str,
+    ) -> Result<lettre::transport::smtp::client::TlsParameters, DeliveryError> {
+        let mut builder = lettre::transport::smtp::client::TlsParameters::builder(host.to_string());
+        for root in &self.extra_roots {
+            builder = builder.add_root_certificate(root.clone());
+        }
+        builder.build().map_err(|_| DeliveryError::Tls)
+    }
+
+    /// One submission over lettre's connection (D125). The commands are issued
+    /// one by one rather than through its `send`, because the retry rule
+    /// (D48) depends on whether the message itself had been handed over.
     async fn smtp_send(&self, cfg: &SmtpCfg, msg: &Notification) -> Result<(), DeliveryError> {
+        use lettre::transport::smtp::{
+            authentication::{Credentials, Mechanism},
+            client::AsyncSmtpConnection,
+            commands::{Data, Mail, Rcpt},
+            extension::{ClientId, Extension, MailParameter},
+            response::Severity,
+        };
         if cfg.from.is_empty() || cfg.to.is_empty() {
             return Err(DeliveryError::NotConfigured);
         }
-        let data = smtp_message(cfg, msg, db::now())?;
-        let server_name = smtp_server_name(&cfg.host)?;
-        let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port))
-            .await
-            .map_err(|_| DeliveryError::Connect)?;
-        let mut conn = SmtpConn {
-            stream: Some(Box::new(tcp)),
+        let message = smtp_message(cfg, msg, db::now())?;
+        let hello = ClientId::Domain("platform.local".into());
+        let implicit = match cfg.tls {
+            TlsMode::Tls => Some(self.smtp_tls(&cfg.host)?),
+            TlsMode::StartTls | TlsMode::None => None,
         };
-        // Implicit TLS wraps before any SMTP bytes; the other modes speak
-        // plaintext first and expect the server greeting.
-        let mut ehlo = if cfg.tls == TlsMode::Tls {
-            conn.upgrade(self, server_name.clone()).await?;
-            conn.expect(&[220]).await?;
-            conn.ehlo().await?
-        } else {
-            conn.expect(&[220]).await?;
-            conn.ehlo().await?
-        };
-        match cfg.tls {
-            TlsMode::Tls => {}
-            TlsMode::None => {}
-            TlsMode::StartTls => {
-                if !ehlo
-                    .iter()
-                    .any(|l| l.to_ascii_uppercase().contains("STARTTLS"))
-                {
-                    return Err(DeliveryError::rejected(
-                        "server does not advertise STARTTLS",
-                    ));
-                }
-                conn.cmd("STARTTLS", &[220]).await?;
-                conn.upgrade(self, server_name).await?;
-                ehlo = conn.ehlo().await?;
-            }
-        }
-        if !cfg.username.is_empty() {
-            let mechs = auth_mechanisms(&ehlo);
-            if mechs.iter().any(|m| m == "LOGIN") {
-                conn.cmd("AUTH LOGIN", &[334]).await?;
-                conn.cmd(&B64.encode(cfg.username.as_bytes()), &[334])
-                    .await?;
-                conn.cmd(&B64.encode(cfg.password.as_bytes()), &[235])
-                    .await?;
-            } else if mechs.iter().any(|m| m == "PLAIN") {
-                let token = B64.encode(format!("\0{}\0{}", cfg.username, cfg.password));
-                conn.cmd(&format!("AUTH PLAIN {token}"), &[235]).await?;
-            } else {
+        let mut conn = AsyncSmtpConnection::connect_tokio1(
+            (cfg.host.as_str(), cfg.port),
+            None, // the caller bounds the whole attempt
+            &hello,
+            implicit,
+            None,
+        )
+        .await
+        .map_err(smtp_err)?;
+        if cfg.tls == TlsMode::StartTls {
+            if !conn.can_starttls() {
                 return Err(DeliveryError::rejected(
-                    "server does not offer AUTH LOGIN or PLAIN",
+                    "server does not advertise STARTTLS",
                 ));
             }
+            conn.starttls(self.smtp_tls(&cfg.host)?, &hello)
+                .await
+                .map_err(|e| match smtp_err(e) {
+                    DeliveryError::Connect => DeliveryError::Tls,
+                    other => other,
+                })?;
         }
-        conn.cmd(&format!("MAIL FROM:<{}>", cfg.from), &[250])
-            .await?;
-        for rcpt in &cfg.to {
-            conn.cmd(&format!("RCPT TO:<{rcpt}>"), &[250, 251]).await?;
+        if !cfg.username.is_empty() {
+            let credentials = Credentials::new(cfg.username.clone(), cfg.password.clone());
+            conn.auth(&[Mechanism::Login, Mechanism::Plain], &credentials)
+                .await
+                .map_err(|e| {
+                    if e.is_client() {
+                        DeliveryError::rejected("server does not offer AUTH LOGIN or PLAIN")
+                    } else {
+                        smtp_err(e)
+                    }
+                })?;
         }
-        conn.cmd("DATA", &[354]).await?;
-        conn.write_all(data.as_bytes()).await?;
-        // D48: from here the server may already have accepted the message, so
-        // a transport failure or timeout is `Ambiguous` (never retried) rather
-        // than a plain connection error. Only an explicit 4xx reply counts as
-        // a transient, non-accepted outcome.
-        conn.write_all(b"\r\n.\r\n")
+        let envelope = message.envelope();
+        let mut options = Vec::new();
+        if !cfg.from.is_ascii() || cfg.to.iter().any(|a| !a.is_ascii()) {
+            if !conn.server_info().supports_feature(Extension::SmtpUtfEight) {
+                return Err(DeliveryError::rejected(
+                    "server does not accept international addresses",
+                ));
+            }
+            options.push(MailParameter::SmtpUtfEight);
+        }
+        conn.command(Mail::new(envelope.from().cloned(), options))
             .await
-            .map_err(|_| DeliveryError::Ambiguous)?;
-        conn.expect(&[250]).await.map_err(|e| match e {
-            DeliveryError::Connect => DeliveryError::Ambiguous,
-            other => other,
-        })?;
-        let _ = conn.write_all(b"QUIT\r\n").await;
+            .map_err(smtp_err)?;
+        for to in envelope.to() {
+            conn.command(Rcpt::new(to.clone(), vec![]))
+                .await
+                .map_err(smtp_err)?;
+        }
+        let ready = conn.command(Data).await.map_err(smtp_err)?;
+        if ready.code().severity != Severity::PositiveIntermediate {
+            return Err(DeliveryError::rejected("malformed server reply"));
+        }
+        // D48: from here the server may already have accepted the message.
+        // Only its own negative reply says otherwise; anything else is
+        // `Ambiguous` and never retried.
+        let done = conn
+            .message(&message.formatted())
+            .await
+            .map_err(|e| match e.status() {
+                Some(code) => DeliveryError::smtp_reply(code.into()),
+                None => DeliveryError::Ambiguous,
+            })?;
+        if done.code().severity != Severity::PositiveCompletion {
+            return Err(DeliveryError::Ambiguous);
+        }
+        // Accepted. The goodbye is a courtesy and must not turn into a failure.
+        let _ = tokio::time::timeout(Duration::from_secs(1), conn.quit()).await;
         Ok(())
     }
 }
@@ -2553,6 +2400,7 @@ impl Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
     const MARKER_TOKEN: &str = concat!("123456789:AA", "markerTokenForUnitTestsOnly123456");
     const MARKER_PASS: &str = "marker-smtp-password-1";
@@ -3214,6 +3062,10 @@ mod tests {
 
     // ---------------------------------------------------------- D48 message shape
 
+    fn smtp_text(cfg: &SmtpCfg, n: &Notification, at: time::OffsetDateTime) -> String {
+        String::from_utf8(smtp_message(cfg, n, at).unwrap().formatted()).unwrap()
+    }
+
     #[test]
     fn smtp_message_carries_date_utf8_subject_and_a_stable_message_id() {
         let cfg = smtp_cfg(25, TlsMode::None);
@@ -3226,7 +3078,7 @@ mod tests {
         )
         .unwrap();
         let at = db::parse_time("2026-01-05T12:34:56Z").unwrap();
-        let data = smtp_message(&cfg, &n, at).unwrap();
+        let data = smtp_text(&cfg, &n, at);
         // A well-formed RFC 5322 Date, always UTC.
         assert!(
             data.contains("\r\nDate: Mon, 05 Jan 2026 12:34:56 +0000\r\n"),
@@ -3238,7 +3090,8 @@ mod tests {
             .split("\r\n")
             .find(|l| l.starts_with("Subject: "))
             .expect("subject header");
-        assert!(subject.starts_with("Subject: =?UTF-8?B?"), "{subject}");
+        assert!(subject.contains("=?utf-8?b?"), "{subject}");
+        assert!(data.is_ascii(), "{data}");
         // A stable Message-ID for this delivery: stable, and never derived from
         // a destination address.
         let id_line = data
@@ -3255,14 +3108,14 @@ mod tests {
             "{data}"
         );
         // Rebuilding the same delivery yields the same Message-ID.
-        let again = smtp_message(&cfg, &n, at).unwrap();
+        let again = smtp_text(&cfg, &n, at);
         assert_eq!(
             again.split("\r\n").find(|l| l.starts_with("Message-ID: ")),
             Some(id_line)
         );
         // Different deliveries get different ids.
         let other = Notification::from_event(&app, Event::Crashed, "x", &json!({})).unwrap();
-        let other_data = smtp_message(&cfg, &other, at).unwrap();
+        let other_data = smtp_text(&cfg, &other, at);
         assert_ne!(
             other_data
                 .split("\r\n")
@@ -3272,39 +3125,28 @@ mod tests {
     }
 
     #[test]
-    fn header_encoding_refuses_injection_and_splits_on_char_boundaries() {
-        // CR/LF (and NUL) never reach a header, in either encoding path.
-        for bad in ["a\r\nb", "a\nb", "a\u{0}b", "\u{e9}\r\nBcc: x@example.test"] {
-            assert!(header_value(bad).is_err(), "{bad:?} must be refused");
+    fn a_long_non_ascii_subject_folds_on_character_boundaries() {
+        use base64::{Engine, engine::general_purpose::STANDARD as B64};
+        let app = "gr\u{fc}\u{df}e-".repeat(20) + "\u{1f600}\u{1f600}";
+        let n = Notification::from_event(&app, Event::Crashed, "boom", &json!({})).unwrap();
+        let at = db::parse_time("2026-01-05T12:34:56Z").unwrap();
+        let data = smtp_text(&smtp_cfg(25, TlsMode::None), &n, at);
+        let from = data.find("Subject: ").unwrap() + "Subject: ".len();
+        let mut folded = String::new();
+        for (i, line) in data[from..].split("\r\n").enumerate() {
+            if i > 0 && !line.starts_with(' ') {
+                break;
+            }
+            folded.push_str(line);
         }
-        // Plain ASCII passes through unchanged; a '?' triggers encoding.
-        assert_eq!(
-            header_value("notification: crash (notes)").unwrap(),
-            "notification: crash (notes)"
-        );
-        assert!(header_value("a?b").unwrap().starts_with("=?UTF-8?B?"));
-        // A long non-ASCII value becomes several encoded-words, each within
-        // 75 characters and never splitting a multi-byte character.
-        let long = "gr\u{00fc}\u{00df}e ".repeat(20) + "\u{1f600}\u{1f600}";
-        let encoded = header_value(&long).unwrap();
-        for word in encoded.split("\r\n ") {
-            assert!(word.len() <= 75, "word too long: {}", word.len());
-            assert!(
-                word.starts_with("=?UTF-8?B?") && word.ends_with("?="),
-                "{word}"
-            );
-            let b64 = &word[10..word.len() - 2];
-            let bytes = B64.decode(b64).unwrap();
-            assert!(std::str::from_utf8(&bytes).is_ok(), "split a character");
+        let mut decoded = String::new();
+        for word in folded.split(' ').filter(|w| w.starts_with("=?")) {
+            assert!(word.len() <= 75, "word too long: {word}");
+            let b64 = word.strip_prefix("=?utf-8?b?").unwrap();
+            let bytes = B64.decode(b64.strip_suffix("?=").unwrap()).unwrap();
+            decoded.push_str(std::str::from_utf8(&bytes).expect("split a character"));
         }
-        let decoded: String = encoded
-            .split("\r\n ")
-            .map(|w| {
-                let bytes = B64.decode(&w[10..w.len() - 2]).unwrap();
-                String::from_utf8(bytes).unwrap()
-            })
-            .collect();
-        assert_eq!(decoded, long);
+        assert!(decoded.contains(&app), "{decoded}");
     }
 
     #[test]
@@ -3318,6 +3160,167 @@ mod tests {
             err.to_string().contains("header injection refused"),
             "{err}"
         );
+        let cfg = smtp_cfg(25, TlsMode::None);
+        for bad in ["a\r\nb", "a\nb", "a\u{0}b", "\u{e9}\r\nBcc: x@example.test"] {
+            let mut n = Notification::from_event("notes", Event::Crashed, "x", &json!({})).unwrap();
+            n.app = Some(bad.into());
+            assert!(smtp_message(&cfg, &n, db::now()).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Accept one connection, answer each command from `reply` (`None` hangs
+    /// up), and return what `send_smtp` made of it.
+    async fn smtp_scripted(
+        tls: TlsMode,
+        reply: impl Fn(&str) -> Option<&'static str> + Send + 'static,
+    ) -> DeliveryError {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            if sock.write_all(b"220 mock\r\n").await.is_err() {
+                return;
+            }
+            let mut data = false;
+            loop {
+                let line = smtp_line(&mut sock).await;
+                if data && line != "." {
+                    continue;
+                }
+                data = line == "DATA";
+                let Some(text) = reply(&line) else { return };
+                if sock.write_all(text.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let n = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
+        RealTransport::new()
+            .unwrap()
+            .send_smtp(&smtp_cfg(port, tls), &n)
+            .await
+            .unwrap_err()
+    }
+
+    /// D48: what may be retried is decided by whether the message could have
+    /// been accepted, at every step of the conversation.
+    #[tokio::test]
+    async fn smtp_failures_are_retried_only_when_nothing_was_accepted() {
+        fn ok(line: &str) -> Option<&'static str> {
+            Some(match line {
+                l if l.starts_with("EHLO") => "250-mock\r\n250 AUTH PLAIN\r\n",
+                l if l.starts_with("AUTH") => "235 ok\r\n",
+                "DATA" => "354 go\r\n",
+                _ => "250 ok\r\n",
+            })
+        }
+        type Reply = fn(&str) -> Option<&'static str>;
+        let cases: [(&str, Reply, bool); 8] = [
+            (
+                "drop at MAIL",
+                |l| if l.starts_with("MAIL") { None } else { ok(l) },
+                true,
+            ),
+            (
+                "451 at RCPT",
+                |l| {
+                    if l.starts_with("RCPT") {
+                        Some("451 later\r\n")
+                    } else {
+                        ok(l)
+                    }
+                },
+                true,
+            ),
+            (
+                "550 at RCPT",
+                |l| {
+                    if l.starts_with("RCPT") {
+                        Some("550 no\r\n")
+                    } else {
+                        ok(l)
+                    }
+                },
+                false,
+            ),
+            (
+                "535 at AUTH",
+                |l| {
+                    if l.starts_with("AUTH") {
+                        Some("535 no\r\n")
+                    } else {
+                        ok(l)
+                    }
+                },
+                false,
+            ),
+            (
+                "451 after the message",
+                |l| {
+                    if l == "." {
+                        Some("451 later\r\n")
+                    } else {
+                        ok(l)
+                    }
+                },
+                true,
+            ),
+            (
+                "554 after the message",
+                |l| if l == "." { Some("554 no\r\n") } else { ok(l) },
+                false,
+            ),
+            (
+                "drop after the message",
+                |l| if l == "." { None } else { ok(l) },
+                false,
+            ),
+            (
+                "garbage after the message",
+                |l| if l == "." { Some("what\r\n") } else { ok(l) },
+                false,
+            ),
+        ];
+        for (name, reply, retry) in cases {
+            let err = smtp_scripted(TlsMode::None, reply).await;
+            assert_eq!(err.retryable(), retry, "{name}: {err:?}");
+            let uncertain = name.starts_with("drop after") || name.starts_with("garbage");
+            assert_eq!(
+                err == DeliveryError::Ambiguous,
+                uncertain,
+                "{name}: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn smtp_untrusted_certificate_is_a_tls_failure() {
+        for tls in [TlsMode::Tls, TlsMode::StartTls] {
+            let (_, server_cfg) = test_pki();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                if tls == TlsMode::StartTls {
+                    sock.write_all(b"220 mock\r\n").await.unwrap();
+                    smtp_line(&mut sock).await;
+                    sock.write_all(b"250-mock\r\n250 STARTTLS\r\n")
+                        .await
+                        .unwrap();
+                    smtp_line(&mut sock).await;
+                    sock.write_all(b"220 go\r\n").await.unwrap();
+                }
+                let _ = acceptor.accept(sock).await;
+            });
+            let n = Notification::from_event("notes", Event::Crashed, "x", &json!({})).unwrap();
+            let err = RealTransport::new()
+                .unwrap()
+                .send_smtp(&smtp_cfg(port, tls), &n)
+                .await
+                .unwrap_err();
+            assert_eq!(err, DeliveryError::Tls);
+        }
     }
 
     #[tokio::test]
@@ -3344,7 +3347,7 @@ mod tests {
         let text = seen.join("\n");
         assert!(text.contains("Date: "), "{text}");
         assert!(text.contains("Message-ID: <"), "{text}");
-        assert!(text.contains("=?UTF-8?B?"), "encoded subject: {text}");
+        assert!(text.contains("=?utf-8?b?"), "encoded subject: {text}");
     }
 
     #[tokio::test]
@@ -3368,7 +3371,7 @@ mod tests {
     // ------------------------------------------------------------ TLS SMTP mocks
 
     fn test_pki() -> (
-        Vec<rustls::pki_types::CertificateDer<'static>>,
+        Vec<lettre::transport::smtp::client::Certificate>,
         Arc<rustls::ServerConfig>,
     ) {
         use rcgen::{CertificateParams, IsCa, KeyPair, PKCS_ED25519};
@@ -3389,7 +3392,8 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![srv.der().clone()], key)
             .unwrap();
-        (vec![ca.der().clone()], Arc::new(cfg))
+        let root = lettre::transport::smtp::client::Certificate::from_der(ca.der().to_vec());
+        (vec![root.unwrap()], Arc::new(cfg))
     }
 
     #[tokio::test]

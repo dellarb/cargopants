@@ -3,7 +3,7 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D121)
+## V1 candidate (decisions D1–D125)
 
 - **One key and one Compose file (D122).** `MANAGEMENT_KEY` replaces `BOOTSTRAP_KEY`, and
   `compose.yaml` replaces `compose.production.yaml`. **When upgrading:** rename `BOOTSTRAP_KEY` to
@@ -20,6 +20,11 @@ product name is a working title (see `docs/naming.md`).
   the host 1,024 (was 128); beyond that a request waits up to 5 s before `503 capacity` with
   `Retry-After`. Downloads longer than `PLATFORM_EXEC_TIMEOUT` work as long as data keeps moving.
   A single file may be 64 GiB (was 2 GiB).
+- **One email client (D125).** Notification email uses the same client as the mail relay, with the
+  same retry rule. It now trusts the system's certificates, so a private CA works through
+  `SSL_CERT_FILE`.
+- **Dashboard.** Notices sit bottom left, can be closed and never cover a row's buttons. The
+  schedule table fits at 1280 px.
 
 - **Host log (D120).** A **Logs** page in the dashboard's top bar (and `GET`/`DELETE
   /api/v1/host/logs`) records host-level events: start and stop, sign-ins, key, app and settings
@@ -52,7 +57,7 @@ product name is a working title (see `docs/naming.md`).
 
 - **Managed PocketBase access per app (D110).** Host Settings → Application defaults has a
   Managed PocketBase access default (on), copied into each new app, which can be created with
-  access off (stock PocketBase, no the platform account). App Settings shows the state and, for a host,
+  access off (stock PocketBase, no managed account). App Settings shows the state and, for a host,
   Create or Remove managed access; removal ends one-click admin, host mail and the account only
   and keeps human superusers, data and settings encryption. Users, data, settings and email
   controls stay visible and disabled while off, and the API answers `409 managed_access_disabled`.

@@ -353,9 +353,11 @@
   }
 
   function toast(kind, text) {
-    var node = el("div", { class: "toast " + kind }, text);
+    var close = el("button", { type: "button", class: "toast-close", "aria-label": "Hide notice" }, "×");
+    var node = el("div", { class: "toast " + kind }, el("span", { class: "toast-text" }, text), close);
+    close.addEventListener("click", function () { node.remove(); });
     // Cap the stack so a burst of confirmations cannot bury the page.
-    while (toastsEl.children.length > 3) toastsEl.removeChild(toastsEl.firstChild);
+    while (toastsEl.children.length > 2) toastsEl.removeChild(toastsEl.firstChild);
     toastsEl.appendChild(node);
     setTimeout(function () {
       if (node.parentNode) node.parentNode.removeChild(node);
