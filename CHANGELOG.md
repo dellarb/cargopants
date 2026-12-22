@@ -5,6 +5,8 @@ product name is a working title (see `docs/naming.md`).
 
 ## V1 candidate (decisions D1–D121)
 
+- **Releases wait for every test.** Publishing an image now needs the complete suite, including the
+  slow tests and the install rehearsals. Every push runs all fast end-to-end groups.
 - **Limits sized for real traffic (D121).** An app serves up to 128 requests at once (was 16) and
   the host 1,024 (was 128); beyond that a request waits up to 5 s before `503 capacity` with
   `Retry-After`. Downloads longer than `PLATFORM_EXEC_TIMEOUT` work as long as data keeps moving.

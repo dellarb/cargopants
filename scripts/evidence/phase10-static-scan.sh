@@ -37,9 +37,13 @@ must_find src/lifecycle.rs '\.env_clear\(\)' 'worker env cleared'
 
 # Managed identity fields (password/next/settings_key) stay inside delegated.rs.
 for f in src/lifecycle.rs src/portability.rs src/db.rs src/api.rs; do
-  must_not "$f" 'identity\.(password|next|settings_key)|Identity \{' 'managed identity field access outside delegated.rs'
-  must_not "$f" 'INSERT (OR [A-Z]+ )?INTO delegated_admin' 'delegated_admin insert outside delegated.rs'
+  must_not "$f" 'identity\.(password|next|settings_key)|(^|[^[:alnum:]_])Identity \{' 'managed identity field access outside delegated.rs'
+  # db.rs has one insert of its own: a rollback puts back the sealed bytes it saved, unread.
+  [ "$f" = src/db.rs ] || must_not "$f" 'INSERT (OR [A-Z]+ )?INTO delegated_admin' 'delegated_admin insert outside delegated.rs'
 done
+must_find src/db.rs 'let sealed = b64\(\)\.decode\(&i\.sealed\)' 'stored identity restored as sealed bytes'
+inserts=$(grep -cE 'INTO delegated_admin' src/db.rs)
+if [ "$inserts" != 1 ]; then echo "HIT $inserts delegated_admin inserts in src/db.rs, expected the sealed restore only"; hits=1; fi
 # The sealed column is written only by delegated.rs.
 must_not src/delegated.rs 'INSERT INTO [a-z_]+\(.*(token|password|secret)' 'credential column persisted in plain'
 # No logging/printing at all in the delegated path.

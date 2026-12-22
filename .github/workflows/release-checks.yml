@@ -1,25 +1,46 @@
-name: Manual AMD64 release checks
+name: Release checks
+# The complete suite, including the slow tier. "Release" calls it before an image is built; it can
+# also be started by hand.
 on:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
-  release-checks:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [fast, slow, dashboard, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Run every required suite including stock Caddy
+      - name: Extract stock Caddy for the HTTPS cases
+        if: matrix.check == 'fast' || matrix.check == 'slow'
         run: |
-          export E2E_CADDY_BIN="$RUNNER_TEMP/caddy"
-          docker run --rm --entrypoint cat caddy:2-alpine /usr/bin/caddy > "$E2E_CADDY_BIN"
-          chmod +x "$E2E_CADDY_BIN"
-          scripts/test.sh
-          scripts/test.sh --suite slow
+          docker run --rm --entrypoint cat caddy:2-alpine /usr/bin/caddy > "$RUNNER_TEMP/caddy"
+          chmod +x "$RUNNER_TEMP/caddy"
+          echo "E2E_CADDY_BIN=$RUNNER_TEMP/caddy" >> "$GITHUB_ENV"
+      - name: Contract, format, lint, Rust and fast end-to-end tests
+        if: matrix.check == 'fast'
+        run: scripts/test.sh
+      - name: Minute-boundary tests
+        if: matrix.check == 'slow'
+        run: scripts/test.sh --suite slow
+      - name: Dashboard and test-runner checks
+        if: matrix.check == 'dashboard'
+        run: |
           scripts/test-ui.sh
-      - name: Check static review inputs and findings
+          tests/runner/harness.sh
+      - name: Static credential scan
+        if: matrix.check == 'install'
         run: scripts/evidence/phase10-static-scan.sh
       - name: Rehearse onboarding, scoped deployment and host recovery on a fresh mount
+        if: matrix.check == 'install'
         run: scripts/evidence/phase10-compose-uat.sh
       - name: Verify clean data mount initialization
+        if: matrix.check == 'install'
         run: scripts/evidence/compose-first-boot-uat.sh
+      - if: failure()
+        run: cat .scratch/test-logs/latest/failures.txt || true

@@ -1,0 +1,42 @@
+name: Tests
+# Every push and pull request: the whole fast tier. The minute-boundary slow tier, the static
+# scan and the install rehearsals run in "Release checks", which every release waits for.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A newer push replaces a run that has not finished.
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [rust, e2e, dashboard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.gate == 'rust'
+        run: |
+          scripts/cargo.sh fmt --check
+          scripts/cargo.sh clippy --locked --all-targets -- -D warnings
+          scripts/test.sh --suite rust
+      - if: matrix.gate == 'e2e'
+        run: |
+          export E2E_CADDY_BIN="$RUNNER_TEMP/caddy"
+          docker run --rm --entrypoint cat caddy:2-alpine /usr/bin/caddy > "$E2E_CADDY_BIN"
+          chmod +x "$E2E_CADDY_BIN"
+          # No group names: the runner's own list, so a new group cannot be forgotten here.
+          scripts/test.sh --suite e2e
+      - if: matrix.gate == 'dashboard'
+        run: |
+          scripts/test-ui.sh
+          tests/runner/harness.sh
+      - if: failure()
+        run: cat .scratch/test-logs/latest/failures.txt || true

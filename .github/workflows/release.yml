@@ -1,8 +1,9 @@
 name: Release
 # Release tags: v<core> (final) or v<core>-beta.<n> / v<core>-rc.<n> (pre-release). Pushing a tag
-# runs the contract gate, builds the runtime image and pushes it to GHCR as the exact tag, then
-# creates a GitHub release (marked prerelease when the tag has a suffix). A manual run builds the
-# image without pushing, so the path can be rehearsed. No floating tags (latest, major.minor) are
+# runs the complete release checks (release-checks.yml, slow tests included), builds the runtime
+# image and pushes it to GHCR as the exact tag, then creates a GitHub release (marked prerelease
+# when the tag has a suffix). A manual run builds the image without pushing, so the path can be
+# rehearsed. No floating tags (latest, major.minor) are
 # published.
 # Nothing here is pushed or tagged by the repository itself: the operator pushes the tag.
 on:
@@ -72,16 +73,9 @@ jobs:
 
   gate:
     needs: prepare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - name: Contract and naming gate
-        run: bash scripts/check.sh
+    uses: ./.github/workflows/release-checks.yml
 
   image:
     needs: [prepare, gate]
