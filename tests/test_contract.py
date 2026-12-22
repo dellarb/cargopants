@@ -287,6 +287,18 @@ class ChecksCatchDefects(unittest.TestCase):
         self.assertTrue(cc.check_archive("### D2 — old", "### D1 — x"))
         self.assertEqual(cc.check_archive("### D1 — old", "### D1 — x"), [])
 
+    def test_image_builds_from_a_fresh_clone(self):
+        """Every COPY source is in Git, or a pattern that may match nothing."""
+        tracked = [f.relative_to(cc.ROOT).as_posix() for f in cc.tracked_files()]
+        for line in (cc.ROOT / "Dockerfile").read_text().replace("\\\n", " ").splitlines():
+            if not line.startswith("COPY ") or "--from=" in line:
+                continue
+            for source in [w for w in line.split()[1:-1] if not w.startswith("--")]:
+                source = source.removeprefix("./").rstrip("/")
+                if "[" in source or "*" in source:
+                    continue
+                self.assertTrue(any(f == source or f.startswith(source + "/") for f in tracked), f"{source}: {line}")
+
     def test_detects_hard_coded_product_name(self):
         with tempfile.TemporaryDirectory() as d:
             probe = Path(d) / "probe.md"

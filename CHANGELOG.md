@@ -11,6 +11,8 @@ Unreleased candidate. **Nothing here is tagged, published or deployed.**
 - **Upgrade PocketBase without a new upload (D123).** An upgrade keeps the app's current release
   unless you pick another.
 - **Suggested app limit (D124).** The Host page shows how many awake apps fit the host's memory.
+- **The image builds from a fresh clone.** The build needed a `build/` directory that is not in Git, so
+  the README quick start failed on a machine that had never run the tests.
 - **Final name.** The product is Cargo Pants. Technical names stay `cargopants`; keys issued under
   the earlier name keep working.
 - **One trust statement.** The threat model says once what the platform assumes and promises. The

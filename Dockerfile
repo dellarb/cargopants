@@ -22,7 +22,8 @@ ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl python3 \
     && rm -rf /var/lib/apt/lists/*
-COPY pocketbase.lock build /ctx/
+# The pattern makes build/ optional: it is not in Git, so a fresh clone has none.
+COPY pocketbase.lock buil[d] /ctx/
 RUN --mount=type=cache,id=pocketbase-downloads-${TARGETARCH},target=/pb-cache \
     set -eu; \
     mkdir -p /out; \
