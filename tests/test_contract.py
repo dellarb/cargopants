@@ -283,6 +283,10 @@ class ChecksCatchDefects(unittest.TestCase):
     def test_detects_dangling_decision(self):
         self.assertTrue(cc.check_decision_refs(["see D999"], "### D1 — x"))
 
+    def test_detects_an_archived_decision_without_a_current_record(self):
+        self.assertTrue(cc.check_archive("### D2 — old", "### D1 — x"))
+        self.assertEqual(cc.check_archive("### D1 — old", "### D1 — x"), [])
+
     def test_detects_hard_coded_product_name(self):
         with tempfile.TemporaryDirectory() as d:
             probe = Path(d) / "probe.md"

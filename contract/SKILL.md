@@ -349,6 +349,9 @@ pb_public/       # built static frontend
 - Missing directories are fine. No symlinks, no `node_modules`, no native
   binaries, nothing outside those four entries. Paths that differ only by
   case or Unicode normalisation are refused as duplicates.
+- Hooks run in a sandbox. Starting programs (`$os.cmd`, `$os.exec`), `chmod` and creating links
+  fail; give a file's mode when you create it, and put temporary files under
+  `$os.getenv("TMPDIR")`.
 - `required_variables` lists ordinary variable names your code needs.
   Activation refuses with `422 missing_variables` (`details.missing`) until
   each is set; upload does not check them.

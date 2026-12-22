@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="CargoPants: a pocket for every app"></p>
+<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="Cargo Pants: a pocket for every app"></p>
 
-# Self-hosted PocketBase
+# Cargo Pants
 
-**Run multiple stock PocketBase apps on one server with one Docker container.**
+**Self-hosted PocketBase: run multiple stock PocketBase apps on one server with one Docker container.**
 Each app gets its own hostname, data directory and isolated PocketBase process.
 Use the dashboard or REST API to deploy releases, manage access and restore backups.
 

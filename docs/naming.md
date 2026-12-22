@@ -1,9 +1,8 @@
 # Naming table
 
-The product name is a **working title** and may change. Every name that
-depends on it is a single constant, changeable in one place. Docs, the
-OpenAPI contract and the skill doc use neutral terms (*the platform*) and the
-symbolic names below, never the literal values.
+The product is called **Cargo Pants**. That name is final. Human-readable docs use it; technical
+names use `cargopants`. The specification, the OpenAPI contract and the agent guide say *the
+platform*, so agents need no product name.
 
 ## Rules
 
@@ -12,18 +11,17 @@ symbolic names below, never the literal values.
   arguments, never its own copy). Everything else derives from them. One
   exception: `WORKER_ADDRESS_HEADER` and its lowercase twin are defined in
   `src/access.rs`, beside the D43 policy that consumes them.
-- The literal working-title string may appear only in: this table, that one
-  module, and the image/Compose name in packaging (which reads it from the
-  same place). `tests/test_contract.py::test_naming_rule`, run through
-  `scripts/check.sh`, enforces this.
+- The product's earlier name may appear only in this table and that module, as
+  the prefix of keys that still work. `tests/test_contract.py::test_naming_rule`,
+  run through `scripts/check.sh`, enforces this.
 - D115: the neutral gateway executable (`BINARY_NAME`, `gateway`) and the
   branded process title (`PROCESS_TITLE`, `cargopants`) are separate constants.
   The process title, the `--version` product line and generated managed
-  identity emails derive from `PROCESS_TITLE`; keys issued under an earlier
-  title prefix (`LEGACY_KEY_TOKEN_PREFIXES`) keep authenticating and keep
+  identity emails derive from `PROCESS_TITLE`; keys issued under the earlier
+  name's prefix (`LEGACY_KEY_TOKEN_PREFIXES`) keep authenticating and keep
   being redacted, because lookup is by SHA-256 and the prefix is only a shape
   hint. D116 drops the operator environment prefix altogether: bare variable
-  names (`MANAGEMENT_HOST`, …) never change with the title, and the retired
+  names (`MANAGEMENT_HOST`, …), and the retired
   prefixed names are ignored, so an env file is edited once with its image.
 - D116: operator variables have bare, unprefixed names (e.g. `MANAGEMENT_KEY`);
   docs and the contract spell them out. The cookie name is the one placeholder
@@ -39,7 +37,7 @@ symbolic names below, never the literal values.
 | `LAUNCHER_NAME` | `${PROCESS_TITLE}-launcher` | Sandbox launcher executable (derived) | Contract set |
 | `IMAGE_NAME` | `cargopants` | Local image name; the Compose files default `PLATFORM_IMAGE` to `<IMAGE_NAME>:runtime` | Contract set |
 | `KEY_TOKEN_PREFIX` | `cargopants` | Prefix of generated API keys `<prefix>_<43 chars>`, aids secret scanning | Contract set |
-| `LEGACY_KEY_TOKEN_PREFIXES` | `esky` | Earlier title prefixes still authenticating and redacted (D115) | D4, D115 |
+| `LEGACY_KEY_TOKEN_PREFIXES` | `esky` | The earlier name's key prefix, still authenticating and redacted (D115) | D4, D115 |
 | `SESSION_COOKIE_SECURE` | `__Host-cargopants_session` | Dashboard session cookie (secure mode) | D10 |
 | `SESSION_COOKIE_INSECURE` | `cargopants_session` | Dashboard session cookie (plain-HTTP local mode) | D10 |
 | `ADMIN_GRANT_COOKIE_SECURE` | `__Host-cargopants_admin_grant` | Native-admin grant cookie on an app hostname (secure mode) | D76 |

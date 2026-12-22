@@ -5,7 +5,7 @@
 Please don't open a public issue for security problems.
 
 Report them privately through GitHub instead: go to the repository's **Security** tab and choose **Report a vulnerability**, or open
-<https://github.com/dellarb/esky/security/advisories/new>.
+<https://github.com/dellarb/cargopants/security/advisories/new>.
 
 Include:
 
@@ -21,8 +21,10 @@ The platform is pre-1.0. Fixes go into the latest release only.
 
 ## What to keep in mind
 
-The platform runs untrusted app code, so isolation problems count as security
-problems: escapes from an app's own user, read or write access to another
+The platform is for one operator who chooses every app, but it treats each app
+as untrusted because its code may be buggy or taken over (the full
+[trust model](docs/threat-model.md#trust-model)). So isolation problems count as
+security problems: escapes from an app's own user, read or write access to another
 app's data, the platform database or the operator credentials, and egress to
 addresses that the app's policy refuses. So do problems with the management
 API, keys and sessions, hostnames and routing, backup and restore handling,

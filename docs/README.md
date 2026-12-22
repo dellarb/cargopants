@@ -27,7 +27,7 @@ Start with the [local Compose quick start](../README.md#quick-start), then
 ## Project reference
 
 The [V1 specification](v1-spec.md) defines the scope and takes precedence.
-[Contract decisions](contract-decisions.md) explain individual behaviours.
+[Contract decisions](contract-decisions.md) give the current rule for each behaviour; replaced ones are in the [archive](decision-archive.md).
 
 [Changelog](../CHANGELOG.md) · [Contributing](../CONTRIBUTING.md) ·
 [Security reports](../SECURITY.md) · [Licence](../LICENSE) ·

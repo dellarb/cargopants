@@ -34,10 +34,9 @@ SPEC_CORE = [
     ("GET", "/SKILL.md"),
 ]
 
-# Literal working-title occurrences are allowed only here (docs/naming.md).
+# The product's earlier name is allowed only here, as a key prefix (docs/naming.md).
 NAMING_ALLOWED_FILES = {"docs/naming.md", "src/naming.rs"}
 LITERAL = re.compile("e" "sky", re.I)  # split so this file passes its own check
-NAMING_ALLOWED_LINE = re.compile(r"working title|projects/esky|dellarb/esky", re.I)
 
 
 def load_contract(path=CONTRACT):
@@ -208,6 +207,13 @@ def check_decision_refs(texts, decisions_text):
             if f"D{n}" not in defined]
 
 
+def check_archive(archive_text, decisions_text):
+    """Every archived record still has its current entry, and that entry says so."""
+    current = set(re.findall(r"^### (D\d+)\b", decisions_text, re.M))
+    return [f"{d} is archived but has no current record" for d in re.findall(r"^### (D\d+)\b", archive_text, re.M)
+            if d not in current]
+
+
 def tracked_files():
     try:
         out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
@@ -240,8 +246,8 @@ def check_naming(files):
         except UnicodeDecodeError:
             continue
         for i, line in enumerate(lines, 1):
-            if LITERAL.search(line) and not NAMING_ALLOWED_LINE.search(line):
-                problems.append(f"{rel}:{i}: literal product name outside the naming table")
+            if LITERAL.search(line):
+                problems.append(f"{rel}:{i}: the product's earlier name outside the naming table")
     return problems
 
 
@@ -279,6 +285,7 @@ def all_checks():
             + check_state_machine(spec, docs["state-machine.md"])
             + check_error_codes(spec_text, docs_text)
             + check_decision_refs(list(docs.values()) + [spec_text], docs["contract-decisions.md"])
+            + check_archive(docs["decision-archive.md"], docs["contract-decisions.md"])
             + check_naming(files) + check_links(files) + check_rendered(spec))
 
 

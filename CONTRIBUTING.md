@@ -23,7 +23,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 
    Run the full `scripts/test.sh` only for a release or a blast-radius change (startup, isolation, naming, config, DB migrations, Dockerfile, Compose, shared harnesses); CI and the manual release checks run the rest.  
    The **slow tier** (`scripts/test.sh --suite slow`) is the e2e tests that wait on a real UTC minute (scheduled jobs, scheduled backups). Run it when you touch the cron/scheduler seam — `src/cron.rs`, `src/backup.rs`, the reconciler/wake logic in `src/lifecycle.rs`, the `scheduled_jobs`/`next_wake_at` status in `src/resources.rs`, the e2e harness/runner (`tests/e2e/harness.py`, `run.py`, `scripts/test.sh`, `scripts/e2e.sh`), or the job-running fixtures in `tests/fixtures/apps/` — and the manual release checks run it before a release. UI/dashboard-only and deploy-routing changes do not need it. `tests/runner/harness.sh` asserts the tier is exactly the minute-aligned tests.
-4. If your change touches the HTTP API or its behaviour, update `contract/openapi.yaml` together with the code and the docs (`docs/permissions.md`, `docs/state-machine.md`, `docs/contract-decisions.md` with a `D<n>` record), then `python3 scripts/contract_checks.py render` and `scripts/check.sh`. `scripts/check.sh` fails on a broken contract, a missing decision or an undefined `D<n>`, and on the product literal outside `src/naming.rs` and `docs/naming.md`.
+4. If your change touches the HTTP API or its behaviour, update `contract/openapi.yaml` together with the code and the docs (`docs/permissions.md`, `docs/state-machine.md`, `docs/contract-decisions.md` with a `D<n>` record), then `python3 scripts/contract_checks.py render` and `scripts/check.sh`. `scripts/check.sh` fails on a broken contract, a missing decision or an undefined `D<n>`, and on the product's earlier name outside `src/naming.rs` and `docs/naming.md`.
 5. Update `README.md` or the relevant doc in `docs/` if you changed behaviour or configuration, and `CHANGELOG.md` for a user-visible change.
 6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
 
@@ -72,7 +72,7 @@ After editing the test runner or report parser, run `tests/runner/harness.sh` to
 
 - Stock PocketBase compatibility comes first: a normal PocketBase app deploys without platform-specific code. Isolation must fail closed; normal operation must not require Landlock.
 - The single-container model is fixed: no second service, no Docker socket, no broader container privileges than the shipped Compose files.
-- The product name is a working title. Code and docs derive names from `src/naming.rs` (`gateway names`); never spell the literal anywhere else.
+- The product is called Cargo Pants. Docs may say so; code takes every derived name from `src/naming.rs` (`gateway names`) and never spells it.
 - Keep secrets out of Git and out of tests: use synthetic data only.
 - Add or update tests for behaviour you change, especially anything about isolation, permissions, hostnames, backups or the contract.
 

@@ -351,6 +351,43 @@ class Egress(unittest.TestCase):
                 mocks.close()
                 gw.stop()
 
+    def test_a_new_app_has_public_egress_and_nothing_more_by_default(self):
+        """D109/D35: nobody chose anything, so this is what every new app gets."""
+        with Workdir() as root:
+            gw = new_gateway(root)
+            mocks = Mocks(gw.port)
+            try:
+                deploy(gw, "plain")
+
+                def fetch(app, url):
+                    s, _, b = gw.host(host_of(app), path="/api/test/fetch?url=" + url, timeout=30)
+                    self.assertEqual(s, 200, b)
+                    return b
+
+                def stored(app):
+                    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/variables")
+                    self.assertEqual(s, 200, b)
+                    values = {v["name"]: v["value"] for v in b["variables"]}
+                    return values.get("PLATFORM_EGRESS"), values.get("PLATFORM_LAN_EGRESS")
+
+                self.assertEqual(stored("plain"), ("on", "off"))
+                b = fetch("plain", "http://dns-host.synthetic.test:53/hello")
+                self.assertEqual((b.get("status"), b.get("body")), (200, "hello-from-mock"), b)
+                self.assertIn("network is unreachable", fetch("plain", "http://44.0.0.1/").get("error", ""))
+                for url in (f"http://127.0.0.1:{gw.port}/api/v1/info", "http://10.0.0.5/", "http://192.168.1.1/",
+                            "http://169.254.169.254/latest/meta-data/", "http://[fd00::1]/"):
+                    self.assertIn("permission denied", fetch("plain", url).get("error", ""), url)
+                # A host that turns the default off changes later apps, never this one.
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"application_defaults": {"egress": False}})
+                self.assertEqual(s, 200, b)
+                deploy(gw, "later")
+                self.assertEqual((stored("later"), stored("plain")), (("off", "off"), ("on", "off")))
+                self.assertIn("permission denied", fetch("later", "http://44.0.0.1/").get("error", ""))
+                self.assertIn("network is unreachable", fetch("plain", "http://44.0.0.1/").get("error", ""))
+            finally:
+                mocks.close()
+                gw.stop()
+
     def test_lan_egress_is_subordinate_and_keeps_protected_destinations_closed(self):
         """D66: the optional LAN extension, per app and only on top of egress.
 

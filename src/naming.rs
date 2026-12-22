@@ -1,6 +1,5 @@
-//! The single home of every name that depends on the product's working title
-//! (docs/naming.md). Everything else derives from these constants. The literal
-//! title may appear in this file and nowhere else in the code.
+//! The single home of every name derived from the product name (docs/naming.md).
+//! Code takes the name from here and never spells it.
 
 pub const PRODUCT_NAME: &str = "Cargo Pants";
 /// Gateway executable basename: neutral, not product-derived (`gateway`).
@@ -15,7 +14,7 @@ pub const LAUNCHER_NAME: &str = concat!("cargopants", "-launcher");
 pub const IMAGE_NAME: &str = "cargopants";
 /// Generated API keys look like `<KEY_TOKEN_PREFIX>_<43 base64url chars>`.
 pub const KEY_TOKEN_PREFIX: &str = "cargopants";
-/// D115: keys issued under a previous working title keep authenticating (lookup
+/// D115: keys issued under the product's earlier name keep authenticating (lookup
 /// is by hash) and keep being redacted from logs. Only new tokens use the
 /// current prefix.
 pub const LEGACY_KEY_TOKEN_PREFIXES: &[&str] = &["esky"];

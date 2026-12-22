@@ -205,7 +205,7 @@ mod tests {
             let lower = body.to_ascii_lowercase();
             assert!(
                 !lower.contains(PRODUCT_LITERAL),
-                "{name} contains the working-title literal"
+                "{name} contains the product name literal"
             );
             for forbidden in [
                 "localstorage",

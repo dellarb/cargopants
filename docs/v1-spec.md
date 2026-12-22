@@ -1,7 +1,7 @@
 # V1 functional specification
 
 **Companion:** the gated implementation plan is operator-held outside this repository.
-**Product name:** "Esky" is a working title. This spec uses neutral terms
+**Product name:** Cargo Pants. This spec uses neutral terms
 (*platform*, *platform DB*, *release manifest*, *reserved variable prefix*);
 see [`naming.md`](naming.md). Fixed neutral defaults: platform DB
 `platform.db`, release manifest `manifest.json`, reserved variable prefix
@@ -65,9 +65,11 @@ Known gaps:
   or DNS automation.
 - Security controls fail closed. Never silently fall back to an unrestricted
   worker.
-- Scope is private hosting by a single operator who trusts the code they
-  deploy. PocketBase applies each app's native authentication and collection
-  rules. Isolation claims are bounded by the [threat model](threat-model.md).
+- Scope is private hosting by a single operator who chooses every app. The
+  sandbox still treats each app as untrusted, because its code may be buggy or
+  taken over; the [trust model](threat-model.md#trust-model) states exactly what
+  is assumed and promised. PocketBase applies each app's native authentication
+  and collection rules.
 - **Platform DB** (one central SQLite file) holds apps, releases, host
   variables, app variables, API keys and minimal extras such as sessions.
   Native PocketBase data stays entirely separate. Use durable transactions and
@@ -335,14 +337,14 @@ GET    /api/v1/apps/{id}/logs
   channel or worker packaging in the image. An app that needs such processing
   runs it in its own PocketBase hooks with its own dependencies. A release
   manifest field `extensions` is refused like any unknown field.
-- **Egress (D35):** outbound stays off by default. The per-app, admin-only
-  opt-in allows TCP to addresses classified as public and DNS to the
-  configured resolvers (TCP/UDP port 53, the only UDP allowance). Ordinary
+- **Egress (D35, D109):** outbound is on for new apps, from a host default the
+  operator can change, and can be set per app by the host. It allows TCP to
+  addresses classified as public and DNS to the configured resolvers (TCP/UDP
+  port 53, the only UDP allowance). Ordinary
   access to public apps, including siblings via their public hostnames, is
   intentional and their normal authentication and access rules still apply.
   The broker checks destination addresses. Private-network isolation under
-  arbitrary host routing and general outbound-on operation are outside the
-  validated scope (D35).
+  arbitrary host routing is outside the validated scope (D35).
   - In all modes, PocketBase and the broker must both signal readiness
     within the existing start deadline. With outbound on, a later broker exit fails subsequent
     outbound connects closed and serves in-memory `degraded` health. Inbound

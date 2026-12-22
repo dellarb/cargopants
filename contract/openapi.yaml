@@ -4,8 +4,8 @@ info:
   version: 1.0.0-draft
   summary: Management API for a self-hosted, agent-first stock PocketBase host.
   description: |
-    Authoritative V1 contract. The product name is a
-    working title; this document uses neutral names. Operator variables are
+    Authoritative V1 contract. This document says "the platform" throughout;
+    the product name is served as `product` by discovery. Operator variables are
     written bare, unprefixed (see docs/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or

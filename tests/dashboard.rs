@@ -90,7 +90,7 @@ async fn dashboard_is_served_on_the_management_host_with_locked_down_headers() {
         assert!(!asset.is_empty(), "{path} is empty");
         assert!(
             !asset.to_ascii_lowercase().contains(concat!("e", "sky")),
-            "{path} contains the working-title literal"
+            "{path} contains the product name literal"
         );
     }
 

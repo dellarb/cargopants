@@ -1863,7 +1863,7 @@
     var nav = el("nav", { class: "tabs subtabs", "aria-label": "Log sources" });
     LOG_VIEWS.forEach(function (id) {
       var current = id === active;
-      // The product's working title is a single constant (naming.md): it reaches the
+      // The product name is a single constant (naming.md): it reaches the
       // dashboard only through /info, so the platform sub-tab is branded from there.
       var label = id === "pocketbase" ? "PocketBase logs" : (state.productName || "Platform") + " logs";
       var link = el("a", { href: tabHref(app.id, "logs", id) }, label);

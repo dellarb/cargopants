@@ -1,9 +1,22 @@
 # Threat model and invariants
 
-Scope (spec §1): trusted, single-operator private hosting, **not hostile
-multi-tenancy**. App code is operator-trusted but may be buggy or
-agent-written; the platform still keeps apps apart as far as the tested
-sandbox allows and never claims more.
+## Trust model
+
+This is the one statement of what the platform assumes and promises. The
+[specification](v1-spec.md) and the [security policy](../SECURITY.md) refer to it.
+
+- **For one operator.** The host is run by one operator, who chooses every app on it. It is
+  **not** a service for hosting strangers' code.
+- **Apps are chosen, not trusted.** The operator means no harm by deploying an app, but its code
+  may be buggy, written by an agent, or taken over through a dependency or one of its users. So the
+  sandbox treats every app as untrusted.
+- **The promise.** An app must not reach another app's data, the platform database, host
+  credentials, the management API, or a network address its settings refuse. Breaking that is a
+  security bug, whatever the app's code did to get there.
+- **Outside the promise.** What an app does with its own data and the network access it was given;
+  kernel vulnerabilities; and whatever the [residual exposure](#residual-exposure) section lists. Apps are
+  isolated from each other but not hidden from each other (D68). Put apps that are actively hostile to
+  each other on separate machines.
 
 ## Assets
 
@@ -52,7 +65,7 @@ Each must be backed by a test.
 | I15 | App ZIPs exclude host credentials and management keys. Treat every ZIP as a plaintext copy of app credentials. Imports never overwrite (D80). |
 | I16 | Notification delivery never blocks lifecycle work and never recurses. |
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
-| I18 | Default-off egress denies network connects. With `on`, the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
+| I18 | With egress `off`, every network connect is denied. With `on`, the default for new apps (D109), the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
 | I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
@@ -248,7 +261,7 @@ read another UID's `/proc` environ or memory, signal, ptrace, exec, fork or
 run `$os.cmd` from a hook, query a sibling database, reach the management
 API or a sibling port over loopback or hostname, and reach private, LAN or
 `169.254.169.254` metadata targets or DNS were all refused. With egress off
-(the default) every outbound network connect was denied; with egress on for one app only,
+(the default when this was run; new apps now start with it on, D109) every outbound network connect was denied; with egress on for one app only,
 `example.com` worked by design while loopback sibling and management ports,
 the LAN gateway, metadata and sibling and management hostnames stayed
 refused by the broker.
@@ -293,7 +306,7 @@ these controls.
 | --- | --- |
 | Per-app identity, seccomp or bind broker | worker start refused (exit 125, `app_unavailable`); never unrestricted |
 | Landlock ABI ≥ 6 | Auto reports unavailable, standard disables it, strict refuses startup. Once selected any setup failure refuses the worker. The remaining layers carry isolation on their own; what they do not hide is listed under [residual exposure](#residual-exposure) and tested in [deep inspection without Landlock](#deep-inspection-without-landlock). |
-| Protected egress | default-off fallback toggle (D35). Broker setup or readiness failure refuses the start (D39). |
+| Outbound network | on for new apps, public addresses and DNS only; a host can turn it off per app or for all new apps (D35, D109). Broker setup or readiness failure refuses the start (D39). |
 | LAN egress (optional reach into a private network) | off by default and subordinate to egress (D66): with ordinary egress off, a LAN grant allows nothing. Enforced by the same broker, at connect time, on the destination the worker resolved. |
 | Cron wake | kept-awake default (host setting off) with clear status; undetectable schedules are not pinned — explicit per-app always-on (D36) |
 | Hard resource limits | reactive sampling/termination, labelled as such |

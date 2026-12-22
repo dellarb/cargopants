@@ -1,7 +1,6 @@
 # Changelog
 
-Unreleased candidate. **Nothing here is tagged, published or deployed.** The
-product name is a working title (see `docs/naming.md`).
+Unreleased candidate. **Nothing here is tagged, published or deployed.**
 
 ## V1 candidate (decisions D1–D125)
 
@@ -12,6 +11,10 @@ product name is a working title (see `docs/naming.md`).
 - **Upgrade PocketBase without a new upload (D123).** An upgrade keeps the app's current release
   unless you pick another.
 - **Suggested app limit (D124).** The Host page shows how many awake apps fit the host's memory.
+- **Final name.** The product is Cargo Pants. Technical names stay `cargopants`; keys issued under
+  the earlier name keep working.
+- **One trust statement.** The threat model says once what the platform assumes and promises. The
+  docs now say correctly that new apps start with outbound network access on.
 - **Shorter production guide.** Install, limits, backup, upgrade and rollback on one page; the detail
   is in the operations and backup references.
 - **Releases wait for every test.** Publishing an image now needs the complete suite, including the
