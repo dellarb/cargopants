@@ -5,10 +5,10 @@
 # Required environment:
 #   API                 management base URL, e.g. https://manage.example.com
 #   KEY                 a host key (never put a key in a URL or echo it)
+#   SUPERUSER_PASSWORD  password for the app's first PocketBase superuser (8-71 characters)
 # Optional environment:
 #   APP_ID              app to create            (default: example)
-#   SUPERUSER_EMAIL     initial PocketBase superuser email
-#   SUPERUSER_PASSWORD  its password (8-71 characters, encrypted by the platform for admin sign-in)
+#   SUPERUSER_EMAIL     that superuser's email    (default: admin@example.com)
 #   BASE_DOMAIN         optional app base for <id>.<base> hostnames (skipped if unset)
 #   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
 #   EXAMPLE_SECRET      secret variable value (only sent if set)
