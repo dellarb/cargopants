@@ -1,0 +1,154 @@
+name: Release
+# Release tags: v<core> (final) or v<core>-beta.<n> / v<core>-rc.<n> (pre-release). Pushing a tag
+# runs the contract gate, builds the runtime image and pushes it to GHCR as the exact tag, then
+# creates a GitHub release (marked prerelease when the tag has a suffix). A manual run builds the
+# image without pushing, so the path can be rehearsed. No floating tags (latest, major.minor) are
+# published.
+# Nothing here is pushed or tagged by the repository itself: the operator pushes the tag.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to rehearse, e.g. v0.1.0-rc.1 (build only, nothing is pushed)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      image: ${{ steps.tag.outputs.image }}
+      push: ${{ steps.tag.outputs.push }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate tag, version and branch
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if [ "$EVENT" = "push" ]; then tag="$REF_NAME"; push=true; else tag="$INPUT_TAG"; push=false; fi
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)\.(0|[1-9][0-9]*))?$'
+          if ! printf '%s\n' "$tag" | grep -Eq "$re"; then
+            echo "::error::'$tag' is not a release tag (expected v<major>.<minor>.<patch>, or with -beta.<n> / -rc.<n>)"
+            exit 1
+          fi
+          core=${tag#v}; core=${core%%-*}
+          cargo_version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$core" != "$cargo_version" ]; then
+            echo "::error::tag core $core does not match Cargo.toml version $cargo_version"
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::$tag must point at a commit on main"
+            exit 1
+          fi
+          # GHCR requires a lowercase repository path; derive it so no product name is hard-coded.
+          image="ghcr.io/${REPO,,}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          case "$tag" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Release $tag from $SHA -> $image (push: $push, prerelease: $prerelease)"
+
+  gate:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Contract and naming gate
+        run: bash scripts/check.sh
+
+  image:
+    needs: [prepare, gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: needs.prepare.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.tag }}
+      - name: Build (and push for a tag)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: runtime
+          platforms: linux/amd64
+          push: ${{ needs.prepare.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+  release:
+    needs: [prepare, image]
+    if: needs.prepare.outputs.push == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Create GitHub release
+        env:
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -eu
+          flag=()
+          status="Release candidate, not for production."
+          if [ "$PRERELEASE" = "true" ]; then flag=(--prerelease); else status="Final release."; fi
+          printf '%s\n\n%s\n' \
+            "Container image: \`$IMAGE:$TAG\` (linux/amd64). $status" \
+            "See CHANGELOG.md for the changes in this release." > notes.md
+          gh release create "$TAG" --verify-tag "${flag[@]}" --title "$TAG" --notes-file notes.md

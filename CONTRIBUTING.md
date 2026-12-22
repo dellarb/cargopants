@@ -27,6 +27,17 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 5. Update `README.md` or the relevant doc in `docs/` if you changed behaviour or configuration, and `CHANGELOG.md` for a user-visible change.
 6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
 
+## Cutting a pre-release
+
+Release tags are `v<major>.<minor>.<patch>` for a final release, or `v<major>.<minor>.<patch>-beta.<n>` / `-rc.<n>` for a pre-release. The core must equal `version` in `Cargo.toml`, and the tag must point at a commit on `main`. Nothing is tagged automatically; the operator decides when.
+
+```bash
+git tag -a v0.1.0-rc.1 -m "v0.1.0-rc.1" <sha-on-main>
+git push origin v0.1.0-rc.1
+```
+
+Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs `scripts/check.sh`, builds the `runtime` image for `linux/amd64`, pushes it to GHCR as `ghcr.io/<owner>/<repo>:<tag>` (with SBOM and provenance), and creates a GitHub release (marked prerelease for a tag with a suffix). To rehearse without pushing, run the workflow manually with a `tag` input; it builds the image and stops there. Only the exact tag is published: no `latest` or `major.minor` tag is created for any release.
+
 ## Project layout and tests
 
 | Path | What it is |
