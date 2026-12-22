@@ -609,7 +609,8 @@ needs_attention` means automatic retries stopped, so fix the cause and repeat th
   or SSE stream), `always-on`, or `disabled`. Switching to `disabled` drains
   ordinary requests for up to 5 s, then stops the worker
   (`restart.outcome: stopped`). `PLATFORM_EXEC_TIMEOUT` (1–600 s, default 30)
-  bounds an ordinary response.
+  is how long the app may take to start answering, and then how long it may
+  pause while sending; a long download is fine while data keeps moving (D121).
 - `POST /api/v1/apps/$APP/restart` (host key, or an app key with Deploy on
   this app, D64) restarts the active release; it answers `409
   app_undeployed` without one and `422 restart_failed` if it does not
@@ -744,7 +745,7 @@ operation on the same app is running: wait and re-read state.
   (host key) terminates a worker whose sampled RSS exceeds it, with a kernel
   backstop on allocations; a terminated worker cools down and is never
   disabled. CPU is observed, not limited. Nothing here is a quota unless the
-  host status limits table says `hard`. A single file is capped at 2 GiB.
+  host status limits table says `hard`. A single file is capped at 64 GiB (D121).
 
 
 ## Move an app to another host (host key, D80)

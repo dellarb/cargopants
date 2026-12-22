@@ -413,10 +413,10 @@ pub fn limits_json(capped: bool) -> Value {
     };
     json!([
         worker_cap,
-        {"name": "concurrent_requests", "kind": "hard", "note": "admission: 16 per app, 128 per host, else 503 capacity"},
-        {"name": "exec_timeout", "kind": "hard", "note": "gateway response deadline; does not stop app code"},
-        {"name": "open_files", "kind": "hard", "note": "kernel RLIMIT_NOFILE 512 per worker"},
-        {"name": "file_size", "kind": "hard", "note": "kernel RLIMIT_FSIZE 2 GiB per file; a backstop, not a quota"},
+        {"name": "concurrent_requests", "kind": "hard", "note": "admission: 128 per app, up to 1,024 per host; a request waits up to 5 s for a slot, else 503 capacity"},
+        {"name": "exec_timeout", "kind": "hard", "note": "the app must start answering within it and not pause longer while sending; does not stop app code"},
+        {"name": "open_files", "kind": "hard", "note": "kernel RLIMIT_NOFILE 1,024 per worker"},
+        {"name": "file_size", "kind": "hard", "note": "kernel RLIMIT_FSIZE 64 GiB per file; a backstop, not a quota"},
         {"name": "storage_allowance", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads and imports are refused; app writes are sampled every 60 s and a running worker over it is terminated (cooldown)"},
         {"name": "storage_floor", "kind": "hard-at-upload-reactive-otherwise", "note": "uploads and portability writes are refused below it (with extraction headroom); activation checks it before starting"},
         {"name": "memory", "kind": "reactive", "note": "PLATFORM_MEMORY_LIMIT: RSS sampled every 2 s, a worker above it is terminated (cooldown); kernel RLIMIT_DATA backstop at the limit + 256 MiB; GOMEMLIMIT 90 %"},

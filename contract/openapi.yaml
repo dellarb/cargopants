@@ -70,7 +70,9 @@ info:
     answers use the same `Error` shape: a request body over the host's
     `request_body_max_bytes` (default 128 MiB, D90) is `413 payload_too_large`,
     and one that stalls for 30 s is `408 request_timeout` (D89). GET and HEAD
-    bodies stay limited to 8 MiB whatever the setting (D90).
+    bodies stay limited to 64 KiB whatever the setting (D90, D121). `503
+    capacity` carries `Retry-After`: a request first waits up to 5 s for one of
+    the app's 128 and the host's 1,024 request slots (D121).
     Operations are synchronous and bounded (D23); there are no operation IDs
     to poll.
   license:

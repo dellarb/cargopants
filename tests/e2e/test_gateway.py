@@ -336,7 +336,7 @@ class GatewayCapacityAndEviction(unittest.TestCase):
                 gw.stop()
 
     def test_open_realtime_streams_do_not_use_up_request_slots(self):
-        """D89: an app has 16 request slots; open SSE streams give theirs back."""
+        """D89: an app has 128 request slots (D121); open SSE streams give theirs back."""
         with Workdir() as root:
             gw = Gateway(root / "data")
             gw.start()
@@ -348,11 +348,13 @@ class GatewayCapacityAndEviction(unittest.TestCase):
                 gw.start()
                 streams = []
                 try:
-                    for _ in range(20):
+                    for _ in range(127):
                         streams.append(open_stream(gw, host_of(0)))
                         self.assertEqual(sse_event(streams[-1][1])[0], "PB_CONNECT")
-                    s, _, b = gw.host(host_of(0), path="/api/health")
-                    self.assertEqual(s, 200, b)
+                    # With one stream slot left and two requests at once, slots must be free.
+                    for _ in range(3):
+                        s, _, b = gw.host(host_of(0), path="/api/health")
+                        self.assertEqual(s, 200, b)
                 finally:
                     for conn, _ in streams:
                         conn.close()

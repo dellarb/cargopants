@@ -714,7 +714,7 @@ Error bodies never contain secret values, key material or passwords.
 | Import upload | 600 s; staging validation 300 s |
 | Deletion | 30 s, then `deletion_incomplete` |
 | Logs query | 5 s |
-| App request body (proxy, D89, D90) | ≤ `request_body_max_bytes` (default 128 MiB) for methods other than GET/HEAD, streamed with ≤ 30 s between chunks; GET/HEAD ≤ 8 MiB, read in 30 s |
+| App request body (proxy, D89, D90) | ≤ `request_body_max_bytes` (default 128 MiB) for methods other than GET/HEAD, streamed with ≤ 30 s between chunks; GET/HEAD ≤ 64 KiB (D121), read in 30 s |
 
 Proxies in front of the management host need a ≥ 65 s timeout for
 activation, and longer for import/export of large apps.
@@ -925,7 +925,7 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
 
 - Modes and timeouts are `PLATFORM_*` settings in the platform DB and are
   durable by construction; `PLATFORM_EXEC_TIMEOUT` (whole seconds, 1–600,
-  default 30) is the gateway's deadline for an ordinary response, counted from the moment the request body has been sent (D89). SSE streams are exempt. A timeout does not stop app code (known).
+  default 30) is the gateway's deadline for an ordinary response, counted from the moment the request body has been sent (D89) until the answer starts, then between chunks (D121). SSE streams are exempt. A timeout does not stop app code (known).
 - **Mode change to `disabled`** on an app with a running worker uses the
   operation lock, then persists the setting, enters `maintenance` (intent
   `kind: "mode"`), drains ordinary requests for ≤ 5 s (D13), stops the
@@ -1075,17 +1075,17 @@ _Amended by D76: a live host grant (a signed-in host's dashboard session) also p
 | Limit | Kind | Notes |
 | --- | --- | --- |
 | `max_active_workers` | hard (admission) | eviction, else `503 capacity` |
-| per-app 16 / global 128 concurrent requests | hard (admission) | `503 capacity` |
-| `PLATFORM_EXEC_TIMEOUT` | hard at the gateway | does not stop app code |
-| open files 512 | hard (kernel `RLIMIT_NOFILE`) | per process |
-| single file 2 GiB | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
+| per-app 128 / global 1,024 concurrent requests (D121) | hard (admission) | waits up to 5 s, then `503 capacity` |
+| `PLATFORM_EXEC_TIMEOUT` | hard at the gateway | until the answer starts, then between chunks (D121); does not stop app code |
+| open files 1,024 (D121) | hard (kernel `RLIMIT_NOFILE`) | per process |
+| single file 64 GiB (D121) | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
 | storage allowance | hard for uploads; **reactive** for app writes | D32 |
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
 | memory | **reactive** (D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
 | OOM preference | kernel `oom_score_adj` 800 | biases victim selection toward workers |
 | CPU | observed only | sampled `cpu_percent`, no limit; `GOMAXPROCS=2` |
 
-- `RLIMIT_FSIZE` rises from 64 MiB to **2 GiB**. Evidence: 64 MiB capped the
+- `RLIMIT_FSIZE` rises from 64 MiB to **2 GiB** (64 GiB since D121). Evidence: 64 MiB capped the
   SQLite `data.db`/WAL and any upload, killing a worker with SIGXFSZ long
   before an app could be "large"; the e2e test writes above the old limit.
   The per-app allowance is the budget, FSIZE only stops a runaway single
@@ -4247,3 +4247,25 @@ password and MFA policy decide), the refreshable token handed to the stock bundl
 - **Scope**: logging only. App logs, D34 event names, notification delivery, retention and
   lifecycle behaviour are unchanged. An entry is lost, not queued, when the writer queue is full.
   Startup `eprintln!` lines and the `*_ready` lines stay on stderr/stdout as before.
+
+### D121 — Request, download and file limits sized for real traffic (amends D23, D30, D33, D89, D90, D91)
+
+- **Request slots.** An app may have 128 ordinary requests in flight and the gateway 1,024
+  (one eighth of its open-file limit when that is lower, at least 128). They were 16 and 128,
+  carried over from the first proxy prototype and never measured: one page that loads twenty
+  files at once could be refused. A request that finds no free slot waits up to 5 s for both,
+  its app's slot first so a queue for one app never holds gateway slots, and is then
+  `503 capacity`. Every app-host `503 capacity` carries `Retry-After: 5`.
+- **GET and HEAD bodies** are bounded at 64 KiB instead of 8 MiB, because up to 1,024 can now be
+  held at once.
+- **Downloads.** `PLATFORM_EXEC_TIMEOUT` is the time an app has to start answering, and then the
+  longest it may pause between two chunks. It used to bound the whole response, so any
+  download longer than 30 s was cut off. A client that leaves data unread for 120 s, or that
+  over the whole download keeps the gateway waiting for more than 120 s plus the size at
+  32 KiB/s, is cut off, so a stalled client cannot hold a worker for ever. Time spent waiting for
+  the app does not count against the client. A cut-off response ends with a connection error,
+  never as if it were complete. Realtime streams have none of these bounds, as before.
+- **Files.** `RLIMIT_FSIZE` is 64 GiB instead of 2 GiB. A `data.db` that reached the old cap
+  killed its healthy worker on the next write. The storage allowance stays the budget.
+- **Descriptors.** A worker may have 1,024 open files instead of 512: 128 requests, 128 realtime
+  streams and PocketBase's own SQLite connections no longer fit in 512.

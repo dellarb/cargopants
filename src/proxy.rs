@@ -12,15 +12,19 @@ use futures_util::{Stream, StreamExt};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
 
 /// D90: GET and HEAD bodies are held in memory, so they keep this fixed bound whatever the
-/// host setting `request_body_max_bytes` says.
-pub const BUFFERED_MAX: usize = 8 * 1024 * 1024;
+/// host setting `request_body_max_bytes` says. D121: small, because `HOST_REQUESTS` of them can
+/// be held at once and real GET requests have no body.
+pub const BUFFERED_MAX: usize = 64 * 1024;
 /// D89: a buffered (GET/HEAD) body must arrive within this; a streamed body may pause this
 /// long between chunks.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -71,6 +75,101 @@ fn bounded_body(
             }
         }
     }
+}
+
+/// D121: pass a worker's response on through `out`. The worker may pause for at most `idle`
+/// between chunks. The client may leave one chunk unread for at most `BODY_GRACE`, and in total
+/// may hold the response up by `BODY_GRACE` plus what it has taken at `BODY_MIN_RATE`; time spent
+/// waiting for the worker is not counted against it. Realtime streams (`sse`) have none of these
+/// bounds. Returns, and so releases the worker, at the end, at a bound, or when the client leaves.
+///
+/// This is a task of its own, not the body stream itself: the server stops polling a body while
+/// the client is not reading, so a stalled client could never be timed out from inside it.
+async fn relay<S, E>(mut source: S, out: Relay, idle: Duration, sse: bool)
+where
+    S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let timed_out = |m| std::io::Error::new(std::io::ErrorKind::TimedOut, m);
+    let (mut taken, mut blocked) = (0u64, Duration::ZERO);
+    loop {
+        let next = tokio::select! {
+            () = out.closed() => return,
+            next = async {
+                if sse { Ok(source.next().await) } else { timeout(idle, source.next()).await }
+            } => next,
+        };
+        let chunk = match next {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(None) => return,
+            // A failure waits for room like any chunk, so what came before it is delivered.
+            Ok(Some(Err(e))) => {
+                let _ = timeout(BODY_GRACE, out.send(Err(std::io::Error::other(e)))).await;
+                return;
+            }
+            Err(_) => {
+                let _ = timeout(BODY_GRACE, out.send(Err(timed_out("response idle")))).await;
+                return;
+            }
+        };
+        let size = chunk.len() as u64;
+        if sse {
+            if out.send(Ok(chunk)).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let credit = BODY_GRACE + Duration::from_secs(taken / BODY_MIN_RATE);
+        let waiting = tokio::time::Instant::now();
+        // Dropping `out` with the response unfinished would look like its normal end, so the
+        // cut is recorded where the body stream reads it once the client drains what it has.
+        match timeout(
+            BODY_GRACE.min(credit.saturating_sub(blocked)),
+            out.send(Ok(chunk)),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return,
+            Err(_) => {
+                out.cut.store(true, Ordering::Release);
+                return;
+            }
+        }
+        blocked += waiting.elapsed();
+        taken += size;
+    }
+}
+
+/// The sending half of a relayed response body, and the mark that it was cut short.
+struct Relay {
+    tx: mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+    cut: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for Relay {
+    type Target = mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>;
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+fn relayed() -> (
+    Relay,
+    impl Stream<Item = Result<axum::body::Bytes, std::io::Error>>,
+) {
+    let (tx, mut rx) = mpsc::channel(1);
+    let cut = Arc::new(AtomicBool::new(false));
+    let seen = cut.clone();
+    let body = async_stream::stream! {
+        while let Some(item) = rx.recv().await {
+            yield item;
+        }
+        if seen.load(Ordering::Acquire) {
+            yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "client too slow"));
+        }
+    };
+    (Relay { tx, cut }, body)
 }
 
 fn too_large() -> Response {
@@ -250,6 +349,14 @@ Enable it through the API or the dashboard to access it again.</p></main></body>
     );
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// D121: every capacity refusal says when to try again.
+fn capacity(msg: &'static str) -> Response {
+    let mut r = err(StatusCode::SERVICE_UNAVAILABLE, "capacity", msg);
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
     r
 }
 
@@ -448,19 +555,9 @@ pub async fn proxy(
     if route.mode == Mode::Disabled {
         return disabled_response(req.headers());
     }
-    let Ok(global) = p.requests.clone().try_acquire_owned() else {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "capacity",
-            "the gateway is busy",
-        );
-    };
-    let Ok(local) = route.runtime.requests.clone().try_acquire_owned() else {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "capacity",
-            "this app is busy",
-        );
+    let (global, local) = match request_slots(&route.runtime.requests, &p.requests).await {
+        Ok(slots) => slots,
+        Err(full) => return capacity(full),
     };
     let (parts, body) = req.into_parts();
     // D43: resolved once, from this request's peer and forwarding chain, and stated to the
@@ -512,7 +609,7 @@ pub async fn proxy(
                 );
                 return r;
             }
-            let capacity = e.to_string().contains("cap reached");
+            let full = e.to_string().contains("cap reached");
             // The request passed the route check just before an operation began, or an
             // activation began and *completed* while the request was in acquire: it
             // replaced the route (a new active_version) before this arm re-read the
@@ -525,12 +622,8 @@ pub async fn proxy(
             }) {
                 return maintenance();
             }
-            return if capacity {
-                err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "capacity",
-                    "no worker capacity is available",
-                )
+            return if full {
+                capacity("no worker capacity is available")
             } else {
                 err(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -684,32 +777,15 @@ pub async fn proxy(
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"));
     if sse && !lease.mark_streaming(&p.streams) {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "capacity",
-            "too many open realtime streams",
-        );
+        return capacity("too many open realtime streams");
     }
-    let mut source = response.bytes_stream();
-    let stream = async_stream::stream! {
+    let (tx, stream) = relayed();
+    tokio::spawn(async move {
         // The lease lives until EOF, error or downstream cancellation, including SSE:
         // idle shutdown never depends on response headers alone.
         let _lease = lease;
-        let deadline = tokio::time::Instant::now() + exec;
-        loop {
-            let next = if sse { source.next().await } else {
-                match tokio::time::timeout_at(deadline, source.next()).await {
-                    Ok(v) => v,
-                    Err(_) => { yield Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "response deadline")); break; }
-                }
-            };
-            match next {
-                Some(Ok(bytes)) => yield Ok(bytes),
-                Some(Err(e)) => { yield Err(std::io::Error::other(e)); break; }
-                None => break,
-            }
-        }
-    };
+        relay(response.bytes_stream(), tx, exec, sse).await;
+    });
     let mut out = Response::new(Body::from_stream(stream));
     *out.status_mut() = status;
     *out.headers_mut() = headers;
@@ -830,6 +906,95 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(3600), drain(trickle, LIMIT)).await;
         let (bytes, error, failure, _) = ended.expect("a trickled body ends within an hour");
         assert!(bytes < 16 && error.is_some() && failure == BODY_IDLE);
+    }
+
+    type Chunk = Result<axum::body::Bytes, std::io::Error>;
+
+    /// A worker that sends `n` chunks of `size` bytes, one every `every`.
+    fn worker(n: usize, size: usize, every: Duration) -> impl Stream<Item = Chunk> + Unpin {
+        Box::pin(futures_util::stream::unfold(0, move |i| async move {
+            tokio::time::sleep(every).await;
+            (i < n).then(|| (Ok(vec![b'x'; size].into()), i + 1))
+        }))
+    }
+
+    /// Relay `source` to a client that takes one chunk every `pace`.
+    async fn relayed_to(
+        source: impl Stream<Item = Chunk> + Unpin + Send + 'static,
+        sse: bool,
+        pace: Duration,
+    ) -> (usize, Option<std::io::Error>) {
+        let (tx, body) = relayed();
+        tokio::spawn(relay(source, tx, Duration::from_secs(30), sse));
+        let mut body = std::pin::pin!(body);
+        let (mut bytes, mut error) = (0, None);
+        while let Some(item) = body.next().await {
+            match item {
+                Ok(b) => bytes += b.len(),
+                Err(e) => error = Some(e),
+            }
+            tokio::time::sleep(pace).await;
+        }
+        (bytes, error)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_may_outlast_the_response_limit_but_not_go_quiet() {
+        // D121: ten minutes of steady data, far past the 30 s limit, arrives whole.
+        let slow = worker(60, 1000, Duration::from_secs(10));
+        let (bytes, error) = relayed_to(slow, false, Duration::ZERO).await;
+        assert_eq!((bytes, error.is_none()), (60_000, true));
+        // A worker that goes quiet for longer than the limit is cut off, visibly.
+        let quiet = worker(2, 1000, Duration::from_secs(31));
+        let (bytes, error) = relayed_to(quiet, false, Duration::ZERO).await;
+        assert_eq!(bytes, 0);
+        assert_eq!(error.unwrap().kind(), std::io::ErrorKind::TimedOut);
+        // A realtime stream may be quiet for as long as it likes.
+        let quiet = worker(3, 10, Duration::from_secs(3600));
+        let (bytes, error) = relayed_to(quiet, true, Duration::ZERO).await;
+        assert_eq!((bytes, error.is_none()), (30, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stalls_or_trickles_is_cut_off() {
+        // Stalled: the client never reads. The relay, and with it the worker's lease, ends.
+        let (tx, body) = relayed();
+        let started = tokio::time::Instant::now();
+        relay(
+            worker(9, 1000, Duration::ZERO),
+            tx,
+            Duration::from_secs(30),
+            false,
+        )
+        .await;
+        assert_eq!(started.elapsed(), BODY_GRACE);
+        // What it had been sent is still there, then an error rather than a clean end.
+        let items: Vec<_> = body.collect().await;
+        assert!(items.len() == 2 && items[0].is_ok() && items[1].is_err());
+        // Trickling: each read is prompt enough on its own, the total is not.
+        let (bytes, error) = relayed_to(
+            worker(1000, 1000, Duration::ZERO),
+            false,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert!(bytes < 20_000 && error.is_some(), "{bytes}");
+        // A slow but steady client above the floor gets everything.
+        let steady = worker(100, 1024 * 1024, Duration::ZERO);
+        let (bytes, error) = relayed_to(steady, false, Duration::from_secs(20)).await;
+        assert_eq!((bytes, error.is_none()), (100 * 1024 * 1024, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_leaves_releases_the_worker_at_once() {
+        let (tx, body) = relayed();
+        let quiet = worker(1, 1, Duration::from_secs(3600));
+        let task = tokio::spawn(relay(quiet, tx, Duration::from_secs(7200), true));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(body);
+        let started = tokio::time::Instant::now();
+        task.await.unwrap();
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     #[test]

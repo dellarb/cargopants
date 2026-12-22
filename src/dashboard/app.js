@@ -3645,7 +3645,7 @@
   var PLATFORM_FIELDS = {
     PLATFORM_MODE: { label: "Mode", kind: "choice", options: [["on-demand", "On demand"], ["always-on", "Always on"], ["disabled", "Disabled"]], hint: "On demand sleeps when idle; disabled stops the app and its address answers 503.", more: "On demand starts on the first request and sleeps after the idle timeout. Always on keeps it running. Disabled drains and stops the worker; the hostname then answers 503.", reset: "on-demand" },
     PLATFORM_IDLE_TIMEOUT: { label: "Idle timeout", kind: "number", min: 1, max: 86400, unit: "seconds", hint: "An on-demand app sleeps after this long without requests.", more: "1–86400, default 300. No in-flight request or SSE stream for this long stops an on-demand worker.", reset: "300" },
-    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout", kind: "number", min: 1, max: 600, unit: "seconds", hint: "The longest one request may run.", more: "1–600, default 30. Bounds one ordinary response.", reset: "30" },
+    PLATFORM_EXEC_TIMEOUT: { label: "Execution timeout", kind: "number", min: 1, max: 600, unit: "seconds", hint: "The longest the app may take to start answering, or pause while sending.", more: "1–600, default 30. A long download is fine as long as data keeps moving.", reset: "30" },
     PLATFORM_EGRESS: { label: "Outbound network", kind: "switch", hint: "Lets the app reach public internet addresses.", more: "On allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
     PLATFORM_LAN_EGRESS: { label: "Allow LAN egress", kind: "switch", dependsOn: "PLATFORM_EGRESS", warn: "Increases this application's trust level.", hint: "Allows this application to connect to private network services. Enable only for trusted applications.", more: "Adds RFC 1918 and IPv6 unique-local destinations to the outbound network permission of this app; loopback, link-local, cloud metadata and the platform's own endpoints stay refused. Only effective while Outbound network is on. Enabling LAN access increases this application's trust level: its code can then reach hosts, services and sibling containers on your private network. Changing it restarts a running app once, dropping its open connections.", reset: "off" },
     PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "admin", hint: "Whether PocketBase's own admin answers on the app's address.", more: "Off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart. The host can always open it from this dashboard.", reset: "off" },
@@ -5053,7 +5053,7 @@
       lan_egress: ["Private LAN access", "Lets the app reach services on your private network."],
       admin_ui: ["PocketBase admin on the app's address", "On allows access to /_/ on the app's URL; off allows access via this interface in the app page."],
       idle_timeout: ["Idle timeout", "An on-demand app sleeps after this long without requests."],
-      exec_timeout: ["Execution timeout", "The longest one request may run."],
+      exec_timeout: ["Execution timeout", "The longest an app may take to start answering, or pause while sending."],
       storage_allowance: ["Storage allowance", "The most disk an app may use, in bytes."],
       memory_limit: ["Memory limit", "The most memory an app may use, in bytes."],
     };

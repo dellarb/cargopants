@@ -62,6 +62,7 @@ SHARDS = {
         "HostLog",
         "LifecycleAndResources.test_disabling_drains_an_in_flight_request_and_the_exec_timeout_applies",
         "LifecycleAndResources.test_storage_protections_reactive_flag_and_the_raised_file_cap",
+        "LifecycleAndResources.test_bursts_slow_downloads_and_files_over_2_gib_work",
     ]),
     "releases-interrupted": ("test_releases", ["ReleaseFlows.test_interrupted_client_reads_the_outcome_from_get_active"]),
     "releases-rest": ("test_releases", [

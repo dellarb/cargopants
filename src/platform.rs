@@ -23,14 +23,18 @@ use std::{
 };
 use tokio::{
     process::Child,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
 };
 
 pub const DEFAULT_IDLE_SECONDS: u64 = 300;
 /// D30: ordinary response deadline, `PLATFORM_EXEC_TIMEOUT`.
 pub const DEFAULT_EXEC_SECONDS: u64 = 30;
 pub const MAX_EXEC_SECONDS: u64 = 600;
-/// D30: a worker that stays up this long is considered healthy and clears the cooldown.
+/// D121: ordinary app requests one app may have in flight, and the most the whole gateway may.
+pub const APP_REQUESTS: usize = 128;
+pub const HOST_REQUESTS: usize = 1024;
+/// D121: how long a request waits for a free slot before it is refused `503 capacity`.
+pub const SLOT_WAIT: Duration = Duration::from_secs(5);
 /// D91: open realtime streams one app may hold.
 pub const APP_STREAMS: usize = 128;
 /// D91: eviction treats a worker that holds only streams as idle once its last request
@@ -67,6 +71,31 @@ pub fn stream_budget(nofile: u64) -> usize {
     ((nofile.saturating_sub(256)) / 2).clamp(16, 512) as usize
 }
 
+/// D121: how many ordinary requests the gateway holds at once. Each costs two descriptors, so a
+/// host with a very low open-file limit gets fewer, never less than one app's worth.
+pub fn request_budget(nofile: u64) -> usize {
+    (nofile / 8).clamp(APP_REQUESTS as u64, HOST_REQUESTS as u64) as usize
+}
+
+/// D121: one app slot and one gateway slot, waiting at most `SLOT_WAIT` for both. The app's own
+/// slot comes first, so requests queueing for one busy app never hold gateway slots that other
+/// apps could use. `Err` names what stayed full.
+pub async fn request_slots(
+    app: &Arc<Semaphore>,
+    host: &Arc<Semaphore>,
+) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), &'static str> {
+    let deadline = tokio::time::Instant::now() + SLOT_WAIT;
+    let wait = |s: &Arc<Semaphore>| tokio::time::timeout_at(deadline, s.clone().acquire_owned());
+    let Ok(Ok(local)) = wait(app).await else {
+        return Err("this app is busy");
+    };
+    let Ok(Ok(global)) = wait(host).await else {
+        return Err("the gateway is busy");
+    };
+    Ok((global, local))
+}
+
+/// D30: a worker that stays up this long is considered healthy and clears the cooldown.
 pub const STABLE_UPTIME: Duration = Duration::from_secs(60);
 /// D30: an idle worker must have been quiet this long to be evicted.
 pub const MIN_EVICT_IDLE: Duration = Duration::from_secs(1);
@@ -307,7 +336,7 @@ impl AppRuntime {
             ordinary_inflight: AtomicUsize::new(0),
             generation: AtomicUsize::new(0),
             last: StdMutex::new(Instant::now()),
-            requests: Arc::new(Semaphore::new(16)),
+            requests: Arc::new(Semaphore::new(APP_REQUESTS)),
             streams: Arc::new(Semaphore::new(APP_STREAMS)),
             state: AtomicU8::new(RT_STOPPED),
             cooldown: StdMutex::new(Cooldown::default()),
@@ -840,5 +869,37 @@ mod tests {
         assert_eq!(stream_budget(65536), 512);
         assert_eq!(stream_budget(100), 16);
         assert!(raise_nofile() >= 256);
+        // D121: never below one app's worth, never above the host maximum.
+        assert_eq!(request_budget(1024), APP_REQUESTS);
+        assert_eq!(request_budget(65536), HOST_REQUESTS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_app_queues_briefly_without_holding_gateway_slots() {
+        let (app, host) = (Arc::new(Semaphore::new(1)), Arc::new(Semaphore::new(2)));
+        let held = request_slots(&app, &host).await.unwrap();
+        // Queued on the app: no second gateway slot is taken while it waits.
+        let (a, h) = (app.clone(), host.clone());
+        let queued = tokio::spawn(async move { request_slots(&a, &h).await.map(drop) });
+        tokio::time::sleep(SLOT_WAIT / 2).await;
+        assert_eq!(host.available_permits(), 1);
+        drop(held);
+        assert_eq!(queued.await.unwrap(), Ok(()));
+        // Nothing frees up: refused after the whole wait, and everything is given back.
+        let held = request_slots(&app, &host).await.unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            request_slots(&app, &host).await.unwrap_err(),
+            "this app is busy"
+        );
+        assert_eq!(started.elapsed(), SLOT_WAIT);
+        drop(held);
+        let all = host.clone().acquire_many_owned(2).await.unwrap();
+        assert_eq!(
+            request_slots(&app, &host).await.unwrap_err(),
+            "the gateway is busy"
+        );
+        drop(all);
+        assert_eq!((app.available_permits(), host.available_permits()), (1, 2));
     }
 }

@@ -2,6 +2,7 @@
 the native dashboard policy and spoofed headers, retained logs (capture, redaction, floods,
 retention, a slow reader), idle eviction, mode and restart behaviour, durability across a
 gateway crash, live resources, the storage protections and the raised file-size cap."""
+import collections
 import concurrent.futures
 import http.client as httpc
 import json
@@ -672,6 +673,48 @@ class LifecycleAndResources(unittest.TestCase):
                 s, _, b = gw.host(host, path="/api/test/sleep?ms=3000", timeout=30)
                 self.assertEqual((s, code(b)), (504, "gateway_timeout"))
                 self.assertLess(time.monotonic() - started, 12, "cold start plus the 1 s deadline")
+            finally:
+                gw.stop()
+
+    def test_bursts_slow_downloads_and_files_over_2_gib_work(self):
+        """D121: an ordinary burst is served, a download may outlast the response limit as long
+        as it keeps moving, and a file may pass 2 GiB."""
+        with Workdir() as root:
+            gw = deployed_gateway(root, ["app-0"], "logs-app")
+            host = host_of(0)
+            try:
+                def burst(path):
+                    with concurrent.futures.ThreadPoolExecutor(50) as pool:
+                        return collections.Counter(r[0] for r in pool.map(
+                            lambda _: gw.host(host, path=path, timeout=60), range(50)))
+
+                self.assertIsNone(worker_pid(gw.app_port("app-0")), "the first burst starts the app")
+                self.assertEqual(burst("/api/health"), {200: 50})
+                self.assertEqual(burst("/api/test/pause?ms=1000"), {200: 50})
+
+                s, _, b = gw.host(host, path="/api/test/hugefile", timeout=60)
+                self.assertEqual(s, 200, b)
+                huge = root / "data" / "apps" / "app-0" / "tmp" / "worker" / "huge.bin"
+                self.assertEqual(huge.stat().st_size, 3 * 1024 ** 3)
+                self.assertTrue(worker_pid(gw.app_port("app-0")), "the worker survived the huge file")
+                huge.unlink()
+
+                set_ok(gw, "app-0", PLATFORM_EXEC_TIMEOUT="1")
+                conn = httpc.HTTPConnection("127.0.0.1", gw.port, timeout=30)
+                try:
+                    started = time.monotonic()
+                    conn.request("GET", "/api/test/stream?n=8&ms=500", headers={"Host": host})
+                    r = conn.getresponse()
+                    self.assertEqual((r.status, len(r.read())), (200, 8 * 1024))
+                    self.assertGreater(time.monotonic() - started, 3, "well past the 1 s limit")
+                    # Silence longer than the limit still cuts it off, and the client can tell.
+                    conn.request("GET", "/api/test/stream?n=3&ms=2500", headers={"Host": host})
+                    r = conn.getresponse()
+                    self.assertEqual(r.status, 200)
+                    with self.assertRaises((httpc.IncompleteRead, ConnectionError)):
+                        r.read()
+                finally:
+                    conn.close()
             finally:
                 gw.stop()
 

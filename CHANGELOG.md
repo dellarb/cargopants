@@ -3,7 +3,12 @@
 Unreleased candidate. **Nothing here is tagged, published or deployed.** The
 product name is a working title (see `docs/naming.md`).
 
-## V1 candidate (decisions D1–D103)
+## V1 candidate (decisions D1–D121)
+
+- **Limits sized for real traffic (D121).** An app serves up to 128 requests at once (was 16) and
+  the host 1,024 (was 128); beyond that a request waits up to 5 s before `503 capacity` with
+  `Retry-After`. Downloads longer than `PLATFORM_EXEC_TIMEOUT` work as long as data keeps moving.
+  A single file may be 64 GiB (was 2 GiB).
 
 - **Host log (D120).** A **Logs** page in the dashboard's top bar (and `GET`/`DELETE
   /api/v1/host/logs`) records host-level events: start and stop, sign-ins, key, app and settings

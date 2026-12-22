@@ -1316,15 +1316,8 @@ async fn execute(
             return Err(explicitly_stopped());
         }
         // D69 and D104 use the identity directly, independent of the collection allowlist.
-        let global = p
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::busy(None))?;
-        let local = rt
-            .requests
-            .clone()
-            .try_acquire_owned()
+        let (global, local) = crate::platform::request_slots(&rt.requests, &p.requests)
+            .await
             .map_err(|_| ApiError::busy(None))?;
         Some(
             tokio::spawn(p.clone().acquire(route.clone(), global, local))
@@ -1566,15 +1559,8 @@ where
     if enrolled.identity.next.is_some() {
         return Err(failed());
     }
-    let global = p
-        .requests
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::busy(None))?;
-    let local = rt
-        .requests
-        .clone()
-        .try_acquire_owned()
+    let (global, local) = crate::platform::request_slots(&rt.requests, &p.requests)
+        .await
         .map_err(|_| ApiError::busy(None))?;
     let lease = tokio::spawn(p.clone().acquire(route.clone(), global, local))
         .await

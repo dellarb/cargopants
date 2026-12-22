@@ -275,6 +275,7 @@ pub async fn build(
         .context("creating the host log directory")?,
     );
     let mail = crate::mail::Mail::new(db.clone(), crypto.clone(), logs.clone());
+    let nofile = crate::platform::raise_nofile();
     let p = Arc::new(Platform {
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
@@ -296,10 +297,8 @@ pub async fn build(
             active: AtomicUsize::new(0),
             max: AtomicUsize::new(crate::platform::capacity_limit(host.max_active_workers)),
         }),
-        requests: Arc::new(Semaphore::new(128)),
-        streams: Arc::new(Semaphore::new(crate::platform::stream_budget(
-            crate::platform::raise_nofile(),
-        ))),
+        requests: Arc::new(Semaphore::new(crate::platform::request_budget(nofile))),
+        streams: Arc::new(Semaphore::new(crate::platform::stream_budget(nofile))),
         upload_slots: Arc::new(Semaphore::new(4)),
         reserved_space: Default::default(),
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
