@@ -666,6 +666,28 @@ async function main() {
     await page.getByRole("row").filter({ hasText: "v1.2.0" }).getByRole("button", { name: "Deploy" }).waitFor();
   });
 
+  await step("returning to Apps shows recent rows while the live request is pending", async () => {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/apps", async route => {
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    const row = page.locator(".app-row").filter({ hasText: "notes" });
+    try {
+      await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
+      await page.getByText("Refreshing…", { exact: true }).waitFor();
+      assert.ok(await row.getByRole("link", { name: "Manage notes" }).isVisible());
+      assert.ok(await row.locator(".app-toggle").isDisabled());
+      assert.ok(await row.locator(".app-switch").isDisabled());
+      assert.ok(await row.locator(".app-admin").isDisabled());
+    } finally {
+      release();
+    }
+    await page.getByText("Live usage", { exact: true }).waitFor();
+    assert.ok(await row.locator(".app-toggle").isEnabled());
+  });
+
   await step("Apps table starts and stops a worker, samples usage, and pauses off-page", async () => {
     await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });

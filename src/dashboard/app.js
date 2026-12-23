@@ -18,6 +18,7 @@
 
   var state = {
     authenticated: false,
+    recentApps: null,
     booting: true,
     productName: null,
     caller: null,
@@ -841,6 +842,7 @@
   }
 
   function renderLogin(message, retryLogout) {
+    state.recentApps = null;
     closeModal();
     markNav("");
     var wrap = el("div", { class: "login-wrap" });
@@ -882,7 +884,7 @@
       try {
         var info = await transport.login(candidate);
         enterAuthenticated(info);
-        if (!location.hash || location.hash === "#/") location.hash = "#/apps";
+        if (!location.hash || location.hash === "#/") history.replaceState(null, "", "#/apps");
         renderRoute();
       } catch (err) {
         errorSlot.appendChild(errorAlert(err));
@@ -982,11 +984,11 @@
       updateText(empty, rows.size ? "No apps match the filter." : "No apps yet.");
     }
 
-    function updateRows(apps) {
+    function updateRows(apps, fresh) {
       var next = new Map();
       apps.forEach(function (app) {
         var row = rows.get(app.id) || buildAppRow(app.id, function () { refreshApps(false); });
-        row.update(app, true);
+        row.update(app, fresh);
         next.set(app.id, row);
       });
       rows.forEach(function (row, id) { if (!next.has(id)) row.node.remove(); });
@@ -1035,7 +1037,8 @@
           cache: "no-store",
         });
         if (controller !== request || request.signal.aborted || !canRefresh()) return;
-        updateRows(body.apps);
+        updateRows(body.apps, true);
+        state.recentApps = { apps: body.apps, at: performance.now() };
         alertSlot.replaceChildren();
         updateText(liveNote, rows.size ? "Live usage" : "");
       } catch (err) {
@@ -1043,6 +1046,8 @@
         if (request.signal.aborted) {
           if (!canRefresh()) return;
           rows.forEach(function (row) { row.update(row.app, false); });
+          updateText(liveNote, "Live usage unavailable");
+          if (!loaded) updateText(empty, "Could not load apps.");
           if (!passive) alertSlot.appendChild(alertBox("error", null, "The apps list took too long to load. Try Refresh."));
           return;
         }
@@ -1093,6 +1098,13 @@
       } catch (err) {
         /* A failed read only skips the alert; the apps list itself is unaffected. */
       }
+    }
+    // Keep navigation available on a short return trip. Only a fresh response
+    // can enable actions or report live usage.
+    var recent = state.recentApps;
+    if (recent && recent.apps.length && performance.now() - recent.at < 30000) {
+      updateRows(recent.apps, false);
+      updateText(liveNote, "Refreshing…");
     }
     refreshApps(false);
   }
@@ -1254,6 +1266,7 @@
       switchBtn.disabled = sw.disabled;
       switchBtn.title = sw.disabled ? sw.reason : sw.label + " " + id;
       applyAdminLink();
+      if (!fresh) toggle.disabled = switchBtn.disabled = adminLink.disabled = true;
     };
 
     /* Clicking anywhere on the row except its own controls opens the app page
@@ -1896,7 +1909,6 @@
     replaceMain(page);
 
     var app;
-    var activeView = null;
     try {
       app = await transport.request("/api/v1/apps/" + encodeURIComponent(id));
     } catch (err) {
@@ -1905,17 +1917,13 @@
       alertSlot.appendChild(errorAlert(err));
       return;
     }
-    try {
-      activeView = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/active");
-    } catch (err) {
-      activeView = null; // the header still renders; the activation fact is left out
-    }
+    if (!page.isConnected) return;
     loadingNote.remove();
     while (bodySlot.firstChild) bodySlot.removeChild(bodySlot.firstChild);
 
     /* The header's status pill and fact pills. Redrawn in place after a deploy or
      * lifecycle change so the page's own alerts survive. */
-    function drawHead(a, view) {
+    function drawHead(a) {
       var st = a.state || {};
       var s = api.runtimeStatus(st);
       statusPill.className = "status-pill" + (s.kind ? " " + s.kind : "") + (st.runtime === "running" && s.kind === "ok" ? " live" : "");
@@ -1952,13 +1960,11 @@
           warningIcon(), document.createTextNode(a.staged_releases + " staged")), "Open Releases for " + a.id);
       }
     }
-    drawHead(app, activeView);
+    drawHead(app);
     async function refreshHead() {
       try {
         var fresh = await transport.request("/api/v1/apps/" + encodeURIComponent(id));
-        var view = null;
-        try { view = await transport.request("/api/v1/apps/" + encodeURIComponent(id) + "/active"); } catch (e) { view = null; }
-        if (statusPill.isConnected) drawHead(fresh, view);
+        if (statusPill.isConnected) drawHead(fresh);
       } catch (err) {
         // The header keeps its last reading; the page's own alerts carry the error.
       }
@@ -5056,17 +5062,16 @@
     var settings;
     var status;
     try {
-      settings = await transport.request("/api/v1/host/settings");
+      [settings, status] = await Promise.all([
+        transport.request("/api/v1/host/settings"),
+        transport.request("/api/v1/host/status").catch(function () { return null; }),
+      ]);
     } catch (err) {
       loading.remove();
       alertSlot.appendChild(errorAlert(err));
       return;
     }
-    try {
-      status = await transport.request("/api/v1/host/status");
-    } catch (err) {
-      status = null;
-    }
+    if (!page.isConnected) return;
     loading.remove();
 
     var settingsCard = el("div", { class: "card" });
@@ -5551,17 +5556,16 @@
     var keysBody;
     var appsBody = null;
     try {
-      keysBody = await transport.request("/api/v1/keys");
+      [keysBody, appsBody] = await Promise.all([
+        transport.request("/api/v1/keys"),
+        transport.request("/api/v1/apps").catch(function () { return null; }),
+      ]);
     } catch (err) {
       if (!isSignedOut()) wrap.replaceChildren(errorAlert(err));
       return;
     }
-    try {
-      appsBody = await transport.request("/api/v1/apps");
-    } catch (err) {
-      if (isSignedOut()) return;
-      appsBody = null;
-    }
+    if (isSignedOut()) return;
+    if (!page.isConnected) return;
     wrap.replaceChildren(alertSlot);
     var keys = (keysBody && keysBody.keys) || [];
     var appOptions = ((appsBody && appsBody.apps) || []).map(function (a) {
