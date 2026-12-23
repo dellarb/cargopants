@@ -1,0 +1,9 @@
+*.pb.js linguist-language=JavaScript
+*.cjs linguist-language=JavaScript
+*.pem text eol=lf
+*.png binary
+*.ico binary
+*.docx binary
+*.msg binary
+*.eml text eol=lf
+*.zip binary

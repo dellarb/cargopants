@@ -13,4 +13,4 @@ Marketing artwork retains the outback and server illustration. The dashboard use
 
 The dashboard embeds a curated subset from `src/dashboard/brand/`. Its stylesheet follows the system colour preference automatically, and the header stays graphite in both themes. The management API continues to supply the product name.
 
-For the repository, only SVG sources for logos and avatars are tracked; production favicon and marketing PNG exports are included.
+For the repository, only SVG sources for logos, avatars and marketing art are tracked, plus the production favicon PNG exports and the icons the dashboard embeds (`src/dashboard/brand/`).

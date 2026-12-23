@@ -1,6 +1,5 @@
 # V1 functional specification
 
-**Companion:** the gated implementation plan is operator-held outside this repository.
 **Product name:** Cargo Pants. This spec uses neutral terms
 (*platform*, *platform DB*, *release manifest*, *reserved variable prefix*);
 see [`naming.md`](naming.md). Fixed neutral defaults: platform DB
@@ -15,6 +14,9 @@ Open edges are resolved in
 platform. Not an abbreviated public MVP.
 
 ## 0. Baseline and limitations
+
+Development proceeded through gated phases recorded in the changelog and contract
+decisions; the phase plan itself is not published.
 
 V1 delivery and release gates target native Linux AMD64. Native ARM64
 support is an optional extension: packaging is code-ready, but ARM64 support

@@ -35,12 +35,12 @@ jobs:
           tests/runner/harness.sh
       - name: Static credential scan
         if: matrix.check == 'install'
-        run: scripts/evidence/phase10-static-scan.sh
+        run: scripts/uat/phase10-static-scan.sh
       - name: Rehearse onboarding, scoped deployment and host recovery on a fresh mount
         if: matrix.check == 'install'
-        run: scripts/evidence/phase10-compose-uat.sh
+        run: scripts/uat/phase10-compose-uat.sh
       - name: Verify clean data mount initialization
         if: matrix.check == 'install'
-        run: scripts/evidence/compose-first-boot-uat.sh
+        run: scripts/uat/compose-first-boot-uat.sh
       - if: failure()
         run: cat .scratch/test-logs/latest/failures.txt || true

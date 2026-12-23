@@ -43,7 +43,7 @@ class Sink:
         self.refuse = None  # e.g. "554 5.7.1 nope": the answer to DATA
         self._sock = None
         self._ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self._ctx.load_cert_chain(FIX / "sink.pem", FIX / "sink.key")
+        self._ctx.load_cert_chain(FIX / "sink.pem", FIX / "sink.key.pem")
 
     def start(self):
         s = socket.socket()
