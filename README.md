@@ -27,10 +27,6 @@ Compose 2.24+.
    services:
      platform:
        image: ghcr.io/dellarb/cargopants:latest
-       user: "0:0"
-       cap_drop: [ALL]
-       cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
-       security_opt: [no-new-privileges:true]
        ports:
          - "8080:8080"
        volumes:
@@ -38,14 +34,13 @@ Compose 2.24+.
        environment:
          MANAGEMENT_HOST: manage.example.com
          MANAGEMENT_KEY: change-me-to-a-long-random-secret
-         # Local plain HTTP (no HTTPS proxy in front yet). On a server with an
-         # HTTPS reverse proxy, remove this line (cookies are then Secure-only).
          COOKIE_SECURE: "false"
-       restart: unless-stopped
    ```
 
    `MANAGEMENT_HOST` is the hostname you open the dashboard on, and
-   `MANAGEMENT_KEY` is the sign-in key.
+   `MANAGEMENT_KEY` is the sign-in key. `COOKIE_SECURE: "false"` lets the
+   dashboard sign in over plain HTTP; on a server behind an HTTPS reverse
+   proxy, remove that line (cookies are then Secure-only).
 
 3. **Start Cargo Pants:**
 

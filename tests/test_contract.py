@@ -228,6 +228,22 @@ class ComposeNativeBootstrap(unittest.TestCase):
             (port,) = platform["ports"]
             self.assertTrue(port.startswith("127.0.0.1:"), port)
 
+    def test_readme_quickstart_is_the_bare_path(self):
+        """The README snippet is the whole file a newcomer writes: image on
+        `latest`, port on every interface, ./data, and the cookie switch in
+        sight. The hardening flags stay in compose.yaml."""
+        import re
+        import yaml
+        readme = (cc.ROOT / "README.md").read_text()
+        block = re.search(r"```yaml\n(.*?)```", readme, re.S).group(1)
+        service = yaml.safe_load(block)["services"]["platform"]
+        self.assertEqual(service["image"], "ghcr.io/dellarb/cargopants:latest")
+        self.assertEqual(service["ports"], ["8080:8080"])
+        self.assertEqual(service["volumes"], ["./data:/data"])
+        self.assertEqual(service["environment"]["COOKIE_SECURE"], "false")
+        for line in ("cap_drop", "cap_add", "security_opt", "user:"):
+            self.assertNotIn(line, block)
+
     def test_docs_cover_registry_and_userns_caveat(self):
         for required in ("PLATFORM_IMAGE", "docker compose pull", "docker compose up -d", "untested"):
             self.assertIn(required, self.docs)
