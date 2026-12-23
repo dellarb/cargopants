@@ -4440,6 +4440,28 @@ async fn upload_release(
             ));
         }
     };
+    let base = if let Some(header) = req.headers().get("x-release-base") {
+        let bad = || ApiError::bad_request("invalid release base for plain tar upload");
+        let mut fields = header.to_str().map_err(|_| bad())?.split_ascii_whitespace();
+        let version = fields.next().ok_or_else(bad)?;
+        crate::validate::release_version(version).map_err(|_| bad())?;
+        let hash = fields.next().ok_or_else(bad)?;
+        let replace: Vec<String> = fields.map(str::to_owned).collect();
+        if format != crate::release::ArchiveFormat::Tar
+            || replace
+                .iter()
+                .any(|d| !crate::release::NATIVE_DIRS.contains(&d.as_str()))
+        {
+            return Err(bad());
+        }
+        Some(crate::release::Base {
+            version: version.into(),
+            hash: hash.into(),
+            replace,
+        })
+    } else {
+        None
+    };
     let limit = crate::release::LIMITS.archive_bytes as usize;
     let too_large = || {
         ApiError::new(
@@ -4494,7 +4516,7 @@ async fn upload_release(
     // Detached: a dropped connection never leaves a half-published release.
     let (created, v) = tokio::spawn(async move {
         let _permit = permit;
-        p.upload_release(app, key, body, note, format).await
+        p.upload_from_base(app, key, body, note, format, base).await
     })
     .await
     .map_err(|e| ApiError::internal("upload task", e))??;

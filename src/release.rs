@@ -196,6 +196,7 @@ pub(crate) struct Entry {
 /// What `inspect` accepted: the files to extract, the manifest and the declared size.
 #[derive(Debug)]
 pub struct Plan {
+    inherited: Vec<(PathBuf, Entry)>,
     files: Vec<Entry>,
     pub manifest: Manifest,
     pub declared_bytes: u64,
@@ -204,7 +205,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn entry_count(&self) -> usize {
-        self.files.len()
+        self.files.len() + self.inherited.len()
     }
 }
 
@@ -397,7 +398,7 @@ pub fn inspect_with(
     deadline: Option<Instant>,
 ) -> Result<Plan, ArchiveError> {
     if format != ArchiveFormat::Zip {
-        return inspect_tar(bytes, limits, accepted, format, deadline);
+        return inspect_tar(bytes, limits, accepted, format, deadline, None);
     }
     if bytes.len() as u64 > limits.archive_bytes {
         return Err(ArchiveError::TooLarge(
@@ -435,6 +436,7 @@ pub fn inspect_with(
         files.iter().find(|f| f.path == icon).map(|f| f.size)
     })?;
     Ok(Plan {
+        inherited: Vec::new(),
         files,
         manifest,
         declared_bytes: total,
@@ -735,6 +737,13 @@ fn shown_path(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).chars().take(200).collect()
 }
 
+/// D126 identifies the source release and native folders to replace in full.
+pub(crate) struct Base {
+    pub version: String,
+    pub hash: String,
+    pub replace: Vec<String>,
+}
+
 /// D87 tar inspection: one bounded scan over the headers (and the manifest), applying
 /// the same path, duplicate and size rules as ZIP. There is no central directory to
 /// trust, so declared sizes come from the headers the scan actually walked, the
@@ -742,12 +751,13 @@ fn shown_path(raw: &[u8]) -> String {
 /// padding may remain — draining also forces the gzip CRC check. Sparse entries and
 /// pax size overrides are refused: both let a header declare one size and deliver
 /// another, which is exactly the disagreement the ZIP checks exist to exclude.
-fn inspect_tar(
+pub(crate) fn inspect_tar(
     bytes: &[u8],
     limits: &Limits,
     accepted: &[&str],
     format: ArchiveFormat,
     deadline: Option<Instant>,
+    base: Option<(&Path, &Base)>,
 ) -> Result<Plan, ArchiveError> {
     if bytes.len() as u64 > limits.archive_bytes {
         return Err(ArchiveError::TooLarge(
@@ -881,10 +891,68 @@ fn inspect_tar(
         ArchiveError::Manifest("manifest.json is missing at the archive root".into())
     })?;
     let manifest = parse_manifest(&text, accepted)?;
+    let mut inherited = Vec::new();
+    if let Some((root, base)) = base {
+        let io = |e: std::io::Error| ArchiveError::Io(e.to_string());
+        let supplied: HashSet<_> = files.iter().map(|f| f.path.as_str()).collect();
+        let mut pending = vec![root.to_owned()];
+        while let Some(dir) = pending.pop() {
+            for child in fs::read_dir(dir).map_err(io)? {
+                if Instant::now() > deadline {
+                    return Err(ArchiveError::Timeout);
+                }
+                let child = child.map_err(io)?;
+                let source = child.path();
+                let relative = source
+                    .strip_prefix(root)
+                    .expect("child of base")
+                    .to_str()
+                    .ok_or_else(|| invalid("invalid base path", None))?;
+                let meta = fs::symlink_metadata(&source).map_err(io)?;
+                if meta.is_dir() {
+                    if !base.replace.iter().any(|d| d == relative) {
+                        pending.push(source);
+                    }
+                    continue;
+                }
+                if !meta.is_file() {
+                    return Err(invalid("invalid base file", Some(relative)));
+                }
+                let (path, _) = check_path(relative.as_bytes())?;
+                if supplied.contains(path.as_str()) {
+                    continue;
+                }
+                seen.add(&path, false)?;
+                count += 1;
+                total = total.saturating_add(meta.len());
+                if count > limits.entries
+                    || total > limits.total_bytes
+                    || meta.len() > limits.file_bytes
+                {
+                    return Err(ArchiveError::TooLarge(
+                        "merged release exceeds limits".into(),
+                    ));
+                }
+                inherited.push((
+                    source,
+                    Entry {
+                        path,
+                        size: meta.len(),
+                        index: 0,
+                    },
+                ));
+            }
+        }
+    }
     validate_icon(&manifest, |icon| {
-        files.iter().find(|f| f.path == icon).map(|f| f.size)
+        files
+            .iter()
+            .chain(inherited.iter().map(|(_, f)| f))
+            .find(|f| f.path == icon)
+            .map(|f| f.size)
     })?;
     Ok(Plan {
+        inherited,
         files,
         manifest,
         declared_bytes: total,
@@ -1112,6 +1180,17 @@ pub fn extract(
                 ));
             }
         }
+    }
+    for (source, entry) in &plan.inherited {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(source)
+            .map_err(io)?;
+        write_staged(
+            &mut file, entry, staging, &builder, &mut dirs, &mut lines, &mut total, &mut buf,
+            limits, deadline,
+        )?;
     }
     // Deepest first, so a parent is sealed after its children. The root stays writable
     // until `seal_root`: moving a directory to a new parent needs write access to it.

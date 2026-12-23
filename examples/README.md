@@ -1,7 +1,27 @@
 # Deploy a PocketBase app
 
 The [sample app](example-app/) serves a page from `pb_public/` and a hook
-at `/api/hello`. From the repository root, run the [packaging script](package-release.sh)
+at `/api/hello`.
+
+## Upload your project
+
+1. Open the app and choose **Releases → Upload release**. Select the folder
+   containing your built `pb_public`, `pb_hooks` or `pb_migrations`. Local
+   `pb_data` stays on your computer.
+2. Review the files and suggested version. The dashboard builds a manifest
+   using the app’s PocketBase version and any base release metadata. To use
+   your own manifest and required variables, choose **Release archive**.
+3. Choose **Upload**, then **Deploy** when ready.
+
+Updates start from the live release. Choose a pending version under
+**Start from** to continue an earlier upload. Each selected folder replaces
+its contents. Missing or empty folders stay as they were unless you explicitly
+clear them. For a single change, choose **Individual files** and enter the
+destination folder. Only matching paths are overwritten.
+
+## Package the sample
+
+From the repository root, run the [packaging script](package-release.sh)
 with Python 3 installed.
 
 ```sh
@@ -17,8 +37,8 @@ The manifest's `pocketbase` version must match the app's runtime.
    `notes` app. Use the default PocketBase version for the sample.
 2. Under **Variables**, add an ordinary variable named `EXAMPLE_GREETING`
    with the value `hello` and save it. The manifest requires this variable.
-3. Under **Releases**, choose **Upload release**, select `examples/release.zip`
-   and choose **Upload archive**. Choose **Deploy** on the staged version.
+3. Under **Releases**, choose **Upload release**, choose **Release archive**,
+   select `examples/release.zip` and choose **Upload**. Choose **Deploy** on the staged version.
 4. Open [the sample page](http://notes.manage.example.test:8080/) and
    [the hook](http://notes.manage.example.test:8080/api/hello).
    The hook should return `{"ok":true,"greeting":"hello"}`.
@@ -45,7 +65,7 @@ See [native superusers](../docs/credentials.md#native-pocketbase-superusers).
 
 ## Update or roll back
 
-For a new release, bump `version` in the manifest, repackage and upload.
+For archive updates, bump `version` in the manifest, repackage and upload.
 The current release keeps serving until you deploy the new one. For CI,
 create an app key with **Upload Releases** and **Deploy** under **Keys**.
 The [GitHub Actions templates](github-actions/README.md) use this key.

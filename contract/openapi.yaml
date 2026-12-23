@@ -1196,6 +1196,11 @@ paths:
         Additional uploads get `503 capacity` before body buffering.
         Incomplete measurement of a configured allowance returns `500 internal`.
         Concurrent archive transfers reserve free space during writes (D32).
+        For a partial plain tar upload, X-Release-Base selects a stored release
+        by version and hash (D126). Include the complete new manifest. Listed
+        native folders replace their entire contents. Other files overwrite
+        exact paths and all remaining files carry forward. Invalid selections
+        return 400. The merged tree must meet the normal release limits.
         Version comes from `manifest.json`. Same version + same
         content hash (D8) is an idempotent `200`; same version + different
         content is `409 version_conflict` with `details.existing_hash` and
@@ -1222,6 +1227,11 @@ paths:
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
         - $ref: "#/components/parameters/ReleaseNotes"
+        - name: X-Release-Base
+          in: header
+          description: Space-separated base version, content_hash and optional native folders to replace (plain tar only).
+          schema: {type: string}
+          required: false
       requestBody:
         required: true
         content:

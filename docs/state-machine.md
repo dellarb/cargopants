@@ -19,6 +19,8 @@ Plus `active_version` (nullable), `activation_intent` (nullable, D13) and
 `activated`, `unchanged`, `reverted`, `revert_failed`, `failed` and
 `interrupted` (D14).
 
+Uploading files against a base release creates an independent release and leaves the active selection unchanged (D126).
+
 - `undeployed`: no active release. Never runs a routed worker.
 - `deployed`: an active release is selected. Serving follows `mode`.
 - `maintenance`: a per-app operation (activation, variable restart, explicit

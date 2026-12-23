@@ -702,3 +702,23 @@ test("one runtime status reading for the Apps table and the app header", () => {
   // Health folds into the word: degraded while running reads as unhealthy, never green.
   assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "degraded", lifecycle: "deployed" }), { text: "unhealthy", kind: "warn", detail: "Degraded" });
 });
+
+test("release selection keeps only native roots and distinguishes loose files", () => {
+  const file = (webkitRelativePath) => ({ webkitRelativePath, size: 5 });
+  const picked = api.releaseSelection([file("demo/pb_public/images/a.png"), file("demo/pb_data/data.db"), file("demo/.env"), file("demo/pocketbase")], "", []);
+  assert.deepEqual(picked.replace, ["pb_public"]);
+  assert.equal(picked.size, 5);
+  assert.equal(picked.entries[0].path, "pb_public/images/a.png");
+  assert.deepEqual(api.releaseSelection([file("pb_hooks/a.js")], "", []).replace, ["pb_hooks"]);
+  const loose = api.releaseSelection([{ name: "a.js", size: 1 }], "pb_hooks/lib", []);
+  assert.equal(loose.entries[0].path, "pb_hooks/lib/a.js");
+  assert.deepEqual(loose.replace, []);
+  for (const path of ["demo/pb_data/data.db", "demo/pb_public/.env", "pb_hooks/../a", "pb_hooks/pb_data/data.db"]) {
+    assert.throws(() => api.releaseSelection([file(path)], "", []));
+  }
+});
+
+test("release versions start at 1.0.0 and skip occupied patch numbers", () => {
+  assert.equal(api.nextReleaseVersion([]), "1.0.0");
+  assert.equal(api.nextReleaseVersion(["custom", "2.0.8", "2.0.9"].map(version => ({ version }))), "2.0.10");
+});

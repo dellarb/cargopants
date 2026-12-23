@@ -435,6 +435,19 @@ async function main() {
     await assertNoPersistentCredentials();
   });
 
+  const retainedFiles = [
+    {
+      name: "pb_hooks/hello.pb.js",
+      data: Buffer.from(
+        'routerAdd("GET", "/api/hello", (e) => { return e.json(200, { ok: true, greeting: $os.getenv("DASH_GREETING") }) })\n',
+        "utf8"
+      ),
+    },
+    { name: "pb_migrations/1700000000_fixture.js", data: Buffer.from("migrate(() => {}, () => {});\n") },
+  ];
+  const waitForUpload = () => page.waitForResponse((res) =>
+    res.request().method() === "POST" && new URL(res.url()).pathname === "/api/v1/apps/notes/releases");
+  let liveRelease;
   const makeReleaseZip = (version) => storedZip([
     {
       name: "manifest.json",
@@ -449,13 +462,8 @@ async function main() {
         "utf8"
       ),
     },
-    {
-      name: "pb_hooks/hello.pb.js",
-      data: Buffer.from(
-        'routerAdd("GET", "/api/hello", (e) => { return e.json(200, { ok: true, greeting: $os.getenv("DASH_GREETING") }) })\n',
-        "utf8"
-      ),
-    },
+    ...retainedFiles,
+    { name: "pb_public/obsolete.txt", data: Buffer.from("remove on replacement") },
     { name: "pb_public/index.html", data: Buffer.from("<!doctype html><title>fixture</title>hello\n", "utf8") },
   ]);
   const releaseZip = makeReleaseZip("1.0.0");
@@ -464,8 +472,9 @@ async function main() {
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
-    await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
-    await uploadDialog.getByRole("button", { name: "Upload archive" }).click();
+    await uploadDialog.getByLabel("Upload source").selectOption("archive");
+    await uploadDialog.getByLabel("Release archive (max 64 MiB)").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
+    await uploadDialog.getByRole("button", { name: "Upload", exact: true }).click();
     await uploadDialog.waitFor({ state: "detached" });
   }
 
@@ -473,14 +482,17 @@ async function main() {
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
-    await uploadDialog.locator('input[type="file"]').setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
+    await uploadDialog.getByLabel("Upload source").selectOption("archive");
+    await uploadDialog.getByLabel("Release archive (max 64 MiB)").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
     // D58: the optional note travels as a header; markup must stay inert text.
     const note = "Browser note: paging fix <b>not bold</b> & done";
     const noteField = uploadDialog.getByLabel("Release note (optional)");
     await noteField.fill(note);
     assert.match(await uploadDialog.locator(".notes-count").innerText(), /^\d+$/);
     assert.match(await uploadDialog.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
-    await uploadDialog.getByRole("button", { name: "Upload archive" }).click();
+    const upload = waitForUpload();
+    await uploadDialog.getByRole("button", { name: "Upload", exact: true }).click();
+    liveRelease = (await (await upload).json()).release;
     await uploadDialog.waitFor({ state: "detached" });
     await page.getByText("v1.0.0", { exact: true }).waitFor();
     const body = await page.locator("body").innerText();
@@ -525,6 +537,66 @@ async function main() {
     await page.locator(".modal .button.primary").click();
     await page.locator(".alert.success").filter({ hasText: /Outcome: activated/ }).waitFor({ timeout: 120000 });
     await page.screenshot({ path: path.join(evidenceDir, "app-detail.png") });
+  });
+
+  // Check D8 against the complete expected tree, independent of the uploaded tar.
+  async function checkPartialUpload(base, version, publicFiles, replace, note = "") {
+    const dialog = page.getByRole("dialog");
+    assert.equal(await dialog.getByLabel("Start from").inputValue(), base.version);
+    if (note) await dialog.getByLabel("Release note (optional)").fill(note);
+    const upload = waitForUpload();
+    await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+    const response = await upload;
+    const headers = response.request().headers();
+    assert.equal(headers["x-release-base"], [base.version, base.content_hash, ...replace].join(" "));
+    assert.equal(headers["x-release-notes"], note.trim() || undefined);
+    assert.equal(response.status(), 201);
+    const { release } = await response.json();
+    assert.equal(release.release_notes, note.trim() || null);
+    const expected = [
+      ...retainedFiles,
+      { name: "manifest.json", data: JSON.stringify({ ...base.manifest, version }) },
+      ...Object.entries(publicFiles).map(([name, data]) => ({ name: "pb_public/" + name, data })),
+    ];
+    const sha256 = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
+    const lines = expected.sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)))
+      .map(({ name, data }) => sha256(data) + "  " + name + "\n");
+    assert.equal(release.content_hash, "sha256:" + sha256(lines.join("")), "complete tree for " + version);
+    await page.getByText("v" + version, { exact: true }).waitFor();
+    return release;
+  }
+
+  await step("blank-note folder and file uploads preserve hooks, migrations and untouched files", async () => {
+    const root = fs.mkdtempSync(path.join(evidenceDir, "project-"));
+    fs.mkdirSync(path.join(root, "pb_public"));
+    fs.mkdirSync(path.join(root, "pb_data"));
+    fs.writeFileSync(path.join(root, "pb_public", "index.html"), "hello");
+    fs.writeFileSync(path.join(root, "pb_public", "keep.txt"), "keep");
+    fs.writeFileSync(path.join(root, "pb_data", "data.db"), "excluded");
+    const dialog = page.getByRole("dialog");
+    await page.getByRole("button", { name: "Upload release" }).click();
+    await dialog.getByLabel("Choose folder").setInputFiles(root);
+    await dialog.getByText("Replace · 2").waitFor();
+    assert.equal(await dialog.getByLabel("Release version").inputValue(), "1.0.1");
+    assert.equal(await dialog.getByText(/data.db/).count(), 0);
+    const pending = await checkPartialUpload(liveRelease, "1.0.1",
+      { "index.html": "hello", "keep.txt": "keep" }, ["pb_public"]);
+
+    for (const [version, note] of [["1.0.2", ""], ["1.0.3", "   "], ["1.0.4", "With note"]]) {
+      await page.getByRole("button", { name: "Upload release" }).click();
+      await dialog.getByLabel("Upload source").selectOption("files");
+      await dialog.getByLabel("Start from").selectOption(pending.version);
+      await dialog.getByLabel("Choose files").setInputFiles({
+        name: "index.html", mimeType: "text/html", buffer: Buffer.from(version),
+      });
+      await checkPartialUpload(pending, version, { "index.html": version, "keep.txt": "keep" }, [], note);
+    }
+
+    await page.getByRole("button", { name: "Upload release" }).click();
+    await dialog.getByLabel("Release version").fill("clear-public");
+    await dialog.getByText("Clear folders", { exact: true }).click();
+    await dialog.getByLabel("Clear pb_public").check();
+    await checkPartialUpload(liveRelease, "clear-public", {}, ["pb_public"]);
   });
 
   await step("deploy a second release; the prior release offers Rollback with a red warning (D86)", async () => {

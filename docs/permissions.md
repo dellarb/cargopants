@@ -22,7 +22,7 @@ Callers:
   `403 forbidden_scope`. Duties never add up across apps. Any `host`-only route
   gets `403 forbidden_scope` (D5).
 
-**Upload Releases** (`upload_releases`, D85) uploads immutable release bundles and never
+**Upload Releases** (`upload_releases`, D85) uploads complete or partial release bundles (D126) and never
 runs them. Only **Deploy** activates (promotes), replaces or deletes a release, and either
 one reads the release views (`GET /apps/{id}`, `/releases`, `/active`, written
 `deploy or upload_releases` below). The dashboard calls `read_records` and `edit_records` **DB

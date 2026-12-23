@@ -51,7 +51,12 @@ Read `caller`:
 ### Step 2 — Package a minimal valid release
 
 A release is a ZIP (or tar.gz) of a normal PocketBase project without
-`pb_data`, plus a `manifest.json` at its root (section 2 has the rules):
+`pb_data`, plus a `manifest.json` at its root (section 2 has the rules).
+
+For partial updates send a plain tar with the new manifest and changed files.
+Set `X-Release-Base: <version> <content_hash> pb_public` to replace all public
+files and retain other files except exact paths supplied. Omit the folder
+name to update individual files only. Deploy the resulting release separately.
 
 ```text
 manifest.json     {"version":"1.0.0","pocketbase":"<pocketbase_version from /info>"}

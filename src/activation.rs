@@ -344,6 +344,19 @@ impl Platform {
         notes: Option<String>,
         format: crate::release::ArchiveFormat,
     ) -> Result<(bool, Value), ApiError> {
+        self.upload_from_base(app, app_key, body, notes, format, None)
+            .await
+    }
+
+    pub(crate) async fn upload_from_base(
+        self: &Arc<Self>,
+        app: db::AppRow,
+        app_key: Option<String>,
+        body: axum::body::Bytes,
+        notes: Option<String>,
+        format: crate::release::ArchiveFormat,
+        base: Option<release::Base>,
+    ) -> Result<(bool, Value), ApiError> {
         let id = app.id.as_str();
         let deadline = Instant::now() + EXTRACT_TIMEOUT;
         let bytes = body.clone();
@@ -354,17 +367,55 @@ impl Platform {
             .filter(|v| **v == app.pocketbase || crate::runtime::is_upgrade(&app.pocketbase, v))
             .cloned()
             .collect();
+        let rt = self
+            .existing_runtime(id)
+            .ok_or_else(ApiError::app_not_found)?;
+        // Hold the publication lock from base lookup through extraction and commit.
+        let guard = if base.is_some() {
+            Some(rt.releases.lock().await)
+        } else {
+            None
+        };
+        let source = if let Some(base) = base {
+            let app_id = id.to_owned();
+            let version = base.version.clone();
+            let row = self
+                .db
+                .run(move |c| db::get_release(c, &app_id, &version))
+                .await?;
+            if row.is_none_or(|r| r.content_hash != base.hash) {
+                return Err(ApiError::bad_request(
+                    "base release changed or missing, refresh Releases",
+                ));
+            }
+            let dir = checked_dir(&self.app_dir(id).join("releases").join(&base.version))
+                .map_err(|e| ApiError::internal("base release", e))?;
+            Some((dir, base))
+        } else {
+            None
+        };
         let plan = tokio::task::spawn_blocking(move || {
             let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
-            release::inspect_with(&bytes, &LIMITS, &accepted, format, Some(deadline))
+            if let Some((dir, base)) = source {
+                release::inspect_tar(
+                    &bytes,
+                    &LIMITS,
+                    &accepted,
+                    format,
+                    Some(deadline),
+                    Some((&dir, &base)),
+                )
+            } else {
+                release::inspect_with(&bytes, &LIMITS, &accepted, format, Some(deadline))
+            }
         })
         .await
         .map_err(|e| ApiError::internal("archive inspection", e))?
         .map_err(archive_error)?;
-        let rt = self
-            .existing_runtime(id)
-            .ok_or_else(ApiError::app_not_found)?;
-        let _publishing = rt.releases.lock().await;
+        let _publishing = match guard {
+            Some(guard) => guard,
+            None => rt.releases.lock().await,
+        };
         let (idc, created_at, key) = (id.to_string(), app.created_at.clone(), app_key.clone());
         let authorised = self
             .db

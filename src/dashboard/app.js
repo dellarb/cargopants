@@ -3150,6 +3150,8 @@
     });
     var listSlot = el("div", null, el("p", { class: "muted small" }, "Loading releases…"));
     card.appendChild(listSlot);
+    var available = [];
+    uploadBtn.disabled = true;
     uploadBtn.addEventListener("click", openUploadDialog);
 
     /* Built fresh on each open: no stale file or note survives a cancel, and
@@ -3184,55 +3186,119 @@
       });
       var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note (optional)", notesInput);
       notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
+      var mode = el("select", null, el("option", { value: "folder" }, "Project or PocketBase folder"),
+        el("option", { value: "files" }, "Individual files"), el("option", { value: "archive" }, "Release archive"));
+      var folder = el("input", { type: "file", webkitdirectory: true, multiple: true });
+      var files = el("input", { type: "file", multiple: true });
+      var dest = el("input", { type: "text", value: "pb_public" });
+      var version = el("input", { type: "text", value: api.nextReleaseVersion(available), maxlength: "64" });
+      var bases = available.filter(function (r) { return r.active || (r.staged && r.runnable); });
+      var active = bases.find(function (r) { return r.active; });
+      var base = el("select");
+      if (!active) base.appendChild(el("option", { value: "" }, "Start empty"));
+      bases.forEach(function (r) {
+        base.appendChild(el("option", { value: r.version, selected: r.active }, r.version + (r.active ? " (live)" : " (pending)")));
+      });
+      var baseField = field("Start from", base);
+      baseField.hidden = !bases.length;
+      var folderField = field("Choose folder", folder, "Only pb_public, pb_hooks and pb_migrations are included. Local pb_data stays on your device.");
+      var filesField = el("div", null, field("Choose files", files), field("Destination folder", dest, "Use a PocketBase folder or a subfolder such as pb_public/images."));
+      var preview = el("div", { "aria-live": "polite", class: "release-preview" });
+      var clears = api.releaseFolders.map(function (name) { return el("input", { type: "checkbox", value: name }); });
+      var clearOptions = el("details", null, el("summary", null, "Clear folders"), clears.map(function (box) {
+        return el("label", { class: "row" }, box, "Clear " + box.value);
+      }));
+      var builder = el("div", null, folderField, filesField, baseField, preview, clearOptions,
+        field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
+      var archive = el("div", null, field("Release archive (max 64 MiB)", fileInput), fileInfo,
+        el("a", { href: "/SKILL.md" }, "Archive packaging guide"));
+
+      function selectedBase() { return bases.find(function (r) { return r.version === base.value; }); }
+      function selection() {
+        var loose = mode.value === "files";
+        if (loose && !dest.value.trim()) throw new Error("Enter a destination folder.");
+        return api.releaseSelection(loose ? files.files : folder.files, loose ? dest.value.trim() : "",
+          clears.filter(function (box) { return selectedBase() && box.checked && !box.disabled; }).map(function (box) { return box.value; }));
+      }
+      function review() {
+        archive.hidden = mode.value !== "archive";
+        builder.hidden = !archive.hidden;
+        filesField.hidden = mode.value !== "files";
+        folderField.hidden = mode.value !== "folder";
+        clearOptions.hidden = !selectedBase();
+        preview.replaceChildren();
+        if (builder.hidden) return;
+        try {
+          clears.forEach(function (box) { box.disabled = false; });
+          var picked = selection();
+          api.releaseFolders.forEach(function (name, i) {
+            var count = picked.entries.filter(function (e) { return e.path.startsWith(name + "/"); }).length;
+            clears[i].disabled = !!count;
+            if (count) clears[i].checked = false;
+            var action = count ? (mode.value === "files" ? "Update" : selectedBase() ? "Replace" : "Add") + " · " + count :
+              picked.replace.includes(name) ? "Clear" : selectedBase() ? "Keep" : "Empty";
+            preview.appendChild(el("div", { class: "row" }, el("strong", null, name), action));
+          });
+          if (selectedBase() && selection().replace.length) preview.appendChild(el("p", { class: "hint" },
+            "Deploy removes omitted files in replaced or cleared folders. Applied migrations stay in the database."));
+          if (picked.entries.length) preview.appendChild(el("details", null,
+            el("summary", null, "Included files · " + api.formatBytes(picked.size)),
+            picked.entries.map(function (e) { return el("div", null, e.path); })));
+        } catch (err) { preview.appendChild(alertBox("error", null, err.message)); }
+      }
+      [mode, base, folder, files].concat(clears).forEach(function (control) { control.addEventListener("change", review); });
+      dest.addEventListener("input", review);
+      review();
       var modal = formDialog({
         title: "Upload release",
         confirmDiscard: true,
-        saveLabel: "Upload archive",
+        saveLabel: "Upload",
         busyLabel: "Uploading…",
         nodes: [
-          el("p", { class: "muted small" }, "An immutable ZIP, tar.gz or tar of manifest.json, pb_hooks/, pb_migrations/ and pb_public/. Uploading never activates. See the ", el("a", { href: "/SKILL.md" }, "agent guide"), " for packaging."),
+          field("Upload source", mode), builder, archive,
           dialogAlert,
-          field("Release archive (max 64 MiB)", fileInput),
-          fileInfo,
           notesField,
         ],
         action: async function () {
-          var file = fileInput.files && fileInput.files[0];
-          if (!file) {
-            dialogAlert.replaceChildren(alertBox("error", null, "Choose a release archive first."));
-            return false;
+          var file, contentType;
+          var headers = {};
+          if (mode.value === "archive") {
+            file = fileInput.files[0];
+            var name = file && file.name.toLowerCase();
+            contentType = name && (name.endsWith(".zip") ? "application/zip" : name.endsWith(".tar") ? "application/x-tar" :
+              /\.(tgz|tar\.gz)$/.test(name) ? "application/gzip" : null);
+            if (!contentType) throw new Error("Choose a .zip, .tar.gz/.tgz or .tar release archive.");
+          } else {
+            var picked = selection();
+            if (!picked.entries.length && !picked.replace.length) throw new Error("Choose a folder or files first.");
+            var from = selectedBase();
+            var manifest = Object.assign({}, from && from.manifest, { version: version.value.trim(), pocketbase: app.pocketbase });
+            if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(manifest.version) || manifest.version.includes("..")) throw new Error("Enter a valid release version such as 1.0.1.");
+            if (from) headers["X-Release-Base"] = [from.version, from.content_hash].concat(picked.replace).join(" ");
+            if (manifest.icon && picked.replace.includes("pb_public") && !picked.entries.some(function (e) { return e.path === manifest.icon; })) delete manifest.icon;
+            file = api.releaseTar(manifest, picked.entries);
+            contentType = file.type;
           }
-          var fileName = (file.name || "").toLowerCase();
-          var contentType = fileName.endsWith(".zip")
-            ? "application/zip"
-            : fileName.endsWith(".tar")
-              ? "application/x-tar"
-              : fileName.endsWith(".tgz") || fileName.endsWith(".tar.gz")
-                ? "application/gzip"
-                : null;
-          if (!contentType) {
-            dialogAlert.replaceChildren(alertBox("error", null, "Choose a .zip, .tar.gz/.tgz or .tar release archive."));
-            return false;
-          }
+          if (file.size > 64 * 1024 * 1024) throw new Error("Package exceeds 64 MiB. Upload a compressed archive.");
           var note = notesInput.value.trim();
           if (note.length > NOTES_MAX) {
             dialogAlert.replaceChildren(alertBox("error", null, "The release note is longer than " + NOTES_MAX + " characters."));
             notesInput.focus();
             return false;
           }
+          if (note) headers["X-Release-Notes"] = note;
           var uploaded = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases", {
             method: "POST",
             rawBody: file,
             contentType: contentType,
-            headers: note ? { "X-Release-Notes": note } : {},
+            headers: headers,
           });
           var rel = uploaded && uploaded.release;
           alertSlot.replaceChildren(alertBox("success", null, uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet."));
           await loadReleases();
         },
       });
-      var first = modal.querySelector("input");
-      if (first) first.focus();
+      mode.focus();
       return modal;
     }
 
@@ -3244,6 +3310,8 @@
       try {
         var body = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases");
         var releases = (body && body.releases) || [];
+        available = releases;
+        uploadBtn.disabled = false;
         updateText(countNote, releases.length ? releases.length + (releases.length === 1 ? " release" : " releases") + ", newest first" : "");
         if (releases.length === 0) {
           listSlot.appendChild(alertBox("warning", null, "No releases yet."));

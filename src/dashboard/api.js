@@ -946,6 +946,82 @@
       .sort(function (a, b) { return String(b.uploaded_at).localeCompare(String(a.uploaded_at)); });
   }
 
+  var releaseFolders = ["pb_public", "pb_hooks", "pb_migrations"];
+
+  function nextReleaseVersion(releases) {
+    var used = new Set(releases.map(function (r) { return r.version; }));
+    var latest = releases.find(function (r) { return /^\d+\.\d+\.\d+$/.test(r.version); });
+    var parts = latest ? latest.version.split(".") : ["1", "0", "0"];
+    var patch = BigInt(parts.pop());
+    var prefix = parts.join(".") + ".";
+    while (used.has(prefix + patch)) patch++;
+    return prefix + patch;
+  }
+
+  // A directory picker includes the selected root in every relative path.
+  function releaseSelection(files, destination, clear) {
+    var entries = [];
+    var replace = new Set(clear);
+    var paths = new Set();
+    var size = 0;
+    Array.from(files).forEach(function (file) {
+      var parts = file.webkitRelativePath ? file.webkitRelativePath.split("/") : [file.name];
+      if (destination) {
+        parts = destination.replace(/\/+$/, "").split("/").concat(file.name);
+      } else {
+        if (/^(pb_data|node_modules|\.git)$/i.test(parts[0])) return;
+        if (!releaseFolders.includes(parts[0])) parts.shift();
+        if (!releaseFolders.includes(parts[0])) return;
+      }
+      if (!releaseFolders.includes(parts[0]) || parts.length < 2 ||
+          parts.some(function (s) { return !s || s === "." || s === ".." || /[\\\x00-\x1f]/.test(s) || /^(pb_data|node_modules|\.git|\.env(\..*)?)$/i.test(s); })) {
+        throw new Error("Remove the unsupported path " + parts.join("/") + " before uploading.");
+      }
+      var path = parts.join("/").normalize("NFC");
+      if (paths.has(path)) throw new Error("Duplicate path " + path);
+      paths.add(path);
+      if (!destination) replace.add(parts[0]);
+      entries.push({ path: path, file: file });
+      size += file.size;
+      if (size > 64 * 1024 * 1024 || entries.length >= 10000) throw new Error("Choose fewer files or upload a compressed archive.");
+    });
+    if (files.length && !entries.length) throw new Error("Choose a project containing pb_public, pb_hooks or pb_migrations, or one of those folders.");
+    return { entries: entries, replace: Array.from(replace), size: size };
+  }
+
+  // Plain tar lets Blob reference the selected files without reading them into JS.
+  function releaseTar(manifest, entries) {
+    var encoder = new TextEncoder();
+    var parts = [];
+    function append(name, file, type) {
+      var header = new Uint8Array(512);
+      var encoded = encoder.encode(name);
+      if (encoded.length > 100) {
+        append("././@LongLink", new Blob([encoded, new Uint8Array(1)]), "L");
+        encoded = encoder.encode("long-name");
+      }
+      header.set(encoded);
+      function octal(offset, width, value) {
+        header.set(encoder.encode(value.toString(8).padStart(width - 1, "0")), offset);
+      }
+      octal(100, 8, 420);
+      octal(108, 8, 0);
+      octal(116, 8, 0);
+      octal(124, 12, file.size);
+      octal(136, 12, 0);
+      header.fill(32, 148, 156);
+      header[156] = type.charCodeAt(0);
+      header.set(encoder.encode("ustar  "), 257);
+      octal(148, 7, header.reduce(function (sum, byte) { return sum + byte; }, 0));
+      header[154] = 0;
+      parts.push(header, file, new Uint8Array((512 - file.size % 512) % 512));
+    }
+    append("manifest.json", new Blob([JSON.stringify(manifest)]), "0");
+    entries.forEach(function (e) { append(e.path, e.file, "0"); });
+    parts.push(new Uint8Array(1024));
+    return new Blob(parts, { type: "application/x-tar" });
+  }
+
   return {
     sortRows: sortRows,
     controlSnapshot: controlSnapshot,
@@ -967,6 +1043,10 @@
     lifecycleActions: lifecycleActions,
     messageOf: messageOf,
     releaseActions: releaseActions,
+    releaseFolders: releaseFolders,
+    nextReleaseVersion: nextReleaseVersion,
+    releaseSelection: releaseSelection,
+    releaseTar: releaseTar,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,
     logLine: logLine,

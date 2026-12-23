@@ -1454,3 +1454,7 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
 .account-toolbar .collection-name { margin-right: auto; }
 .stack > .segmented { justify-self: start; }
 .fact-pill.bare .badge.warn { border: 1px solid color-mix(in srgb, var(--warn-dot) 45%, var(--line)); }
+
+.release-preview { margin-block: 0.75rem; overflow-wrap: anywhere; }
+.release-preview .row { justify-content: space-between; }
+.release-preview details { max-height: 12rem; overflow: auto; }

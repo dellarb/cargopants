@@ -2014,3 +2014,73 @@ async fn activation_and_release_deletion_recheck_deploy_in_flight() {
             .with(|c| db::get_release(c, "alpha", "2").unwrap().is_none())
     );
 }
+
+#[tokio::test]
+async fn partial_release_keeps_unselected_files_and_replaces_whole_folders() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    let original: &[(&str, &[u8])] = &[
+        ("pb_public/old.html", b"old"),
+        ("pb_hooks/main.pb.js", b"original"),
+        ("pb_hooks/keep.js", b"keep"),
+        ("pb_migrations/initial.js", b"migration"),
+    ];
+    let (s, b) = h
+        .upload("notes", BOOTSTRAP, release_zip("1", "", original))
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let hash = b["release"]["content_hash"].as_str().unwrap();
+    let send = |base: String, path: &str| {
+        let req = Request::post("/api/v1/apps/notes/releases")
+            .header("host", MGMT)
+            .header("authorization", format!("Bearer {BOOTSTRAP}"))
+            .header("content-type", "application/x-tar")
+            .header("X-Release-Base", base)
+            .body(Body::from(release_tar(
+                "2",
+                "",
+                &[(path, b"update"), ("pb_public/new.html", b"new")],
+                false,
+            )))
+            .unwrap();
+        h.shared.clone().oneshot(req)
+    };
+    let base = format!("1 {hash} pb_public");
+    assert_eq!(
+        send("1 stale".into(), "pb_hooks/main.pb.js")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(base.clone(), "pb_hooks/KEEP.js")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(base, "pb_hooks/main.pb.js").await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    let expected = release_zip(
+        "2",
+        "",
+        &[
+            ("pb_public/new.html", b"new"),
+            ("pb_hooks/main.pb.js", b"update"),
+            original[2],
+            original[3],
+        ],
+    );
+    let (s, b) = h.upload("notes", BOOTSTRAP, expected).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["release"]["active"], false);
+    assert_eq!(
+        release::hash_tree(&releases_dir(&h, "notes").join("1")).unwrap(),
+        hash
+    );
+}

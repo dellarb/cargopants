@@ -2,7 +2,10 @@
 
 Unreleased candidate. **Nothing here is tagged, published or deployed.**
 
-## V1 candidate (decisions D1–D125)
+## V1 candidate (decisions D1–D126)
+
+- **Upload a PocketBase folder or individual files (D126).** Review the changes
+  and edit the suggested version in Releases. Deploy separately when ready.
 
 - **One key and one Compose file (D122).** `MANAGEMENT_KEY` replaces `BOOTSTRAP_KEY`, and
   `compose.yaml` replaces `compose.production.yaml`. **When upgrading:** rename `BOOTSTRAP_KEY` to

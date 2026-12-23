@@ -252,6 +252,9 @@ GET    /api/v1/apps/{id}/logs
   `manifest.json`, plus native `pb_hooks/`, `pb_migrations/` and `pb_public/`;
   tar entry names may carry a `./` prefix, which is stripped. All formats carry
   the same tree and hash identically (D8).
+  - Partial plain tar uploads (D126) can name a base version and hash.
+    After replacing selected folders and overlaying individual files, the
+    server publishes a complete release under the same validation rules.
   - Rejected: `pb_data`, dependencies, server-side builds, executable
     plugins, path escapes, symlinks/hardlinks, duplicate or ambiguous paths
     and unsafe names.
