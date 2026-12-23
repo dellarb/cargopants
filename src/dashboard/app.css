@@ -1472,3 +1472,13 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
 }
 .drop-veil-box strong { font-size: 1.125rem; color: var(--ink); }
 .drop-veil-box span { color: var(--muted); font-size: 0.875rem; line-height: 1.45; }
+
+.release-drop {
+  padding: 1rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.release-drop .row { justify-content: center; flex-wrap: wrap; margin-top: .6rem; }
+.release-drop .drop-note:not(:empty) { margin-top: .5rem; }

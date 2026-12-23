@@ -472,8 +472,7 @@ async function main() {
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
-    await uploadDialog.getByLabel("Upload source").selectOption("archive");
-    await uploadDialog.getByLabel("Release archive (max 64 MiB)").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
+    await uploadDialog.getByLabel("Choose files").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer });
     await uploadDialog.getByRole("button", { name: "Upload", exact: true }).click();
     await uploadDialog.waitFor({ state: "detached" });
   }
@@ -482,8 +481,7 @@ async function main() {
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Upload release" }).click();
     const uploadDialog = page.getByRole("dialog");
-    await uploadDialog.getByLabel("Upload source").selectOption("archive");
-    await uploadDialog.getByLabel("Release archive (max 64 MiB)").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
+    await uploadDialog.getByLabel("Choose files").setInputFiles({ name: "release.zip", mimeType: "application/zip", buffer: releaseZip });
     // D58: the optional note travels as a header; markup must stay inert text.
     const note = "Browser note: paging fix <b>not bold</b> & done";
     const noteField = uploadDialog.getByLabel("Release note (optional)");
@@ -520,7 +518,7 @@ async function main() {
     const droppedDialog = page.getByRole("dialog");
     await droppedDialog.waitFor();
     assert.equal(await page.locator(".drop-veil").count(), 0, "the veil clears on drop");
-    assert.equal(await droppedDialog.getByLabel("Upload source").inputValue(), "archive");
+    await droppedDialog.getByText("Archive packaging guide").waitFor();
     assert.match(await droppedDialog.locator(".drop-note").innerText(), /Dropped: dropped\.zip/);
     await droppedDialog.getByRole("button", { name: "Cancel" }).click();
     await droppedDialog.waitFor({ state: "detached" });
@@ -605,7 +603,6 @@ async function main() {
 
     for (const [version, note] of [["1.0.2", ""], ["1.0.3", "   "], ["1.0.4", "With note"]]) {
       await page.getByRole("button", { name: "Upload release" }).click();
-      await dialog.getByLabel("Upload source").selectOption("files");
       await dialog.getByLabel("Start from").selectOption(pending.version);
       await dialog.getByLabel("Choose files").setInputFiles({
         name: "index.html", mimeType: "text/html", buffer: Buffer.from(version),

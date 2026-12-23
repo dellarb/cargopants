@@ -723,23 +723,22 @@ test("release versions start at 1.0.0 and skip occupied patch numbers", () => {
   assert.equal(api.nextReleaseVersion(["custom", "2.0.8", "2.0.9"].map(version => ({ version }))), "2.0.10");
 });
 
-test("dropped files pick the upload mode and open directories recursively", () => {
+test("dropped files pick the upload mode and open directories recursively", async () => {
   assert.equal(api.droppedUploadMode([{ name: "release-1.0.0.zip", size: 3 }]), "archive");
   assert.equal(api.droppedUploadMode([{ name: "demo.tar.gz", size: 3 }]), "archive");
   assert.equal(api.droppedUploadMode([{ name: "a.js", size: 3 }]), "files");
-  assert.equal(api.droppedUploadMode([{ name: "a.zip", size: 3 }, { name: "b.zip", size: 3 }]), "folder");
+  assert.equal(api.droppedUploadMode([{ name: "a.zip", size: 3 }, { name: "b.zip", size: 3 }]), "files");
   assert.equal(api.droppedUploadMode([{ name: "a.zip", webkitRelativePath: "app/a.zip", size: 3 }]), "folder");
-  assert.deepEqual(api.droppedFiles(null), []);
+  assert.deepEqual(await api.droppedFiles(null), []);
   const dir = (name, children) => ({ name, isFile: false, isDirectory: true, createReader: () => {
     let done = false; // one page of children, then empty, as the browser does
     return { readEntries: (cb) => { const page = done ? [] : children; done = true; cb(page); } };
   } });
   const file = (name) => ({ name, isFile: true, isDirectory: false, file: (cb) => cb({ name, size: 7 }) });
   const dt = { files: [], items: [{ webkitGetAsEntry: () => dir("demo", [file("pb_hooks"), dir("pb_public", [file("index.html")])]) }] };
-  const listed = api.droppedFiles(dt).map((f) => f.webkitRelativePath).sort();
+  const listed = (await api.droppedFiles(dt)).map((f) => f.webkitRelativePath).sort();
   assert.deepEqual(listed, ["demo/pb_hooks", "demo/pb_public/index.html"]);
   const loose = { files: [{ name: "a.js", size: 1 }], items: [] };
-  assert.equal(api.droppedFiles(loose)[0].name, "a.js");
-  return api.resolveDropped([{ name: "demo/pb_hooks", size: 0, entry: { file: (cb) => cb({ name: "pb_hooks", size: 2 }) } }])
-    .then((resolved) => assert.equal(resolved[0].size, 2));
+  assert.equal((await api.droppedFiles(loose))[0].name, "a.js");
+  assert.equal((await api.droppedFiles(dt))[0].size, 7);
 });

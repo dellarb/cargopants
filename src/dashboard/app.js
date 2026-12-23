@@ -3149,23 +3149,19 @@
     uploadBtn.addEventListener("click", function () { openUploadDialog(); });
     // While this tab is on screen, files dropped anywhere in the window open the
     // upload dialog with them chosen.
-    state.dropUpload = function (files) {
-      api.resolveDropped(files).then(function (resolved) {
-        if (!resolved.length) { toast("error", "Nothing to upload."); return; }
-        openUploadDialog({ files: resolved, mode: api.droppedUploadMode(files) });
-      }, function () { toast("error", "Could not read the dropped files."); });
+    var uploadZone, applyDrop;
+    state.dropUpload = async function handleDrop(dt) {
+      try {
+        var incoming = await api.droppedFiles(dt);
+        if (state.dropUpload !== handleDrop) return;
+        if (!incoming.length) { toast("error", "Nothing to upload."); return; }
+        if (uploadZone && uploadZone.isConnected) applyDrop(incoming);
+        else openUploadDialog(incoming);
+      } catch (err) { toast("error", err.message || "Could not read the dropped files."); }
     };
 
-    /* Built fresh on each open: no stale file or note survives a cancel, and
-     * the single release-notes id exists in the DOM only while open. */
     function openUploadDialog(dropped) {
       var dialogAlert = el("div", null);
-      var fileInput = el("input", { type: "file", accept: ".zip,.tgz,.tar.gz,.tar,application/zip,application/gzip,application/x-tar" });
-      var fileInfo = el("span", { class: "hint" }, "");
-      fileInput.addEventListener("change", function () {
-        var file = fileInput.files && fileInput.files[0];
-        fileInfo.textContent = file ? file.name + " · " + api.formatBytes(file.size) : "";
-      });
       // D58: an optional, write-once plain-text note shown next to the version in the list.
       var NOTES_MAX = 1000;
       var notesHint = el("span", { class: "hint" }, NOTES_HINT);
@@ -3188,10 +3184,20 @@
       });
       var notesField = el("label", { class: "field notes-field", for: "release-notes" }, "Release note (optional)", notesInput);
       notesField.appendChild(el("span", { class: "hint-row" }, notesHint, notesCount));
-      var mode = el("select", null, el("option", { value: "folder" }, "Project or PocketBase folder"),
-        el("option", { value: "files" }, "Individual files"), el("option", { value: "archive" }, "Release archive"));
-      var folder = el("input", { type: "file", webkitdirectory: true, multiple: true });
-      var files = el("input", { type: "file", multiple: true });
+      var mode = "folder", chosen = [];
+      function picker(label, directory) {
+        var input = el("input", { type: "file", webkitdirectory: directory, multiple: true, hidden: true, "aria-label": label });
+        var button = el("button", { type: "button" }, label);
+        button.addEventListener("click", function () { input.click(); });
+        input.addEventListener("change", function () {
+          if (input.files.length) choose(Array.from(input.files), false);
+        });
+        return el("span", null, input, button);
+      }
+      var summary = el("div", { class: "hint drop-note", "aria-live": "polite" });
+      uploadZone = el("div", { class: "release-drop" },
+        "Drop a folder, files or a release archive",
+        el("div", { class: "row" }, picker("Choose folder", true), picker("Choose files", false)), summary);
       var dest = el("input", { type: "text", value: "pb_public" });
       var version = el("input", { type: "text", value: api.nextReleaseVersion(available), maxlength: "64" });
       var bases = available.filter(function (r) { return r.active || (r.staged && r.runnable); });
@@ -3203,8 +3209,8 @@
       });
       var baseField = field("Start from", base);
       baseField.hidden = !bases.length;
-      var folderField = field("Choose folder", folder, "Only pb_public, pb_hooks and pb_migrations are included. Local pb_data stays on your device.");
-      var filesField = el("div", null, field("Choose files", files), field("Destination folder", dest, "Use a PocketBase folder or a subfolder such as pb_public/images."));
+      var folderField = el("div", { class: "hint" }, "Only pb_public, pb_hooks and pb_migrations are included. Local pb_data stays on your device.");
+      var filesField = field("Destination folder", dest, "Use a PocketBase folder or a subfolder such as pb_public/images.");
       var preview = el("div", { "aria-live": "polite", class: "release-preview" });
       var clears = api.releaseFolders.map(function (name) { return el("input", { type: "checkbox", value: name }); });
       var clearOptions = el("details", null, el("summary", null, "Clear folders"), clears.map(function (box) {
@@ -3212,32 +3218,31 @@
       }));
       var builder = el("div", null, folderField, filesField, baseField, preview, clearOptions,
         field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
-      var archive = el("div", null, field("Release archive (max 64 MiB)", fileInput), fileInfo,
+      var archive = el("div", null, "Release archive (max 64 MiB) ",
         el("a", { href: "/SKILL.md" }, "Archive packaging guide"));
-      // Files dropped anywhere on the window stand in for the pickers: `dropped.files`
-      // are already resolved File objects (dropped folders keep their paths).
-      var droppedFiles = dropped && dropped.files && dropped.files.length ? dropped.files : null;
-      var droppedOne = droppedFiles && droppedFiles.length === 1 ? droppedFiles[0] : null;
-      var dropNote = null;
-      if (droppedFiles) {
-        dropNote = el("p", { class: "hint drop-note" }, droppedOne && dropped.mode === "archive"
-          ? "Dropped: " + droppedOne.name
-          : "Dropped " + droppedFiles.length + (droppedFiles.length === 1 ? " file" : " files") + " — change the source or pick again to replace them.");
+      function choose(incoming, fromDrop) {
+        chosen = incoming;
+        mode = api.droppedUploadMode(chosen);
+        summary.textContent = (fromDrop ? "Dropped: " : "") +
+          (mode === "folder" ? chosen[0].webkitRelativePath.split("/")[0] :
+            chosen.length === 1 ? chosen[0].name + " · " + api.formatBytes(chosen[0].size) : chosen.length + " files");
+        clears.forEach(function (box) { box.checked = false; });
+        review();
       }
+      applyDrop = function (incoming) { choose(incoming, true); };
 
       function selectedBase() { return bases.find(function (r) { return r.version === base.value; }); }
       function selection() {
-        var loose = mode.value === "files";
+        var loose = mode === "files";
         if (loose && !dest.value.trim()) throw new Error("Enter a destination folder.");
-        var chosen = loose ? files.files : folder.files;
-        return api.releaseSelection(chosen && chosen.length ? chosen : droppedFiles || [], loose ? dest.value.trim() : "",
+        return api.releaseSelection(chosen, loose ? dest.value.trim() : "",
           clears.filter(function (box) { return selectedBase() && box.checked && !box.disabled; }).map(function (box) { return box.value; }));
       }
       function review() {
-        archive.hidden = mode.value !== "archive";
+        archive.hidden = mode !== "archive";
         builder.hidden = !archive.hidden;
-        filesField.hidden = mode.value !== "files";
-        folderField.hidden = mode.value !== "folder";
+        filesField.hidden = mode !== "files";
+        folderField.hidden = mode !== "folder";
         clearOptions.hidden = !selectedBase();
         preview.replaceChildren();
         if (builder.hidden) return;
@@ -3248,7 +3253,7 @@
             var count = picked.entries.filter(function (e) { return e.path.startsWith(name + "/"); }).length;
             clears[i].disabled = !!count;
             if (count) clears[i].checked = false;
-            var action = count ? (mode.value === "files" ? "Update" : selectedBase() ? "Replace" : "Add") + " · " + count :
+            var action = count ? (mode === "files" ? "Update" : selectedBase() ? "Replace" : "Add") + " · " + count :
               picked.replace.includes(name) ? "Clear" : selectedBase() ? "Keep" : "Empty";
             preview.appendChild(el("div", { class: "row" }, el("strong", null, name), action));
           });
@@ -3259,28 +3264,25 @@
             picked.entries.map(function (e) { return el("div", null, e.path); })));
         } catch (err) { preview.appendChild(alertBox("error", null, err.message)); }
       }
-      [mode, base, folder, files].concat(clears).forEach(function (control) { control.addEventListener("change", function () { review(); }); });
+      [base].concat(clears).forEach(function (control) { control.addEventListener("change", review); });
       dest.addEventListener("input", review);
-      if (dropped) {
-        mode.value = dropped.mode;
-        if (dropped.mode === "archive" && droppedOne) fileInfo.textContent = droppedOne.name + " · " + api.formatBytes(droppedOne.size);
-      }
-      review();
-            var modal = formDialog({
+      if (dropped) applyDrop(dropped);
+      else review();
+      var modal = formDialog({
         title: "Upload release",
         confirmDiscard: true,
         saveLabel: "Upload",
         busyLabel: "Uploading…",
         nodes: [
-          field("Upload source", mode), builder, archive, dropNote,
+          uploadZone, builder, archive,
           dialogAlert,
           notesField,
         ].filter(Boolean),
         action: async function () {
           var file, contentType;
           var headers = {};
-          if (mode.value === "archive") {
-            file = (fileInput.files && fileInput.files[0]) || (droppedOne && droppedOne.name && /\.(zip|tar|tgz|tar\.gz)$/i.test(droppedOne.name) ? droppedOne : null);
+          if (mode === "archive") {
+            file = chosen[0];
             var name = file && file.name.toLowerCase();
             contentType = name && (name.endsWith(".zip") ? "application/zip" : name.endsWith(".tar") ? "application/x-tar" :
               /\.(tgz|tar\.gz)$/.test(name) ? "application/gzip" : null);
@@ -3315,7 +3317,7 @@
           await loadReleases();
         },
       });
-      mode.focus();
+      uploadZone.querySelector("button").focus();
       return modal;
     }
 
@@ -6054,9 +6056,7 @@
     showDropVeil(false);
     if (!dropAllowed() || !hasFiles(event)) return;
     event.preventDefault();
-    var files = api.droppedFiles(event.dataTransfer);
-    if (!files.length) { toast("error", "Nothing to upload."); return; }
-    state.dropUpload(files);
+    state.dropUpload(event.dataTransfer);
   });
 
   /* ---------- Router & boot ---------- */
