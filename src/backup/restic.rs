@@ -592,9 +592,9 @@ async fn materialize(
             let kind = item.header().entry_type();
             let len = item.size();
             size = size.saturating_add(len).saturating_add(BLOCK);
-            if index >= archive::LIMITS.entries
-                || size > archive::LIMITS.archive_bytes
-                || len > archive::LIMITS.file_bytes
+            if index >= archive::OWN.limits.entries
+                || size > archive::OWN.limits.archive_bytes
+                || len > archive::OWN.limits.file_bytes
                 || Instant::now() >= deadline
             {
                 return Err(unavailable());
@@ -603,7 +603,8 @@ async fn materialize(
                 zip.add_directory(format!("{name}/"), options)
                     .map_err(|_| unavailable())?;
             } else if !dir && kind.is_file() {
-                zip.start_file(&name, options).map_err(|_| unavailable())?;
+                zip.start_file(&name, options.large_file(len >= u32::MAX as u64))
+                    .map_err(|_| unavailable())?;
                 archive::transfer(
                     &p,
                     item,

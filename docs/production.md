@@ -91,12 +91,14 @@ how many fit this host's memory.
 | Release upload | 64 MiB ZIP, 512 MiB unpacked, 128 MiB per file | `422` or `413` |
 | Threads of one app | 256 | The app stops and restarts after a cooldown; other apps are unaffected |
 | One file an app writes | 64 GiB | The write fails and PocketBase may stop |
-| Backup of one app | 3 GiB in total, **1 GiB per file** | The backup fails |
+| Backup of one app | Free disk space, 10 minutes to write it, 200,000 files and folders | The backup is refused; the app keeps running |
+| Archive you upload to import | 3 GiB in total, 1 GiB per file, 20,000 files and folders | `413` or `422` |
 
-**A file over 1 GiB blocks deploys.** Each deploy first backs the app up, and a
-backup that fails stops the deploy. This includes a `data.db` that grows past
-1 GiB. For such an app, turn its deploy backup off under **Backups** and back up
-the [whole host](#back-up-the-host) instead.
+**Each deploy first backs the app up**, so keep at least as much disk space free
+as your largest app uses. A deploy whose backup cannot fit is refused and the app
+keeps running. The app is down while the copy is written, about 15 seconds per
+GiB on an ordinary disk. For a very large app, turn its deploy backup off under
+**Backups** and back up the [whole host](#back-up-the-host) instead.
 
 ## Back up the host
 

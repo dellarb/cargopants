@@ -102,7 +102,6 @@ use zeroize::Zeroizing;
 pub const BACKUP_TIMEOUT: Duration = Duration::from_secs(600);
 const SCHEDULER_TICK: Duration = Duration::from_secs(20);
 const SKIP_LOG_EVERY: Duration = Duration::from_secs(60);
-const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const INCOMING_PREFIX: &str = ".incoming-";
 const RESTORE_STAGE_PREFIX: &str = ".restore-stage-";
 const RESTORE_OLD: &str = ".restore-old";
@@ -1069,13 +1068,16 @@ impl Sink {
     fn file<T>(
         &mut self,
         name: &str,
+        size: u64,
         write: impl FnOnce(&mut dyn Write) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         match self {
             Sink::Zip(zip) => {
                 zip.start_file(
                     name,
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                    SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Stored)
+                        .large_file(size >= u32::MAX as u64),
                 )
                 .map_err(|_| archive_write_failed())?;
                 write(zip)
@@ -1088,10 +1090,69 @@ impl Sink {
         }
     }
     fn bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
-        self.file(name, |out| {
+        self.file(name, bytes.len() as u64, |out| {
             out.write_all(bytes).map_err(|_| archive_write_failed())
         })
     }
+}
+
+/// What one backup will hold.
+struct Inventory {
+    entries: Vec<archive::SnapshotEntry>,
+    total: u64,
+    files: i64,
+}
+
+/// List what a backup will hold and refuse one that cannot be made: too many files, or too
+/// little free space. It only reads, so it also serves as the check before an app is stopped.
+fn inventory(
+    p: &Platform,
+    data: Option<&Path>,
+    release_dir: &Path,
+    deadline: Instant,
+) -> Result<Inventory, Failure> {
+    let listing = |what: &str, e: ApiError| {
+        let reason = format!("{what} cannot be backed up: {}", e.message);
+        if e.status.is_server_error() {
+            Failure::new(reason) // a read error, such as a file that just went away
+        } else {
+            Failure::too_large(reason)
+        }
+    };
+    let mut entries = Vec::new();
+    if let Some(data) = data {
+        archive::list_tree(data, &mut entries, "pb_data".into(), deadline)
+            .map_err(|e| listing("the app data", e))?;
+    }
+    archive::list_tree(release_dir, &mut entries, "release".into(), deadline)
+        .map_err(|e| listing("the release", e))?;
+    // `backup.json` names every file with its 64-character digest.
+    let index: u64 = entries.iter().map(|e| e.name.len() as u64 + 72).sum();
+    if index > archive::OWN.metadata_bytes {
+        return Err(Failure::too_large(
+            "the app data cannot be backed up: its file names are too long in total",
+        ));
+    }
+    let total: u64 = entries.iter().filter_map(|e| e.size).sum();
+    let files = entries.iter().filter(|e| e.size.is_some()).count() as i64;
+    let needed = total.saturating_add((entries.len() as u64 + 8) * BLOCK);
+    p.check_physical_space(needed).map_err(|e| {
+        if e.status != StatusCode::INSUFFICIENT_STORAGE {
+            return api_failure("backup space", e);
+        }
+        let free = e.details.as_ref().map(|d| (&d["free_bytes"], &d["floor_bytes"]));
+        Failure::space(match free {
+            Some((free, floor)) => format!(
+                "the backup needs {needed} bytes, but only {free} are free and the host floor keeps {floor} of them"
+            ),
+            None => e.message,
+        })
+    })?;
+    Ok(Inventory {
+        entries,
+        total,
+        files,
+    })
 }
 
 /// Publish a verified ZIP or return a private tree for upload.
@@ -1116,38 +1177,17 @@ fn build_archive(
         p.backups.create_dir(&dir).map_err(io_error)?;
     }
     // Enumerate first: the bound is checked before any byte is written.
-    let mut entries = Vec::new();
-    if scope.data {
-        archive::list_tree(data, &mut entries, "pb_data".into(), deadline).map_err(|e| {
-            Failure::too_large(format!("the app data cannot be backed up: {}", e.message))
-        })?;
-    }
-    archive::list_tree(release_dir, &mut entries, "release".into(), deadline).map_err(|e| {
-        Failure::too_large(format!(
-            "the release tree cannot be backed up: {}",
-            e.message
-        ))
-    })?;
-    let total: u64 = entries.iter().filter_map(|e| e.size).sum();
-    let count = entries.iter().filter(|e| e.size.is_some()).count() as i64;
-    if total > archive::LIMITS.total_bytes
-        || entries
-            .iter()
-            .any(|e| e.size.is_some_and(|n| n > archive::LIMITS.file_bytes))
-    {
-        return Err(Failure::too_large(format!(
-            "the app data ({} bytes, {count} files) exceeds the documented backup bound",
-            total
-        )));
-    }
+    let Inventory {
+        entries,
+        total,
+        files: count,
+    } = inventory(p, scope.data.then_some(data), release_dir, deadline)?;
     let floor = |e: ApiError| {
         Failure::space(format!(
             "the backup would breach the host floor: {}",
             e.message
         ))
     };
-    p.check_physical_space(total.saturating_add((entries.len() as u64 + 8) * BLOCK))
-        .map_err(floor)?;
     // 64 lowercase hex characters: the archive's immutable, unguessable identity.
     let id = crypto::random_hex::<32>();
     let suffix = if remote { "" } else { ".zip" };
@@ -1200,7 +1240,7 @@ fn build_archive(
     };
     let bytes = serde_json::to_vec(&metadata)
         .map_err(|_| Failure::new("the backup metadata could not be encoded"))?;
-    if bytes.len() as u64 > METADATA_BYTES {
+    if bytes.len() as u64 > archive::OWN.metadata_bytes {
         return Err(Failure::too_large("the backup metadata exceeds its bound"));
     }
     p.check_physical_space(bytes.len() as u64 + BLOCK)
@@ -1208,16 +1248,6 @@ fn build_archive(
     sink.bytes(crate::naming::BACKUP_METADATA_FILE, &bytes)?;
     let Sink::Zip(zip) = sink else {
         logical += bytes.len() as u64;
-        let extra =
-            1 + usize::from(capture.variables.is_some()) + usize::from(capture.identity.is_some());
-        let entry_count = entries.len() + extra;
-        if entry_count > archive::LIMITS.entries
-            || logical + entry_count as u64 * BLOCK > archive::LIMITS.archive_bytes
-        {
-            return Err(Failure::too_large(
-                "the staged backup exceeds the portable archive bound",
-            ));
-        }
         return Ok(Built {
             id,
             tree: Some(incoming),
@@ -1256,7 +1286,7 @@ fn write_entries(
                 let reader = archive::read_file(&entry.source)
                     .map_err(|e| Failure::new(format!("backup filesystem: {}", e.message)))?;
                 let release_file = entry.name.starts_with("release/");
-                let digest = sink.file(&entry.name, |out| {
+                let digest = sink.file(&entry.name, size, |out| {
                     archive::transfer(p, reader, out, size, deadline, false, release_file)
                         .map_err(|e| Failure::new(format!("writing {}: {}", entry.name, e.message)))
                 })?;
@@ -1299,7 +1329,7 @@ fn publish_zip(
 /// restorable.
 fn verify_archive(p: &Platform, path: &Path, app: &str) -> Result<BackupMetadata, String> {
     let deadline = Instant::now() + BACKUP_TIMEOUT;
-    let mut opened = archive::open(path, deadline).map_err(|e| e.message)?;
+    let mut opened = archive::open(path, deadline, &archive::OWN).map_err(|e| e.message)?;
     if opened.metadata.app_id != app {
         return Err("the archive belongs to another app".into());
     }
@@ -1524,6 +1554,62 @@ impl Platform {
         })
     }
 
+    /// D133: whether a full or partial backup of the app can be made, asked while it still runs.
+    /// Only a size or space refusal counts: a file that comes or goes during the count is
+    /// ordinary here, and the backup itself decides once the app has stopped.
+    async fn check_backup_fits(
+        self: &Arc<Self>,
+        id: &str,
+        version: &str,
+        scope: Scope,
+    ) -> Result<(), Failure> {
+        let Ok(release_dir) = self.release_path(id, version) else {
+            return Ok(());
+        };
+        let data = scope.data.then(|| self.app_dir(id).join("pb_data"));
+        let p = self.clone();
+        let counted = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + BACKUP_TIMEOUT;
+            inventory(&p, data.as_deref(), &release_dir, deadline).map(drop)
+        })
+        .await;
+        match counted {
+            Ok(Err(f)) if f.space || f.too_large => Err(f),
+            _ => Ok(()),
+        }
+    }
+
+    /// D133: refuse a deploy whose required backup cannot be made, before the app is stopped.
+    pub(crate) async fn check_deploy_backup(
+        self: &Arc<Self>,
+        id: &str,
+        previous: &str,
+        target: &str,
+    ) -> Result<(), ApiError> {
+        let policy = self.db.run(|c| db::deploy_policy(c)).await?;
+        if !policy.enabled || !policy.selector.selects(id) {
+            return Ok(());
+        }
+        let Err(f) = self.check_backup_fits(id, previous, FULL).await else {
+            return Ok(());
+        };
+        self.log_event(
+            id,
+            crate::events::Event::BackupFailed,
+            Level::Error,
+            format!("deploy of v{target} refused before it started: {}", f.reason),
+            json!({"operation": "backup", "trigger": "pre_activation", "outcome": "failed", "release": previous}),
+        );
+        Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "deploy_backup_impossible",
+            format!(
+                "nothing was changed and the app is still running: a deploy first backs the app up, and {}. Fix that, or ask the host to leave this app out of deploy backups",
+                f.reason
+            ),
+        ))
+    }
+
     /// Build one backup of the app's active release. The caller has already stopped the
     /// worker (the scheduled/restore paths do it themselves; activation has just stopped it)
     /// and no other writer exists for this app.
@@ -1685,7 +1771,7 @@ impl Platform {
         let (path, app) = (incoming.0.clone(), id.to_string());
         let (metadata, size) = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + BACKUP_TIMEOUT;
-            let opened = archive::open(&path, deadline)?;
+            let opened = archive::open(&path, deadline, &archive::UPLOADED)?;
             if opened.metadata.app_id != app {
                 return Err(ApiError::validation(format!(
                     "this archive belongs to app {}, not {app}; use Import app on the Apps page to create an app from it",
@@ -2169,6 +2255,9 @@ impl Platform {
         if app.activation_intent.is_some() {
             return Err(Refusal::Busy("the app is in another operation".into()));
         }
+        if let Err(f) = self.check_backup_fits(id, &version, scope).await {
+            return Err(self.backup_refused(id, &version, trigger, f));
+        }
         let mode = self.app_mode(id).await;
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
@@ -2262,22 +2351,24 @@ impl Platform {
         };
         match result {
             Ok(row) => Ok(row),
-            Err(f) => {
-                let level = if f.space || f.too_large {
-                    Level::Warn
-                } else {
-                    Level::Error
-                };
-                self.log_event(
+            Err(f) => Err(self.backup_refused(id, &version, trigger, f)),
+        }
+    }
+
+    fn backup_refused(&self, id: &str, version: &str, trigger: Trigger, f: Failure) -> Refusal {
+        let level = if f.space || f.too_large {
+            Level::Warn
+        } else {
+            Level::Error
+        };
+        self.log_event(
                     id,
                     crate::events::Event::BackupFailed,
                     level,
                     format!("{} backup failed: {}", trigger.as_str(), f.reason),
                     json!({"operation": "backup", "trigger": trigger.as_str(), "outcome": "failed", "release": version}),
                 );
-                Err(Refusal::Failed(f))
-            }
-        }
+        Refusal::Failed(f)
     }
 
     fn note_skip(&self, id: &str, reason: &str) {
@@ -2437,6 +2528,15 @@ impl Platform {
             // D84: the checkpoint holds everything, and all of it is restored.
             Some(u) => {
                 let release = self.check_upgrade(&app, &current, u).await?;
+                // D133: the mandatory checkpoint has to fit, asked while the app still runs.
+                self.check_backup_fits(id, &current, FULL).await.map_err(|f| {
+                    let mut e = failure_error(f);
+                    e.message = format!(
+                        "nothing was changed and the app is still running: an upgrade first backs the app up, and {}",
+                        e.message
+                    );
+                    e
+                })?;
                 (None, true, true, release)
             }
         };
@@ -3010,7 +3110,7 @@ impl Platform {
             let stored_hash = stored.hash.clone();
             move || -> Result<Staged, ApiError> {
                 let deadline = Instant::now() + BACKUP_TIMEOUT;
-                let mut opened = archive::open(&archive, deadline)?;
+                let mut opened = archive::open(&archive, deadline, &archive::OWN)?;
                 if opened.metadata.app_id != app || opened.metadata.app_uuid != recorded.app_uuid {
                     return Err(ApiError::validation(
                         "the archive belongs to another app; refusing a cross-app restore",
@@ -3596,6 +3696,56 @@ mod tests {
             last_result: None,
             last_detail: None,
         }
+    }
+
+    /// D133: ZIP64 is read only from an archive this platform wrote, and only when its end
+    /// records agree with each other.
+    #[test]
+    fn a_zip64_archive_opens_as_our_own_and_never_as_an_upload() {
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for n in 0..70_000 {
+            zip.start_file(format!("pb_data/{n}"), options).unwrap();
+        }
+        zip.start_file("pb_data/large", options.large_file(true))
+            .unwrap();
+        zip.write_all(b"flagged as large").unwrap();
+        zip.finish().unwrap();
+        let open = |bounds| {
+            archive::open_zip(&path, Instant::now() + BACKUP_TIMEOUT, bounds)
+                .map(|(zip, _)| zip.len())
+                .map_err(|e| e.message)
+        };
+        assert_eq!(open(&archive::OWN), Ok(70_001));
+        assert!(open(&archive::UPLOADED).is_err());
+
+        // The end of the file: a 56-byte ZIP64 record, its 20-byte locator, the 22-byte record.
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let end = file.metadata().unwrap().len();
+        for (what, back) in [
+            ("record signature", 98),
+            ("record size", 94),
+            ("disk number", 82),
+            ("entries on this disk", 74),
+            ("entries", 66),
+            ("index length", 58),
+            ("index offset", 50),
+            ("locator signature", 42),
+            ("locator offset", 34),
+            ("disk count", 26),
+            ("short entry count", 12),
+            ("short index offset", 6),
+        ] {
+            let mut byte = [0];
+            file.read_exact_at(&mut byte, end - back).unwrap();
+            file.write_all_at(&[byte[0] ^ 1], end - back).unwrap();
+            assert!(open(&archive::OWN).is_err(), "{what}");
+            file.write_all_at(&byte, end - back).unwrap();
+        }
+        assert_eq!(open(&archive::OWN), Ok(70_001));
     }
 
     #[test]

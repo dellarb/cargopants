@@ -7,7 +7,12 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D132)
+## V1 candidate (decisions D1–D133)
+
+- **Backups of large apps (D133).** The 3 GiB total and 1 GiB per-file limits are gone for backups
+  the platform makes; free disk space and a 10-minute limit remain, and the file limit rises from
+  20,000 to 200,000. A deploy, backup or upgrade that cannot fit is refused before the app is
+  stopped; a deploy answers `422 deploy_backup_impossible`.
 
 - **Apps behind the HTTPS proxy see each visitor's own address (D132).** `compose.yaml` now sets
   `TRUSTED_PROXIES=gateway`, which trusts a reverse proxy on the same machine. Before, PocketBase's

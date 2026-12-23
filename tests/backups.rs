@@ -1893,6 +1893,41 @@ async fn tampered_truncated_or_foreign_archives_never_restore() {
         assert!(left.is_empty());
     }
 }
+/// D133: more files than an uploaded archive may hold, saved and put back.
+#[tokio::test]
+async fn an_app_with_many_files_is_backed_up_and_its_archive_verifies_on_restore() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "alpha-v1").await;
+    for n in 0..7_000 {
+        let dir = pb_data.join(format!("storage/pbc_1/{n:015}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("photo.jpg"), n.to_string()).unwrap();
+        std::fs::write(dir.join("photo.jpg.attrs"), "{}").unwrap();
+    }
+    let before = tree_hashes(&pb_data);
+    let (s, made) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    assert!(made["files"].as_i64().unwrap() > 14_000, "{made}");
+    // No launcher here, so the restore reads and checks every file, then puts the app back.
+    let (s, e) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": made["id"], "confirm": true}),
+        )
+        .await;
+    assert_eq!(e["error"]["code"], "restore_failed", "{s} {e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("did not start")),
+        "past every archive check: {e}"
+    );
+    assert_eq!(tree_hashes(&pb_data), before);
+}
+
 #[tokio::test]
 async fn failed_capture_leaves_only_private_finished_archives() {
     let h = Harness::new().await;
@@ -2122,6 +2157,52 @@ async fn a_deploy_backup_precedes_activation_by_host_policy_and_blocks_it_on_fai
     let before = archives(&h, "alpha", "pre_activation");
     h.activate("alpha", BOOTSTRAP, "2").await;
     assert_eq!(archives(&h, "alpha", "pre_activation"), before);
+
+    // D133: a backup that cannot fit is refused before the app is touched, and says so.
+    let (s, _) = host(
+        &h,
+        "PATCH",
+        "/api/v1/backup-deploy",
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let state = app_state(&h, "alpha").await;
+    let sparse = h.p.app_dir("alpha").join("pb_data/storage/large.bin");
+    std::fs::File::create(&sparse)
+        .unwrap()
+        .set_len(60 << 30)
+        .unwrap();
+    let floor = |bytes: u64| {
+        let h = &h;
+        async move {
+            let settings = "/api/v1/host/settings";
+            let body = json!({"storage_floor_bytes": bytes});
+            let (s, b) = h.send("PATCH", settings, settings, BOOTSTRAP, body).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+        }
+    };
+    let free = platform_gateway::activation::fs_space(&h.p.app_dir("alpha"))
+        .unwrap()
+        .0;
+    // Room for the deploy itself, not for a second copy of the data.
+    floor(free.saturating_sub(30 << 30)).await;
+    let (s, e) = h.activate("alpha", BOOTSTRAP, "3").await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "deploy_backup_impossible", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("still running") && m.contains("host floor")),
+        "{e}"
+    );
+    assert_eq!(
+        app_state(&h, "alpha").await,
+        state,
+        "no maintenance, no attempt"
+    );
+    floor(0).await;
+    std::fs::remove_file(&sparse).unwrap();
 
     // A failing required backup stops the activation before the target release can run.
     let (s, _) = host(

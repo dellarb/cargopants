@@ -9,7 +9,7 @@ A record that changed keeps its ID and states today's rule. Where a record was r
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
 two records seem to disagree, the higher number wins; please report it.
 
-To add one, take the next free number (after D132), put it under its topic, and correct every
+To add one, take the next free number (after D133), put it under its topic, and correct every
 record it changes in the same commit.
 
 ## Topics
@@ -26,7 +26,7 @@ record it changes in the same commit.
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
 - [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-event-mapping-bounded-delivery), [D48](#d48--notification-delivery-reliability-bounded-retry-honest-counters-standards-compliant-mail), [D56](#d56--granular-opt-in-notifications-reuse-the-d41-selector-transports-and-bounds), [D57](#d57--each-connector-selects-its-own-events-the-old-global-list-stays-as-a-fallback), [D73](#d73--telegram-messages-are-formatted-the-other-channels-keep-the-plain-body), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48)
-- [Backup, restore and import](#backup-restore-and-import): [D18](#d18--import-collisions-amended-by-d80), [D59](#d59--local-zip-backups-with-a-deliberate-staged-same-app-restore), [D80](#d80--lossless-application-zip-supersedes-d17-and-amends-d6-d18-d42-d59-d66-and-d70), [D81](#d81--a-restore-rebuilds-its-release-from-the-archive-amends-d59-and-d80), [D83](#d83--backup-policy-belongs-to-the-host-amends-d59-and-d80), [D93](#d93--import-on-an-apps-page-attaches-the-archive-to-that-app-amends-d80), [D106](#d106--host-backup-destination-and-independent-recovery-extends-d59-d80-d83), [D112](#d112--portable-snapshot-identity-and-blocking-deploy-backups-supersedes-d107-extends-d80-d93-and-d106), [D113](#d113--one-backup-identity-block-in-the-archive-and-in-restic-tags-extends-d80-d106-and-d112)
+- [Backup, restore and import](#backup-restore-and-import): [D18](#d18--import-collisions-amended-by-d80), [D59](#d59--local-zip-backups-with-a-deliberate-staged-same-app-restore), [D80](#d80--lossless-application-zip-supersedes-d17-and-amends-d6-d18-d42-d59-d66-and-d70), [D81](#d81--a-restore-rebuilds-its-release-from-the-archive-amends-d59-and-d80), [D83](#d83--backup-policy-belongs-to-the-host-amends-d59-and-d80), [D93](#d93--import-on-an-apps-page-attaches-the-archive-to-that-app-amends-d80), [D106](#d106--host-backup-destination-and-independent-recovery-extends-d59-d80-d83), [D112](#d112--portable-snapshot-identity-and-blocking-deploy-backups-supersedes-d107-extends-d80-d93-and-d106), [D113](#d113--one-backup-identity-block-in-the-archive-and-in-restic-tags-extends-d80-d106-and-d112), [D133](#d133--large-backups-and-a-size-check-before-the-app-stops-amends-d59-d84-d112)
 - [Superseded](#superseded): [D17](#d17--export-passphrase-and-format-superseded-by-d80), [D94](#d94--trusted-add-ons-and-the-private-pdf-reader-channel-superseded-by-d103), [D103](#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions), [D107](#d107--fast-deploy-with-zip-fallback-superseded-by-d112)
 
 ## Conventions and naming
@@ -3918,9 +3918,8 @@ D80's, policy and permissions D83's, the remote destination D106's, and identity
   directory synced. An error removes the incoming file and records the failure; the previous
   archive is untouched. Startup removes stray incoming files, archives without a history row and
   archives of apps that no longer exist.
-- **Bounds.** 3 GiB in total, 20,000 entries and 1 GiB per file, below the ZIP64 threshold the reader
-  refuses, so a written archive can always be restored. The free-space floor applies to every
-  write. Rotation runs only after a verified archive is published, and deletes history rows before
+- **Bounds.** Free space, the time limit and the file count (D133). The free-space floor applies to
+  every write. Rotation runs only after a verified archive is published, and deletes history rows before
   files.
 - **Before a deploy.** When the deploy policy covers the app (D83), activation first captures the
   release and data it is about to replace, after the drain and stop. A failure aborts the activation
@@ -4145,6 +4144,28 @@ destination.
   with the existing Restore dialog (D59), which keeps its confirmation and part choice. Importing
   the same file twice records two entries. A scheduled or deploy-type archive rotates with its
   type (D83). No migration.
+
+### D133 — Large backups, and a size check before the app stops (amends D59, D84, D112)
+
+- **Before:** one archive held at most 3 GiB, 20,000 entries and 1 GiB per file. A larger app could
+  not be backed up, so it could not be deployed either, and the deploy found out only after it
+  had stopped the app.
+- **Archives this platform writes** are bounded by free disk space, the 600 s time limit and
+  200,000 entries. The entry count bounds memory: the gateway keeps the file index in memory while
+  it writes or checks an archive, under 2 KiB an entry. Metadata may reach 64 MiB. A single file may
+  reach 64 GiB, the largest an app can write (D121).
+- **ZIP64.** The writer uses it for a file or an archive of 4 GiB or more, and above 65,535
+  entries. The reader accepts it only from the backup store and from Restic (also when a new host recovers
+  an app from there), on one disk, with
+  one end record whose numbers agree with the ordinary one.
+- **Uploaded archives keep the old bounds** (D80, D93), and a ZIP64 upload is refused. They are
+  other people's files, and the upload itself is bounded.
+- **Check first.** Before it stops the app, a backup, a runtime upgrade or a deploy lists the files
+  and compares them with the bounds and the free space. A deploy answers
+  `422 deploy_backup_impossible`, writes no attempt and leaves the app running. The backup itself
+  checks again, because the app may write in between.
+- **Restore flushes the filesystem once** after extracting, not once per file, so that many small
+  files fit the time limit.
 
 ## Superseded
 

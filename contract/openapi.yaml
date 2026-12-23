@@ -1316,6 +1316,8 @@ paths:
       description: |
         Preflight (no state change): `404 release_not_found`, `422
         incompatible_runtime`, `422 missing_variables` (`details.missing`),
+        `422 deploy_backup_impossible` (D133: the backup that precedes a
+        deploy does not fit; the app keeps running),
         `507 insufficient_storage`, `409 operation_in_progress`, and `503
         capacity` when no worker slot is free to validate the release. The
         same healthy active version answers `200` with `outcome: unchanged`
@@ -1325,7 +1327,8 @@ paths:
         worker and closes remaining streams, starts the
         target against the existing `pb_data` and waits ≤ 20 s for
         `/api/health`. On failure the previous release is started once
-        (code only, never data); if that fails too, the app is disabled.
+        (code only, never data); if that fails too, the
+        app keeps its mode and serves again with the next good deploy (D129).
         Failures answer `422 activation_failed` with `details.outcome`,
         `attempted_version`, `active_version`, `recovery`,
         `data_may_have_changed`, `errors` (each with redacted PocketBase
@@ -3137,7 +3140,7 @@ components:
         catalogue, D84), `runtime_upgrade_failed` (D84: the upgrade did not
         complete; the previous runtime, release, data and variables were put
         back), `superuser_invalid`,
-        `confirmation_mismatch`, `activation_failed`,
+        `confirmation_mismatch`, `activation_failed`, `deploy_backup_impossible`,
         `restart_failed`, `integrity_failed`,
         `undeployed`, `restore_failed` (the archive did not validate or the
         restored pair did not start; the previous pair was put back, D59).

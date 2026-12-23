@@ -31,11 +31,17 @@ destination on **Backups → Backup settings**. See
   own count, and manual archives are never pruned; older ones are deleted only
   after a new archive has been written and verified. Deleting or disabling a
   schedule keeps what it made. The storage total counts local ZIPs only.
-- **Archive bound.** One archive is limited to 3 GiB total, 20 000 entries and
-  1 GiB per file, and every write must leave the host free-space floor
-  (host setting `storage_floor_bytes`) plus the measured data size free. Data above the
-  bound fails the backup closed (recorded in the app's backup status and its
-  lifecycle log) rather than producing an archive the platform cannot restore.
+- **How large (D133).** Free disk space and time set the limit. The backup needs
+  as much free space as the app's data, on top of the host free-space floor
+  (`storage_floor_bytes`), and a restore needs the same again. Writing the copy may take 10
+  minutes: a 4.5 GiB app took 74 s on an ordinary disk. An app may have 200,000 files and
+  folders; PocketBase makes three for each uploaded file.
+- **It is measured before the app stops.** A backup that cannot fit is refused
+  while the app keeps running. A deploy then answers `422 deploy_backup_impossible`
+  and changes nothing.
+- **Uploading an archive has lower limits.** Import takes 3 GiB in total, 20,000
+  entries and 1 GiB per file. A larger backup restores from **Backups** on the
+  host that made it, or through Remote Restic on another one.
 - **Downtime.** The gateway reads the stopped app directly without a second
   data copy or provisioning runs. The app enters
   `maintenance` (new requests get `503`, deploys and restores get `409`),

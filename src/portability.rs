@@ -31,7 +31,7 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use zeroize::{Zeroize, Zeroizing};
 
-const WORK_TIMEOUT: Duration = Duration::from_secs(300);
+const WORK_TIMEOUT: Duration = crate::backup::BACKUP_TIMEOUT;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const OPTIONS_BYTES: u64 = 16 * 1024;
 const HOST_STAGE_PREFIX: &str = ".portable-";
@@ -304,9 +304,16 @@ pub(crate) async fn import_snapshot(
     let stage = Stage::new(&p, &p.paths.apps, HOST_STAGE_PREFIX)?;
     let archive_path = stage.path().join("in.zip");
     fs::rename(source, &archive_path).map_err(io_error)?;
-    let result = tokio::spawn(import_app(p, stage, archive_path, options, None))
-        .await
-        .map_err(|e| ApiError::internal("import task", e))??;
+    let result = tokio::spawn(import_app(
+        p,
+        stage,
+        archive_path,
+        &archive::OWN,
+        options,
+        None,
+    ))
+    .await
+    .map_err(|e| ApiError::internal("import task", e))??;
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 
@@ -426,9 +433,16 @@ pub(crate) async fn import(
             .await?
             .map_err(crate::api::slot_error)?;
     }
-    let result = tokio::spawn(import_app(p, stage, archive_path, options, creator))
-        .await
-        .map_err(|e| ApiError::internal("import task", e))??;
+    let result = tokio::spawn(import_app(
+        p,
+        stage,
+        archive_path,
+        &archive::UPLOADED,
+        options,
+        creator,
+    ))
+    .await
+    .map_err(|e| ApiError::internal("import task", e))??;
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 
@@ -529,6 +543,7 @@ async fn import_app(
     p: Arc<Platform>,
     stage: Stage,
     archive_path: PathBuf,
+    bounds: &'static archive::Bounds,
     options: ImportOptions,
     creator: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
@@ -541,6 +556,7 @@ async fn import_app(
             let unpacked = archive::unpack(
                 &p,
                 &archive_path,
+                bounds,
                 app.path(),
                 options.data,
                 options.variables,

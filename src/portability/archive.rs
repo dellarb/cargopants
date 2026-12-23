@@ -15,6 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    os::fd::AsRawFd,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     rc::Rc,
@@ -30,17 +31,41 @@ pub(crate) const VARIABLES: &str = "variables.json";
 pub(crate) const IDENTITY: &str = "identity.json";
 pub(crate) const NATIVE_DATA: &str = "pb_data";
 pub(crate) const RELEASE: &str = "release";
-/// The one archive bound (plaintext ZIP), kept below the ZIP64 threshold the reader refuses.
-pub(crate) const LIMITS: Limits = Limits {
-    archive_bytes: 3 * 1024 * 1024 * 1024,
-    entries: 20_000,
-    total_bytes: 3 * 1024 * 1024 * 1024,
-    file_bytes: 1024 * 1024 * 1024,
-    ratio: release::LIMITS.ratio,
+/// What one archive may hold, by where it came from.
+pub(crate) struct Bounds {
+    pub limits: Limits,
+    /// The largest `backup.json`; the ZIP index may take twice this.
+    pub metadata_bytes: u64,
+    zip64: bool,
+}
+/// An uploaded archive: someone else's file, kept below the ZIP64 threshold.
+pub(crate) const UPLOADED: Bounds = Bounds {
+    limits: Limits {
+        archive_bytes: 3 * 1024 * 1024 * 1024,
+        entries: 20_000,
+        total_bytes: 3 * 1024 * 1024 * 1024,
+        file_bytes: 1024 * 1024 * 1024,
+        ratio: release::LIMITS.ratio,
+    },
+    metadata_bytes: 16 * 1024 * 1024,
+    zip64: false,
 };
-pub(super) const ARCHIVE_BYTES: u64 = LIMITS.archive_bytes;
+/// D133: an archive this platform wrote. Free disk space and the backup time limit bound its
+/// size; the entry count bounds the memory an index takes.
+pub(crate) const OWN: Bounds = Bounds {
+    limits: Limits {
+        archive_bytes: 1 << 44,
+        entries: 200_000,
+        total_bytes: 1 << 44,
+        // The largest file an app can write (D121).
+        file_bytes: 64 * 1024 * 1024 * 1024,
+        ratio: release::LIMITS.ratio,
+    },
+    metadata_bytes: 64 * 1024 * 1024,
+    zip64: true,
+};
+pub(super) const ARCHIVE_BYTES: u64 = UPLOADED.limits.archive_bytes;
 pub(crate) const VARIABLE_BYTES: u64 = 4 * 1024 * 1024;
-const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const BLOCK: u64 = 4096;
 pub(crate) const FORMAT_VERSION: u32 = 3;
 
@@ -248,15 +273,19 @@ pub(crate) fn list_tree(
     deadline: Instant,
 ) -> Result<(), ApiError> {
     check_deadline(deadline)?;
-    if entries.len() >= LIMITS.entries - 2 {
-        return Err(limit("too many archive entries"));
+    // Room for `backup.json`, `variables.json` and `identity.json`.
+    if entries.len() >= OWN.limits.entries - 3 {
+        return Err(limit(format!(
+            "it has more than {} files and folders",
+            OWN.limits.entries - 3
+        )));
     }
     let meta = io(fs::symlink_metadata(source))?;
     let size = if meta.is_dir() {
         None
     } else if meta.is_file() && meta.nlink() == 1 {
-        if meta.len() > LIMITS.file_bytes {
-            return Err(limit("a snapshot file exceeds 1 GiB"));
+        if meta.len() > OWN.limits.file_bytes {
+            return Err(limit("a file exceeds 64 GiB"));
         }
         Some(meta.len())
     } else {
@@ -318,15 +347,54 @@ impl Seek for ZipSource {
     }
 }
 
-// Bound ZIP metadata before the ZIP library allocates its central index. D17 uses
-// single-disk ZIP with standard (32-bit) offsets.
+/// The entry count, index length and index offset of a ZIP64 end record. `locator` is where its
+/// 20-byte locator starts, straight before the ordinary end record; `None` when there is none.
+fn zip64_end(
+    reader: &mut (impl Read + Seek),
+    locator: u64,
+) -> Result<Option<(u64, u64, u64, u64)>, ApiError> {
+    const LOCATOR: usize = 20;
+    const RECORD: usize = 56;
+    let Some(start) = locator.checked_sub(RECORD as u64) else {
+        return Ok(None);
+    };
+    let mut bytes = [0; RECORD + LOCATOR];
+    io(reader.seek(SeekFrom::Start(start)))?;
+    io(reader.read_exact(&mut bytes))?;
+    let (record, locator) = bytes.split_at(RECORD);
+    if !locator.starts_with(b"PK\x06\x07") {
+        return Ok(None);
+    }
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    // One disk, and one record of the plain size directly in front of its locator.
+    if !record.starts_with(b"PK\x06\x06")
+        || u64_at(record, 4) != RECORD as u64 - 12
+        || record[16..24] != [0; 8]
+        || record[24..32] != record[32..40]
+        || locator[4..8] != [0; 4]
+        || u64_at(locator, 8) != start
+        || locator[16..20] != [1, 0, 0, 0]
+    {
+        return Err(invalid("invalid ZIP64 end record"));
+    }
+    Ok(Some((
+        u64_at(record, 32),
+        u64_at(record, 40),
+        u64_at(record, 48),
+        start,
+    )))
+}
+
+// Bound ZIP metadata before the ZIP library allocates its central index: a single-disk ZIP,
+// with ZIP64 records only in an archive this platform wrote (D133).
 pub(crate) fn open_zip(
     archive: &Path,
     deadline: Instant,
+    bounds: &Bounds,
 ) -> Result<(ZipArchive<ZipSource>, BufReader<File>), ApiError> {
     let mut reader = BufReader::new(read_file(archive)?);
     let size = io(reader.get_ref().metadata())?.len();
-    if size > ARCHIVE_BYTES {
+    if size > bounds.limits.archive_bytes {
         return Err(limit("the portable ZIP exceeds its size limit"));
     }
     let tail_size = size.min(22 + u16::MAX as u64);
@@ -339,17 +407,32 @@ pub(crate) fn open_zip(
         (marker == b"PK\x05\x06" && i + 22 + comment as usize == tail.len()).then_some((i, bytes))
     });
     let (start, footer) = footer.ok_or_else(|| invalid("ZIP end record is missing"))?;
-    let n = u16::from_le_bytes(footer[10..12].try_into().unwrap());
-    let length = u32::from_le_bytes(footer[12..16].try_into().unwrap()) as u64;
-    let offset = u32::from_le_bytes(footer[16..20].try_into().unwrap()) as u64;
-    if n as usize > LIMITS.entries || length > 2 * METADATA_BYTES {
+    let mut n = u16::from_le_bytes(footer[10..12].try_into().unwrap()) as u64;
+    let mut length = u32::from_le_bytes(footer[12..16].try_into().unwrap()) as u64;
+    let mut offset = u32::from_le_bytes(footer[16..20].try_into().unwrap()) as u64;
+    let mut index_end = size - tail_size + start as u64;
+    if bounds.zip64
+        && let Some(at) = index_end.checked_sub(20)
+        && let Some((n64, length64, offset64, record)) = zip64_end(&mut reader, at)?
+    {
+        // The short record holds the same number, or all ones to point at the long one.
+        let agrees = |short: u64, long: u64, ones: u64| short == long || short == ones;
+        if !agrees(n, n64, u16::MAX as u64)
+            || !agrees(length, length64, u32::MAX as u64)
+            || !agrees(offset, offset64, u32::MAX as u64)
+        {
+            return Err(invalid("the ZIP end records disagree"));
+        }
+        (n, length, offset, index_end) = (n64, length64, offset64, record);
+    }
+    if n > bounds.limits.entries as u64 || length > 2 * bounds.metadata_bytes {
         return Err(limit(
             "ZIP central directory exceeds its size or entry limit",
         ));
     }
     if footer[4..8] != [0; 4]
         || footer[8..10] != footer[10..12]
-        || offset + length != size - tail_size + start as u64
+        || offset.checked_add(length) != Some(index_end)
     {
         return Err(invalid("expected a single-disk ZIP with standard offsets"));
     }
@@ -436,9 +519,10 @@ pub(crate) fn read_small(
     Ok(bytes)
 }
 
-pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError> {
-    let (mut zip, headers) = open_zip(archive, deadline)?;
-    let plan = release::inspect_entries(&mut zip, headers, &LIMITS, LIMITS.entries, |raw| {
+pub(crate) fn open(archive: &Path, deadline: Instant, bounds: &Bounds) -> Result<Opened, ApiError> {
+    let (mut zip, headers) = open_zip(archive, deadline, bounds)?;
+    let limits = &bounds.limits;
+    let plan = release::inspect_entries(&mut zip, headers, limits, limits.entries, |raw| {
         if Instant::now() >= deadline {
             return Err(ArchiveError::Timeout);
         }
@@ -451,7 +535,11 @@ pub(crate) fn open(archive: &Path, deadline: Instant) -> Result<Opened, ApiError
             .find(|entry| entry.path == name)
             .ok_or_else(|| invalid(format!("missing {name}")))
     };
-    let metadata_bytes = read_small(&mut zip, entry(BACKUP_METADATA_FILE)?, METADATA_BYTES)?;
+    let metadata_bytes = read_small(
+        &mut zip,
+        entry(BACKUP_METADATA_FILE)?,
+        bounds.metadata_bytes,
+    )?;
     let metadata: Metadata =
         serde_json::from_slice(&metadata_bytes).map_err(|_| invalid("invalid archive metadata"))?;
     match (metadata.format_version, metadata.app_uuid.as_deref()) {
@@ -584,6 +672,7 @@ pub(crate) fn copy_entries(
         }
     }
     let mut digests = Digests::new();
+    let mut written = false;
     for file in &opened.plan.files {
         if [BACKUP_METADATA_FILE, VARIABLES, IDENTITY].contains(&file.path.as_str()) {
             continue;
@@ -605,7 +694,7 @@ pub(crate) fn copy_entries(
                     return Err(super::integrity_failed());
                 }
                 io(out.set_permissions(fs::Permissions::from_mode(mode(&file.path))))?;
-                io(out.sync_all())?;
+                written = true;
                 digest
             }
             None => {
@@ -626,6 +715,14 @@ pub(crate) fn copy_entries(
         };
         digests.insert(file.path.clone(), digest);
     }
+    if written {
+        // One flush of the filesystem, not one per file: an app can hold 100,000 small files,
+        // and waiting for the disk after each would outlast the restore's time limit (D133).
+        let root = io(File::open(root))?;
+        if unsafe { libc::syncfs(root.as_raw_fd()) } < 0 {
+            return Err(io_error(io::Error::last_os_error()));
+        }
+    }
     Ok(digests)
 }
 
@@ -642,12 +739,13 @@ pub(super) struct Unpacked {
 pub(super) fn unpack(
     p: &Platform,
     archive: &Path,
+    bounds: &Bounds,
     app: &Path,
     data: Option<bool>,
     variables: Option<bool>,
     deadline: Instant,
 ) -> Result<Unpacked, ApiError> {
-    let mut opened = open(archive, deadline)?;
+    let mut opened = open(archive, deadline, bounds)?;
     let data = data.unwrap_or(opened.metadata.data);
     let variables = variables.unwrap_or(opened.metadata.variables);
     if data && !opened.metadata.data || variables && !opened.metadata.variables {
@@ -727,16 +825,16 @@ pub(crate) fn release_row(
     opened: &Opened,
     digests: &Digests,
 ) -> Result<crate::db::ReleaseRow, ApiError> {
-    let mut release_bytes = 0;
+    let release_bytes: u64 = opened
+        .plan
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("release/"))
+        .map(|f| f.size)
+        .sum();
     let mut lines = BTreeMap::new();
     for (name, digest) in digests {
         if let Some(relative) = name.strip_prefix("release/") {
-            release_bytes += opened
-                .plan
-                .files
-                .iter()
-                .find(|f| &f.path == name)
-                .map_or(0, |f| f.size);
             lines.insert(relative.to_string(), format!("{digest}  {relative}\n"));
         }
     }

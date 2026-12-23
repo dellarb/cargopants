@@ -156,7 +156,7 @@ container for one mitigation (D49).
 
 For example, eight active workers at 256 MiB each plus 512 MiB for the
 gateway need about 2.5 GiB and a budget of 384 threads. The default 3 GiB
-and 512 threads leave some headroom. Measure peak usage during uploads
+and 2,048 threads leave some headroom. Measure peak usage during uploads
 and backups before increasing the worker count. Set **Max apps running**
 in Host settings if you need a cap. The default is uncapped.
 

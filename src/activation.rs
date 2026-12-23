@@ -736,6 +736,9 @@ impl Platform {
             .details(json!({ "missing": missing, "version": version })));
         }
         self.check_space(0)?;
+        if let Some(prev) = app.active_version.as_deref() {
+            self.check_deploy_backup(id, prev, version).await?;
+        }
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
             Some(w) => matches!(w.child.try_wait(), Ok(None)),

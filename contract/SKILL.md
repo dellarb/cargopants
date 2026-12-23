@@ -467,6 +467,9 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 | `failed` | First deploy failed (app still undeployed), or a retry of the active version failed | fix and retry |
 | `interrupted` | The platform restarted, or could not record the outcome; nothing was retried | re-read state, retry if needed |
 
+`422 deploy_backup_impossible` means the backup that precedes every deploy does not fit:
+nothing changed and the app still runs. Tell the operator; retrying does not help.
+
 On failure the answer is `422 activation_failed`; `details.errors[]` gives
 each failed start (`version`, `stage`, `message` with an excerpt of
 PocketBase's output, secrets removed). A disabled app is validated privately
@@ -826,8 +829,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   policy, `manual` never (delete explicitly). Older archives are deleted only after a new
   one is written and verified; a failed attempt keeps everything. Deleting or disabling a
   schedule keeps its backups. Backups obey the host free-space floor
-  (`storage_floor_bytes`) and a 3 GiB / 20 000 entry / 1 GiB per-file bound; above it the
-  backup fails closed.
+  (`storage_floor_bytes`), a 10-minute limit and 200,000 files and folders. They are measured
+  before the app is stopped (D133). An uploaded archive is held to 3 GiB, 20,000 entries and
+  1 GiB per file.
 - **History and notes.** `GET /api/v1/apps/$APP/backups` returns the app's history (id,
   type, schedule_id, notes, release, contents, size) plus the policies that apply to it,
   read-only. `PATCH /api/v1/apps/$APP/backups/$ID` with `{"notes": "…"}` edits the notes in

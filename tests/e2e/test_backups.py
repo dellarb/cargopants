@@ -309,24 +309,22 @@ class LocalBackups(unittest.TestCase):
             self.assertEqual(pre["backups"][0]["release"], "1.0.0")
             write_data(pb_data, "v2")
 
-            # A required backup that cannot complete blocks activation before the target runs.
-            # A link inside pb_data is a data problem only the backup refuses (the archive
-            # cannot represent it), so activation itself is otherwise ready to proceed.
+            # D133: a required backup that cannot be made refuses the deploy while the app still
+            # runs. A link inside pb_data is a problem only the backup has (the archive cannot
+            # represent it), so activation itself is otherwise ready to proceed.
             self.assertEqual(gw.upload("notes", self.release("3.0.0"))[0], 201)
+            self.assertEqual(gw.host(HOST, "GET", "/")[0], 200)
+            running = worker_pid(gw.app_port("notes"))
+            self.assertIsNotNone(running)
             blocker = pb_data / "storage" / "link"
             os.symlink("/etc/hostname", blocker)
             s, _, failure = gw.activate("notes", "3.0.0")
-            self.assertEqual((s, failure["error"]["code"]), (422, "activation_failed"), failure)
-            record = failure["error"]["details"]["record"]
-            self.assertEqual(record["attempted_version"], "3.0.0")
-            self.assertEqual(failure["error"]["details"]["active_version"], "2.0.0", failure)
-            stages = [e["stage"] for e in failure["error"]["details"]["errors"]]
-            self.assertIn("snapshot", stages, failure)
-            self.assertFalse(record["data_may_have_changed"], record)
+            self.assertEqual((s, failure["error"]["code"]), (422, "deploy_backup_impossible"), failure)
+            self.assertIn("cannot be backed up", failure["error"]["message"])
+            self.assertEqual(worker_pid(gw.app_port("notes")), running, "the app was never stopped")
             still = self.settings(gw)["backups"]
             self.assertEqual([r["release"] for r in still], ["1.0.0"], "no incomplete archive is recorded")
             self.assertEqual(read_data(pb_data), ("v2", "v2"), "the data is untouched")
-            self.assertIn("cannot be backed up", json.dumps(failure["error"]["details"]["errors"]))
             s, _, app = gw.api("GET", "/api/v1/apps/notes")
             self.assertEqual((app["state"]["active_version"], app["state"]["lifecycle"]), ("2.0.0", "deployed"))
             s, _, body = gw.host(HOST, "GET", "/")
