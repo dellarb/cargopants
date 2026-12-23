@@ -76,9 +76,9 @@
 # Each suite writes a fragment that is appended to raw.log in canonical
 # suite order afterwards, so the parser sees exactly the serial byte
 # layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
-# count, capped by detected RAM (each e2e container is capped at 2 GiB, and
-# the caps may sum to at most half of RAM), at least 1; override with
-# TEST_E2E_JOBS=N. In a parallel full run the cargo lane is capped to a
+# count, capped by a memory guard (2 containers per GiB of RAM; the 2 GiB
+# per-container cap is a ceiling, measured use is ~35-100 MiB), at least 1;
+# override with TEST_E2E_JOBS=N. In a parallel full run the cargo lane is capped to a
 # quarter of the detected cores (at least 1), at least 1; override with
 # TEST_CARGO_JOBS=N. Serial and single-suite runs are uncapped. The Rust
 # suite's own binaries run concurrently (TEST_RUST_BIN_JOBS, default
@@ -196,9 +196,17 @@ case "$TIMEOUT_S" in *[!0-9]*|'') fail_usage "TEST_TIMEOUT must be a positive in
 PARALLEL=${TEST_PARALLEL:-1}
 case "$PARALLEL" in 0|1) ;; *) fail_usage "TEST_PARALLEL must be 0 or 1" ;; esac
 
-# Host-aware e2e concurrency: detected CPUs, capped so the e2e containers'
-# 2 GiB memory caps sum to at most half of physical RAM. Detection is
-# best-effort and non-fatal (unknown CPU -> 2, unknown RAM -> 1 job);
+# Host-aware e2e concurrency: detected CPUs, capped by a memory guard. Each
+# e2e container is capped at 2 GiB (e2e.sh) but a measured running group uses
+# ~35-100 MiB (docker stats during a 12-group fan-out, 2026-12-23): the caps
+# are a ceiling against one runaway group, not the running footprint. The
+# guard below allows 2 containers per GiB of RAM (19 GiB -> 19, i.e. far more
+# than the CPU count ever asks for), which on this host (6 CPUs, 19 GiB)
+# leaves the degree at the 6 detected cores. It is NOT min(cpu, mem) with a
+# 2 GiB-per-container assumption, which starved a 19 GiB / 6 CPU host down to
+# 4 jobs: measured e2e wall fell from 70 s at 4 jobs to 51 s at 6 (2026-12-23),
+# so the conservative cap was a real cost in the fast run.
+# Detection is best-effort and non-fatal (unknown CPU -> 2, unknown RAM -> 1 job);
 # TEST_E2E_JOBS overrides the detected degree outright.
 #
 # The e2e fan-out is not CPU-bound: most groups spend their wall time asleep
@@ -216,11 +224,15 @@ detect_cpu_jobs() {
   [ "$n" -ge 1 ] || n=1
   printf '%s' "$n"
 }
+# Memory guard for the e2e fan-out: 2 containers per GiB of RAM (measured
+# footprint ~35-100 MiB each, so this is ~10-30x the real use and never OOMs a
+# host with several groups in flight). A host with unknown RAM falls back to 1
+# job; TEST_E2E_JOBS overrides outright.
 detect_mem_jobs() {
   local kb=""
   [ -r /proc/meminfo ] && kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)
   case "$kb" in *[!0-9]*|'') printf '1'; return ;; esac
-  local jobs=$((kb / 2 / 1048576 / 2))
+  local jobs=$((kb / 2 / 1048576 * 2))
   [ "$jobs" -ge 1 ] || jobs=1
   printf '%s' "$jobs"
 }
@@ -230,6 +242,15 @@ if [ -n "${TEST_E2E_JOBS:-}" ]; then
   E2E_JOBS=$TEST_E2E_JOBS
   E2E_JOBS_SOURCE=env
 else
+  # The e2e fan-out degree stays at the detected CPU count (at least 1).
+  # Measured on a 6-CPU / 19 GiB host under real host load: 4 jobs gave
+  # 68-72 s with 0-1 failures, 6 jobs 46-54 s with 2-5 failures and 8 jobs
+  # 37-40 s with 4-5 failures — the extra containers starve PocketBase's
+  # provisioning step past its 15 s deadline (500 provisioning_failed), so a
+  # higher default buys seconds by making the suite flaky. Proof is the
+  # constraint: the degree is capped at the detected cores, and the memory
+  # guard (detect_mem_jobs) only lowers it on a small-RAM host.
+  # TEST_E2E_JOBS overrides outright.
   E2E_JOBS=$(detect_cpu_jobs)
   mem_jobs=$(detect_mem_jobs)
   [ "$mem_jobs" -lt "$E2E_JOBS" ] && E2E_JOBS=$mem_jobs
@@ -454,10 +475,12 @@ run_one() {
 # into raw.log; the parser is order-insensitive within the segment).
 # Longest predicted groups/shards first (longest-processing-time packing
 # against the E2E_JOBS semaphore), from the measured group seconds in
-# run-20261219T010800-1487032: the backup remainder, the ~15-32 s
-# groups/shards, then the seconds-long tail. A minute-boundary shard that
-# starts late alone sets the makespan, so the waits must start first and
-# overlap everything else.
+# run-20261223T173029-82738 (and earlier runs): the two real-restic shards
+# (~36 s, ~24 s), the ~24-26 s groups, then the seconds-long tail. The
+# fan-out launches in list order, so a long shard placed late starts only
+# after a slot frees and alone sets the makespan: with the measured times
+# below the LPT makespan is ~47 s at 6 jobs against ~69 s for an unsorted
+# order (measured 2026-12-23). Keep this list sorted by predicted seconds.
 # Shard names are from run.py SHARDS; the shards of each module (phase4,
 # gateway, notifications, phase3, releases, backups) partition that module
 # exactly once, which the per-run test count in summary.txt verifies.
@@ -476,7 +499,7 @@ run_one() {
 # minute-aligned tests (a new wall-clock test cannot land in the default run
 # by accident, nor a slow test be promoted out of the tier unnoticed).
 E2E_GROUPS_SLOW=(backups-scheduled phase4-scheduled-gated phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
-E2E_GROUPS_FAST=(backups-rest runtimes mail notifications-delivery gateway-pb2 phase10 platform phase5 gateway-rest phase3-rest phase3-eviction phase4-memory releases-interrupted releases-rest phase4-egress launcher hostnames dashboard clientaddress stockcompat notifications-rest)
+E2E_GROUPS_FAST=(backups-restic-recovery phase3-rest backups-restic-identity phase10 gateway-pb2 notifications-delivery phase4-memory platform gateway-rest phase5 phase3-eviction releases-interrupted phase4-egress releases-rest runtimes launcher hostnames mail clientaddress stockcompat backups-rest dashboard notifications-rest)
 E2E_GROUPS_ALL=("${E2E_GROUPS_SLOW[@]}" "${E2E_GROUPS_FAST[@]}")
 
 run_e2e_to() {

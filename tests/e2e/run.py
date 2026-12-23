@@ -79,9 +79,15 @@ SHARDS = {
     # other module shards (the whole `backups` group stays selectable).
     "backups-scheduled": ("test_backups", ["LocalBackups.test_scheduled_backup_and_restore_round_trip"]),
     "backups-restore": ("test_backups", ["LocalBackups.test_restore_rebuilds_a_missing_or_damaged_release"]),
+    # The two real-restic tests are the longest fast e2e tests (36.7 s + 23.7 s
+    # in run-20261223T172627-56936): each drives a restic-rest-server and a
+    # gateway through ~25 restic invocations, at ~0.67 s per restic start.
+    # They are independent (own gateway, own data dir, own restic-rest-server
+    # on a free_port, fresh tmpfs /data per container) so they run as their own
+    # containers concurrently with each other and with the short remainder.
+    "backups-restic-recovery": ("test_backups", ["LocalBackups.test_remote_restic_and_clean_host_recovery"]),
+    "backups-restic-identity": ("test_backups", ["LocalBackups.test_remote_backup_identity_and_retention"]),
     "backups-rest": ("test_backups", [
-        "LocalBackups.test_remote_restic_and_clean_host_recovery",
-        "LocalBackups.test_remote_backup_identity_and_retention",
         "LocalBackups.test_importing_an_archive_on_an_app_attaches_it_to_that_app",
         "LocalBackups.test_pre_activation_backup_and_a_failed_one_blocks_activation",
     ]),

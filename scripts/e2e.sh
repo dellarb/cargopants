@@ -11,7 +11,8 @@
 #                       phase4-memory, and
 #                       gateway-pb2 gateway-rest notifications-delivery notifications-rest
 #                       phase3-eviction phase3-rest releases-interrupted releases-rest
-#                       backups-scheduled backups-restore backups-rest)
+#                       backups-scheduled backups-restore backups-rest
+#                       backups-restic-recovery backups-restic-identity)
 #   The scheduled shards (phase4-scheduled-*, backups-scheduled, backups-restore)
 #   are the minute-boundary tier: scripts/test.sh runs them only via
 #   --suite slow (or by shard name), never in the default full run.
