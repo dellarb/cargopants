@@ -708,6 +708,7 @@ async fn import_app(
     })
     .await?;
     p.reload_routes().await?;
+    p.queue_storage(&id, "import");
     let body = p
         .load_app_json(&id)
         .await?

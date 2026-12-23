@@ -207,6 +207,7 @@ impl Storage {
 /// D33: the latest sample only, no history.
 #[derive(Default)]
 pub struct ResourceSample {
+    pub pending_scan: Option<&'static str>,
     pub rss_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub prev_ticks: Option<(u64, Instant)>,
@@ -295,6 +296,7 @@ pub struct AppRuntime {
     pub streams: Arc<Semaphore>,
     pub state: AtomicU8,
     pub cooldown: StdMutex<Cooldown>,
+    pub storage_walk: Mutex<()>,
     pub sample: StdMutex<ResourceSample>,
     /// True once any request has been served since the gateway started.
     pub touched: AtomicBool,
@@ -340,6 +342,7 @@ impl AppRuntime {
             streams: Arc::new(Semaphore::new(APP_STREAMS)),
             state: AtomicU8::new(RT_STOPPED),
             cooldown: StdMutex::new(Cooldown::default()),
+            storage_walk: Mutex::new(()),
             sample: StdMutex::new(ResourceSample::default()),
             touched: AtomicBool::new(false),
             started: StdMutex::new(None),
@@ -364,6 +367,7 @@ impl AppRuntime {
 
 /// Immutable snapshot of one app for routing decisions.
 pub struct AppRoute {
+    pub app_uuid: String,
     pub id: String,
     pub hostname: String,
     pub lifecycle: String,
@@ -645,6 +649,7 @@ impl Platform {
             // D51: every name the app answers to shares one route; `hostname` is the primary.
             let names: Vec<String> = app.hostnames.iter().map(|h| h.hostname.clone()).collect();
             let route = Arc::new(AppRoute {
+                app_uuid: app.app_uuid,
                 id: app.id,
                 hostname: app.hostname,
                 lifecycle: app.lifecycle,

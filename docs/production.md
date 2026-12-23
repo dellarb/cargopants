@@ -140,7 +140,9 @@ duties remain. Regrant Data access only to trusted tools that may read and delet
 across all ordinary collections, including future ones. Replace retired API flags with
 `data_access`. Use a host for accounts, settings and backups.
 
-The first start updates the database; the current database schema is 27. An
+Sign in to the dashboard again after each gateway restart.
+
+The first start updates the database; the current database schema is 28. An
 older version refuses to start on it. Apps keep their PocketBase version. The
 new image must still include that version, or it stops before changing
 anything and names the apps.

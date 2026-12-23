@@ -1119,13 +1119,10 @@ async fn resolve_session(
             ));
         }
     }
-    let stale = last_seen
-        .is_none_or(|t| now - t >= time::Duration::seconds(sessions::TOUCH_INTERVAL_SECONDS));
-    if stale && !passive {
+    if !passive && last_seen != Some(now) {
         let id = row.id.clone();
-        let _ =
-            p.db.run(move |c| db::touch_session(c, &id, &db::now_string()))
-                .await;
+        p.db.run(move |c| db::touch_session(c, &id, &db::fmt(now)))
+            .await?;
     }
     Ok(Caller::Host {
         key_id: row.key.id,
@@ -2963,10 +2960,6 @@ async fn get_app(
     State(p): State<Arc<Platform>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    // D32: the single-app view re-walks storage so it is live; lists use the last sample.
-    if p.existing_runtime(&id).is_some() {
-        p.refresh_storage(&id).await;
-    }
     p.load_app_json(&id)
         .await?
         .map(ok)
@@ -4264,6 +4257,12 @@ async fn apply_app_variables(
         return Err(patch_error(&p, &id, e).await);
     }
     p.reload_routes().await?;
+    if changed_names
+        .iter()
+        .any(|name| name == "PLATFORM_STORAGE_ALLOWANCE")
+    {
+        p.sample_storage(&id, "allowance_change").await;
+    }
     // D56: the variables committed (a later restart failure still leaves
     // them saved, which the response says with `committed: true`). Only
     // names are reported — a secret variable's name, never its value.

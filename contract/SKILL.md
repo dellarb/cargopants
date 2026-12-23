@@ -1,7 +1,7 @@
 ---
 name: pocketbase-hosting
 description: Deploy and manage stock PocketBase apps on a self-hosted platform through its management API, using only the API URL and a key.
-status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, start/stop/restart, logs, app archives (backup, download, restore, import), notifications, native PocketBase account administration for delegated apps, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session (D10).
+status: Operations marked `implemented` in /openapi.json are live (discovery, host settings and status, keys, apps and live resources, variables, releases, activation, start/stop/restart, logs, app archives (backup, download, restore, import), notifications, native PocketBase account administration for delegated apps, and the dashboard session endpoints), and the management dashboard is served at the management URL root `/`. Dashboard sign-in exchanges a host key for a browser session that ends on gateway restart (D10).
 ---
 
 # Deploying PocketBase apps to the platform
@@ -412,6 +412,9 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 ```
 
 - Retry `503 capacity` later (the host serves four concurrent archive uploads).
+  App list and detail reads use the last complete storage sample. Scans run hourly
+  for unlimited apps, every minute with a storage allowance and after deployment,
+  restore, import or release deletion. Check `host.storage_scan` for timings.
   Uploads reserve space alongside other archive writes. A storage measurement
   error with an allowance configured gives `500 internal`.
 - Re-uploading identical content is safe (`200`, `created: false`). Same

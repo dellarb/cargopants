@@ -601,6 +601,7 @@ impl Platform {
         {
             eprintln!("app {id}: removing release {version}: {e}");
         }
+        self.queue_storage(id, "release_delete");
         Ok(())
     }
 
@@ -825,6 +826,7 @@ impl Platform {
                 *slot = w;
                 drop(slot);
                 self.reload_routes().await?;
+                self.queue_storage(id, "deploy");
                 self.log_event(
                     id,
                     Event::Activated,

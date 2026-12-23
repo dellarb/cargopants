@@ -43,7 +43,7 @@ enum Mode {
 }
 
 /// Handle every entry of `fd` that is not a directory; return the names of the directories.
-fn process(fd: &OwnedFd, mode: Mode, total: &mut u64) -> io::Result<Vec<CString>> {
+fn process(fd: &OwnedFd, mode: Mode, total: &mut u64, files: &mut u64) -> io::Result<Vec<CString>> {
     // SAFETY: the duplicate is handed to `fdopendir`, which owns it until `closedir`.
     let dup = cvt(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
     let stream = unsafe { libc::fdopendir(dup) };
@@ -95,6 +95,7 @@ fn process(fd: &OwnedFd, mode: Mode, total: &mut u64) -> io::Result<Vec<CString>
             kind => match mode {
                 Mode::Measure => {
                     if kind == libc::S_IFREG {
+                        *files += 1;
                         *total = total.saturating_add(st.st_size as u64);
                     }
                 }
@@ -122,7 +123,7 @@ fn unseal(fd: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-fn walk(root: &Path, mode: Mode) -> io::Result<u64> {
+fn walk(root: &Path, mode: Mode, files: &mut u64) -> io::Result<u64> {
     let croot = CString::new(root.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -146,7 +147,7 @@ fn walk(root: &Path, mode: Mode) -> io::Result<u64> {
     }
     // One frame per directory on the way down: its name and the subdirectories still to do.
     let mut frames: Vec<(CString, Vec<CString>)> =
-        vec![(CString::default(), process(&cur, mode, &mut total)?)];
+        vec![(CString::default(), process(&cur, mode, &mut total, files)?)];
     loop {
         let next = frames.last_mut().and_then(|f| f.1.pop());
         if let Some(name) = next {
@@ -158,7 +159,7 @@ fn walk(root: &Path, mode: Mode) -> io::Result<u64> {
             if mode == Mode::Remove {
                 unseal(&child)?;
             }
-            let pending = process(&child, mode, &mut total)?;
+            let pending = process(&child, mode, &mut total, files)?;
             frames.push((name, pending));
             cur = child;
             continue;
@@ -182,12 +183,16 @@ fn walk(root: &Path, mode: Mode) -> io::Result<u64> {
 
 /// Sum of regular-file sizes below `dir`; symlinks are never followed.
 pub fn walk_bytes(dir: &Path) -> io::Result<u64> {
-    walk(dir, Mode::Measure)
+    walk(dir, Mode::Measure, &mut 0)
+}
+
+pub(crate) fn measure(dir: &Path, files: &mut u64) -> io::Result<u64> {
+    walk(dir, Mode::Measure, files)
 }
 
 /// Remove a tree (or a single file); a missing path is success. Symlinks are removed, not followed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    walk(path, Mode::Remove).map(|_| ())
+    walk(path, Mode::Remove, &mut 0).map(|_| ())
 }
 
 #[cfg(test)]
@@ -220,6 +225,9 @@ mod tests {
         let want = deeper_than_path_max(d.path());
         fs::write(d.path().join("top"), [1u8; 10]).unwrap();
         assert_eq!(walk_bytes(d.path()).unwrap(), want + 10);
+        let mut files = 0;
+        assert_eq!(measure(d.path(), &mut files).unwrap(), want + 10);
+        assert_eq!(files, 2);
     }
 
     #[test]

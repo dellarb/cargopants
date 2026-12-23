@@ -42,10 +42,11 @@ pub const APP_CREATED: &str = "host.app_created";
 pub const APP_DELETED: &str = "host.app_deleted";
 pub const APP_LOGS_CLEARED: &str = "host.app_logs_cleared";
 pub const LOGS_CLEARED: &str = "host.logs_cleared";
+pub const STORAGE_SCAN: &str = "host.storage_scan";
 pub const STORAGE_FLOOR_CROSSED: &str = "host.storage_floor_crossed";
 
 /// Every name the host log can carry (D120 documents each; a test holds the two together).
-pub const EVENTS: [&str; 29] = [
+pub const EVENTS: [&str; 30] = [
     STARTED,
     STOPPING,
     STOPPED,
@@ -60,6 +61,7 @@ pub const EVENTS: [&str; 29] = [
     APP_DELETED,
     APP_LOGS_CLEARED,
     LOGS_CLEARED,
+    STORAGE_SCAN,
     STORAGE_FLOOR_CROSSED,
     "host.app_started",
     "host.app_stopped",

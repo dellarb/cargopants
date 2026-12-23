@@ -1064,7 +1064,7 @@ deletion (D64 duties remain separate), hostnames, import or export.
   `403 csrf_failed`. Bearer-authenticated requests are not cookie-based and
   need no CSRF token. If both are present, the bearer key wins and the
   cookie is ignored.
-- A session dies when it expires, on `DELETE /api/v1/sessions/current`, or
+- A session dies on gateway restart, when it expires, on `DELETE /api/v1/sessions/current`, or
   when its key is revoked or expires.
 - Automatic dashboard refreshes use `GET /api/v1/apps` with
   `X-Session-Activity: passive`. The request checks session and key validity
@@ -1095,9 +1095,9 @@ deletion (D64 duties remain separate), hostnames, import or export.
   `GET /api/v1/info` (`caller.via: session`, `caller.csrf_token`,
   `caller.session_expires_at`; additive fields). It is useless without the
   HttpOnly cookie.
-- *Lifetimes.* Idle time is measured from `last_seen_at`, written at most
-  every 15 s per session, so the idle cut-off can be up to 15 s later than 30
-  minutes. A session also dies when its key is revoked (row deleted) or
+- *Lifetimes.* The gateway tracks interactive activity in memory, starting from
+  the stored login timestamp. Session cleanup and delegated admin grants use the
+  same 30-minute idle clock. Startup deletes prior sessions and their grants. A session also dies when its key is revoked (row deleted) or
   expires (checked per request). An unknown, ended or malformed cookie gets
   `401 session_expired` plus a `Set-Cookie` that clears it; static documents
   ignore credentials.
@@ -2572,8 +2572,12 @@ On start, the platform resumes any `deleting` row and removes leftover
 
 - `storage_bytes` for an app: `data` = `pb_data/` + `tmp/` (the worker's
   writable areas), `releases` = `releases/`, `logs` = `logs/`; sum of regular
-  file sizes, symlinks not followed. Refreshed by a sampler every 60 s and on
-  `GET /apps/{id}`; list responses use the last sample.
+  file sizes, symlinks not followed. App lists and detail reads use the latest complete
+  measurement. The gateway loads it from SQLite on startup and staggers fresh
+  scans. Apps with an allowance are sampled every 60 seconds for enforcement.
+  Unlimited apps are sampled hourly. Deployment, restore, app import and release
+  deletion queue a refresh on the next sampling tick. Changing an allowance
+  measures usage immediately. Upload checks still measure current usage.
 - `PLATFORM_STORAGE_ALLOWANCE`: whole bytes (≥ 1 MiB) or `unlimited`
   (default). It bounds `data + releases + logs`.
   - **Hard where the platform writes:** a release upload is refused with
@@ -3472,6 +3476,9 @@ step already goes through, instead of opening the database in the gateway's proc
   - Process: `host.started` (version, isolation, listener), `host.stopping` (signal received),
     `host.stopped` (workers stopped), `host.storage_floor_crossed` (D41, free space fell below
     the floor).
+  - Storage: `host.storage_scan` records the app, trigger, duration in milliseconds,
+    regular file count, bytes and any error. Failed scans and scans over one second
+    use warning level.
   - Sign-in: `host.login_succeeded` (key id and name), `host.login_failed` (**at most one per
     minute**, with `suppressed` counting the rest), `host.logout`.
   - Keys: `host.key_created`, `host.key_rotated`, `host.key_revoked` (metadata only).

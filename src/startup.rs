@@ -118,6 +118,7 @@ pub async fn build(
     for (id, uid) in db::assign_missing_uids(&mut conn).context("assigning app identities")? {
         eprintln!("isolation: app {id} assigned identity {uid}");
     }
+    db::start_sessions(&conn)?;
     let db = Db::new(conn);
 
     let crypto = match verified {
@@ -325,6 +326,15 @@ pub async fn build(
     p.reload_routes()
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    // Seed the display without delaying the first enforcement scan.
+    for (id, storage) in p.db.run(|c| db::storage_samples(c)).await? {
+        if let Some(rt) = p.existing_runtime(&id) {
+            rt.sample
+                .lock()
+                .expect("sample")
+                .observe_storage(std::time::Instant::now(), storage);
+        }
+    }
     // D36: discovered schedules survive restarts, so a dormant known-scheduled
     // app is kept awake (host setting off, the default) or woken in its
     // window (host setting on) as before.

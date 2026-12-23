@@ -1,6 +1,6 @@
 //! Live resources and storage (D32, D33): the latest sample only, never a history.
 //! One sampling loop (driven by the reconciler tick) reads `/proc/<pid>` of running
-//! workers every few seconds and walks app directories for storage once a minute.
+//! workers every few seconds and walks app directories for storage hourly or once a minute for apps with an allowance.
 
 use crate::{events::Event, logs::Level, platform::*};
 use serde_json::{Value, json};
@@ -31,54 +31,97 @@ pub fn read_proc(pid: u32) -> Option<(u64, u64)> {
 
 pub use crate::fdtree::walk_bytes;
 
-pub fn app_storage(app_dir: &Path) -> std::io::Result<Storage> {
+fn measure_storage(dir: &Path, files: &mut u64) -> std::io::Result<Storage> {
+    use crate::fdtree::measure;
     Ok(Storage {
-        data: walk_bytes(&app_dir.join("pb_data"))?
-            .saturating_add(walk_bytes(&app_dir.join("tmp"))?),
-        releases: walk_bytes(&app_dir.join("releases"))?,
-        logs: walk_bytes(&app_dir.join("logs"))?,
+        data: measure(&dir.join("pb_data"), files)?
+            .saturating_add(measure(&dir.join("tmp"), files)?),
+        releases: measure(&dir.join("releases"), files)?,
+        logs: measure(&dir.join("logs"), files)?,
     })
 }
 
 impl Platform {
-    /// Live/display observation (D32): re-walks storage so status and the
-    /// upload preflight are current, and flags an app over its allowance.
-    /// It never re-arms storage enforcement: only the sampler's own sample
-    /// (`enforcement_storage`) moves that timer, so repeated display or
-    /// preflight refreshes cannot defer the reactive check.
+    pub(crate) fn queue_storage(&self, id: &str, trigger: &'static str) {
+        if let Some(rt) = self.existing_runtime(id) {
+            rt.sample.lock().expect("sample").pending_scan = Some(trigger);
+        }
+    }
+
     pub async fn refresh_storage(&self, id: &str) -> Option<Storage> {
-        self.sample_storage(id, false).await
+        self.sample_storage(id, "upload").await
     }
 
-    /// The enforcement sampler's own walk: updates the live value and
-    /// re-arms the independent enforcement timer.
-    async fn enforcement_storage(&self, id: &str) -> Option<Storage> {
-        self.sample_storage(id, true).await
+    pub(crate) async fn sample_storage(&self, id: &str, trigger: &'static str) -> Option<Storage> {
+        let route = self.route_snapshot().values().find(|r| r.id == id)?.clone();
+        self.walk_storage(&route, trigger, false).await
     }
 
-    async fn sample_storage(&self, id: &str, enforcement: bool) -> Option<Storage> {
-        let rt = self.existing_runtime(id)?;
+    async fn walk_storage(
+        &self,
+        route: &AppRoute,
+        trigger: &'static str,
+        periodic: bool,
+    ) -> Option<Storage> {
+        let id = &route.id;
+        let rt = &route.runtime;
+        let _walk = rt.storage_walk.lock().await;
         let dir = self.app_dir(id);
-        let s = match tokio::task::spawn_blocking(move || app_storage(&dir)).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                // D91: never silent. The allowance cannot be judged this round.
-                eprintln!("app {id}: storage could not be measured: {e}");
-                return None;
-            }
-            Err(_) => return None,
+        let (result, elapsed, files) = tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            let mut files = 0;
+            let result = measure_storage(&dir, &mut files);
+            (result, start.elapsed(), files)
+        })
+        .await
+        .ok()?;
+        let level = if result.is_err() || elapsed > Duration::from_secs(1) {
+            Level::Warn
+        } else {
+            Level::Info
         };
+        let outcome = if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        self.hostlog.event(
+            crate::hostlog::STORAGE_SCAN,
+            level,
+            format!("app {id}: storage scan {outcome}"),
+            json!({
+                "app_id": id, "trigger": trigger, "duration_ms": elapsed.as_millis(),
+                "files": files, "bytes": result.as_ref().ok().map(|s| s.total()),
+                "error": result.as_ref().err().map(|e| e.to_string()),
+            }),
+        );
+        let s = result.ok()?;
         let at = Instant::now();
         {
             let mut sample = rt.sample.lock().expect("sample");
-            if enforcement {
+            if periodic {
                 sample.record_enforcement_storage(at, s);
             } else {
                 sample.observe_storage(at, s);
             }
         }
-        if let Some(route) = self.route_snapshot().values().find(|r| r.id == id) {
-            self.flag_over_allowance(route, s);
+        self.flag_over_allowance(route, s);
+        let uuid = route.app_uuid.clone();
+        let stamp = crate::db::now_string();
+        if let Err(e) = self
+            .db
+            .run(move |c| {
+                c.execute(
+                    "INSERT INTO storage_samples(app_uuid, measured_at,data,releases,logs)
+             SELECT app_uuid,?2,?3,?4,?5 FROM apps WHERE app_uuid=?1
+             ON CONFLICT(app_uuid) DO UPDATE SET measured_at=excluded.measured_at,
+             data=excluded.data,releases=excluded.releases,logs=excluded.logs",
+                    rusqlite::params![uuid, stamp, s.data, s.releases, s.logs],
+                )
+            })
+            .await
+        {
+            eprintln!("app {id}: saving storage sample: {e}");
         }
         Some(s)
     }
@@ -263,21 +306,43 @@ impl Platform {
                 s.cpu_percent = None;
                 s.prev_ticks = None;
             }
-            // Enforcement has its own timer: only the sampler's own samples
-            // re-arm it, never a display or upload-preflight observation.
-            let due = rt
-                .sample
-                .lock()
-                .expect("sample")
-                .storage_enforcement_due(Instant::now(), STORAGE_SAMPLE_EVERY);
-            // Stagger first samples across ticks so a start with many apps does not walk them all at once.
-            if due && (tick as usize + route.id.len()).is_multiple_of(4) {
-                due_storage.push(route.clone());
+            let mut sample = rt.sample.lock().expect("sample");
+            let interval = if route.allowance.is_some() {
+                STORAGE_SAMPLE_EVERY
+            } else {
+                Duration::from_secs(3600)
+            };
+            let due = sample.storage_enforcement_due(Instant::now(), interval)
+                && (tick as usize + route.id.len()).is_multiple_of(4);
+            if due {
+                let trigger = if sample.storage_enforced_at.is_none() {
+                    "startup"
+                } else if route.allowance.is_some() {
+                    "enforcement"
+                } else {
+                    "hourly"
+                };
+                sample.pending_scan = None;
+                due_storage.push((route.clone(), trigger, true));
+            } else if let Some(trigger) = sample.pending_scan.take() {
+                due_storage.push((route.clone(), trigger, false));
             }
         }
-        for route in due_storage {
-            if let (Some(s), Some(allowance)) =
-                (self.enforcement_storage(&route.id).await, route.allowance)
+        for (route, trigger, enforce) in due_storage {
+            if !self
+                .existing_runtime(&route.id)
+                .is_some_and(|rt| std::sync::Arc::ptr_eq(&rt, &route.runtime))
+            {
+                continue;
+            }
+            let Some(s) = self.walk_storage(&route, trigger, enforce).await else {
+                if !enforce {
+                    self.queue_storage(&route.id, trigger);
+                }
+                continue;
+            };
+            if enforce
+                && let Some(allowance) = route.allowance
                 && s.total() > allowance
             {
                 self.enforce_allowance(&route, s, allowance).await;

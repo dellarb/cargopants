@@ -547,7 +547,7 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
     set("last_seen_at", -(29 * 60));
     let last_seen = || {
         h.p.db.with(|c| {
-            c.query_row("SELECT last_seen_at FROM sessions", [], |r| {
+            c.query_row("SELECT last_seen_at FROM current_sessions", [], |r| {
                 r.get::<_, String>(0)
             })
             .unwrap()
@@ -559,6 +559,11 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
     assert_eq!(last_seen(), before);
     assert_eq!(get(&a).await.0, StatusCode::OK);
     assert_ne!(last_seen(), before);
+    let durable: String = h.p.db.with(|c| {
+        c.query_row("SELECT last_seen_at FROM main.sessions", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(durable, before, "activity must stay in memory");
     set("last_seen_at", -(31 * 60));
     let (s, _, b) = req(&h.shared, MGMT, "GET", "/api/v1/apps", &passive, None).await;
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "session_expired"));

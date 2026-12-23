@@ -1100,8 +1100,15 @@ async fn display_and_upload_refreshes_do_not_defer_storage_enforcement() {
         vec![0u8; 2 << 20],
     )
     .unwrap();
-    // Display refresh (GET one app): live storage is reported and the app is
-    // flagged, but nothing is terminated and enforcement is not re-armed.
+    // GET reports the cached sample even after files change.
+    let before = h.p.stored_storage("full").unwrap();
+    let (_, cached) = h
+        .get("/api/v1/apps/{id}", "/api/v1/apps/full", Some(BOOTSTRAP))
+        .await;
+    assert_eq!(cached["resources"]["storage_bytes"]["data"], before.data);
+    assert!(before.data < (2 << 20));
+    h.p.refresh_storage("full").await.unwrap();
+    // The updated measurement is visible without re-arming enforcement.
     let (s, b) = h
         .get("/api/v1/apps/{id}", "/api/v1/apps/full", Some(BOOTSTRAP))
         .await;
@@ -1152,6 +1159,7 @@ async fn display_and_upload_refreshes_do_not_defer_storage_enforcement() {
     )
     .unwrap();
     let idle_rt = h.p.existing_runtime("idlefull").unwrap();
+    h.p.refresh_storage("idlefull").await.unwrap();
     let (_, b) = h
         .get(
             "/api/v1/apps/{id}",

@@ -2797,6 +2797,7 @@ impl Platform {
                 *slot = worker;
                 drop(slot);
                 self.reload_routes().await?;
+                self.queue_storage(id, "restore");
                 self.logs.lifecycle(
                     id,
                     Level::Info,

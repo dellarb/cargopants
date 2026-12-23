@@ -271,6 +271,7 @@ class Hostnames(unittest.TestCase):
             # Put the schema back as the previous version had it: one `apps.hostname`, the old
             # setting row, no routing table, no later release column. Everything else is untouched.
             c.execute("UPDATE apps SET hostname = ? WHERE id = 'notes'", (CUSTOM,))
+            c.execute("DROP TABLE storage_samples")
             c.execute("DROP TABLE app_hostnames")
             c.execute("ALTER TABLE releases DROP COLUMN activated_at")  # D85, migration 19
             c.execute("ALTER TABLE releases DROP COLUMN notes")

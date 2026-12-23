@@ -22,8 +22,6 @@ use sha2::{Digest, Sha256};
 pub const ABSOLUTE_LIFETIME_SECONDS: i64 = 8 * 3600;
 /// Idle timeout (D10).
 pub const IDLE_TIMEOUT_SECONDS: i64 = 30 * 60;
-/// `last_seen_at` is written at most this often per session.
-pub const TOUCH_INTERVAL_SECONDS: i64 = 15;
 
 const TOKEN_LEN: usize = 43; // 32 bytes, base64url without padding
 

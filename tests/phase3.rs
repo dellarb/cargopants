@@ -720,6 +720,7 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
         vec![0u8; 2 * 1024 * 1024],
     )
     .unwrap();
+    h.p.sample_resources(3).await;
     let (_, b) = h
         .get("/api/v1/apps/{id}", "/api/v1/apps/notes", Some(BOOTSTRAP))
         .await;
@@ -731,6 +732,12 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
     assert_eq!(r["storage_allowance_bytes"], 1048576);
     assert_eq!(r["storage_over_allowance"], true);
     assert_eq!(r["last_activity_at"], Value::Null);
+    let measured = h.p.stored_storage("notes").unwrap();
+    let dir = h.close();
+    let again = start(dir.path(), &[], Arc::new(FakeProvisioner::default()))
+        .await
+        .unwrap();
+    assert_eq!(again.stored_storage("notes"), Some(measured));
 }
 
 #[tokio::test]
@@ -1550,4 +1557,31 @@ async fn a_worker_that_dies_quickly_counts_against_the_cooldown() {
         .filter_map(|e| e["fields"]["event"].as_str())
         .collect();
     assert!(events.contains(&"app.crashed"), "{events:?}");
+}
+
+#[tokio::test]
+async fn unlimited_apps_refresh_hourly_and_after_changes() {
+    let h = Harness::new().await;
+    h.create_app_with_base("notes").await;
+    h.p.sample_resources(3).await;
+    let initial = h.p.stored_storage("notes").unwrap();
+    let rt = h.p.existing_runtime("notes").unwrap();
+    let age = |secs| {
+        rt.sample.lock().unwrap().storage_enforced_at =
+            Some(std::time::Instant::now() - Duration::from_secs(secs));
+    };
+    std::fs::write(h.p.app_dir("notes").join("pb_data/new"), [1; 100]).unwrap();
+    age(120);
+    h.p.sample_resources(7).await;
+    assert_eq!(h.p.stored_storage("notes").unwrap(), initial);
+    age(3601);
+    h.p.sample_resources(11).await;
+    assert_eq!(
+        h.p.stored_storage("notes").unwrap().data,
+        initial.data + 100
+    );
+    std::fs::remove_file(h.p.app_dir("notes").join("pb_data/new")).unwrap();
+    rt.sample.lock().unwrap().pending_scan = Some("deploy");
+    h.p.sample_resources(12).await;
+    assert_eq!(h.p.stored_storage("notes").unwrap().data, initial.data);
 }

@@ -38,7 +38,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/info | ✓ | ✓ | ✓ | 1 | anon gets no config/inventory; authenticated adds `caller` | |
 | GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored | |
 | GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored | |
-| POST | /api/v1/sessions | ✓ | – | – | 7 | body carries a host key; app keys refused | |
+| POST | /api/v1/sessions | ✓ | – | – | 7 | host key required, session ends on gateway restart (D10) | |
 | DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
 | PATCH | /api/v1/host/settings | – | ✓ | – | 1 | atomic app-base move, 16 names per app (D51) | |
@@ -62,7 +62,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an app with healthy managed access the same click also signs in as the managed superuser (D119) | |
 | PUT | /api/v1/apps/{id}/managed-access | – | ✓ | – | 11 | create or remove the platform-managed PocketBase account of one app (D110); while off, `409 managed_access_disabled` on the managed-account features (users, data, settings, superusers, host mail, one-click admin); an interrupted change resumes automatically (D111) | |
-| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | | deploy or upload_releases |
+| GET | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | latest sampled storage (D32) | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id} | – | ✓ | ✓ | 1 | `?confirm={id}` (D16), including all local backups for that app; an app key only with the `delete_apps` duty of an app-set key, for an app in its own set (D64) | |
 | POST | /api/v1/apps/{id}/hostnames | – | ✓ | ✓ | 11 | add an external custom hostname (D51); app key with Deploy on this app only, never a name in the host's range (D92) | deploy |
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | ✓ | 11 | not the generated name (D51); app key with Deploy on this app only removes an external name, primary included — the primary resets to the generated name — and never a name in the host's range (D92) | deploy |
