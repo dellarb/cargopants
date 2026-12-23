@@ -148,10 +148,11 @@ class DashboardSessions(unittest.TestCase):
     ordinary TLS proxy needs no setting (defaults, no trusted proxies)."""
 
     def test_session_lifecycle_with_default_settings(self):
+        # D128: Secure cookies are the opt-in hardened mode; plain HTTP is the default.
         cookie_name = NAMES["SESSION_COOKIE_SECURE"]
         csrf_header = NAMES["CSRF_HEADER"]
         with Workdir() as root:
-            gw = Gateway(root / "data")  # defaults: Secure cookie, no trusted proxies
+            gw = Gateway(root / "data", env={"COOKIE_SECURE": "true"})  # hardened, no trusted proxies
             gw.start()
             self.addCleanup(gw.stop)
 

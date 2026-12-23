@@ -91,9 +91,18 @@ fn secure_name() -> String {
     format!("{}=", naming::SESSION_COOKIE_SECURE)
 }
 
+/// D128: `COOKIE_SECURE=true` is the opt-in hardened mode, so these tests ask for it.
+async fn hardened_harness() -> Harness {
+    Harness::with(&[
+        ("MANAGEMENT_KEY", BOOTSTRAP.to_string()),
+        ("COOKIE_SECURE", "true".into()),
+    ])
+    .await
+}
+
 #[tokio::test]
 async fn login_sets_a_host_only_hardened_cookie_and_the_session_acts_as_host() {
-    let h = Harness::new().await;
+    let h = hardened_harness().await;
     let (sess, headers) = login(&h, BOOTSTRAP).await;
     let set = headers.get("set-cookie").unwrap().to_str().unwrap();
     assert!(set.starts_with(&secure_name()), "{set}");
@@ -163,7 +172,7 @@ async fn login_sets_a_host_only_hardened_cookie_and_the_session_acts_as_host() {
 
 #[tokio::test]
 async fn cookie_writes_need_the_csrf_token_and_the_management_origin() {
-    let h = Harness::new().await;
+    let h = hardened_harness().await;
     h.set_base_domain("example.test").await;
     let (sess, _) = login(&h, BOOTSTRAP).await;
     let create = |id: &str| json!({"id": id, "superuser": {"email": "a@example.test", "password": "synthetic-pass-123"}});
@@ -192,7 +201,8 @@ async fn cookie_writes_need_the_csrf_token_and_the_management_origin() {
     .await;
     assert_eq!((s, code(&b)), (StatusCode::FORBIDDEN, "csrf_failed"));
 
-    // Right token, wrong or `null` Origin, plain-HTTP Origin while cookies are Secure.
+    // Right token, wrong or `null` Origin, an HTTPS Origin while cookies are plain-HTTP
+    // (D128 default), and a look-alike host.
     for origin in [
         "https://evil.example",
         "null",
@@ -402,7 +412,10 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let set = hd["set-cookie"].to_str().unwrap();
-    assert!(set.contains("Max-Age=0") && set.contains("Secure"), "{set}");
+    assert!(
+        set.contains("Max-Age=0") && !set.contains("Secure"),
+        "{set}"
+    );
     // The old cookie is dead, and the response clears it again.
     let (s, hd, b) = req(
         &h.shared,
@@ -636,10 +649,11 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
 #[tokio::test]
 async fn garbage_cookies_are_stale_sessions_not_server_errors() {
     let h = Harness::new().await;
+    let name = format!("{}=", naming::SESSION_COOKIE_INSECURE);
     for cookie in [
-        format!("{}garbage", secure_name()),
-        format!("{}{}", secure_name(), "A".repeat(43)),
-        secure_name(),
+        format!("{name}garbage"),
+        format!("{name}{}", "A".repeat(43)),
+        name.clone(),
     ] {
         let (s, hd, b) = req(
             &h.shared,
@@ -659,7 +673,7 @@ async fn garbage_cookies_are_stale_sessions_not_server_errors() {
         MGMT,
         "GET",
         "/api/v1/apps",
-        &[("cookie", format!("{}=x", naming::SESSION_COOKIE_INSECURE))],
+        &[("cookie", format!("{}=x", naming::SESSION_COOKIE_SECURE))],
         None,
     )
     .await;
@@ -670,7 +684,7 @@ async fn garbage_cookies_are_stale_sessions_not_server_errors() {
         MGMT,
         "GET",
         "/openapi.json",
-        &[("cookie", format!("{}garbage", secure_name()))],
+        &[("cookie", format!("{name}garbage"))],
         None,
     )
     .await;
@@ -678,12 +692,8 @@ async fn garbage_cookies_are_stale_sessions_not_server_errors() {
 }
 
 #[tokio::test]
-async fn insecure_mode_uses_the_plain_cookie_and_http_origin() {
-    let h = Harness::with(&[
-        ("MANAGEMENT_KEY", BOOTSTRAP.to_string()),
-        ("COOKIE_SECURE", "false".into()),
-    ])
-    .await;
+async fn the_default_plain_http_cookie_and_http_origin() {
+    let h = Harness::new().await;
     let (sess, headers) = login(&h, BOOTSTRAP).await;
     let set = headers["set-cookie"].to_str().unwrap();
     assert!(
@@ -705,6 +715,21 @@ async fn insecure_mode_uses_the_plain_cookie_and_http_origin() {
         Some(json!({"max_active_workers": 5})),
     )
     .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // D128: the plain-HTTP default accepts an http Origin; an HTTPS Origin is the
+    // hardened mode's and is not accepted here.
+    let mut hs = sess.headers(true);
+    hs.push(("origin", format!("https://{MGMT}")));
+    let (s, _, b) = req(
+        &h.shared,
+        MGMT,
+        "PATCH",
+        "/api/v1/host/settings",
+        &hs,
+        Some(json!({"max_active_workers": 6})),
+    )
+    .await;
+    assert_ne!(code(&b), "csrf_failed", "{b:?}");
     assert_eq!(s, StatusCode::OK, "{b}");
 }
 
@@ -818,7 +843,7 @@ async fn csrf_protection_covers_every_write_operation_in_the_contract() {
             // (Logout would end the session this sweep is using.)
             if template != "/api/v1/sessions/current" {
                 let mut good = sess.headers(true);
-                good.push(("origin", format!("https://{MGMT}")));
+                good.push(("origin", format!("http://{MGMT}")));
                 let (s, _, b) = req(&h.shared, MGMT, &m, &path, &good, body()).await;
                 assert_ne!(code(&b), "csrf_failed", "{m} {template}: {s}");
             }

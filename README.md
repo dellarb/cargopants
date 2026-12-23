@@ -34,13 +34,11 @@ Compose 2.24+.
        environment:
          MANAGEMENT_HOST: manage.example.com
          MANAGEMENT_KEY: change-me-to-a-long-random-secret
-         COOKIE_SECURE: "false"
    ```
 
    `MANAGEMENT_HOST` is the hostname you open the dashboard on, and
-   `MANAGEMENT_KEY` is the sign-in key. `COOKIE_SECURE: "false"` lets the
-   dashboard sign in over plain HTTP; on a server behind an HTTPS reverse
-   proxy, remove that line (cookies are then Secure-only).
+   `MANAGEMENT_KEY` is the sign-in key. This trial runs plain HTTP, which is
+   the default.
 
 3. **Start Cargo Pants:**
 
@@ -54,14 +52,34 @@ Compose 2.24+.
    [deploy the sample app](examples/README.md#deploy-from-the-dashboard).
 
 The image is published for `linux/amd64` and `linux/arm64` as `latest` (the
-newest release). The [Compose file](compose.yaml) adds memory, CPU, log and
-health-check limits for a real install — start from it for anything beyond a
-trial. On a server, put an HTTPS [reverse proxy](docs/reverse-proxy.md) in front
-of port 8080, leave `COOKIE_SECURE` at its default, and publish the port on
-`127.0.0.1` only.
+newest release).
 
 Keep `./data` and your `compose.yaml` across restarts: the data directory holds
 every app and the encryption key.
+
+## Hardened install
+
+For a server, copy the repository's [Compose file](compose.yaml) instead of the
+snippet above. It is the same service with the production settings already in
+place: the port on `127.0.0.1` only, memory, CPU, log and health-check limits,
+a read-only root filesystem with the dropped capabilities, and
+`COOKIE_SECURE: "true"` so the dashboard session cookie is Secure-only.
+
+```sh
+mkdir -p /srv/platform && cd /srv/platform
+cp /path/to/checkout/compose.yaml .
+(umask 077
+ echo "PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:latest" > .env
+ echo "MANAGEMENT_HOST=manage.example.com" >> .env
+ echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env)
+docker compose pull
+docker compose up -d --wait
+```
+
+Then put an HTTPS [reverse proxy](docs/reverse-proxy.md) in front of
+`127.0.0.1:8080` and open `https://manage.example.com`. The
+[production guide](docs/production.md#install) covers the rest: backups,
+upgrades and rollback.
 
 ## Build from source
 
@@ -71,14 +89,14 @@ From a fresh checkout on Linux AMD64 with Docker, Compose 2.24+ and OpenSSL:
 docker compose build
 (umask 077
  echo "MANAGEMENT_HOST=manage.example.test" > .env
- echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env
- echo "COOKIE_SECURE=false" >> .env)
+ echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env)
 docker compose up -d
 ```
 
-[Compose](compose.yaml) builds the local `cargopants:runtime` image; set
-`PLATFORM_IMAGE` in `.env` to run a published image instead. For a server with
-DNS and HTTPS, use the [production guide](docs/production.md#install).
+[Compose](compose.yaml) builds the local `cargopants:runtime` image and already
+sets `COOKIE_SECURE=true`; set `PLATFORM_IMAGE` in `.env` to run a published
+image instead. For a server with DNS and HTTPS, use the
+[production guide](docs/production.md#install).
 
 ## Documentation
 

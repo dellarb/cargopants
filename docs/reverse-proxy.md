@@ -3,8 +3,11 @@
 The gateway serves **plain HTTP** on its normal port (`8080` in the Compose
 file, published to loopback only). Put a TLS-terminating proxy in front of it.
 The proxy must forward the original `Host` header; that is the only
-requirement. No cookie, proxy-trust or forwarding setting is needed for the API,
-the dashboard or app traffic.
+requirement. No proxy-trust or forwarding setting is needed for the API, the
+dashboard or app traffic. Set `COOKIE_SECURE=true` (the repository's
+`compose.yaml` does): the dashboard session and native-admin grant cookies are
+plain HTTP by default (D128), and a `Secure` cookie is what an HTTPS browser
+needs.
 
 ## Optional separate management listener
 

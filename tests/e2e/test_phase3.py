@@ -210,7 +210,7 @@ class DashboardPolicy(unittest.TestCase):
 
     def test_host_grant_opens_the_native_admin_under_off_for_one_browser_only(self):
         """D76: a signed-in host's one-time code opens /_/ whatever the policy says."""
-        grant_cookie = NAMES["ADMIN_GRANT_COOKIE_SECURE"]
+        grant_cookie = NAMES["ADMIN_GRANT_COOKIE_INSECURE"]
         csrf_header = NAMES["CSRF_HEADER"]
         with Workdir() as root:
             gw = deployed_gateway(root, ["notes", "other"])
@@ -236,8 +236,10 @@ class DashboardPolicy(unittest.TestCase):
                 self.assertEqual(hd["cache-control"], "no-store")
                 set_cookie = hd["set-cookie"]
                 self.assertTrue(set_cookie.startswith(grant_cookie + "="), set_cookie)
-                for flag in ("HttpOnly", "SameSite=Lax", "Path=/", "Secure"):
+                # D128: the default grant cookie is plain HTTP (no Secure, no __Host- prefix).
+                for flag in ("HttpOnly", "SameSite=Lax", "Path=/"):
                     self.assertIn(flag, set_cookie)
+                self.assertNotIn("Secure", set_cookie)
                 self.assertNotIn("Domain", set_cookie)
                 jar = {"Cookie": set_cookie.split(";")[0]}
                 # With the cookie, PocketBase's own admin answers; without it, still blocked.

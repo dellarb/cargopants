@@ -945,7 +945,7 @@ Open the management URL root `/` in a browser and sign in with a **host
 key**. That is the whole login: the dashboard exchanges the key once at
 `POST /api/v1/sessions` (body `{"key": "..."}`; app keys get
 `403 forbidden_scope`) for an `HttpOnly; SameSite=Strict; Path=/` session
-cookie (`Secure` and `__Host-` named unless `COOKIE_SECURE=false`)
+cookie (plain `cargopants_session` by default; `Secure` and `__Host-` named when `COOKIE_SECURE=true`)
 and forgets the key. Nothing is written to browser storage and no key ever
 appears in a URL or a log. A session ends after **8 hours** at most or
 **30 minutes** without a request, on `DELETE /api/v1/sessions/current`

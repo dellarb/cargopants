@@ -197,7 +197,7 @@
             "description": "Session created; cookie set.",
             "headers": {
               "Set-Cookie": {
-                "description": "`<SESSION_COOKIE>`; HttpOnly; SameSite=Strict; Path=/; Secure unless insecure mode.",
+                "description": "`<SESSION_COOKIE>`; HttpOnly; SameSite=Strict; Path=/; Secure and `__Host-` named when `COOKIE_SECURE=true` (D10, D128); plain HTTP is the default.",
                 "schema": {
                   "type": "string"
                 }

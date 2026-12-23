@@ -230,8 +230,9 @@ class ComposeNativeBootstrap(unittest.TestCase):
 
     def test_readme_quickstart_is_the_bare_path(self):
         """The README snippet is the whole file a newcomer writes: image on
-        `latest`, port on every interface, ./data, and the cookie switch in
-        sight. The hardening flags stay in compose.yaml."""
+        `latest`, port on every interface, ./data, and nothing else. Plain HTTP
+        is the gateway default (D128); the hardening flags and COOKIE_SECURE
+        live in compose.yaml and the README's Hardened install section."""
         import re
         import yaml
         readme = (cc.ROOT / "README.md").read_text()
@@ -240,9 +241,18 @@ class ComposeNativeBootstrap(unittest.TestCase):
         self.assertEqual(service["image"], "ghcr.io/dellarb/cargopants:latest")
         self.assertEqual(service["ports"], ["8080:8080"])
         self.assertEqual(service["volumes"], ["./data:/data"])
-        self.assertEqual(service["environment"]["COOKIE_SECURE"], "false")
-        for line in ("cap_drop", "cap_add", "security_opt", "user:"):
+        for line in ("cap_drop", "cap_add", "security_opt", "user:", "COOKIE_SECURE"):
             self.assertNotIn(line, block)
+
+    def test_hardened_compose_is_the_secure_install(self):
+        # D128: compose.yaml sets the Secure cookie and the README's Hardened
+        # install section points at it and at the HTTPS proxy.
+        platform = self.platform["platform"]
+        self.assertEqual(platform["environment"]["COOKIE_SECURE"], "true")
+        readme = (cc.ROOT / "README.md").read_text()
+        self.assertIn("## Hardened install", readme)
+        self.assertIn("compose.yaml", readme.split("## Hardened install", 1)[1])
+        self.assertIn("COOKIE_SECURE", readme.split("## Hardened install", 1)[1])
 
     def test_docs_cover_registry_and_userns_caveat(self):
         for required in ("PLATFORM_IMAGE", "docker compose pull", "docker compose up -d", "untested"):

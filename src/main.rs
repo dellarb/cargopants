@@ -63,9 +63,9 @@ fn main() -> Result<()> {
 async fn serve(cfg: Config) -> Result<()> {
     let paths = startup::default_paths(&cfg.data_dir)?;
     let p = startup::build(cfg, paths, startup::production_provisioner()).await?;
-    if !p.cfg.cookie_secure {
+    if p.cfg.cookie_secure {
         eprintln!(
-            "warning: {} is false: session cookies are not marked Secure (plain-HTTP testing only)",
+            "note: {} is true: dashboard cookies are Secure-only and need HTTPS in front of the listener",
             platform_gateway::config::var_name("COOKIE_SECURE")
         );
     }

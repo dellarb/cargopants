@@ -153,9 +153,11 @@ impl Config {
             "{}: a /0 entry would trust every peer; list the proxy's own address or network",
             var_name("TRUSTED_PROXIES")
         );
+        // D128: plain HTTP is the default (a laptop trial needs no proxy); an
+        // HTTPS deployment sets `true` and the dashboard is then Secure-only.
         let cookie_secure = match get("COOKIE_SECURE").as_deref() {
-            None | Some("true") => true,
-            Some("false") => false,
+            None | Some("false") => false,
+            Some("true") => true,
             Some(_) => bail!("{} must be `true` or `false`", var_name("COOKIE_SECURE")),
         };
         let isolation = match get("ISOLATION").as_deref() {
@@ -300,7 +302,7 @@ mod tests {
         assert_eq!(c.data_dir, PathBuf::from("/data"));
         assert_eq!(c.listen.port(), 8080);
         assert!(c.management_listen.is_none());
-        assert!(c.cookie_secure);
+        assert!(!c.cookie_secure);
         assert!(!c.retired_key_name);
         assert!(c.management_key.is_none());
     }

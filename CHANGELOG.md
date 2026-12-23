@@ -7,7 +7,12 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D126)
+## V1 candidate (decisions D1–D128)
+
+- **Plain-HTTP cookie default, a hardened Compose (D128).** `COOKIE_SECURE` now defaults to
+  `false`: a trial on a laptop signs in over plain HTTP with no proxy. `compose.yaml` sets
+  `COOKIE_SECURE=true` (Secure-only cookies behind an HTTPS reverse proxy) and the README has a
+  **Hardened install** section for a server.
 
 - **Upload a PocketBase folder or individual files (D126).** Review the changes
   and edit the suggested version in Releases. Deploy separately when ready.

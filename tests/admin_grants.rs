@@ -142,13 +142,15 @@ async fn redeem(h: &Harness, host: &str, path: &str) -> Option<String> {
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["referrer-policy"], "no-referrer");
     let set = headers["set-cookie"].to_str().unwrap();
+    // D128: the default grant cookie is plain HTTP (no Secure, no __Host- prefix).
     assert!(
-        set.starts_with(&format!("{}=", naming::ADMIN_GRANT_COOKIE_SECURE)),
+        set.starts_with(&format!("{}=", naming::ADMIN_GRANT_COOKIE_INSECURE)),
         "{set}"
     );
-    for flag in ["HttpOnly", "SameSite=Lax", "Path=/", "Secure"] {
+    for flag in ["HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(set.contains(flag), "{set}");
     }
+    assert!(!set.contains("Secure"), "{set}");
     assert!(!set.contains("Domain") && !set.contains("Strict"), "{set}");
     Some(set.split(';').next().unwrap().to_string())
 }
@@ -290,7 +292,7 @@ async fn a_grant_opens_the_admin_under_off_for_that_browser_only() {
         &admin_get(&h, "other.apps.test", "/_/", Some(&cookie)).await
     ));
     // A made-up cookie of the right shape opens nothing.
-    let fake = format!("{}={}", naming::ADMIN_GRANT_COOKIE_SECURE, "A".repeat(43));
+    let fake = format!("{}={}", naming::ADMIN_GRANT_COOKIE_INSECURE, "A".repeat(43));
     assert!(blocked(&admin_get(&h, APP_HOST, "/_/", Some(&fake)).await));
     // Ordinary routes were never gated and answer as before.
     assert!(open(&admin_get(&h, APP_HOST, "/api/health", None).await));

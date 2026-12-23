@@ -101,24 +101,24 @@ run_spec() { # url, secure-expected, cookie name, evidence subdir
 for lane in $LANES; do
   case "$lane" in
     http)
-      # Local plain-HTTP testing mode (the documented insecure-cookie switch).
+      # Plain HTTP at the gateway's defaults (D128): no cookie switch is set.
       PORT="${BROWSER_TEST_PORT:-18080}"
-      echo "== lane http: plain HTTP loopback, session cookie not Secure"
-      start_gateway -p "127.0.0.1:${PORT}:8080" -e "COOKIE_SECURE=false"
+      echo "== lane http: plain HTTP loopback, gateway at defaults, session cookie not Secure"
+      start_gateway -p "127.0.0.1:${PORT}:8080"
       wait_ready "http://127.0.0.1:${PORT}/api/v1/info" -H "Host: ${MGMT_HOST}"
       # Loopback-only disposable Restic server, owned by the HTTP lane container.
       docker exec -d "$GATEWAY" restic-rest-server --listen 127.0.0.1:18001 --path /data/test-repository --no-auth
       BROWSER_RESTIC=1 run_spec "http://${MGMT_HOST}:${PORT}" false "$(name_of SESSION_COOKIE_INSECURE)" http
       ;;
     https)
-      # An ordinary HTTPS reverse proxy in front of a gateway left at its defaults:
-      # no cookie, trusted-proxy or forwarding setting anywhere. The proxy is Caddy's
-      # stock one-line reverse-proxy command (it forwards Host and adds X-Forwarded-*
-      # by itself); --internal-certs only gives the throwaway test hostname a locally
-      # trusted certificate, as a public CA could not issue one for it.
+      # An ordinary HTTPS reverse proxy in front of a hardened gateway (D128: the one
+      # setting is COOKIE_SECURE=true; no trusted-proxy or forwarding setting anywhere).
+      # The proxy is Caddy's stock one-line reverse-proxy command (it forwards Host and
+      # adds X-Forwarded-* by itself); --internal-certs only gives the throwaway test
+      # hostname a locally trusted certificate, as a public CA could not issue one for it.
       SPORT="${BROWSER_TEST_HTTPS_PORT:-18443}"
-      echo "== lane https: stock HTTPS reverse proxy, gateway at defaults"
-      start_gateway
+      echo "== lane https: stock HTTPS reverse proxy, hardened gateway (COOKIE_SECURE=true)"
+      start_gateway -e "COOKIE_SECURE=true"
       docker run -d --name "$PROXY" --network "$NET" -p "127.0.0.1:${SPORT}:443" \
         caddy:2-alpine caddy reverse-proxy --from "$MGMT_HOST" --to http://gw:8080 --internal-certs >/dev/null
       wait_ready "https://${MGMT_HOST}:${SPORT}/api/v1/info" -k --resolve "${MGMT_HOST}:${SPORT}:127.0.0.1"
@@ -153,7 +153,6 @@ for lane in $LANES; do
         CP="${CP%.*}"
       fi
       run_gateway --ip "${CP}.10" \
-        -e "COOKIE_SECURE=false" \
         -e "TRUSTED_PROXIES=${CP}.11/32"
       docker run -d --name "$PROXY" --network "$NET" --ip "${CP}.11" --network-alias proxy \
         -p "127.0.0.1:${CPORT}:80" \

@@ -157,7 +157,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     );
     let skill = skill.as_str().unwrap();
     assert!(skill.contains("MANAGEMENT_KEY") && !skill.contains("<ENV>"));
-    assert!(spec.to_string().contains(naming::SESSION_COOKIE_SECURE));
+    assert!(spec.to_string().contains(naming::SESSION_COOKIE_INSECURE));
 }
 
 #[tokio::test]

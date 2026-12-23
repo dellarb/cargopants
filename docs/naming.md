@@ -78,7 +78,7 @@ unrelated process variables and retired prefixed names are ignored).
 | `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
 | `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
 | `TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
-| `COOKIE_SECURE` | `true` | `false` only for plain-HTTP local testing (D10). |
+| `COOKIE_SECURE` | `false` | `true` behind an HTTPS reverse proxy: cookies become Secure and `__Host-` named (D10, D128). |
 
 Host-level settings that may change at runtime (base domain, worker cap,
 storage floor, app request body limit D90, log retention, `scheduled_jobs_may_sleep` D36, and the unknown-host redirect URLs D88) live in

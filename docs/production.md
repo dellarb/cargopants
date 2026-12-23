@@ -38,6 +38,12 @@ docker compose up -d --wait
 `latest` is the newest release for Linux AMD64 and ARM64. For an install you
 upgrade by hand, pin the version tag or digest of that release instead.
 
+`compose.yaml` is the hardened install (D128): its loopback-only port, resource
+limits and `COOKIE_SECURE=true` put a Secure-only dashboard cookie behind the
+HTTPS proxy of step 1. A laptop trial without a proxy uses the
+[README quick start](../README.md#quick-start) instead, where plain HTTP is the
+default.
+
 Then:
 
 1. Put HTTPS in front with the tested [Caddyfile](../examples/Caddyfile), or
@@ -65,6 +71,7 @@ Put these in `.env` next to `compose.yaml`, then run `docker compose up -d`.
 | `PLATFORM_MEM_LIMIT` | `3g` | Memory for the platform and all apps: 512 MiB plus about 256 MiB per app awake. |
 | `PLATFORM_CPUS` | `2` | CPUs for the platform and all apps. |
 | `PLATFORM_PIDS_LIMIT` | `512` | Threads: allow 128 plus 32 per app awake. |
+| `COOKIE_SECURE` | `compose.yaml` sets `true` | `true` behind an HTTPS proxy: dashboard cookies are Secure and `__Host-` named. `false` (gateway default) is for plain-HTTP trials. |
 
 The remaining variables are in the [naming table](naming.md). By default any
 number of apps may be awake. **Host → Max apps running** sets a cap, and shows
