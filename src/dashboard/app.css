@@ -1482,3 +1482,31 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
 }
 .release-drop .row { justify-content: center; flex-wrap: wrap; margin-top: .6rem; }
 .release-drop .drop-note:not(:empty) { margin-top: .5rem; }
+
+/* Key wizard */
+.modal:has(.key-fields) { max-width: 46rem; padding: 1rem 1.375rem; }
+.key-fields, .key-section { display: grid; gap: 0.5rem; min-width: 0; }
+.key-fields > label.field, .key-fields > .field-block {
+  grid-template-columns: 5rem 1fr;
+  align-items: center;
+  margin: 0;
+}
+.key-section { border-top: 1px solid var(--line); padding-top: 0.5rem; gap: 0.375rem; }
+.key-line, .key-limit {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;
+}
+.key-section .checkbox-line, .key-section .checkbox-line input { margin: 0; align-items: center; }
+.key-limit { font-size: 0.875rem; color: var(--ink-2); }
+.key-limit input { width: 7rem; padding-block: 0.375rem; }
+.key-fields ~ .modal-actions { margin-top: 0.75rem; }
+@media (min-width: 721px) {
+  .key-fields > .field-block { grid-template-columns: 5rem auto 1fr; }
+  .key-section .perm-row { grid-template-columns: 1fr repeat(3, 8rem); }
+  .key-section .perm-grid { gap: 0; }
+  .key-section .perm-cell { min-height: 1.625rem; cursor: pointer; }
+  .key-section .perm-head { padding-bottom: 0.375rem; }
+  .key-section .perm-row:not(.perm-head):is(:hover, :focus-within) { background: var(--line); }
+}
+@media (max-width: 720px) {
+  .key-date-input { grid-column: 1 / -1; }
+}

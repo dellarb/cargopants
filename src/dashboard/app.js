@@ -5708,14 +5708,14 @@
     var maxInput = textInput({ placeholder: "Unlimited", maxlength: 7 });
     maxInput.setAttribute("inputmode", "numeric");
     maxInput.setAttribute("aria-label", "Maximum number of apps");
-    var limitWrap = el("div", { class: "stack" },
-      field("Maximum number of apps this key may reach", maxInput,
-        "Counts every app the key can reach: the ones you choose below plus any it creates. Deleting an app frees its slot."));
+    maxInput.title = "Counts selected and newly created apps. Deleting an app frees its slot.";
+    var limitWrap = el("label", { class: "key-limit" }, "Max apps in total", maxInput);
     limitWrap.hidden = true;
-    var dutiesWrap = el("div", { class: "stack" },
+    var dutiesWrap = el("div", { class: "key-section" },
       el("strong", null, "What can this key do?"),
-      el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
-      limitWrap,
+      el("div", { class: "key-line" },
+        el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
+        limitWrap),
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
     createAppsBox.addEventListener("change", function () { limitWrap.hidden = !createAppsBox.checked; });
     // D64: pick existing apps, or create one that replaces the wizard window (the
@@ -5724,11 +5724,20 @@
     var newAppBtn = el("button", { type: "button", class: "button small" }, "New app");
     var inlineCreated = false;
     var savedSettings = false;
-    var appsWrap = el("div", { class: "stack" },
-      el("strong", null, "Which existing apps can it reach?"),
-      appRowsStack,
-      el("small", { class: "muted" }, "Data access bypasses app rules and includes deletion in current and future ordinary collections. Deployed code can access its own database even when off."),
-      el("div", { class: "row" }, newAppBtn));
+    var appsWrap = el("div", { class: "key-section" },
+      el("div", { class: "key-line" }, el("strong", null, "Which existing apps can it reach?"), newAppBtn),
+      appRowsStack);
+    var expirySelect = choiceInput([
+      { value: "never", label: "Never" },
+      { value: "at", label: "On a date" },
+    ], "never", function () {
+      expiryWrap.hidden = expirySelect.value !== "at";
+    });
+    var expiryInput = textInput({ type: "datetime-local" });
+    expiryInput.setAttribute("aria-label", "Expiry date/time");
+    expiryInput.title = "Choose a future date within 10 years.";
+    var expiryWrap = el("div", { class: "key-date-input" }, expiryInput);
+    expiryWrap.hidden = true;
     if (editing) {
       nameInput.value = editing.name || "";
       var mgmt = initialScope.app_management || {};
@@ -5852,15 +5861,6 @@
       expiryWrap.hidden = expirySelect.value !== "at";
       createBtn.textContent = editing ? "Save changes" : "Create key";
     }
-    var expirySelect = choiceInput([
-      { value: "never", label: "Never" },
-      { value: "at", label: "On a date" },
-    ], "never", function () {
-      expiryWrap.hidden = expirySelect.value !== "at";
-    });
-    var expiryInput = textInput({ type: "datetime-local" });
-    var expiryWrap = el("div", null, field("Expiry date/time", expiryInput, "Choose a future date within 10 years."));
-    expiryWrap.hidden = true;
     var createBtn = el("button", { type: "submit", class: "button primary" }, "Create key");
     var cancel = el("button", { type: "button", class: "button" }, "Cancel");
     var nameField = field("Key name", nameInput);
@@ -5871,8 +5871,9 @@
     var hostWarning = (!editing && keyType === "host")
       ? alertBox("error", "Warning", "Host Admin Keys can make major changes affecting all applications. Generate an App Key instead for agents, or for uploading and managing applications.")
       : null;
-    var fields = el("div", { class: "stack" },
-      hostWarning, nameField, expiryField, expiryWrap, dutiesWrap, appsWrap);
+    expiryField.appendChild(expiryWrap);
+    var fields = el("div", { class: "key-fields" },
+      hostWarning, nameField, expiryField, dutiesWrap, appsWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
     updateFields();
     cancel.addEventListener("click", function () { dialog.close(); });
