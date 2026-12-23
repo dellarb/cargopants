@@ -2481,6 +2481,17 @@ impl Platform {
             Some(&current),
             &app.lifecycle,
         );
+        // D130: recovery trusts these two as this restore's own rollback, so nothing an earlier,
+        // committed restore failed to clean up may still be here when the intent is written.
+        let stale = app_dir.join(RESTORE_OLD);
+        tokio::task::spawn_blocking(move || release::remove_tree(&stale))
+            .await
+            .map_err(|e| ApiError::internal("restore", e))?
+            .map_err(|e| ApiError::internal("clearing an earlier restore", e))?;
+        let idc = id.to_string();
+        self.db
+            .run(move |c| db::clear_restore_state(c, &idc))
+            .await?;
         self.persist_maintenance(id, &attempt, None).await?;
         self.reload_routes().await?;
         self.drain(&rt).await;
@@ -2782,7 +2793,14 @@ impl Platform {
                     None
                 };
                 // Keep the old tree until the durable intent has cleared.
-                self.finish(id, Some(&release), Some("ok"), None).await?;
+                if let Err(e) = self.finish(id, Some(&release), Some("ok"), None).await {
+                    // Not committed: recovery puts the previous data back, so nothing may
+                    // still be writing to the restored copy (D130).
+                    if let Some(w) = worker {
+                        self.stop_worker(&rt, w, "restore").await;
+                    }
+                    return Err(e);
+                }
                 release::remove_tree(&old).ok();
                 release::remove_tree(&stage_dir).ok();
                 // The intent is gone: the restore is committed, so what it replaced is too.
@@ -2892,7 +2910,12 @@ impl Platform {
                         }
                     }
                 }
-                self.finish(id, Some(&current), Some(health), None).await?;
+                if let Err(e) = self.finish(id, Some(&current), Some(health), None).await {
+                    if let Some(w) = worker {
+                        self.stop_worker(&rt, w, "restore").await;
+                    }
+                    return Err(e);
+                }
                 *slot = worker;
                 drop(slot);
                 self.reload_routes().await?;
@@ -3351,7 +3374,12 @@ impl Platform {
         if let (Some(uid), true) = (uid, self.isolation.identities) {
             let _ = crate::isolation::prepare_app_tree(&self.app_dir(id), uid);
         }
-        self.finish(id, Some(current), Some(health), None).await?;
+        if let Err(e) = self.finish(id, Some(current), Some(health), None).await {
+            if let Some(w) = worker {
+                self.stop_worker(rt, w, "restore").await;
+            }
+            return Err(e);
+        }
         let mut slot = rt.worker.lock().await;
         *slot = worker;
         drop(slot);
@@ -3372,32 +3400,22 @@ impl Platform {
     /// Startup: put back the pre-restore data of any interrupted restore, then sweep
     /// incomplete writes and orphans. Runs before the generic intent recovery clears the
     /// record, so a restore is never reported as an activation and never half applied.
-    pub(crate) async fn recover_backups(&self) -> anyhow::Result<()> {
+    /// D130: returns the apps that could not be put back. They keep their intent, so they stay
+    /// in maintenance, and their `.restore-old`: it is the only copy of the previous data.
+    pub(crate) async fn recover_backups(&self) -> anyhow::Result<Vec<String>> {
+        let mut held = Vec::new();
         for (id, _) in self.db.run(|c| db::pending_restores(c)).await? {
-            let app_dir = self.app_dir(&id);
-            let old = app_dir.join(RESTORE_OLD);
-            if fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
-                eprintln!("app {id}: an interrupted restore is rolled back to its previous data");
-                release::remove_tree(&app_dir.join("pb_data"))?;
-                fs::rename(&old, app_dir.join("pb_data"))?;
-                let idc = id.clone();
-                if let Some(uid) = self
-                    .db
-                    .run(move |c| db::get_app(c, &idc))
-                    .await?
-                    .and_then(|a| a.uid)
-                    && self.isolation.identities
-                {
-                    crate::isolation::prepare_app_tree(&app_dir, uid)?;
-                }
+            if let Err(e) = self.recover_restore(&id).await {
+                eprintln!(
+                    "app {id}: its interrupted restore could not be rolled back; the app stays in maintenance and this is retried: {e:#}"
+                );
+                held.push(id);
             }
-            // The data is back; so are the variables, configuration and identity it came with.
-            self.put_back_state(&id)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
         }
         for app in self.db.run(|c| db::list_apps(c)).await? {
-            self.sweep_app_restore_dirs(&self.app_dir(&app.id));
+            if !held.contains(&app.id) {
+                self.sweep_app_restore_dirs(&self.app_dir(&app.id));
+            }
         }
         // A saved state without a pending restore belongs to a restore that committed.
         let pending: Vec<String> = self
@@ -3410,7 +3428,41 @@ impl Platform {
         self.db
             .run(move |c| db::clear_stale_restore_states(c, &pending))
             .await?;
-        self.sweep_backup_archives().await
+        self.sweep_backup_archives().await?;
+        Ok(held)
+    }
+
+    /// Put one interrupted restore back: the data first, then the variables, configuration and
+    /// identity it came with. Safe to repeat from any interruption point.
+    pub(crate) async fn recover_restore(&self, id: &str) -> anyhow::Result<()> {
+        let app_dir = self.app_dir(id);
+        let old = app_dir.join(RESTORE_OLD);
+        if fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+            eprintln!("app {id}: an interrupted restore is rolled back to its previous data");
+            let dir = app_dir.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let live = dir.join("pb_data");
+                release::remove_tree(&live)?;
+                fs::rename(dir.join(RESTORE_OLD), &live)?;
+                File::open(&dir)?.sync_all()
+            })
+            .await??;
+            let idc = id.to_string();
+            if let Some(uid) = self
+                .db
+                .run(move |c| db::get_app(c, &idc))
+                .await?
+                .and_then(|a| a.uid)
+                && self.isolation.identities
+            {
+                crate::isolation::prepare_app_tree(&app_dir, uid)?;
+            }
+        }
+        self.put_back_state(id)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        self.sweep_app_restore_dirs(&app_dir);
+        Ok(())
     }
 
     fn sweep_app_restore_dirs(&self, app_dir: &Path) {

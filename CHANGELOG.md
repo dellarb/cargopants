@@ -7,7 +7,11 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D129)
+## V1 candidate (decisions D1–D130)
+
+- **Apps recover from an unfinished operation without a restart (D130).** An app whose deploy, backup
+  or restore could not record its outcome leaves maintenance within seconds; an interrupted restore
+  puts the previous data back first. A fault in one app no longer stops the gateway from starting.
 
 - **A failed deploy no longer disables the app (D129).** When the new and the previous release both
   fail to start, the app keeps its mode and serves again with the next good deploy. Activation

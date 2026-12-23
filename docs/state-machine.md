@@ -25,7 +25,8 @@ Uploading files against a base release creates an independent release and leaves
 - `deployed`: an active release is selected. Serving follows `mode`.
 - `maintenance`: a per-app operation (activation, variable restart, explicit
   restart, backup copy) holds the lock. Persisted with an intent so a crash
-  cannot leave it ambiguous.
+  cannot leave it ambiguous. An intent whose operation ended without recording
+  its outcome is recovered within seconds, without a restart (D130).
 - `deleting`: deletion started (D16). Terminal. All local backups for the app are removed and the row disappears.
 
 `health` starts `unknown` and becomes `ok`/`start_failed` after each start of
@@ -76,7 +77,7 @@ takes the same exclusive operation and `maintenance` lifecycle (intent kind
 `runtime_upgrade`), drains, stops the worker, writes a verified manual archive,
 then swaps a copy of that data in with the new pin and release and waits for
 readiness. Success leaves `deployed` on the new pin and release. A failed start,
-or an interruption recovered at startup, puts the previous `pb_data`, pin,
+or a recovered interruption, puts the previous `pb_data`, pin,
 release, variables and identity back exactly like a failed restore, and the
 app resumes on them.
 
@@ -118,6 +119,7 @@ maintenance ──────────────────┘ │       
    │  target failed, previous failed ► deployed (active=previous, mode unchanged,
    │                                            health start_failed, outcome revert_failed)
    │  gateway crash ──(next start)──► prior lifecycle, outcome interrupted
+   │  outcome not recorded ──(~5 s)──► prior lifecycle, outcome interrupted (D130)
    ▼
 deployed ── PUT /active (other version, or unhealthy same version) ──► maintenance
 deployed ── PATCH variables (running worker, runtime change) ──► maintenance ─► deployed

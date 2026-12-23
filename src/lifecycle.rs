@@ -841,6 +841,19 @@ impl Platform {
         }
     }
 
+    /// D130: finish at this start what startup could not do for this app's files.
+    async fn prepare_held(&self, id: &str, app_dir: &Path, uid: u32) -> Result<()> {
+        if !self.unprepared.lock().expect("unprepared").contains(id) {
+            return Ok(());
+        }
+        let dir = app_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::isolation::prepare_app_tree(&dir, uid))
+            .await?
+            .context("preparing the app's files for its identity")?;
+        self.unprepared.lock().expect("unprepared").remove(id);
+        Ok(())
+    }
+
     /// Start `version` of an app under the launcher and wait for readiness (D13: ≤ 20 s).
     /// The capacity slot is handed back on failure so the caller can try another release.
     pub async fn launch(
@@ -862,6 +875,7 @@ impl Platform {
             let binary = self.check_runtime(id, version).await?;
             let uid = self.app_uid(id).await?;
             let app_dir = checked_dir(&self.app_dir(id))?;
+            self.prepare_held(id, &app_dir, uid).await?;
             let release = self.release_path(id, version)?;
             let tmp = if self.isolation.identities {
                 crate::isolation::worker_tmp(&app_dir, uid)?
@@ -1667,6 +1681,8 @@ impl Platform {
             // D111: resume interrupted managed-access changes (every ~5 s, pending apps only).
             if tick.is_multiple_of(25) {
                 crate::delegated::recover_managed_access(&self).await;
+                // D130: operations that ended without recording their outcome.
+                self.recover_stranded().await;
             }
             tick += 1;
             sleep(Duration::from_millis(200)).await;
@@ -2307,9 +2323,10 @@ impl Platform {
     pub async fn startup_recovery(&self) -> Result<()> {
         for id in self.db.run(|c| db::deleting_apps(c)).await? {
             eprintln!("resuming deletion of app {id}");
-            self.finish_deletion(&id)
-                .await
-                .map_err(|e| anyhow::anyhow!("resuming deletion of {id}: {}", e.message))?;
+            // D130: it stays `deleting` and the next start tries again.
+            if let Err(e) = self.finish_deletion(&id).await {
+                eprintln!("deletion of {id} is still unfinished: {}", e.message);
+            }
         }
         for entry in std::fs::read_dir(&self.paths.apps)? {
             let entry = entry?;
@@ -2326,8 +2343,8 @@ impl Platform {
         }
         // D59: roll an interrupted restore back to its previous data before the generic
         // intent recovery clears the record, then sweep incomplete backup writes.
-        self.recover_backups().await?;
-        self.recover_operations().await?;
+        let held = self.recover_backups().await?;
+        self.recover_operations(held).await?;
         self.sweep_release_debris().await?;
         Ok(())
     }

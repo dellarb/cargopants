@@ -316,6 +316,32 @@ class PlatformFlows(unittest.TestCase):
             self.addCleanup(gw.stop)
             self.assertEqual(gw.api("GET", "/api/v1/apps/alpha")[0], 200)
 
+    def test_one_app_with_unusable_files_does_not_keep_the_others_down(self):
+        with Workdir() as root:
+            data = root / "data"
+            gw = Gateway(data)
+            gw.start()
+            gw.stop()
+            for i, app in enumerate(("broken", "fine")):
+                seed_dormant_app(data, app, f"{app}.{BASE}", 21000 + i)
+            # D49 refuses to hand over a hard-linked file: another path would change owner too.
+            shared = data / "apps" / "broken" / "pb_data" / "shared"
+            shared.write_text("x")
+            os.link(shared, shared.with_name("alias"))
+            gw = self.new_gateway(root)
+            self.assertIn("app broken: its files could not be prepared", gw.log_tail())
+            self.assertEqual(gw.host(f"fine.{BASE}", path="/api/health")[0], 200)
+            s, _, b = gw.host(f"broken.{BASE}", path="/api/health")
+            self.assertEqual((s, code(b)), (503, "app_unavailable"), b)
+            self.assertIsNone(worker_pid(21000), "refused before anything runs")
+            self.assertEqual((data / "apps" / "broken").stat().st_mode & 0o007, 0)
+            # Once the cause is gone, a start finishes the hand-over: no gateway restart.
+            shared.with_name("alias").unlink()
+            s, _, b = gw.api("POST", "/api/v1/apps/broken/restart")
+            self.assertEqual(s, 200, b)
+            self.assertEqual(gw.host(f"broken.{BASE}", path="/api/health")[0], 200)
+            self.assertNotEqual(shared.stat().st_uid, GATEWAY_UID)
+
     def test_a_first_key_is_required_and_a_revoked_one_stays_revoked(self):
         with Workdir() as root:
             gw = Gateway(root / "data", bootstrap=None)

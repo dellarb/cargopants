@@ -236,6 +236,7 @@ pub async fn build(
     let host = db.with(|c| db::host_settings(c))?;
     // D49 layout: before any worker can start (none runs yet: this gateway just started and
     // holds the singleton lock; workers of a previous gateway died with it, PDEATHSIG).
+    let mut unprepared = std::collections::HashSet::new();
     if isolation.identities {
         crate::isolation::secure_data_root(&data, &paths.apps)
             .context("securing the data directory for per-app identities")?;
@@ -248,8 +249,23 @@ pub async fn build(
             if std::fs::symlink_metadata(&dir).is_err() {
                 continue;
             }
-            crate::isolation::prepare_app_tree(&dir, uid)
-                .with_context(|| format!("preparing app {} for its identity {uid}", app.id))?;
+            // D130: one app's files must not keep every other app down, as long as its
+            // directory is closed to the others. Its own starts are refused until this works.
+            if let Err(e) = crate::isolation::prepare_app_tree(&dir, uid) {
+                if !crate::isolation::closed_to_others(&dir) {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "preparing app {} for its identity {uid}: its directory is open to other apps",
+                            app.id
+                        )
+                    });
+                }
+                eprintln!(
+                    "app {}: its files could not be prepared for identity {uid}; it stays offline and the next start tries again: {e}",
+                    app.id
+                );
+                unprepared.insert(app.id.clone());
+            }
         }
     }
     let apps_root = paths.apps.clone();
@@ -313,6 +329,7 @@ pub async fn build(
         notify: crate::notify::NotifyHandle::new(notify_transport),
         mail,
         backups: crate::backup::Backups::new(&data),
+        unprepared: std::sync::Mutex::new(unprepared),
         // D35/D66: read once at startup: the resolvers DNS may use, and this container's
         // own addresses (never a LAN destination: the platform listens on them).
         net: Arc::new(crate::egress::Net {

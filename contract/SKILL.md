@@ -465,7 +465,7 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 | `reverted` | New version failed; previous code restarted | read `errors`, fix, upload a new version |
 | `revert_failed` | Both failed; the app keeps its mode but serves nothing | fix and activate; it serves again as soon as a release starts |
 | `failed` | First deploy failed (app still undeployed), or a retry of the active version failed | fix and retry |
-| `interrupted` | The platform restarted during the attempt; nothing was retried | re-read state, retry if needed |
+| `interrupted` | The platform restarted, or could not record the outcome; nothing was retried | re-read state, retry if needed |
 
 On failure the answer is `422 activation_failed`; `details.errors[]` gives
 each failed start (`version`, `stage`, `message` with an excerpt of

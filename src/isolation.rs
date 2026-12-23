@@ -547,6 +547,12 @@ pub fn prepare_app_tree(app_dir: &Path, id: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `dir` is a real directory that grants nothing to users outside its owner and group.
+pub fn closed_to_others(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o007 == 0)
+}
+
 /// The worker's private tmp (`tmp/worker`): created and handed to the app identity.
 pub fn worker_tmp(app_dir: &Path, id: u32) -> io::Result<std::path::PathBuf> {
     let tmp = app_dir.join("tmp").join("worker");
@@ -664,6 +670,23 @@ mod tests {
         };
         let err = own_tree(&data, id).unwrap_err();
         assert!(err.to_string().contains("hard-linked"));
+    }
+
+    #[test]
+    fn only_a_real_private_directory_is_closed_to_others() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("app");
+        std::fs::create_dir(&dir).unwrap();
+        for (mode, closed) in [(0o700, true), (0o710, true), (0o711, false), (0o755, false)] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(closed_to_others(&dir), closed, "{mode:o}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = root.path().join("link");
+        symlink(&dir, &link).unwrap();
+        assert!(!closed_to_others(&link));
+        assert!(!closed_to_others(&root.path().join("missing")));
     }
 
     #[test]

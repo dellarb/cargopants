@@ -323,6 +323,8 @@ pub struct AppRuntime {
     pub mail_relay: Arc<AtomicBool>,
     /// D111: a managed-access recovery task is running for this app.
     pub access_recovery: AtomicBool,
+    /// D130: consecutive failed attempts to recover an unfinished operation.
+    pub recovery_failures: std::sync::atomic::AtomicU32,
 }
 impl AppRuntime {
     pub fn new(id: &str, port: u16) -> AppRuntime {
@@ -353,6 +355,7 @@ impl AppRuntime {
             egress_degraded: AtomicBool::new(false),
             mail_relay: Arc::new(AtomicBool::new(false)),
             access_recovery: AtomicBool::new(false),
+            recovery_failures: std::sync::atomic::AtomicU32::new(0),
         }
     }
     pub fn runtime_name(&self) -> &'static str {
@@ -530,6 +533,9 @@ pub struct Platform {
     pub mail: Arc<crate::mail::Mail>,
     /// D59: the local backup directory (`<data>/backups`) and skip bookkeeping.
     pub backups: crate::backup::Backups,
+    /// D130: apps whose files could not be handed to their identity at startup. Each start of
+    /// one tries again first and is refused until it works.
+    pub unprepared: std::sync::Mutex<std::collections::HashSet<String>>,
     /// D35/D66: the container's DNS resolvers and its own interface addresses, the network
     /// context every worker's socket broker decides on.
     pub net: Arc<crate::egress::Net>,

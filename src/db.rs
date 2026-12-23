@@ -3631,13 +3631,26 @@ pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlit
     tx.commit()
 }
 
-/// Startup recovery (state machine): every persisted intent becomes `interrupted`.
-/// Returns the affected app IDs.
-pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>> {
+/// Apps recorded as being inside an operation, whether or not anything still runs it.
+pub fn apps_in_operation(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = c.prepare(
+        "SELECT id FROM apps
+           WHERE (activation_intent IS NOT NULL OR lifecycle = 'maintenance') AND lifecycle != 'deleting'",
+    )?;
+    stmt.query_map([], |r| r.get(0))?.collect()
+}
+
+/// Recovery (state machine): the persisted intent of every app `select` accepts becomes
+/// `interrupted`. Returns the affected app IDs.
+pub fn interrupt_operations(
+    c: &mut Connection,
+    select: impl Fn(&str) -> bool,
+) -> rusqlite::Result<Vec<String>> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows: Vec<(String, String)> = {
         let mut stmt = tx.prepare(
-            "SELECT id, activation_intent FROM apps WHERE activation_intent IS NOT NULL OR lifecycle = 'maintenance'",
+            "SELECT id, activation_intent FROM apps
+               WHERE (activation_intent IS NOT NULL OR lifecycle = 'maintenance') AND lifecycle != 'deleting'",
         )?;
         stmt.query_map([], |r| {
             Ok((
@@ -3645,7 +3658,10 @@ pub fn interrupt_operations(c: &mut Connection) -> rusqlite::Result<Vec<String>>
                 r.get::<_, Option<String>>(1)?.unwrap_or_default(),
             ))
         })?
-        .collect::<Result<_, _>>()?
+        .collect::<Result<Vec<(String, String)>, _>>()?
+        .into_iter()
+        .filter(|(id, _)| select(id))
+        .collect()
     };
     let at = now_string();
     for (id, intent) in &rows {

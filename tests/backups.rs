@@ -2241,3 +2241,110 @@ fn migration_drops_per_app_settings_keeps_archives_and_seeds_host_defaults() {
         1
     );
 }
+
+/// D130: refuse the write that ends an operation, as a failing database would.
+fn refuse_outcomes(h: &Harness, refuse: bool) {
+    h.p.db.with(|c| {
+        c.execute_batch(if refuse {
+            "CREATE TRIGGER refuse_outcome BEFORE UPDATE OF activation_intent ON apps
+               WHEN NEW.activation_intent IS NULL BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER refuse_outcome"
+        })
+        .unwrap()
+    });
+}
+
+async fn recover(h: &Harness) {
+    for task in h.p.recover_stranded().await {
+        task.await.unwrap();
+    }
+}
+
+async fn lifecycle(h: &Harness, id: &str) -> String {
+    let (_, app) = h
+        .get(
+            "/api/v1/apps/{id}",
+            &format!("/api/v1/apps/{id}"),
+            Some(BOOTSTRAP),
+        )
+        .await;
+    app["state"]["lifecycle"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_backup_or_restore_that_cannot_record_its_outcome_is_recovered_without_a_restart() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "before").await;
+    refuse_outcomes(&h, true);
+    let (s, b) = create_backup(&h, "alpha", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    assert_eq!(lifecycle(&h, "alpha").await, "maintenance");
+    refuse_outcomes(&h, false);
+    recover(&h).await;
+    assert_eq!(lifecycle(&h, "alpha").await, "deployed");
+
+    write_data(&pb_data, "after");
+    // What an earlier, committed restore failed to clean up is never taken for this rollback.
+    write_data(&h.p.app_dir("alpha").join(".restore-old"), "ancient");
+    refuse_outcomes(&h, true);
+    let (s, b) = h
+        .send(
+            "POST",
+            R,
+            "/api/v1/apps/alpha/restores",
+            BOOTSTRAP,
+            json!({"id": id, "confirm": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    assert_eq!(lifecycle(&h, "alpha").await, "maintenance");
+    refuse_outcomes(&h, false);
+    recover(&h).await;
+    assert_eq!(lifecycle(&h, "alpha").await, "deployed");
+    assert_eq!(read_data(&pb_data).0, "after");
+    assert!(!h.p.app_dir("alpha").join(".restore-old").exists());
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_be_rolled_back_keeps_its_data_and_the_other_apps_start() {
+    let h = Harness::new().await;
+    let pb_data = deployed(&h, "alpha", "1", "original").await;
+    let beta_data = deployed(&h, "beta", "1", "original").await;
+    for (id, data) in [("alpha", &pb_data), ("beta", &beta_data)] {
+        std::fs::rename(data, h.p.app_dir(id).join(".restore-old")).unwrap();
+        write_data(data, "staged");
+        let intent = json!({"kind": "restore", "attempt_id": "a_x", "attempted_version": "1",
+            "previous_version": "1", "started_at": "2026-01-01T00:00:00Z"})
+        .to_string();
+        h.p.db.with(|c| {
+            c.execute(
+                "UPDATE apps SET lifecycle='maintenance', activation_intent=?2 WHERE id=?1",
+                rusqlite::params![id, intent],
+            )
+            .unwrap()
+        });
+    }
+    // Nothing in alpha's directory can be renamed or removed.
+    let app_dir = h.p.app_dir("alpha");
+    let mode = |m| std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let started = h.p.startup_recovery().await;
+    mode(0o700);
+    started.unwrap();
+
+    assert_eq!(lifecycle(&h, "beta").await, "deployed");
+    assert_eq!(read_data(&beta_data).0, "original");
+    assert_eq!(lifecycle(&h, "alpha").await, "maintenance");
+    assert_eq!(
+        read_data(&app_dir.join(".restore-old")).0,
+        "original",
+        "the only copy of the previous data survives the sweep"
+    );
+    // The fault is gone: the running gateway finishes the job.
+    recover(&h).await;
+    assert_eq!(lifecycle(&h, "alpha").await, "deployed");
+    assert_eq!(read_data(&pb_data).0, "original");
+    assert!(!app_dir.join(".restore-old").exists());
+}

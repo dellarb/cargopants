@@ -2095,3 +2095,147 @@ async fn partial_release_keeps_unselected_files_and_replaces_whole_folders() {
         hash
     );
 }
+
+/// D130: refuse the write that ends an operation, as a failing database would.
+fn refuse_outcomes(h: &Harness, refuse: bool) {
+    h.p.db.with(|c| {
+        c.execute_batch(if refuse {
+            "CREATE TRIGGER refuse_outcome BEFORE UPDATE OF activation_intent ON apps
+               WHEN NEW.activation_intent IS NULL BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER refuse_outcome"
+        })
+        .unwrap()
+    });
+}
+
+async fn recover(h: &Harness) {
+    for task in h.p.recover_stranded().await {
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_activation_that_cannot_record_its_outcome_is_recovered_without_a_restart() {
+    let h = Harness::new().await;
+    app_with_base(&h, "notes").await;
+    for v in ["1", "2"] {
+        assert_eq!(
+            h.upload("notes", BOOTSTRAP, release_zip(v, "", &[]))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+    }
+    seed_active(&h, "notes", "1", "ok");
+    h.p.reload_routes().await.unwrap();
+    refuse_outcomes(&h, true);
+    // Not through `activate`: an internal error is outside the documented answers it checks.
+    let (s, _, b) = raw(
+        &h.shared,
+        "PUT",
+        MGMT,
+        "/api/v1/apps/notes/active",
+        Some(BOOTSTRAP),
+        Some(("application/json", br#"{"version":"2"}"#.to_vec())),
+    )
+    .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    let lifecycle = |h: &Harness| {
+        h.p.db
+            .with(|c| db::get_app(c, "notes").unwrap().unwrap().lifecycle)
+    };
+    // Stranded: the lock is free, yet every operation is refused.
+    let (s, b) = h.activate("notes", BOOTSTRAP, "2").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::CONFLICT, "operation_in_progress")
+    );
+    // While the database still refuses, recovery fails and is tried again.
+    recover(&h).await;
+    recover(&h).await;
+    let rt = h.p.existing_runtime("notes").unwrap();
+    assert_eq!(rt.recovery_failures.load(Ordering::Acquire), 2);
+    assert_eq!(lifecycle(&h), "maintenance");
+    refuse_outcomes(&h, false);
+    // An operation that is really running owns the lock and is left alone.
+    let running = rt.op_lock.clone().lock_owned().await;
+    recover(&h).await;
+    assert_eq!(lifecycle(&h), "maintenance");
+    drop(running);
+    // A stopping gateway leaves the intent for the next start.
+    h.p.stopping.store(true, Ordering::Release);
+    recover(&h).await;
+    assert_eq!(lifecycle(&h), "maintenance");
+    h.p.stopping.store(false, Ordering::Release);
+
+    recover(&h).await;
+    let v = h.p.active_view("notes").await.unwrap();
+    assert_eq!(
+        (
+            v["in_progress"].as_bool(),
+            v["active_version"].as_str(),
+            v["last"]["outcome"].as_str(),
+            v["state"]["lifecycle"].as_str()
+        ),
+        (
+            Some(false),
+            Some("1"),
+            Some("interrupted"),
+            Some("deployed")
+        ),
+        "{v}"
+    );
+    assert_eq!(rt.recovery_failures.load(Ordering::Acquire), 0);
+    // The route is back and the next operation is accepted.
+    let (_, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
+    assert_eq!(code(&b), "app_unavailable", "no launcher here: {b}");
+    let (s, b) = h.activate("notes", BOOTSTRAP, "2").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "activation_failed")
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_that_cannot_finish_does_not_keep_the_gateway_down() {
+    let h = Harness::new().await;
+    app_with_base(&h, "gone").await;
+    h.create_app("notes").await;
+    h.p.db.with(|c| {
+        c.execute_batch(
+            "UPDATE apps SET lifecycle='deleting' WHERE id='gone';
+             CREATE TRIGGER refuse_delete BEFORE DELETE ON apps BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap()
+    });
+    let dir = h.close();
+    let boot = || {
+        start(
+            dir.path(),
+            &[],
+            std::sync::Arc::new(FakeProvisioner::default()),
+        )
+    };
+    let ids = |p: &platform_gateway::platform::Platform| -> Vec<(String, String)> {
+        p.db.with(|c| db::list_apps(c))
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.id, a.lifecycle))
+            .collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let p = boot().await.unwrap();
+    assert_eq!(
+        ids(&p),
+        [pair("gone", "deleting"), pair("notes", "undeployed")]
+    );
+    p.db.with(|c| c.execute_batch("DROP TRIGGER refuse_delete").unwrap());
+    drop(p);
+    let p = boot().await.unwrap();
+    assert_eq!(
+        ids(&p),
+        [pair("notes", "undeployed")],
+        "the next start finishes it"
+    );
+}

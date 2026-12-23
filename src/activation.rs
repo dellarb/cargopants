@@ -1262,16 +1262,105 @@ impl Platform {
         Ok(())
     }
 
-    // ------------------------------------------------------------ startup recovery
+    // ------------------------------------------------------------ recovery
 
-    /// State machine: a persisted intent means the gateway died mid-operation. The worker
-    /// died with it (parent-death signal); record `interrupted` and leave maintenance.
-    pub async fn recover_operations(&self) -> anyhow::Result<()> {
-        for id in self.db.run(db::interrupt_operations).await? {
+    /// State machine: at startup a persisted intent means the gateway died mid-operation. The
+    /// worker died with it (parent-death signal); record `interrupted` and leave maintenance.
+    /// Apps in `held` could not be put back yet and keep their intent (D130).
+    pub async fn recover_operations(&self, held: Vec<String>) -> anyhow::Result<()> {
+        let done = self
+            .db
+            .run(move |c| db::interrupt_operations(c, |id| !held.iter().any(|h| h == id)))
+            .await?;
+        for id in done {
             eprintln!(
                 "app {id}: an operation was interrupted by a restart; recorded as interrupted"
             );
         }
+        Ok(())
+    }
+
+    /// D130: an operation holds the app's lock from before its intent is written until after it
+    /// is cleared. An intent under a free lock therefore belongs to an operation that ended
+    /// without recording its outcome (a failed database write, a panic), and nothing else would
+    /// ever clear it. Each such app is recovered on its own task, which owns the lock.
+    pub async fn recover_stranded(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        let Ok(ids) = self.db.run(|c| db::apps_in_operation(c)).await else {
+            return Vec::new();
+        };
+        let mut tasks = Vec::new();
+        for id in ids {
+            let Some(rt) = self.existing_runtime(&id) else {
+                continue;
+            };
+            let Ok(op) = rt.op_lock.clone().try_lock_owned() else {
+                continue;
+            };
+            let p = self.clone();
+            tasks.push(tokio::spawn(async move {
+                let _op = op;
+                match p.recover_one(&id, &rt).await {
+                    Ok(()) => rt.recovery_failures.store(0, Ordering::Release),
+                    // Retried on every pass; said on the 1st, 2nd, 4th, 8th… failure.
+                    Err(e) => {
+                        let n = rt.recovery_failures.fetch_add(1, Ordering::AcqRel) + 1;
+                        if n.is_power_of_two() {
+                            eprintln!(
+                                "app {id}: recovering an unfinished operation (attempt {n}): {e:#}"
+                            );
+                        }
+                    }
+                }
+            }));
+        }
+        tasks
+    }
+
+    async fn recover_one(&self, id: &str, rt: &AppRuntime) -> anyhow::Result<()> {
+        // The operation may have finished between the listing and the lock. A stopping gateway
+        // leaves intents for the next start on purpose.
+        let row = self
+            .app_row(id)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        if self.stopping.load(Ordering::Acquire)
+            || row.lifecycle == "deleting"
+            || (row.activation_intent.is_none() && row.lifecycle != "maintenance")
+        {
+            return Ok(());
+        }
+        let restoring = self
+            .db
+            .run(|c| db::pending_restores(c))
+            .await?
+            .iter()
+            .any(|(pending, _)| pending == id);
+        let mut slot = rt.worker.lock().await;
+        // A restore may have swapped the data under this worker; any other operation leaves a
+        // running worker that still matches the recorded release.
+        if restoring && let Some(w) = slot.take() {
+            drop(self.stop_worker(rt, w, "restore").await);
+        }
+        if slot.is_none() {
+            rt.state.store(RT_STOPPED, Ordering::Release);
+        }
+        if restoring {
+            self.recover_restore(id).await?;
+        }
+        let idc = id.to_string();
+        self.db
+            .run(move |c| db::interrupt_operations(c, |i| i == idc))
+            .await?;
+        drop(slot);
+        self.reload_routes()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        self.logs.lifecycle(
+            id,
+            Level::Warn,
+            "an operation ended without recording its outcome; the app is back on its previous release".into(),
+            json!({"operation": "recovery", "restore": restoring, "release": row.active_version}),
+        );
         Ok(())
     }
 
