@@ -470,6 +470,8 @@ const MIGRATIONS: &[&str] = &[
         app_uuid TEXT PRIMARY KEY REFERENCES apps(app_uuid) ON DELETE CASCADE,
         measured_at TEXT NOT NULL, data INTEGER NOT NULL, releases INTEGER NOT NULL, logs INTEGER NOT NULL
     );",
+    // D135: the per-app switch. A column, so backups and imports never carry the grant.
+    "ALTER TABLE apps ADD COLUMN custom_runtime INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -1634,6 +1636,9 @@ pub struct HostSettings {
     /// jobs to sleep between runs and wake shortly before a due minute.
     /// Default false (kept awake); only the stored literal `true` enables it.
     pub scheduled_jobs_may_sleep: bool,
+    /// D135: the host switch, on unless an admin turned it off. The server gate
+    /// (`APPS_CUSTOM_RUNTIME`) applies on top.
+    pub allow_custom_runtimes: bool,
     /// D88: where an unrouted host under the app base redirects (`None`: 404).
     pub unknown_app_redirect_url: Option<String>,
     /// D88: where any other unrouted host redirects (`None`: 404).
@@ -1695,6 +1700,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::logs::DEFAULT_MAX_AGE_DAYS),
         scheduled_jobs_may_sleep: get("scheduled_jobs_may_sleep")?.is_some_and(|v| v == "true"),
+        allow_custom_runtimes: host_allows_custom_runtimes(c)?,
         unknown_app_redirect_url: get("unknown_app_redirect_url")?,
         unknown_host_redirect_url: get("unknown_host_redirect_url")?,
     })
@@ -1723,6 +1729,7 @@ pub struct SettingsPatch {
     pub log_max_bytes: Option<u64>,
     pub log_max_age_days: Option<u64>,
     pub scheduled_jobs_may_sleep: Option<bool>,
+    pub allow_custom_runtimes: Option<bool>,
     /// D88: `Some(None)` unsets (404), `Some(Some(url))` sets (already validated).
     pub unknown_app_redirect_url: Option<Option<String>>,
     pub unknown_host_redirect_url: Option<Option<String>>,
@@ -1804,6 +1811,13 @@ pub fn update_host_settings(
             &tx,
             "scheduled_jobs_may_sleep",
             Some(if may_sleep { "true" } else { "false" }),
+        )?;
+    }
+    if let Some(allow) = patch.allow_custom_runtimes {
+        put_setting(
+            &tx,
+            "allow_custom_runtimes",
+            Some(if allow { "true" } else { "false" }),
         )?;
     }
     for (name, v) in [
@@ -2223,9 +2237,11 @@ pub struct AppRow {
     pub hostnames: Vec<HostnameRow>,
     /// D84: the exact PocketBase version this app runs.
     pub pocketbase: String,
+    /// D135: the app's own custom-runtime switch.
+    pub custom_runtime: bool,
 }
 
-const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid,pocketbase,app_uuid";
+const APP_COLS: &str = "id,hostname,port,lifecycle,health,active_version,created_at,activation_intent,last_activation,uid,pocketbase,app_uuid,custom_runtime";
 
 fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
     Ok(AppRow {
@@ -2242,6 +2258,7 @@ fn app_row(r: &rusqlite::Row) -> rusqlite::Result<AppRow> {
         uid: r.get(9)?,
         hostnames: Vec::new(),
         pocketbase: r.get(10)?,
+        custom_runtime: r.get(12)?,
     })
 }
 
@@ -2268,6 +2285,38 @@ pub fn list_apps(c: &Connection) -> rusqlite::Result<Vec<AppRow>> {
         r.hostnames = names.remove(&r.id).unwrap_or_default();
     }
     Ok(rows)
+}
+
+/// D135: the stored policy, host switch and app switch together.
+/// D135: the host switch alone, on unless stored `false`.
+pub fn host_allows_custom_runtimes(c: &Connection) -> rusqlite::Result<bool> {
+    let stored: Option<String> = c
+        .query_row(
+            "SELECT value FROM host_settings WHERE name = 'allow_custom_runtimes'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(stored.as_deref() != Some("false"))
+}
+
+pub fn custom_runtime_enabled(c: &Connection, app_uuid: &str) -> rusqlite::Result<bool> {
+    Ok(host_allows_custom_runtimes(c)?
+        && c.query_row(
+            "SELECT custom_runtime FROM apps WHERE app_uuid = ?1",
+            [app_uuid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+pub fn set_custom_runtime(c: &Connection, id: &str, on: bool) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE apps SET custom_runtime = ?2 WHERE id = ?1",
+        params![id, on],
+    )?;
+    Ok(())
 }
 
 pub fn set_health(c: &Connection, id: &str, health: &str) -> rusqlite::Result<()> {
@@ -3719,6 +3768,23 @@ mod tests {
         c
     }
     const MGMT: &str = "manage.example.test";
+
+    #[test]
+    fn custom_runtime_needs_the_app_switch_and_the_host_switch() {
+        let mut c = mem();
+        let row = app(&mut c, "alpha");
+        let other = app(&mut c, "beta");
+        let on = |c: &Connection, a: &AppRow| custom_runtime_enabled(c, &a.app_uuid).unwrap();
+        assert!(!row.custom_runtime && !on(&c, &row), "apps start off");
+        assert!(host_settings(&c).unwrap().allow_custom_runtimes);
+        set_custom_runtime(&c, "alpha", true).unwrap();
+        assert!(on(&c, &row) && !on(&c, &other));
+        let tx = c.transaction().unwrap();
+        put_setting(&tx, "allow_custom_runtimes", Some("false")).unwrap();
+        tx.commit().unwrap();
+        assert!(!on(&c, &row));
+        assert!(get_app(&c, "alpha").unwrap().unwrap().custom_runtime);
+    }
     /// An app with only its generated name, `<id>.example.test`.
     fn app(c: &mut Connection, id: &str) -> AppRow {
         app_with(c, id, &[])
@@ -3761,6 +3827,7 @@ mod tests {
             log_max_bytes: None,
             log_max_age_days: None,
             scheduled_jobs_may_sleep: None,
+            allow_custom_runtimes: None,
             unknown_app_redirect_url: None,
             unknown_host_redirect_url: None,
         }

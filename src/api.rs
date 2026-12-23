@@ -674,6 +674,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         put(put_managed_access).with_state(r.p.clone()),
     );
+    r.add(
+        "PUT",
+        "/api/v1/apps/{id}/custom-runtime",
+        &[Host],
+        put(put_custom_runtime).with_state(r.p.clone()),
+    );
     use crate::delegated;
     r.add(
         "POST",
@@ -1276,8 +1282,10 @@ async fn skill(State(p): State<Arc<Platform>>) -> Response {
 
 // ---------------------------------------------------------------- host settings
 
-fn settings_json(s: &db::HostSettings) -> Value {
+fn settings_json(s: &db::HostSettings, custom_gate: bool) -> Value {
     json!({
+        "custom_runtimes_available": custom_gate,
+        "allow_custom_runtimes": custom_gate && s.allow_custom_runtimes,
         "application_defaults": {
             "egress": s.application_defaults.egress,
             "lan_egress": s.application_defaults.lan_egress,
@@ -1304,6 +1312,7 @@ fn settings_json(s: &db::HostSettings) -> Value {
 async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     Ok(ok(settings_json(
         &p.db.run(|c| db::host_settings(c)).await?,
+        p.custom_gate(),
     )))
 }
 
@@ -1326,6 +1335,7 @@ async fn patch_host_settings(
         log_max_bytes: None,
         log_max_age_days: None,
         scheduled_jobs_may_sleep: None,
+        allow_custom_runtimes: None,
         unknown_app_redirect_url: None,
         unknown_host_redirect_url: None,
     };
@@ -1471,6 +1481,17 @@ async fn patch_host_settings(
                     ApiError::bad_request("scheduled_jobs_may_sleep must be a boolean")
                 })?);
             }
+            "allow_custom_runtimes" => {
+                if !p.custom_gate() {
+                    return Err(
+                        ApiError::validation("custom runtimes are off on this server")
+                            .details(json!({"field": k})),
+                    );
+                }
+                patch.allow_custom_runtimes = Some(v.as_bool().ok_or_else(|| {
+                    ApiError::bad_request("allow_custom_runtimes must be a boolean")
+                })?);
+            }
             "unknown_app_redirect_url" | "unknown_host_redirect_url" => {
                 // D88: null unsets (404); otherwise a fixed absolute http(s) URL.
                 let url = match v {
@@ -1495,6 +1516,7 @@ async fn patch_host_settings(
     }
     tokio::spawn(async move {
         let mgmt = p.cfg.management_host.clone();
+        let custom = patch.allow_custom_runtimes;
         match p.db.run(move |c| db::update_host_settings(c, &patch, &mgmt)).await {
             Ok(s) => {
                 p.reload_routes().await?;
@@ -1504,7 +1526,10 @@ async fn patch_host_settings(
                     format!("host settings changed: {}", changed.join(", ")),
                     json!({"changed": changed, "key_id": by}),
                 );
-                Ok(ok(settings_json(&s)))
+                if let Some(allow) = custom {
+                    apply_custom_switch(&p, allow).await?;
+                }
+                Ok(ok(settings_json(&s, p.custom_gate())))
             }
             Err(db::SettingsError::HostnameConflict(conflicts)) => Err(ApiError::new(
                 StatusCode::CONFLICT,
@@ -3383,6 +3408,85 @@ async fn put_managed_access(
         .await?
         .map(ok)
         .ok_or_else(ApiError::app_not_found)
+}
+
+/// D135: after a host switch change. Off stops every custom worker, concurrently so
+/// one busy app does not keep the others running; on forgets the refused starts.
+async fn apply_custom_switch(p: &Arc<Platform>, allow: bool) -> Result<(), ApiError> {
+    let apps = p.db.run(|c| db::list_apps(c)).await?;
+    let mut tasks = tokio::task::JoinSet::new();
+    for app in apps.into_iter().filter(|a| a.custom_runtime) {
+        if allow {
+            clear_cooldown(p, &app.id, app.port);
+            continue;
+        }
+        let p = p.clone();
+        tasks.spawn(async move { p.stop_disallowed_custom(&app.id).await });
+    }
+    while let Some(done) = tasks.join_next().await {
+        match done.map_err(|e| ApiError::internal("custom runtime stop", e))? {
+            // A deleted app has no worker left.
+            Err(e) if e.code != "app_not_found" => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refusals while custom runtimes were off must not delay the next start.
+fn clear_cooldown(p: &Platform, id: &str, port: u16) {
+    p.runtime_for(id, port)
+        .cooldown
+        .lock()
+        .expect("cooldown")
+        .clear();
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomRuntimeReq {
+    enabled: bool,
+}
+
+/// D135: the app's custom-runtime switch (host only).
+async fn put_custom_runtime(
+    State(p): State<Arc<Platform>>,
+    Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
+    JsonBody(req): JsonBody<CustomRuntimeReq>,
+) -> Result<Response, ApiError> {
+    let app = p.app_row(&id).await?;
+    if !p.custom_available() {
+        return Err(ApiError::validation(
+            "custom runtimes are off for this server",
+        ));
+    }
+    // Detached: a disable must finish stopping the worker even if the client leaves.
+    tokio::spawn(async move {
+        let (idc, on) = (id.clone(), req.enabled);
+        p.db.run(move |c| db::set_custom_runtime(c, &idc, on))
+            .await?;
+        p.hostlog.event(
+            crate::hostlog::SETTINGS_CHANGED,
+            crate::logs::Level::Info,
+            format!(
+                "app {id}: custom runtimes {}",
+                if on { "on" } else { "off" }
+            ),
+            json!({"changed": ["custom_runtime"], "app": id, "key_id": caller.key_id()}),
+        );
+        if on {
+            clear_cooldown(&p, &id, app.port);
+        } else {
+            p.stop_disallowed_custom(&id).await?;
+        }
+        p.load_app_json(&id)
+            .await?
+            .map(ok)
+            .ok_or_else(ApiError::app_not_found)
+    })
+    .await
+    .map_err(|e| ApiError::internal("custom runtime task", e))?
 }
 
 /// D76: a host's dashboard session asks for a one-time code that opens that app's native

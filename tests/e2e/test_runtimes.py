@@ -6,6 +6,7 @@ archives carrying their runtime across hosts, and the security regressions run a
 supported runtime."""
 import json
 import sqlite3
+import threading
 import unittest
 
 from harness import *
@@ -35,6 +36,12 @@ def release(pocketbase, version, fixture="notes-v1", extra=None):
 def binary_of(pid):
     """The PocketBase executable a worker process runs (its argv[0])."""
     return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode()
+
+
+def app_pid(port):
+    """The app's worker, whatever executable it runs (a custom release has its own)."""
+    pids = pids_by_cmdline([f"--http=127.0.0.1:{port}".encode()])
+    return pids[0] if pids else None
 
 
 def status_fields(pid):
@@ -71,7 +78,7 @@ class Runtimes(unittest.TestCase):
         """Wake the app with a request and answer its worker's PocketBase binary."""
         s, _, b = gw.host(f"{app}.{BASE}", path="/api/health")
         self.assertEqual(s, 200, b)
-        pid = wait_for(lambda: worker_pid(gw.app_port(app)), 10, f"{app} worker")
+        pid = wait_for(lambda: app_pid(gw.app_port(app)), 10, f"{app} worker")
         # The process exists before the start operation has finished; until the
         # runtime is `running` the start still holds the app's operation lock,
         # and an immediately following operation (a policy PUT) is answered
@@ -95,6 +102,20 @@ class Runtimes(unittest.TestCase):
         self.assertEqual(s, 200, b)
         return b
 
+    def switch(self, gw, app, on):
+        s, _, b = gw.api("PUT", f"/api/v1/apps/{app}/custom-runtime", {"enabled": on})
+        self.assertEqual((s, b.get("custom_runtime"), b.get("custom_runtime_allowed")), (200, on, on), b)
+
+    def allow(self, gw, on):
+        s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"allow_custom_runtimes": on})
+        self.assertEqual((s, b.get("allow_custom_runtimes")), (200, on), b)
+
+    def assert_stopped(self, gw, app):
+        """No worker, and a request starts none: in particular not a stock one."""
+        self.assertIsNone(app_pid(gw.app_port(app)))
+        self.assertNotEqual(gw.host(f"{app}.{BASE}", path="/api/health")[0], 200)
+        self.assertIsNone(app_pid(gw.app_port(app)))
+
     def test_custom_release(self):
         import hashlib
         import platform
@@ -111,11 +132,19 @@ class Runtimes(unittest.TestCase):
             gw = self.gateway(root)
             self.deploy(gw, "alpha", LATEST)
             self.deploy(gw, "beta", LATEST)
-            uuid = self.app(gw, "alpha")["app_uuid"]
+            # The server gate is off: both switches are read-only.
             self.assertEqual(gw.upload("alpha", package(binary))[0], 422)
+            self.assertEqual(gw.api("PUT", "/api/v1/apps/alpha/custom-runtime", {"enabled": True})[0], 422)
+            self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"allow_custom_runtimes": True})[0], 422)
             gw.stop()
-            gw.extra_env.update(CUSTOM_RUNTIME="on", CUSTOM_RUNTIME_APPS=uuid)
+            gw.extra_env["APPS_CUSTOM_RUNTIME"] = "true"
             gw.start()
+            s, _, b = gw.api("GET", "/api/v1/host/settings")
+            self.assertEqual((b["custom_runtimes_available"], b["allow_custom_runtimes"]), (True, True), b)
+            # Opting the server in grants existing apps nothing.
+            self.assertFalse(self.app(gw, "alpha")["custom_runtime"])
+            self.assertEqual(gw.upload("alpha", package(binary))[0], 422)
+            self.switch(gw, "alpha", True)
             self.assertFalse(self.app(gw, "beta")["custom_runtime_allowed"])
             self.assertEqual(gw.upload("beta", package(binary))[0], 422)
             self.assertEqual(gw.upload("alpha", package(b"bad"))[0], 422)
@@ -136,20 +165,60 @@ class Runtimes(unittest.TestCase):
             s, _, b = gw.activate("alpha", "native", key=deployer)
             self.assertEqual(s, 200, (b, gw.log.read_text()[-1600:]))
             self.note(gw, "alpha", "custom")
+            # The app switch stops the custom worker at once; stock apps keep running.
+            self.assertIn("staging-launch-", self.worker(gw, "alpha")[1])
+            stock, _ = self.worker(gw, "beta")
+            self.switch(gw, "alpha", False)
+            self.assert_stopped(gw, "alpha")
+            self.assertEqual(worker_pid(gw.app_port("beta")), stock)
+            self.switch(gw, "alpha", True)
+            self.assertEqual(self.titles(gw, "alpha"), ["custom"])
+            # So does the host switch, and an admin's off survives a restart.
+            self.worker(gw, "alpha")
+            self.allow(gw, False)
+            self.assert_stopped(gw, "alpha")
+            self.assertEqual(worker_pid(gw.app_port("beta")), stock)
+            self.assertEqual(gw.api("PUT", "/api/v1/apps/alpha/custom-runtime", {"enabled": False})[0], 422)
+            gw.stop()
+            gw.start()
+            b = self.app(gw, "alpha")
+            self.assertEqual((b["custom_runtime"], b["custom_runtime_available"], b["custom_runtime_allowed"]),
+                             (True, False, False), b)
+            self.assert_stopped(gw, "alpha")
+            self.allow(gw, True)
+            self.assertEqual(self.titles(gw, "alpha"), ["custom"])
+            # A disable racing an activation: whichever wins, no custom worker survives it.
+            self.assertEqual(gw.activate("alpha", "1")[0], 200)
+            done = []
+            racer = threading.Thread(target=lambda: done.append(gw.activate("alpha", "native")))
+            racer.start()
+            wait_for(lambda: self.app(gw, "alpha")["state"]["lifecycle"] == "maintenance" or done, 10,
+                     "activation under way")
+            self.switch(gw, "alpha", False)
+            racer.join(60)
+            self.assertFalse(racer.is_alive())
+            pid = app_pid(gw.app_port("alpha"))
+            if pid is not None:
+                self.assertEqual(binary_of(pid), str(runtime(LATEST)))
+            self.switch(gw, "alpha", True)
+            self.assertEqual(gw.activate("alpha", "native")[0], 200)
             s, _, made = gw.api("POST", "/api/v1/apps/alpha/backups", {})
             self.assertEqual(s, 201, made)
+            # Its scheduled job keeps the app awake: the backup restarts it after replying.
+            wait_for(lambda: self.app(gw, "alpha")["state"]["runtime"] == "running", 10, "restart after backup")
             s, _, blob = http(gw.port, "GET", f"/api/v1/apps/alpha/backups/{made['id']}/download",
                               MGMT_HOST, None, BOOTSTRAP, raw=True)
             self.assertEqual(s, 200)
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 self.assertEqual(hashlib.sha256(z.read("release/pb_runtime/pocketbase")).hexdigest(), manifest["runtime"]["sha256"])
-            self.assertEqual(gw.activate("alpha", "1")[0], 200)
+            s, _, b = gw.activate("alpha", "1")
+            self.assertEqual(s, 200, b)
             self.assertEqual(gw.api("DELETE", "/api/v1/apps/alpha/releases/native")[0], 204)
             s, _, restored = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": made["id"], "confirm": True})
             self.assertEqual((s, restored.get("release_recovered")), (200, True), restored)
             self.assertEqual(self.titles(gw, "alpha"), ["custom"])
             gw.stop()
-            gw.extra_env["CUSTOM_RUNTIME"] = "off"
+            gw.extra_env["APPS_CUSTOM_RUNTIME"] = "false"
             gw.start()
             self.assertFalse(self.app(gw, "alpha")["custom_runtime_allowed"])
             self.assertEqual(gw.activate("alpha", "native")[0], 422)
@@ -163,8 +232,10 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(s, 201, b)
             self.assertEqual(dest.activate("copy", "native")[0], 422)
             dest.stop()
-            dest.extra_env.update(CUSTOM_RUNTIME="on", CUSTOM_RUNTIME_APPS=b["app_uuid"])
+            dest.extra_env["APPS_CUSTOM_RUNTIME"] = "true"
             dest.start()
+            self.assertFalse(self.app(dest, "copy")["custom_runtime"])
+            self.switch(dest, "copy", True)
             s, _, b = dest.activate("copy", "native")
             self.assertEqual(s, 200, b)
             self.assertEqual(self.titles(dest, "copy"), ["custom"])

@@ -37,7 +37,8 @@ pub struct Config {
     /// D49: `ISOLATION` (`auto`, the default; `standard`; `strict`).
     pub isolation: crate::isolation::Mode,
     /// D135: effective UUID grants for this gateway lifetime.
-    pub custom_apps: Vec<String>,
+    /// D135: the server gate for custom PocketBase releases.
+    pub custom_runtime: bool,
 }
 
 /// D122: the first-start key's old variable. Its value is never read.
@@ -52,8 +53,7 @@ pub const OPERATOR_VARS: &[&str] = &[
     "MANAGEMENT_KEY",
     RETIRED_KEY_VAR,
     "ISOLATION",
-    "CUSTOM_RUNTIME",
-    "CUSTOM_RUNTIME_APPS",
+    "APPS_CUSTOM_RUNTIME",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -175,25 +175,16 @@ impl Config {
                 )
             })?,
         };
-        let custom_apps = match get("CUSTOM_RUNTIME").as_deref() {
-            Some("on") => get("CUSTOM_RUNTIME_APPS")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect(),
-            None | Some("off") => Vec::new(),
-            _ => anyhow::bail!("CUSTOM_RUNTIME must be on or off"),
+        let custom_runtime = match get("APPS_CUSTOM_RUNTIME").as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => bail!(
+                "{} must be `true` or `false`",
+                var_name("APPS_CUSTOM_RUNTIME")
+            ),
         };
-        ensure!(
-            custom_apps
-                .iter()
-                .all(|s| crate::portability::archive::valid_uuid(s)),
-            "CUSTOM_RUNTIME_APPS requires comma-separated app UUIDs"
-        );
         Ok(Config {
-            custom_apps,
+            custom_runtime,
             data_dir,
             listen,
             management_listen,

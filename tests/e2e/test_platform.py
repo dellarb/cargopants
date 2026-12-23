@@ -258,6 +258,7 @@ class PlatformFlows(unittest.TestCase):
                               "base_domain": BASE, "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
                               "request_body_max_bytes": 128 * 1024 * 1024, "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
                               "scheduled_jobs_may_sleep": False,
+                              "custom_runtimes_available": False, "allow_custom_runtimes": False,
                               "unknown_app_redirect_url": None, "unknown_host_redirect_url": None})
             self.assertEqual(gw.api("GET", "/api/v1/apps/alpha", key=ak)[2]["hostname"], f"alpha.{BASE}")
             self.assertEqual(len(gw.api("GET", "/api/v1/keys")[2]["keys"]), 2)

@@ -296,7 +296,10 @@ async function main() {
       details.push(await row.locator(".host-details").innerText());
     }
     // Each detail is one sentence, not a paragraph of caveats.
-    assert.equal(await page.locator(".host-settings-table .host-details").count(), 18, "nine host settings and nine application defaults");
+    assert.equal(await page.locator(".host-settings-table .host-details").count(), 19, "ten host settings and nine application defaults");
+    const customSwitch = page.getByRole("switch", { name: "Allow custom runtimes" });
+    assert.equal(await customSwitch.isDisabled(), true, "the server gate is off, so the host switch is read-only");
+    assert.equal(await customSwitch.isChecked(), false);
     assert.equal(details.length, 9, "one detail line per host setting");
     for (const d of details) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
@@ -371,6 +374,9 @@ async function main() {
   await step("hostnames: add an alias, move primary twice and remove the alias", async () => {
     await page.locator('.tabs a[href*="tab=settings"]').click();
     await page.getByRole("heading", { name: "Hostnames" }).waitFor();
+    const custom = page.getByRole("switch", { name: "Allow custom runtimes" });
+    assert.equal(await custom.isDisabled(), true, "globally off: the app switch is shown but locked");
+    await page.getByText("Off: custom runtimes are off in Host settings.").waitFor();
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");

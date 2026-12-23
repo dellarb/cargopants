@@ -280,6 +280,7 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP INDEX apps_uuid")
             c.execute("ALTER TABLE apps DROP COLUMN app_uuid")
             c.execute("ALTER TABLE apps DROP COLUMN pocketbase")  # D84, migration 18
+            c.execute("ALTER TABLE apps DROP COLUMN custom_runtime")  # D135
             # Later migrations' tables must not survive the rewind either: a real version 7
             # database never had them (nor D60's key_app_scopes), and a truthful user_version
             # is what migration assumes.

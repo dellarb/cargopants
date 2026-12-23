@@ -2569,6 +2569,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         b,
         json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": false, "managed_access": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
                "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
+               "custom_runtimes_available": false, "allow_custom_runtimes": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
     );
     assert_eq!(
@@ -2616,6 +2617,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
             StatusCode::OK,
             json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": true, "managed_access": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": "new.test", "max_active_workers": 3, "storage_floor_bytes": 268435456u64,
                    "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false,
+               "custom_runtimes_available": false, "allow_custom_runtimes": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
         )
     );
@@ -3005,7 +3007,7 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
     let db_path = dir.path().join("platform.db");
     rusqlite::Connection::open(&db_path)
         .unwrap()
-        .execute_batch("DROP TABLE storage_samples; DROP TRIGGER assign_app_uuid; DROP TRIGGER immutable_app_uuid; DROP INDEX apps_uuid; ALTER TABLE apps DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN repository; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT); PRAGMA user_version = 21;")
+        .execute_batch("DROP TABLE storage_samples; DROP TRIGGER assign_app_uuid; DROP TRIGGER immutable_app_uuid; DROP INDEX apps_uuid; ALTER TABLE apps DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN repository; ALTER TABLE apps DROP COLUMN custom_runtime; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT); PRAGMA user_version = 21;")
         .unwrap();
     let before = std::fs::read(&db_path).unwrap();
     let err = start(dir.path(), &[("ENCRYPTION_KEY", key_b)], prov())

@@ -1012,6 +1012,7 @@ impl Platform {
                 self.collect_cron(rt, version, &tmp).await;
                 Ok(Worker {
                     generation,
+                    custom: binary.1,
                     child,
                     started: now,
                     version: version.into(),

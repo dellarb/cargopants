@@ -4010,8 +4010,12 @@ The original record is in the [archive](decision-archive.md#d107--fast-deploy-wi
 
 ### D135 — Optional release-bound PocketBase binaries (extends D7, D9, D84, D85)
 
-The operator selects app UUIDs in host configuration. This delegates native
+Three settings are all required: the `APPS_CUSTOM_RUNTIME` server gate
+(default false), a host switch (on unless an admin turned it off) and a per-app
+switch (off until a host admin turns it on). The app switch is a column of the
+app row, so backups and imports never carry it. Switching on delegates native
 execution to existing and future upload and deploy key holders together.
+Switching off stops the custom worker and keeps data and releases.
 The release contains a fixed-path executable with a digest in its manifest.
 The release hash covers both. The executable stays private and non-executable
 at rest. Every launch checks policy, architecture, static ELF structure,

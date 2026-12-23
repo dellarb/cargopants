@@ -141,6 +141,8 @@ pub struct Worker {
     pub started: Instant,
     /// The release this worker runs (D36 discovery belongs to it).
     pub version: String,
+    /// D135: it runs the release's own binary.
+    pub custom: bool,
     /// The worker's private temp directory (where the D36 hook reports).
     pub tmp: PathBuf,
     /// D37: the memory limit the worker was started with, if any.
@@ -762,6 +764,9 @@ impl Platform {
             "created_at": row.created_at,
             "pocketbase": row.pocketbase,
             "app_uuid": row.app_uuid,
+            // D135: the app's switch, whether the server and host allow it, and the result.
+            "custom_runtime": row.custom_runtime,
+            "custom_runtime_available": self.custom_available(),
             "custom_runtime_allowed": self.custom_allowed(&row.app_uuid),
             // D110: whether the platform holds a managed PocketBase account for the app.
             "managed_access": settings

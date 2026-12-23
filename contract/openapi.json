@@ -3962,6 +3962,80 @@
         }
       }
     },
+    "/api/v1/apps/{id}/custom-runtime": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "put": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "setCustomRuntime",
+        "summary": "Allow or forbid custom PocketBase releases for one app (D135).",
+        "description": "Host only. `422` while the server gate or host switch is off. Switching off waits for any running operation on the app, stops its custom worker and blocks further custom execution; data and releases stay and the app does not fall back to stock.\n",
+        "x-status": "implemented",
+        "x-phase": 11,
+        "x-scopes": [
+          "host"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The app, with its resulting `custom_runtime` fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/managed-access": {
       "parameters": [
         {
@@ -6271,9 +6345,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "custom_runtime": {
+            "type": "boolean",
+            "description": "D135: the app's Allow custom runtimes switch; off until a host admin turns it on."
+          },
+          "custom_runtime_available": {
+            "type": "boolean",
+            "description": "D135: the server gate and host switch permit custom runtimes, so the app switch can be changed."
+          },
           "custom_runtime_allowed": {
             "type": "boolean",
-            "description": "Both host settings permit native release execution for this app (D135)."
+            "description": "D135: effective policy; this app's releases may run their own binary."
           },
           "staged_releases": {
             "type": "integer",
@@ -7721,7 +7803,9 @@
           "log_max_age_days",
           "scheduled_jobs_may_sleep",
           "unknown_app_redirect_url",
-          "unknown_host_redirect_url"
+          "unknown_host_redirect_url",
+          "custom_runtimes_available",
+          "allow_custom_runtimes"
         ],
         "properties": {
           "application_defaults": {
@@ -7824,6 +7908,14 @@
             "type": "boolean",
             "description": "Host-wide (D36/D21). False (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them, its stored PLATFORM_MODE unchanged and next_wake_at null. True: such an app may sleep between runs and is woken 30 s before a due job (UTC) and kept up through the due minute and while a job runs. Best effort in both states: discovery is from the running worker, unknown discovery is never pinned and late-registered or unevaluable schedules keep the app awake; undetectable schedules belong in per-app always-on. Applies live, without a restart, and never reaches workers."
           },
+          "custom_runtimes_available": {
+            "type": "boolean",
+            "description": "D135: APPS_CUSTOM_RUNTIME is true and apps have their own identities. False makes the host switch read-only."
+          },
+          "allow_custom_runtimes": {
+            "type": "boolean",
+            "description": "D135: the effective host switch; on by default when available, false when not. An admin's off persists across restarts."
+          },
           "unknown_app_redirect_url": {
             "type": [
               "string",
@@ -7920,6 +8012,10 @@
           },
           "scheduled_jobs_may_sleep": {
             "type": "boolean"
+          },
+          "allow_custom_runtimes": {
+            "type": "boolean",
+            "description": "D135: `422` while custom_runtimes_available is false. False stops every custom worker before the response."
           },
           "unknown_app_redirect_url": {
             "type": [

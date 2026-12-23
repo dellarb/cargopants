@@ -159,7 +159,7 @@ across all ordinary collections, including future ones. Replace retired API flag
 
 Sign in to the dashboard again after each gateway restart.
 
-The first start updates the database; the current database schema is 28. An
+The first start updates the database; the current database schema is 29. An
 older version refuses to start on it. Apps keep their PocketBase version. The
 new image must still include that version, or it stops before changing
 anything and names the apps.
@@ -225,13 +225,15 @@ curl -fsS -H 'Host: manage.example.com' http://127.0.0.1:8080/api/v1/info
 
 ## Custom PocketBase releases
 
-1. Create a stock app. Read its immutable `app_uuid` from `GET /api/v1/apps/{id}`.
-2. Review its keys. Upload Releases can supply arbitrary native code and Deploy
-   can run it. Default keys can hold both. The executable can access the app's
-   data, settings keys, secrets and managed login requests. Use trusted builds.
-3. Set `CUSTOM_RUNTIME=on` and `CUSTOM_RUNTIME_APPS` to a comma-separated
-   list of those UUIDs in the host environment. Recreate the container with
-   the same data mount. It must permit execution. Check `custom_runtime_allowed`.
+1. Set `APPS_CUSTOM_RUNTIME=true` in the host environment and recreate the
+   container with the same data mount. It must permit execution.
+2. Review the app's keys. Upload Releases can supply arbitrary native code and
+   Deploy can run it. Default keys can hold both. The executable can access the
+   app's data, settings keys, secrets and managed login requests. Use trusted
+   builds.
+3. In the app's Settings, turn on **Allow custom runtimes** (host admin only).
+   It is off for every app until you do. Host settings has a switch for the
+   whole host, on until you turn it off.
 4. Build externally for Linux amd64 or arm64 with the exact supported upstream
    PocketBase Go module version. Use a static, non-PIE executable with inline
    Go build information and no PocketBase module replacement. Keep the normal
@@ -246,11 +248,12 @@ A malicious build can imitate them. The regular app sandbox applies, including
 the [documented limits](threat-model.md) without Landlock. The executable
 can expose its own data through public endpoints. Keep secrets out of it.
 
-Remove an app UUID or turn off the master switch and recreate the container
-to block custom execution. Revoking a key leaves deployed releases intact.
+Turning off the app switch or the host switch stops the affected custom
+workers and blocks further custom execution. Data and releases stay, and
+nothing falls back to stock. Revoking a key leaves deployed releases intact.
 Deployments involving a custom runtime require a full checkpoint of the previous deployed release even with optional deploy backups off.
 Activate a compatible stock release explicitly to return to stock. Code rollback
 keeps data changes. Restore a full backup for the original data and executable.
 On a fresh host of the same architecture, import the backup with its data using
-host authority, enable its new UUID, then activate. Runtime upgrades from a
+host authority, turn on its switch, then activate. Runtime upgrades from a
 custom release require an explicit target release.

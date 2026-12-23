@@ -77,6 +77,7 @@ async fn seed_running_broker(
     let rt = h.p.existing_runtime(id).unwrap();
     *rt.worker.lock().await = Some(Worker {
         generation: rt.generation.fetch_add(1, Ordering::Relaxed) + 1,
+        custom: false,
         started: Instant::now(),
         version: "1".into(),
         tmp: h.p.app_dir(id).join("tmp").join("worker"),

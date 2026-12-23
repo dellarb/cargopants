@@ -29,8 +29,43 @@ pub fn declared(s: &str) -> bool {
 }
 
 impl Platform {
+    /// The server gate: the environment opt-in and per-app identities.
+    pub fn custom_gate(&self) -> bool {
+        self.isolation.identities && self.cfg.custom_runtime
+    }
+
+    /// The gate and the host switch, read live.
+    pub fn custom_available(&self) -> bool {
+        self.custom_gate()
+            && self
+                .db
+                .with(|c| crate::db::host_allows_custom_runtimes(c).unwrap_or(false))
+    }
+
+    /// Effective policy for one app, read live so a change applies to the next check.
+    /// An unreadable policy refuses.
     pub fn custom_allowed(&self, uuid: &str) -> bool {
-        self.isolation.identities && self.cfg.custom_apps.iter().any(|s| s == uuid)
+        self.custom_gate()
+            && self
+                .db
+                .with(|c| crate::db::custom_runtime_enabled(c, uuid).unwrap_or(false))
+    }
+
+    /// Stop the app's custom worker if the policy no longer allows it. Call after the
+    /// change is committed. Every launch and provisioning holds the operation lock or
+    /// the worker slot, so holding both waits them out; later ones see the new policy.
+    pub async fn stop_disallowed_custom(&self, id: &str) -> Result<(), crate::error::ApiError> {
+        let app = self.app_row(id).await?;
+        let rt = self.runtime_for(id, app.port);
+        let _op = rt.op_lock.lock().await;
+        let mut slot = rt.worker.lock().await;
+        if slot.as_ref().is_some_and(|w| w.custom) && !self.custom_allowed(&app.app_uuid) {
+            self.drain(&rt).await;
+            if let Some(w) = slot.take() {
+                drop(self.stop_worker(&rt, w, "custom_runtime_disabled").await);
+            }
+        }
+        Ok(())
     }
 }
 

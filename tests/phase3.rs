@@ -101,6 +101,7 @@ async fn seed_running(h: &Harness, id: &str, mode: &str) -> Arc<AppRuntime> {
 fn fake_worker(h: &Harness, rt: &AppRuntime) -> Worker {
     Worker {
         generation: rt.generation.fetch_add(1, Ordering::Relaxed) + 1,
+        custom: false,
         started: Instant::now(),
         child: tokio::process::Command::new("sleep")
             .arg("60")

@@ -522,6 +522,7 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
     let rt = h.p.existing_runtime("notes").unwrap();
     *rt.worker.lock().await = Some(platform_gateway::platform::Worker {
         generation: 1,
+        custom: false,
         started: std::time::Instant::now(),
         child: tokio::process::Command::new("sleep")
             .arg("30")

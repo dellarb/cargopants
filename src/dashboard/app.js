@@ -2081,6 +2081,7 @@
     wrap.appendChild(settingsCard);
     renderPlatformSettings(app, settingsCard, data, alertSlot);
     wrap.appendChild(buildManagedAccessCard(app, alertSlot));
+    wrap.appendChild(buildCustomRuntimeCard(app, alertSlot));
     renderAppMailCard(app, wrap, alertSlot);
     wrap.appendChild(buildDangerZone(app));
   }
@@ -2123,6 +2124,28 @@
       });
     });
     return card;
+  }
+
+  /* D135: the app's custom-runtime switch; shown but locked while the host has it off. */
+  function buildCustomRuntimeCard(app, alertSlot) {
+    var input = switchInput(!!app.custom_runtime);
+    input.disabled = !app.custom_runtime_available || !isHostCaller();
+    var label = el("label", { class: "switch-line" }, input, el("span", null, "Allow custom runtimes"));
+    var status = !app.custom_runtime_available ? "Off: custom runtimes are off in Host settings."
+      : app.custom_runtime_allowed ? "On: this app's releases can run their own PocketBase binary."
+      : "Off: this app runs the bundled PocketBase only.";
+    input.addEventListener("change", async function () {
+      input.disabled = true;
+      try {
+        await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/custom-runtime", { method: "PUT", body: { enabled: input.checked } });
+        toast("success", "Custom runtimes " + (input.checked ? "allowed." : "turned off."));
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+      }
+      renderApp(app.id, "settings");
+    });
+    return el("div", { class: "card stack custom-runtime-card", "aria-label": "Custom runtimes" },
+      el("h2", null, "Custom runtimes"), label, el("p", { class: "muted small" }, status));
   }
 
   /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
@@ -4899,6 +4922,8 @@
     var logBytesInput = textInput({ type: "number", value: toMibString(settings.log_max_bytes) });
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
     var sleepInput = switchInput(!!settings.scheduled_jobs_may_sleep);
+    var customInput = switchInput(!!settings.allow_custom_runtimes);
+    customInput.disabled = !settings.custom_runtimes_available;
     var unknownAppInput = textInput({ value: settings.unknown_app_redirect_url || "", placeholder: "(show 404)" });
     var unknownHostInput = textInput({ value: settings.unknown_host_redirect_url || "", placeholder: "(show 404)" });
     var saveBtn = el("button", { type: "button", class: "button primary" }, "Save host settings");
@@ -4910,6 +4935,7 @@
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
+      allow_custom_runtimes: !!settings.allow_custom_runtimes,
       unknown_app_redirect_url: settings.unknown_app_redirect_url,
       unknown_host_redirect_url: settings.unknown_host_redirect_url,
     };
@@ -4935,6 +4961,9 @@
       "Older entries are pruned after this many days."));
     settingsTable.appendChild(hostRow("Sleep apps with scheduled jobs", sleepInput, null,
       "On lets an app with scheduled jobs sleep between runs."));
+    settingsTable.appendChild(hostRow("Allow custom runtimes", customInput, null,
+      "Lets apps you switch on run their own PocketBase binary.",
+      settings.custom_runtimes_available ? null : "Off on this server."));
     settingsTable.appendChild(hostRow("Unknown app redirect", unknownAppInput, null,
       "Where an unused name under the base domain goes; blank shows a 404."));
     settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,
@@ -4979,6 +5008,7 @@
         log_max_bytes: logBytesInput.value.trim(),
         log_max_age_days: logAgeInput.value.trim(),
         scheduled_jobs_may_sleep: sleepInput.checked,
+        allow_custom_runtimes: customInput.checked,
         unknown_app_redirect_url: unknownAppInput.value.trim() === "" ? null : unknownAppInput.value.trim(),
         unknown_host_redirect_url: unknownHostInput.value.trim() === "" ? null : unknownHostInput.value.trim(),
       };
@@ -4998,6 +5028,7 @@
         }
       });
       if (formState.scheduled_jobs_may_sleep !== initial.scheduled_jobs_may_sleep) patch.scheduled_jobs_may_sleep = formState.scheduled_jobs_may_sleep;
+      if (formState.allow_custom_runtimes !== initial.allow_custom_runtimes) patch.allow_custom_runtimes = formState.allow_custom_runtimes;
       ["unknown_app_redirect_url", "unknown_host_redirect_url"].forEach(function (key) {
         if (formState[key] !== initial[key]) patch[key] = formState[key];
       });

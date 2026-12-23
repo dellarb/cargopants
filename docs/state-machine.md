@@ -297,7 +297,9 @@ D49 requires broker readiness for every worker before routing. With egress off, 
 
 ### Custom releases (D135)
 
-Host policy is fixed for the gateway lifetime. Restarting without permission
-stops custom workers and blocks every subsequent custom launch, including
-recovery. The stored release and data remain. A stock activation is explicit.
+The server gate, host switch and app switch are all needed, and every launch and
+provisioning reads them live. Turning a switch off commits first, then waits for
+the app's operation lock and worker slot and stops its custom worker, so an
+in-flight activation, start, wake or recovery cannot leave one running. It
+blocks every subsequent custom launch, including recovery. The stored release and data remain. A stock activation is explicit.
 A failed disposable validation follows activation failure recovery.

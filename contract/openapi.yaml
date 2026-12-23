@@ -2340,6 +2340,44 @@ paths:
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/custom-runtime:
+    parameters:
+      - {$ref: "#/components/parameters/AppIdPath"}
+    put:
+      tags: [apps]
+      operationId: setCustomRuntime
+      summary: Allow or forbid custom PocketBase releases for one app (D135).
+      description: >
+        Host only. `422` while the server gate or host switch is off. Switching off waits for
+        any running operation on the app, stops its custom worker and blocks further custom
+        execution; data and releases stay and the app does not fall back to stock.
+      x-status: implemented
+      x-phase: 11
+      x-scopes: [host]
+      parameters:
+        - {$ref: "#/components/parameters/CsrfToken"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        "200":
+          description: The app, with its resulting `custom_runtime` fields.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/App"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
   /api/v1/apps/{id}/managed-access:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
@@ -3311,7 +3349,9 @@ components:
       required: [id, hostname, hostnames, created_at, pocketbase, managed_access, managed_access_pending, state, staged_releases]
       properties:
         app_uuid: {type: string, format: uuid}
-        custom_runtime_allowed: {type: boolean, description: "Both host settings permit native release execution for this app (D135)."}
+        custom_runtime: {type: boolean, description: "D135: the app's Allow custom runtimes switch; off until a host admin turns it on."}
+        custom_runtime_available: {type: boolean, description: "D135: the server gate and host switch permit custom runtimes, so the app switch can be changed."}
+        custom_runtime_allowed: {type: boolean, description: "D135: effective policy; this app's releases may run their own binary."}
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
@@ -3872,7 +3912,7 @@ components:
             session_expires_at: {type: string, format: date-time, description: "Only for `via: session`: the absolute end of the session."}
     HostSettings:
       type: object
-      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url]
+      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, unknown_app_redirect_url, unknown_host_redirect_url, custom_runtimes_available, allow_custom_runtimes]
       properties:
         application_defaults:
           type: object
@@ -3894,6 +3934,8 @@ components:
         log_max_bytes: {type: integer, minimum: 1048576, description: "Per-app retained log bytes (D31); default 20 MiB."}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650, description: "Per-app log age (D31); default 14."}
         scheduled_jobs_may_sleep: {type: boolean, description: "Host-wide (D36/D21). False (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them, its stored PLATFORM_MODE unchanged and next_wake_at null. True: such an app may sleep between runs and is woken 30 s before a due job (UTC) and kept up through the due minute and while a job runs. Best effort in both states: discovery is from the running worker, unknown discovery is never pinned and late-registered or unevaluable schedules keep the app awake; undetectable schedules belong in per-app always-on. Applies live, without a restart, and never reaches workers."}
+        custom_runtimes_available: {type: boolean, description: "D135: APPS_CUSTOM_RUNTIME is true and apps have their own identities. False makes the host switch read-only."}
+        allow_custom_runtimes: {type: boolean, description: "D135: the effective host switch; on by default when available, false when not. An admin's off persists across restarts."}
         unknown_app_redirect_url: {type: [string, "null"], description: "D88. Where a request for a name under the app base (the effective base of D51) that no app serves is redirected: a fixed absolute http(s) URL, answered `302` with `Cache-Control: no-store`; the request path and query are not carried. Null (default): the generic `404 unknown_host`. An app being deleted counts as unrouted. Applies live."}
         unknown_host_redirect_url: {type: [string, "null"], description: "D88. The same for any other host no app serves (not under the app base, and not the management hostname). Null (default): `404 unknown_host`. Applies live."}
     HostSettingsPatch:
@@ -3922,6 +3964,7 @@ components:
         log_max_bytes: {type: integer, minimum: 1048576}
         log_max_age_days: {type: integer, minimum: 1, maximum: 3650}
         scheduled_jobs_may_sleep: {type: boolean}
+        allow_custom_runtimes: {type: boolean, description: "D135: `422` while custom_runtimes_available is false. False stops every custom worker before the response."}
         unknown_app_redirect_url: {type: [string, "null"], maxLength: 2048, description: "Absolute http(s) URL of printable ASCII, no credentials; null unsets (D88)."}
         unknown_host_redirect_url: {type: [string, "null"], maxLength: 2048, description: "Absolute http(s) URL of printable ASCII, no credentials; null unsets (D88)."}
     HostStatus:
