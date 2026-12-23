@@ -850,94 +850,61 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   release, data and variables back. Restoring never changes host settings,
   keys, routing or the platform DB, and only this app's archive can be restored.
 
-## Notifications (host settings, D41)
+## Notifications (host settings, D41, D134)
 
-Host-level event notifications go to three channels you configure once;
-the gateway delivers in the background (timeouts, bounded concurrency, a
-per-channel/kind/app cooldown, a bounded retry for clearly transient
-failures, no persistent queue), so a dead destination never blocks deploys
-or API calls. Failures are logged in the affected app's lifecycle log as
-`notification.delivery_failed`. The settings read also reports `delivery`
-counters (delivered, dropped, failed, retried, recovered) — no payloads, addresses or
-URLs — so an undelivered notification is visible without reading logs.
+A host key sets up to three channels once. Each one receives every alert, in
+the same words: a title, one sentence and the time in UTC. For example
+"Deployment failed: notes", then "Version 2.1.0 didn't start. The previous
+version is running again."
 
 ```sh
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"webhook":{"url":"https://ntfy.sh/my-topic","preset":"ntfy","events":["crash","activation_failed","low_storage"]},
-       "telegram":{"bot_token":"…","chat_id":"-1001234567890","events":["crash","resource_breach"]},
-       "smtp":{"host":"mail.example.test","port":587,"username":"…","password":"…","from":"platform@example.test","to":["ops@example.test"],"tls":"starttls","events":[]}}' \
+  -d '{"webhook":{"url":"https://hooks.example.test/x","headers":{"Authorization":"Bearer …"}},
+       "telegram":{"bot_token":"…","chat_id":"-1001234567890"},
+       "email":{"to":["ops@example.test"]}}' \
   "$API/api/v1/host/notifications"
-# One synthetic test message on one saved channel:
+# One test message on one saved channel:
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"channel":"telegram"}' "$API/api/v1/host/notifications/test"
 ```
 
-- **Channels:** `webhook` (custom `url`, `headers`, `body_template` with
-  `{{event}}`, `{{type}}`, `{{category}}`, `{{app}}`, `{{message}}`, `{{time}}`
-  placeholders, or `preset: "ntfy"` which ends the URL at the topic),
-  `telegram` (`bot_token`, `chat_id`, optional `api_base`), and `smtp`
-  (`host`, `port`, optional `username`/`password`, `from`, `to`, `tls`:
-  `starttls` default, `tls`, or `none`: cleartext, for a trusted LAN relay
-  that needs no login. Do not send an SMTP `username`/`password` with
-  `tls:"none"`: they cross the network unencrypted. It is accepted
-  (existing relays keep working) and the dashboard warns, but the platform
-  does not block it).
-  `http://` targets are accepted only for loopback hosts; everything else
-  must be `https`.
-- **Credentials are write-only and sealed.** Reads mask them as `null`.
-  PATCH merges: absent keys keep their values, a `null` channel deletes
-  it, and an absent or `null` credential keeps the stored one (so you can
-  patch a read body back unchanged); `""` credentials are rejected.
-  Invalid merged settings are `422 validation_failed` with `details.field`.
-- **Event kinds** map from the platform's internal events: `crash` =
-  worker crash or failed start, `activation_failed` = an activation that
-  failed, `recovery_failed` = the revert also failed (app not serving),
-  `resource_breach` = memory/storage limit enforcement, `low_storage` =
-  host free space crossed the floor (host-wide; no app). Each connector
-  carries its own `events` list (D57) and delivers exactly those kinds:
-  `[]` means it receives nothing, and `null`/absent means it inherits the
-  legacy top-level `events` list as a compatibility fallback (the old
-  one-selection-for-all-channels setup keeps working unchanged, and
-  writing the top-level list still controls every connector that has no
-  list of its own). Granular kinds
-  (D56, default off):
-  `worker_started`/`worker_stopped` (with the D55 `reason`),
-  `worker_restarted`, `scheduled_wake` (a routine scheduled start —
-  reported instead of `worker_started` for that transition, and never
-  proof a PocketBase job ran), `scheduled_wake_late`/`_missed`/`_failed`,
-  `app_created`/`app_updated`/`app_deployed`/`app_deleted`, and
-  `key_created`/`key_revoked`, and `backup_failed` (a backup that failed or a scheduled
-  one that was skipped, D91). Only successful mutations and actual
-  transitions notify; payloads are allowlisted per kind (changed names,
-  never values; key label/scope/id metadata, never key material). There
-  is no `key_rotated` kind: no first-class platform-key rotation exists.
+- **What is sent (fixed):** an app that crashed or failed to start, a failed
+  deployment, a memory or storage limit reached, low disk space, a failed or
+  skipped backup, and a scheduled job that was missed or put at risk.
+- **What is not sent:** routine starts, stops and deployments, late scheduled
+  wakes, and changes to apps and keys. Those are in the host log
+  (`GET /api/v1/host/logs`) and the app's lifecycle log.
+- **`webhook`** takes a `url` and optional `headers`. The body is JSON with
+  `event`, `app` (`null` for the host itself), `time`, `title`, `message` and
+  `text`. The URL must be `https`, or `http` to a loopback host.
+- **`telegram`** takes `bot_token` and `chat_id`.
+- **`email`** takes only recipients (`to`, up to 10). It is sent through host
+  mail (`/api/v1/host/mail`), which must be set up first (`422` otherwise).
+- **Credentials are write-only and sealed.** Reads show them as `null`. PATCH
+  merges: absent keys keep their values, a `null` channel removes it, and an
+  absent or `null` credential keeps the stored one, so a read body can be sent
+  back unchanged. Invalid settings are `422 validation_failed` with
+  `details.field`.
+- **`retired`** in the read names settings from an older version that no longer
+  apply: `smtp` (email alerts are off until recipients are entered here) and
+  `webhook_format` (the webhook now receives the standard JSON).
 - **Per-app opt-out:** `PLATFORM_NOTIFY` is `on` (default) or `off` per app
-  (host keys only, via the variables PATCH); `off` suppresses that app's
-  notifications. It never reaches the worker and causes no restart.
-- **Test endpoint** sends one synthetic message on the saved channel
-  (bypassing subscriptions, cooldowns and toggles): `200` with
-  `{delivered: true|false, error}` for provider outcomes, `422` when the
-  channel is not configured. Errors are sanitized (no URLs or secrets).
-- **Retries (D48) are bounded and conservative.** Background delivery
-  makes at most three attempts per channel (1 s and 4 s backoff) and only
-  for refused connections and transient responses (HTTP
-  429/5xx, Telegram error 429/5xx, SMTP 4xx replies). Permanent rejections
-  (other HTTP codes, SMTP 5xx, TLS trust failures, bad configuration) and
-  uncertain outcomes (a timeout, or a connection lost around the SMTP end
-  of data) are never retried. Webhooks may act before returning an error,
-  so retries can duplicate effects. The test endpoint stays single-attempt.
-- SMTP messages carry a standards-compliant `Date`, a `Message-ID` that is
-  stable across retries of the same delivery (its domain is the sender's,
-  never a destination), and a UTF-8 body with an RFC 2047-encoded Subject
-  when it is not plain ASCII. CR/LF in header or address fields is still
-  refused before anything is sent; TLS modes and trust behavior are
-  unchanged.
-- Delivery drops queued items on gateway restart: queued work does not
-  survive a restart, and the `delivery` counters reset with it. A drop means zero attempts.
-  A failure means no confirmed success after at least one attempt.
-  The lifecycle log includes both outcomes with the attempt count.
-  Provider limits: Telegram text is capped at 4096 chars, webhook bodies
-  at 16 KiB, SMTP DATA at 32 KiB (D41).
+  (host keys only, via the variables PATCH). It never reaches the worker and
+  causes no restart.
+- **Test endpoint:** `200` with `{delivered: true|false, error}`, or `422` when
+  the channel is not set up. Errors never contain URLs or secrets.
+- **Delivery** runs in the background, so a dead destination never delays a
+  deployment or an API call. The same alert is sent at most once in ten
+  minutes. There is no persistent queue. The read reports `delivery` counters,
+  and an app's failed alert is logged in its lifecycle log as
+  `notification.delivery_failed`.
+- **Retries (D48):** at most three attempts per channel (after 1 s and 4 s),
+  and only for a refused connection or a temporary answer (HTTP or Telegram 429
+  and 5xx, a mail server's 4xx). A refusal or a timeout is not repeated. A
+  webhook may act before it answers with an error, so a retry can repeat its
+  effect; a repeated email keeps its `Message-ID`. The test makes one attempt.
+- Alerts still queued when the gateway restarts are lost, and the counters
+  start again.
 
 ## Host mail for apps (host key, D108)
 

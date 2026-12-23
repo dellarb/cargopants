@@ -333,7 +333,7 @@ paths:
     get:
       tags: [notifications]
       operationId: getNotificationSettings
-      summary: Read notification channels and event selection (credentials masked).
+      summary: Read notification channels (credentials masked).
       x-status: implemented
       x-phase: 6
       x-scopes: [host]
@@ -388,7 +388,7 @@ paths:
               additionalProperties: false
               required: [channel]
               properties:
-                channel: {type: string, enum: [webhook, telegram, smtp]}
+                channel: {type: string, enum: [webhook, telegram, email]}
       responses:
         "200":
           description: Delivery result (success or provider error, credentials masked).
@@ -1455,9 +1455,9 @@ paths:
         every client that can reach the hostname. Changing the mode to
         `disabled` drains ordinary requests
         for up to 5 s inside `maintenance` and stops the worker
-        (`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422
-        unsupported_setting` until its phase, and
-        any other `PLATFORM_` name `422 reserved_variable`. Deleting a
+        (`restart.outcome: stopped`). `PLATFORM_NOTIFY` (`on` or `off`) switches
+        this app's alerts (D41). Any other `PLATFORM_` name is
+        `422 reserved_variable`. Deleting a
         platform setting resets it to its default. A name controlled by the
         launcher (D11) is `422 reserved_variable`. Platform settings cannot
         be secret. The whole patch is validated first and committed in one
@@ -4282,104 +4282,56 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Host notification channels, event selection and per-channel settings
-        (D41, granular kinds D56, per-connector selections D57). Credentials
-        (`webhook.headers`, `telegram.bot_token`, `smtp.password`) are
-        write-only and masked as null on read when set. The original five
-        kinds keep their meaning; the granular kinds are opt-in and default
-        off (absent from a stored selection). Each connector carries its own
-        `events` list and delivers only those kinds; a null list means the
-        connector inherits the legacy top-level `events` as a compatibility
-        fallback, while an explicitly empty list (`[]`) means it is sent
-        nothing — never "everything". The top-level `events` therefore stays
-        the fallback for an existing setup and for an API client that still
-        writes only that field; it never overrides a connector that has its
-        own list. A routine scheduled start is reported only as
-        `scheduled_wake`, never also as `worker_started`, and it does not
-        confirm a PocketBase job ran. Payloads carry a stable `event` type,
-        the kind as `type`, and compact allowlisted fields per kind
-        (worker/version/reason data, app mode or changed names, key
-        label/scope/id metadata — never key values or hashes, variable
-        values, auth material, DB records or raw logs). There is no
-        `key_rotated` kind: no first-class platform-key rotation operation
-        exists, so none is faked. For `app_deleted` the app's
-        `PLATFORM_NOTIFY` decision is captured before its row is removed.
-        The dashboard groups the kinds for selection only; groups are never
-        stored, so a group is just a shortcut over the same flat list.
-        PATCH validation and storage are unchanged otherwise.
-        PATCH merges with the stored settings: an absent top-level key or
-        channel field keeps its value; a null channel deletes that channel;
-        an absent or null credential keeps the stored credential (so a read
-        body can be patched back unchanged); an empty credential string is
-        rejected. Whole settings are stored sealed (D41) and validated as
-        one unit before commit.
+        Where this host sends its alerts (D41, D134). Every channel that is set up receives
+        every alert, in the same words. The list of alerts is fixed: an app that crashed or
+        failed to start, a failed deployment, a memory or storage limit reached, low disk space,
+        a failed or skipped backup, and a scheduled job that was missed or put at risk. Routine
+        starts, stops and deployments, late wakes, and changes to apps and keys are only logged
+        (`GET /api/v1/host/logs`). An app's own alerts can be switched off with its
+        `PLATFORM_NOTIFY` variable. The same alert is sent at most once in ten minutes per
+        channel.
 
-        A read also carries `delivery`, a bounded, payload-free summary of
-        in-memory delivery health (D48). It is counters only — never a
-        message, address, URL or credential — and is ignored on PATCH.
+        Credentials (`webhook.headers`, `telegram.bot_token`) are write-only and read as null.
+        PATCH merges with the stored settings: an absent channel or field keeps its value, a
+        null channel removes that channel, and an absent or null credential keeps the stored
+        one, so a read body can be sent back unchanged. The merged settings are validated as
+        one unit and stored sealed. `delivery` and `retired` are read-only and ignored on PATCH.
       properties:
-        events:
-          type: array
-          uniqueItems: true
-          maxItems: 18
-          description: "Legacy host-wide selection (D41/D56). D57 keeps it as the compatibility fallback for a connector whose own `events` is null, so existing setups and existing API clients keep working; it is ignored by a connector that has its own list. Empty subscribes to nothing."
-          items: {$ref: "#/components/schemas/NotificationEventKind"}
         webhook:
           type: [object, "null"]
           additionalProperties: false
+          description: |
+            One JSON POST per alert: `event` (the event name, `test` for a test), `app` (null for
+            an alert about the host), `time` (RFC 3339, UTC), `title`, `message`, and `text` (the
+            title, message and time as plain text, which chat webhooks such as Slack display).
           required: [url]
           properties:
-            url: {type: string, format: uri, maxLength: 2048, description: "http is accepted only for loopback hosts; otherwise https. Userinfo and fragments are rejected."}
-            headers: {type: [object, "null"], additionalProperties: {type: string}, writeOnly: true, maxProperties: 32, description: "Custom headers (may carry auth; treated as a credential). Null/absent on PATCH keeps them; an empty object clears them."}
-            body_template: {type: string, maxLength: 8192, description: "Custom-preset body with {{event}}, {{type}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values ({{type}} is the subscribed kind). Empty uses a structured JSON payload. Must be empty for the ntfy preset."}
-            preset: {type: string, enum: [custom, ntfy], default: custom}
-            events:
-              type: [array, "null"]
-              uniqueItems: true
-              maxItems: 18
-              description: "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback."
-              items: {$ref: "#/components/schemas/NotificationEventKind"}
+            url: {type: string, format: uri, maxLength: 2048, description: "https, or http to a loopback host only. Userinfo and fragments are rejected."}
+            headers: {type: [object, "null"], additionalProperties: {type: string}, writeOnly: true, maxProperties: 32, description: "Extra headers, for example a secret the receiver checks. Null or absent on PATCH keeps them; an empty object clears them."}
         telegram:
           type: [object, "null"]
           additionalProperties: false
-          description: "Messages are formatted (HTML) for readability; see D73."
           required: [chat_id]
           properties:
             bot_token: {type: [string, "null"], writeOnly: true, maxLength: 256}
             chat_id: {type: string, maxLength: 64}
-            api_base: {type: string, format: uri, maxLength: 512, description: "Bot API base; defaults to https://api.telegram.org. http is accepted only for loopback hosts (local Bot API server or test mock)."}
-            events:
-              type: [array, "null"]
-              uniqueItems: true
-              maxItems: 18
-              description: "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback."
-              items: {$ref: "#/components/schemas/NotificationEventKind"}
-        smtp:
+        email:
           type: [object, "null"]
           additionalProperties: false
-          required: [host, from, to]
+          description: "Sent through host mail (`/api/v1/host/mail`), which must be set up first; otherwise PATCH answers `422 validation_failed`."
+          required: [to]
           properties:
-            host: {type: string, maxLength: 253}
-            port: {type: integer, minimum: 1, maximum: 65535, default: 587}
-            username: {type: string, maxLength: 254}
-            password: {type: [string, "null"], writeOnly: true, maxLength: 512}
-            from: {type: string, maxLength: 254}
             to: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 254}}
-            tls: {type: string, enum: [starttls, tls, none], default: starttls, description: "starttls/tls encrypt and (for starttls) fail closed when not advertised. none sends in cleartext - LAN relays only."}
-            events:
-              type: [array, "null"]
-              uniqueItems: true
-              maxItems: 18
-              description: "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback."
-              items: {$ref: "#/components/schemas/NotificationEventKind"}
+        retired:
+          type: array
+          readOnly: true
+          uniqueItems: true
+          description: "Settings from a version before D134 that no longer apply, reported until that channel is saved again or removed. `smtp`: alerts had a mail server of their own; email alerts are off until host mail is set up and recipients are entered. `webhook_format`: the webhook used a body template or the ntfy preset; it now receives the standard JSON."
+          items: {type: string, enum: [smtp, webhook_format]}
         delivery:
           $ref: "#/components/schemas/NotificationDelivery"
           readOnly: true
-          description: "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
-    NotificationEventKind:
-      type: string
-      description: One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `backup_failed` reports a failed deploy backup or a scheduled or manual backup that failed or was skipped (D91). `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.
-      enum: [resource_breach, activation_failed, crash, recovery_failed, low_storage, worker_started, worker_stopped, worker_restarted, scheduled_wake, scheduled_wake_late, scheduled_wake_missed, scheduled_wake_failed, app_created, app_updated, app_deployed, app_deleted, key_created, key_revoked, backup_failed]
+          description: "Read-only delivery health (D48)."
     NotificationDelivery:
       type: object
       additionalProperties: false

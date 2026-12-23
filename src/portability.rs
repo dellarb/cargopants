@@ -662,7 +662,7 @@ async fn import_app(
         + release.notes.as_ref().map_or(0, |n| n.len() as u64);
     let commit_headroom = 64 * 1024 + 3 * row_bytes;
     let _serial = p.create_lock.lock().await;
-    let mode_for_notify = mode.clone();
+    let logged_mode = mode.clone();
     let idc = id.clone();
     p.db.run({
         let p = p.clone();
@@ -729,12 +729,11 @@ async fn import_app(
         .load_app_json(&id)
         .await?
         .ok_or_else(|| ApiError::internal("import", "the committed app is missing"))?;
-    // D56: an import publishes a new (undeployed) app; that is a creation.
-    p.notify_app_event(
-        &id,
-        crate::notify::Category::AppCreated,
-        "app created",
-        serde_json::json!({"mode": mode_for_notify, "imported": true}),
+    p.hostlog.event(
+        crate::hostlog::APP_CREATED,
+        crate::logs::Level::Info,
+        format!("{id}: app created from an archive"),
+        json!({"app_id": id, "mode": logged_mode, "imported": true}),
     );
     Ok(body)
 }

@@ -1353,136 +1353,89 @@ async function main() {
     assert.match(text, /hard|reactive/, "limits table must label enforcement kinds");
   });
 
-  await step("plain SMTP shows a cleartext warning, stronger with a login (nothing saved)", async () => {
+  await step("notification channels: set up, masked edit, honest test, reload and remove", async () => {
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Notifications" }).waitFor();
-    await page.getByRole("button", { name: "Add notification" }).click();
-    await page.getByLabel("Connector type").selectOption("smtp");
-    await page.getByRole("button", { name: "Continue" }).click();
-    const warn = page.locator("[data-testid=smtp-plain-warning]");
-    assert.equal((await warn.innerText()).trim(), "", "no warning for the default STARTTLS mode");
-    await page.getByLabel("SMTP encryption").selectOption("none");
-    await warn.getByText("Cleartext SMTP").waitFor();
-    await page.getByRole("dialog").getByLabel("SMTP username").fill("synthetic-user");
-    await warn.getByText("Authenticated plain SMTP is not recommended").waitFor();
-    await page.getByLabel("SMTP encryption").selectOption("starttls");
-    await page.waitForFunction(() => document.querySelector("[data-testid=smtp-plain-warning]").innerText.trim() === "");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    // The form was edited, so Cancel asks before discarding it.
-    await page.getByRole("dialog").getByText("Discard your changes?").waitFor();
-    await page.getByRole("button", { name: "Discard changes" }).click();
-    await page.locator(".modal").waitFor({ state: "detached" });
-  });
+    const channel = (name) => page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) })
+      .filter({ has: page.getByRole("button", { name: new RegExp("^(Set up|Edit) " + name) }) });
+    for (const name of ["Webhook", "Telegram", "Email"]) {
+      assert.match(await channel(name).innerText(), /Not set up/, name);
+    }
+    // Email needs host mail and says so; nothing is saved.
+    await page.getByRole("button", { name: "Set up Email" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel(/Recipients/).fill("ops@example.test");
+    const before = consoleErrors.length;
+    await dialog.getByRole("button", { name: "Save notification settings" }).click();
+    await dialog.getByText(/set up host mail first/).waitFor();
+    // Chromium logs exactly this refusal, and nothing else.
+    assert.equal(consoleErrors.length, before + 1);
+    assert.match(consoleErrors.pop(), /status of 422/);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
 
-  await step("notification settings save masked and test fails honestly", async () => {
-    await page.goto(baseUrl + "/#/host");
-    await page.getByRole("heading", { name: "Notifications" }).waitFor();
-    await page.getByRole("button", { name: "Add notification" }).click();
-    await page.getByLabel("Connector type").selectOption("telegram");
-    await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByLabel(/Worker crash/).check();
-    await page.getByLabel(/Telegram bot token/).fill("123456789:AAbrowserSyntheticToken1234567890");
-    await page.getByLabel(/Your Telegram ID/).fill("-42");
-    await page.getByText(/@userinfobot/).waitFor();
-    await page.getByLabel(/Telegram API base/).fill("http://127.0.0.1:9");
-    await page.getByRole("button", { name: "Save notification settings" }).click();
+    // The loopback discard port: the test attempt fails, and the page says so.
+    await page.getByRole("button", { name: "Set up Webhook" }).click();
+    await dialog.getByLabel(/Webhook URL/).fill("http://127.0.0.1:9/hook");
+    await dialog.getByLabel(/Secret headers/).fill("Authorization: Bearer browser-synthetic-header");
+    await dialog.getByRole("button", { name: "Save notification settings" }).click();
     await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
-    // The edit form never shows the stored token back.
+    await page.getByRole("button", { name: "Test Webhook" }).click();
+    await page.locator(".toast.error").filter({ hasText: "Test Webhook failed" }).waitFor();
+
+    await page.getByRole("button", { name: "Set up Telegram" }).click();
+    await dialog.getByLabel(/Telegram bot token/).fill("123456789:AAbrowserSyntheticToken1234567890");
+    await dialog.getByLabel(/Chat ID/).fill("-42");
+    await dialog.getByRole("button", { name: "Save notification settings" }).click();
+    await page.getByRole("button", { name: "Edit Telegram" }).waitFor();
+    await page.reload();
+    await page.getByRole("heading", { name: "Notifications" }).waitFor();
+    // Stored credentials never come back to the page.
     await page.getByRole("button", { name: "Edit Telegram" }).click();
-    assert.equal(await page.getByLabel(/Telegram bot token/).inputValue(), "");
-    assert.equal(await page.getByLabel(/Your Telegram ID/).inputValue(), "-42");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    const text = await page.locator("body").innerText();
-    assert.ok(!text.includes("AAbrowserSyntheticToken1234567890"), "bot token must never render");
-    // Loopback discard port: the test attempt reports failure, honestly.
-    await page.getByRole("button", { name: "Test", exact: true }).click();
-    await page.locator(".toast.error").filter({ hasText: "Test Telegram failed" }).waitFor();
+    assert.equal(await dialog.getByLabel(/Telegram bot token/).inputValue(), "");
+    assert.equal(await dialog.getByLabel(/Chat ID/).inputValue(), "-42");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Edit Webhook" }).click();
+    assert.equal(await dialog.getByLabel(/Secret headers/).inputValue(), "");
+    await dialog.getByText(/Headers are stored/).waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    const html = await page.content();
+    assert.ok(!/AAbrowserSyntheticToken|browser-synthetic-header/.test(html), "a credential rendered");
+    await page.getByRole("heading", { name: "Notifications" }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(evidenceDir, "notification-channels.png") });
+
     // Delivery health opens from a button in the card head, not a broken expander.
     await page.getByRole("button", { name: "Delivery health" }).click();
-    const health = page.getByRole("dialog");
-    await health.getByRole("heading", { name: "Delivery health" }).waitFor();
-    assert.match(await health.innerText(), /Delivered/, "health dialog lists the delivery counters");
-    assert.ok((await health.locator(".kv dt").count()) >= 7, "every D48 counter is listed");
-    await health.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await dialog.getByRole("heading", { name: "Delivery health" }).waitFor();
+    assert.match(await dialog.innerText(), /Delivered/, "health dialog lists the delivery counters");
+    assert.ok((await dialog.locator(".kv dt").count()) >= 7, "every D48 counter is listed");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await dialog.waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: "Remove Webhook" }).click();
+    await dialog.getByRole("button", { name: "Remove" }).click();
+    await page.getByRole("button", { name: "Set up Webhook" }).waitFor();
+    assert.match(await channel("Telegram").innerText(), /chat -42/, "the other channel is kept");
   });
 
-  await step("connector events: groups, partial mixed state, save and reload", async () => {
-    await page.goto(baseUrl + "/#/host");
-    await page.getByRole("heading", { name: "Notifications" }).waitFor();
-    // The telegram connector saved in the previous step owns one event, so
-    // its Problems group toggle is a partial (mixed) state, not "all".
-    await page.getByRole("button", { name: "Edit Telegram" }).click();
-    const dialog = page.getByRole("dialog");
-    const problems = dialog.getByRole("checkbox", { name: "Toggle all Problems events" });
-    assert.equal(await problems.getAttribute("aria-checked"), "mixed", "partial selection is a mixed state");
-    assert.equal(await problems.evaluate((el) => el.indeterminate), true, "native mixed indicator");
-    assert.match(await dialog.getByTestId("event-selection-summary").innerText(), /1 of 19 events selected/);
-    // Group toggle: a partial group selects all of its events.
-    await problems.click();
-    assert.equal(await problems.getAttribute("aria-checked"), "true");
-    for (const label of [
-      "Worker crash or failed start",
-      "Failed deployment or activation",
-      "Failed recovery (the revert also failed)",
-      "Scheduled worker ready late",
-      "Scheduled worker missed its due minute",
-      "Scheduled wake failed to start",
-      "Backup failed or skipped",
-    ]) {
-      assert.equal(await dialog.getByLabel(label, { exact: true }).isChecked(), true, label);
-    }
-    // Any individual combination is allowed; deselecting one is mixed again.
-    await dialog.getByLabel("Failed recovery (the revert also failed)", { exact: true }).uncheck();
-    assert.equal(await problems.getAttribute("aria-checked"), "mixed");
-    // A second group is independent of the first.
-    const keys = dialog.getByRole("checkbox", { name: "Toggle all Keys & access events" });
-    await keys.click();
-    assert.equal(await dialog.getByLabel("Key created", { exact: true }).isChecked(), true);
-    await dialog.getByLabel("Key revoked", { exact: true }).check();
-    assert.match(await dialog.getByTestId("event-selection-summary").innerText(), /8 of 19 events selected/);
-    // Wait for this PATCH's own response: a toast from an earlier save can
-    // still be on screen and must not be mistaken for this one.
-    const firstSave = page.waitForResponse(
-      (res) => res.url().includes("/api/v1/host/notifications") && res.request().method() === "PATCH"
-    );
-    await page.getByRole("button", { name: "Save notification settings" }).click();
-    assert.equal((await firstSave).status(), 200, "the per-connector selection was saved");
-    // Reload: the per-connector selection and summary survive a full reload.
+  // What an upgrade could not carry over (D134). The stored form of an older version is covered in
+  // tests/notifications.rs; here the read is altered on its way to the page.
+  await step("notification notices after an upgrade say what to do", async () => {
+    const settings = "**/api/v1/host/notifications";
+    const stored = await page.evaluate(async () => (await fetch("/api/v1/host/notifications")).json());
+    await page.route(settings, (route) => route.request().method() === "GET"
+      ? route.fulfill({ json: { ...stored, retired: ["smtp", "webhook_format"] } })
+      : route.continue());
     await page.reload();
-    await page.getByRole("heading", { name: "Notifications" }).waitFor();
-    const telegramRow = page.locator("tr", { hasText: "Telegram" }).filter({ has: page.getByRole("button", { name: "Edit Telegram" }) });
-    assert.match(await telegramRow.innerText(), /8 of 19 · Problems, Keys & access/);
-    await page.getByRole("button", { name: "Edit Telegram" }).click();
-    const reopened = page.getByRole("dialog");
-    assert.equal(await reopened.getByLabel("Worker crash or failed start", { exact: true }).isChecked(), true);
-    assert.equal(await reopened.getByLabel("Failed recovery (the revert also failed)", { exact: true }).isChecked(), false);
-    assert.equal(await reopened.getByLabel("Key created", { exact: true }).isChecked(), true);
-    assert.match(await reopened.getByTestId("event-selection-summary").innerText(), /8 of 19 events selected/);
-    // Evidence for the grouped selector: wait out the modal's 0.3 s entrance
-    // and look at the group toggles themselves rather than the top of the form.
-    await reopened.getByRole("heading", { name: "Events for this connector" }).scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(evidenceDir, "notification-events-dialog.png") });
-    // Deliberately empty: select-all then clear both groups, and the summary
-    // says plainly that nothing will be delivered.
-    await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).click();
-    await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).click();
-    await reopened.getByRole("checkbox", { name: "Toggle all Keys & access events" }).click();
-    assert.match(await reopened.getByTestId("event-selection-summary").innerText(), /Nothing selected: this connector will receive no events/);
-    assert.equal(await reopened.getByRole("checkbox", { name: "Toggle all Problems events" }).getAttribute("aria-checked"), "false");
-    const secondSave = page.waitForResponse(
-      (res) => res.url().includes("/api/v1/host/notifications") && res.request().method() === "PATCH"
+    await page.getByText("Email alerts are off").waitFor();
+    await page.getByText("Webhook messages have a new format").waitFor();
+    await page.screenshot({ path: path.join(evidenceDir, "notification-upgrade-notices.png") });
+    await page.unroute(settings);
+    const saved = page.waitForResponse(
+      (res) => res.url().endsWith("/api/v1/host/notifications") && res.request().method() === "PATCH"
     );
-    await page.getByRole("button", { name: "Save notification settings" }).click();
-    assert.equal((await secondSave).status(), 200, "the empty selection was saved");
-    await page.locator(".toast.success").filter({ hasText: "Notification settings saved" }).waitFor();
-    await page.reload();
-    await page.getByRole("heading", { name: "Notifications" }).waitFor();
-    const emptyRow = page.locator("tr", { hasText: "Telegram" }).filter({ has: page.getByRole("button", { name: "Edit Telegram" }) });
-    assert.match(await emptyRow.innerText(), /None selected — receives nothing/);
-    await page.getByRole("heading", { name: "Notifications" }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(evidenceDir, "notification-events-per-connector.png") });
+    await page.getByRole("button", { name: "I don't need email alerts" }).click();
+    assert.equal((await saved).status(), 200);
+    await page.getByText("Email alerts are off").waitFor({ state: "detached" });
   });
 
   let exportedPath;

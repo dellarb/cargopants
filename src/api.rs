@@ -1521,6 +1521,29 @@ async fn patch_host_settings(
 
 // ---------------------------------------------------------------- status, restart, logs
 
+/// A key's creation or revocation in the host log: labels and scope, never the token or its hash.
+fn log_key_event(p: &Platform, event: &'static str, verb: &str, key: &db::KeyRow) {
+    let mut fields = json!({
+        "key_id": key.id,
+        "key_name": key.name,
+        "scope_type": key.scope_type,
+        "app_id": key.app_id,
+        "expires_at": key.expires_at,
+    });
+    if let Some(at) = &key.revoked_at {
+        fields["revoked_at"] = json!(at);
+    }
+    if key.app_permissions & crate::keys::AppPermissions::GRANULAR != 0 {
+        fields["permissions"] = json!(crate::keys::AppPermissions::from_bits(key.app_permissions));
+    }
+    p.hostlog.event(
+        event,
+        crate::logs::Level::Info,
+        format!("key {} ({}) {verb}", key.id, key.name),
+        fields,
+    );
+}
+
 // ---------------------------------------------------------------- notifications (D41)
 
 async fn get_notifications(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
@@ -1546,7 +1569,7 @@ async fn test_notification(
 ) -> Result<Response, ApiError> {
     if body.len() != 1 {
         return Err(ApiError::bad_request(
-            "expected {\"channel\": \"webhook\" | \"telegram\" | \"smtp\"} and nothing else",
+            "expected {\"channel\": \"webhook\" | \"telegram\" | \"email\"} and nothing else",
         ));
     }
     let channel = body
@@ -2508,8 +2531,7 @@ async fn create_key(
     if !inserted {
         return Err(ApiError::app_not_found());
     }
-    // D56: the row is committed; notify with label/scope metadata only.
-    p.notify_key_event(crate::notify::Category::KeyCreated, &row);
+    log_key_event(&p, crate::hostlog::KEY_CREATED, "created", &row);
     let mut v = key_json(&row, &app_scopes, &management, false);
     v["token"] = Value::String(token);
     Ok((StatusCode::CREATED, Json(v)).into_response())
@@ -2638,8 +2660,8 @@ async fn revoke_or_keep(
     key_id: &str,
     replacement: Option<String>,
 ) -> Result<Response, ApiError> {
-    // D56: revoking an already-revoked key is an idempotent no-op and
-    // notifies nothing; only the actual transition does.
+    // D120: revoking an already-revoked key is an idempotent no-op and
+    // logs nothing; only the actual transition does.
     let idc = key_id.to_string();
     let (already_revoked, supplied) =
         p.db.run(move |c| {
@@ -2661,7 +2683,7 @@ async fn revoke_or_keep(
         // `Supplied` is refused above, so this row is never the environment-owned one.
         db::RevokeOutcome::Revoked(k) => {
             if !already_revoked {
-                p.notify_key_event(crate::notify::Category::KeyRevoked, &k);
+                log_key_event(&p, crate::hostlog::KEY_REVOKED, "revoked", &k);
             }
             if let Some(token) = replacement {
                 return Ok(ok(rotated_json(&p, &k.id, token).await?));
@@ -3274,7 +3296,7 @@ async fn create_app_inner(
     } else {
         None
     };
-    let mode_for_notify = mode.clone();
+    let logged_mode = mode.clone();
     let (idc, mgmt) = (id.clone(), p.cfg.management_host.clone());
     let inserted =
         p.db.run(move |c| {
@@ -3324,19 +3346,11 @@ async fn create_app_inner(
         .load_app_json(&id)
         .await?
         .ok_or_else(|| ApiError::internal("created app vanished", id.as_str()))?;
-    // D56: creation committed and routes reloaded; notify once (the new
-    // app has no prior `PLATFORM_NOTIFY` row, so the toggle defaults on).
-    p.notify_app_event(
-        &id,
-        crate::notify::Category::AppCreated,
-        "app created",
-        json!({"mode": mode_for_notify, "imported": false}),
-    );
     p.hostlog.event(
         crate::hostlog::APP_CREATED,
         crate::logs::Level::Info,
         format!("{id}: app created"),
-        json!({"app_id": id, "mode": mode_for_notify}),
+        json!({"app_id": id, "mode": logged_mode}),
     );
     if let Some(email) = human_email {
         v["superuser"] = json!({"email": email, "created": true});
@@ -3558,8 +3572,8 @@ fn hostname_op_error(e: db::HostnameOpError) -> ApiError {
 
 /// Run one hostname change as a detached task (a dropped client cannot cancel it half
 /// way), swap the routing table, and answer with the app. The operation
-/// reports whether anything actually changed (D56: an idempotent re-add
-/// or re-primary is a no-op and notifies nothing).
+/// reports whether anything actually changed (D120: an idempotent re-add
+/// or re-primary is a no-op and logs nothing).
 async fn hostname_change<F>(
     p: Arc<Platform>,
     id: String,
@@ -3581,6 +3595,21 @@ where
     .map_err(|e| ApiError::internal("hostname task", e))?
 }
 
+/// D134: a change to an app's hostnames or variables, in the host log. Names only, never a value.
+fn log_app_updated(p: &Platform, id: &str, mut fields: Value) {
+    fields["app_id"] = json!(id);
+    let what = fields["change"]
+        .as_str()
+        .unwrap_or_default()
+        .replace('_', " ");
+    p.hostlog.event(
+        crate::hostlog::APP_UPDATED,
+        crate::logs::Level::Info,
+        format!("{id}: app updated ({what})"),
+        fields,
+    );
+}
+
 async fn add_hostname(
     State(p): State<Arc<Platform>>,
     Extension(caller): Extension<Caller>,
@@ -3597,10 +3626,9 @@ async fn add_hostname(
     })
     .await?;
     if changed {
-        p.notify_app_event(
+        log_app_updated(
+            &p,
             &id,
-            crate::notify::Category::AppUpdated,
-            "app updated",
             json!({"change": "hostname_added", "hostname": host}),
         );
     }
@@ -3629,10 +3657,9 @@ async fn remove_hostname(
     })
     .await?;
     if changed {
-        p.notify_app_event(
+        log_app_updated(
+            &p,
             &id,
-            crate::notify::Category::AppUpdated,
-            "app updated",
             json!({"change": "hostname_removed", "hostname": host}),
         );
     }
@@ -3656,10 +3683,9 @@ async fn set_primary_hostname(
     })
     .await?;
     if changed {
-        p.notify_app_event(
+        log_app_updated(
+            &p,
             &id,
-            crate::notify::Category::AppUpdated,
-            "app updated",
             json!({"change": "primary_hostname_changed", "hostname": host}),
         );
     }
@@ -4206,10 +4232,10 @@ async fn apply_app_variables(
                     db::VarOp::Delete => old(&c.name).is_some_and(|v| v != "unlimited"),
                 }
         });
-        // D56: which entries really change, by name only (never a value,
+        // D120: which entries really change, by name only (never a value,
         // secret or otherwise). A set to the current plain value —
         // including a reserved setting's effective default — and a
-        // delete of an absent name are no-ops and notify nothing. A
+        // delete of an absent name are no-ops and log nothing. A
         // secret set always counts: sealed values cannot be compared
         // without decrypting them, and the name alone leaks nothing.
         let effective_default = |name: &str| -> Option<String> {
@@ -4263,14 +4289,13 @@ async fn apply_app_variables(
     {
         p.sample_storage(&id, "allowance_change").await;
     }
-    // D56: the variables committed (a later restart failure still leaves
+    // D134: the variables committed (a later restart failure still leaves
     // them saved, which the response says with `committed: true`). Only
-    // names are reported — a secret variable's name, never its value.
+    // names are logged — a secret variable's name, never its value.
     if !changed_names.is_empty() {
-        p.notify_app_event(
+        log_app_updated(
+            &p,
             &id,
-            crate::notify::Category::AppUpdated,
-            "app updated",
             json!({"change": "variables", "variables": changed_names}),
         );
     }

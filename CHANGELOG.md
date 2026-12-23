@@ -7,7 +7,20 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D133)
+## V1 candidate (decisions D1–D134)
+
+- **Simpler notifications (D134).** You now get one short, plain message for every real problem, on
+  every channel you set up: a crash or failed start, a failed deployment, a limit reached, low disk
+  space, a failed or skipped backup, or a missed scheduled job. There are no event lists, templates or
+  presets. Email needs only recipients and uses the server's host mail account. Changes to an app's
+  variables and hostnames now appear in the host log. **When upgrading:**
+  - Email alerts stop until you set up **Host → Email** and enter the recipients again under
+    **Notifications**. The old alert mail server settings are not used.
+  - Webhook and Telegram details are kept, and now receive every alert, also ones you had not selected.
+  - A webhook with a body template or the ntfy preset now receives standard JSON. For ntfy, add the
+    three headers shown in [operations](docs/operations.md#alerts-d134).
+  - A custom Telegram API address is no longer supported. The API fields `events`, `smtp`, `preset`,
+    `body_template` and `api_base` are refused as unknown.
 
 - **Backups of large apps (D133).** The 3 GiB total and 1 GiB per-file limits are gone for backups
   the platform makes; free disk space and a 10-minute limit remain, and the file limit rises from

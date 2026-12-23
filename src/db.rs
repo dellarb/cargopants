@@ -2073,7 +2073,7 @@ fn live_app(tx: &Transaction, app_id: &str) -> Result<AppRow, HostnameOpError> {
 
 /// Add one custom name (already normalised). Idempotent for a name the app
 /// already has; the result reports whether a row was actually inserted
-/// (D56: an idempotent re-add is a no-op and notifies nothing).
+/// (D120: an idempotent re-add is a no-op and logs nothing).
 pub fn add_hostname(
     c: &mut Connection,
     app_id: &str,
@@ -2156,7 +2156,7 @@ pub fn remove_hostname(
 
 /// Make one of the app's own names primary: a single row update, nothing
 /// else moves. The result reports whether the primary actually changed
-/// (D56: re-making the current primary primary is a no-op).
+/// (D120: re-making the current primary primary is a no-op).
 pub fn set_primary_hostname(
     c: &mut Connection,
     app_id: &str,

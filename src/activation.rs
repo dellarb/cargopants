@@ -912,7 +912,7 @@ impl Platform {
             Event::ActivationFailed,
             Level::Error,
             format!("activation of {version} failed: {outcome}"),
-            json!({"version": version, "outcome": outcome, "attempt_id": attempt_id}),
+            json!({"version": version, "outcome": outcome, "attempt_id": attempt_id, "stage": record["errors"][0]["stage"]}),
         );
         let state = self.state_of(id).await.unwrap_or(Value::Null);
         Err(ApiError::new(

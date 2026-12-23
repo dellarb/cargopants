@@ -39,6 +39,7 @@ pub const KEY_ROTATED: &str = "host.key_rotated";
 pub const KEY_REVOKED: &str = "host.key_revoked";
 pub const SETTINGS_CHANGED: &str = "host.settings_changed";
 pub const APP_CREATED: &str = "host.app_created";
+pub const APP_UPDATED: &str = "host.app_updated";
 pub const APP_DELETED: &str = "host.app_deleted";
 pub const APP_LOGS_CLEARED: &str = "host.app_logs_cleared";
 pub const LOGS_CLEARED: &str = "host.logs_cleared";
@@ -46,7 +47,7 @@ pub const STORAGE_SCAN: &str = "host.storage_scan";
 pub const STORAGE_FLOOR_CROSSED: &str = "host.storage_floor_crossed";
 
 /// Every name the host log can carry (D120 documents each; a test holds the two together).
-pub const EVENTS: [&str; 30] = [
+pub const EVENTS: [&str; 31] = [
     STARTED,
     STOPPING,
     STOPPED,
@@ -58,6 +59,7 @@ pub const EVENTS: [&str; 30] = [
     KEY_REVOKED,
     SETTINGS_CHANGED,
     APP_CREATED,
+    APP_UPDATED,
     APP_DELETED,
     APP_LOGS_CLEARED,
     LOGS_CLEARED,

@@ -54,7 +54,7 @@ SHARDS = {
         "GatewayCapacityAndEviction",
     ]),
     "notifications-delivery": ("test_notifications", ["Notifications.test_delivery_cooldown_toggle_failure_isolation_and_no_leaks"]),
-    "notifications-rest": ("test_notifications", ["Notifications.test_granular_kinds_reach_loopback_webhook"]),
+    "notifications-rest": ("test_notifications", ["Notifications.test_routine_events_and_changes_are_logged_and_not_sent"]),
     "phase3-eviction": ("test_phase3", ["LifecycleAndResources.test_eviction_modes_durability_restart_and_resources"]),
     "phase3-rest": ("test_phase3", [
         "DashboardPolicy",

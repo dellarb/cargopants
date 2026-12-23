@@ -464,15 +464,14 @@ class LocalBackups(unittest.TestCase):
             alerts = CaptureHTTP()
             self.addCleanup(alerts.close)
             self.assertEqual(gw.api("PATCH", "/api/v1/host/notifications", {
-                "events": ["backup_failed"], "webhook": {"url": f"http://127.0.0.1:{alerts.port}/hook",
-                    "preset": "custom", "body_template": ""}})[0], 200)
+                "webhook": {"url": f"http://127.0.0.1:{alerts.port}/hook"}})[0], 200)
             config.rename(remote / "offline")
             self.assertEqual(gw.upload("notes", self.release("3.0.0"))[0], 201)
             s, _, failure = gw.activate("notes", "3.0.0")
             self.assertEqual(s, 422, failure)
             self.assertEqual(failure["error"]["details"]["active_version"], "2.0.0")
             self.assertEqual(gw.host(HOST)[0], 200)
-            wait_for(lambda: any('"type":"backup_failed"' in c["body"] for c in alerts.captured),
+            wait_for(lambda: any('"event":"app.backup_failed"' in c["body"] for c in alerts.captured),
                      what="backup failure webhook")
             self.assertEqual(gw.api("POST", history, {})[0], 500)
             self.assertEqual(gw.api("POST", run)[2]["last_result"], "failed")

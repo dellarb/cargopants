@@ -276,8 +276,6 @@ pub async fn build(
         .pool_max_idle_per_host(0)
         .retry(reqwest::retry::never())
         .build()?;
-    let notify_transport: Arc<dyn crate::notify::Transport> =
-        Arc::new(crate::notify::RealTransport::new()?);
     let unknown_hosts = crate::platform::UnknownHosts::new(&host, &cfg.management_host);
     let logs = Arc::new(crate::logs::LogStore::new(
         apps_root,
@@ -293,6 +291,16 @@ pub async fn build(
         .context("creating the host log directory")?,
     );
     let mail = crate::mail::Mail::new(db.clone(), crypto.clone(), logs.clone());
+    let notify_transport: Arc<dyn crate::notify::Transport> =
+        Arc::new(crate::notify::RealTransport::new(mail.clone())?);
+    if db
+        .with(|c| crate::notify::load_config(c, &crypto))
+        .is_ok_and(|n| n.retired.contains(&crate::notify::Retired::Smtp))
+    {
+        eprintln!(
+            "notifications: email alerts are OFF: this version sends them through host mail. Set up host mail, then enter the recipients under Notifications"
+        );
+    }
     let nofile = crate::platform::raise_nofile();
     let p = Arc::new(Platform {
         isolation,

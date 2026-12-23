@@ -233,4 +233,22 @@ switching off disables them. Apps never hold the upstream credential: they send 
 forwards each message synchronously from that From address. Nothing is queued: while the upstream
 is down, apps' sends fail visibly. No port is published and no Compose change is needed. For an
 upstream with a private CA, mount the bundle and set `SSL_CERT_FILE` to it for the gateway container.
-Notification email trusts the same certificates (D125).
+
+## Alerts (D134)
+
+In **Host → Notifications**, set up a webhook, Telegram, email, or any of the three. Each receives
+every alert: a crash or failed start, a failed deployment, a limit reached, low disk space, a failed
+or skipped backup, and a missed or failed scheduled job. Press **Test** after saving. To silence one
+app, switch off **Notifications** in its settings.
+
+- **Email** needs only recipients. It is sent through the managed mail account above.
+- **Slack, Mattermost and similar chat webhooks** show the `text` field, so their incoming-webhook URL
+  works as it is.
+- **ntfy**: use the topic URL (`https://ntfy.sh/<topic>`) and add these headers, which tell ntfy to
+  build its message from the JSON:
+
+  ```
+  X-Template: yes
+  X-Title: {{.title}}
+  X-Message: {{.message}}
+  ```

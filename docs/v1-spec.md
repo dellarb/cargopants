@@ -437,37 +437,18 @@ GET    /api/v1/apps/{id}/logs
   - Validate a restore on a separate clean install and on vanilla PocketBase.
     Full clones retain authentication state. Per-app archives (D59, D80) are not a host
     backup. Each holds one app, either locally or in the selected repository.
-- **Notifications:** host-level, through three channels (D41):
-  - a webhook (custom URL, headers and payload, plus a built-in ntfy
-    template)
-  - Telegram (bot token and chat ID), formatted for readability (D73)
-  - SMTP
-
-  Events are resource breach, failed activation, crash, recovery failure and
-  low host storage, plus opt-in granular kinds (D56): worker
-  start/stop/restart with the lifecycle reason, routine scheduled wakes
-  (independent of late/missed/failed wakes, and never proof a PocketBase
-  job ran), app created/updated/deployed/deleted, and platform-key
-  created/revoked. Each connector (webhook, Telegram, SMTP) chooses its own
-  subset of these kinds and delivers only those; the same flat list is
-  never split into routing rules, and a group is only a selection shortcut
-  in the dashboard (D57). A connector with no list of its own keeps the
-  legacy host-wide selection as a fallback, so existing setups and API
-  clients keep working; an explicitly empty selection means the connector
-  receives nothing. There is a per-app toggle that defaults to on; granular
-  kinds default off.
-  - Delivery has bounded timeouts, test buttons, dedup/cooldown and failure
-    logging.
-  - Reliability (D48) uses bounded retries for failed connections and
-    transient responses including HTTP 429 and 5xx. A webhook may already
-    have acted before responding, so duplicates are possible. Timeouts
-    and ambiguous SMTP acceptance are never retried. Delivered, dropped
-    and finally failed counts are visible without payloads or destinations.
-    SMTP messages
-    carry a `Date`, a per-delivery-stable `Message-ID` and UTF-8 content.
-  - No persistent queue or provider framework.
-  - Credentials are protected and templating is safe (no shell). There are no
-    recursive failure notifications, and delivery concurrency is bounded.
+- **Notifications:** host-level alerts for a fixed list of problems (D134): an app
+  that crashed or failed to start, a failed deployment, a memory or storage limit
+  reached, low host disk space, a failed or skipped backup, and a scheduled job
+  that was missed or put at risk. Routine events are only logged.
+  - Three channels, each receiving every alert as the same title, sentence and
+    time: a webhook (URL and optional headers), Telegram (bot token and chat ID)
+    and email (recipients only, sent through host mail, D108).
+  - A per-app toggle, on by default, and a test button per channel.
+  - Delivery has bounded timeouts, retries and concurrency, a repeat cooldown,
+    failure logging and counters (D41, D48). A webhook or email can arrive twice.
+  - No persistent queue, provider framework, templates or recursive failure
+    notifications. Credentials are sealed and never shown.
 - **Dashboard** runs on the same management API: host login; app list,
   status and resources; create; scoped keys; variables with secrets masked;
   platform settings; release upload/list/activate/delete;

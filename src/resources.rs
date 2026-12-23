@@ -421,10 +421,11 @@ impl Platform {
                 json!({"free_bytes": free, "floor_bytes": floor}),
             );
             // D41: the host low-storage kind (no app; toggles do not apply).
-            if let Some(n) = crate::notify::Notification::host(
+            if let Some(n) = crate::notify::Notification::from_event(
+                None,
                 Event::StorageFloorCrossed,
-                &format!("free space {free} bytes is below the floor of {floor} bytes"),
-                json!({"free_bytes": free, "floor_bytes": floor}),
+                "",
+                &json!({"free_bytes": free, "floor_bytes": floor}),
             ) {
                 self.notify.enqueue(n);
             }

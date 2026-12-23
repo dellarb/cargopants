@@ -512,7 +512,7 @@
           "notifications"
         ],
         "operationId": "getNotificationSettings",
-        "summary": "Read notification channels and event selection (credentials masked).",
+        "summary": "Read notification channels (credentials masked).",
         "x-status": "implemented",
         "x-phase": 6,
         "x-scopes": [
@@ -622,7 +622,7 @@
                     "enum": [
                       "webhook",
                       "telegram",
-                      "smtp"
+                      "email"
                     ]
                   }
                 }
@@ -2299,7 +2299,7 @@
         ],
         "operationId": "updateVariables",
         "summary": "Atomic bulk update; restarts a running app at most once (D11).",
-        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. The worker is also told its primary public\nURL, `PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),\nread at each start (a primary change restarts nothing); that name is\nlauncher-controlled in any spelling, so setting it is\n`422 reserved_variable`. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` for existing unset apps; new apps use the\nhost default from D109, factory `off`; `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off` for\nexisting unset apps; new apps use the host default from D109, factory\n`on`: public internet and the container's DNS resolvers\nonly; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds\nRFC 1918 and IPv6 unique-local destinations, and only ever while\n`PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes\nfrom 64 MiB to 1 TiB or `unlimited`, default; reactive termination\nplus a kernel backstop, D37). A change to `PLATFORM_EGRESS`,\n`PLATFORM_LAN_EGRESS` or `PLATFORM_MEMORY_LIMIT` restarts a running\nworker once, like an ordinary variable. LAN egress is subordinate to\negress: `PLATFORM_LAN_EGRESS=on` with `PLATFORM_EGRESS=off` stores the\ngrant but allows no connection, and revoking `PLATFORM_EGRESS`\noverrides it. Both settings are per app and host-key only, so an app\nkey can never grant itself LAN access (`403 reserved_variable`).\nRevoking LAN access restarts the worker, which drops its established\nconnections, and every later connect is decided by the new policy. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` answers `422\nunsupported_setting` until its phase, and\nany other `PLATFORM_` name `422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
+        "description": "Ordinary variables (secrets decrypted) are the only variables in the\nworker environment (I8), beside the launcher's own: among them the\napp's directories `PLATFORM_APP_PUBLIC_DIR`,\n`PLATFORM_APP_RELEASE_DIR`, `PLATFORM_APP_DATA_DIR` and\n`PLATFORM_APP_HOOKS_DIR` (D44), which, like every `PLATFORM_` name,\nno variable can set. The worker is also told its primary public\nURL, `PUBLIC_URL_PRIMARY` = `https://<primary hostname>` (D72),\nread at each start (a primary change restarts nothing); that name is\nlauncher-controlled in any spelling, so setting it is\n`422 reserved_variable`. After commit, if an ordinary variable\nchanged and the app has a running worker, it restarts once with the\nsame release through the activation path (maintenance, drain, stop,\nstart, readiness): `restart.outcome` is `restarted`. Platform\nsettings apply without a restart (`not_needed`), and a stopped app\nstays stopped (`dormant`). If the restart fails, the settings stay\ncommitted and the answer is `422 restart_failed` with\n`details.committed: true`, `details.variables` (redacted) and\n`details.errors`; the worker stays stopped with `health:\nstart_failed`. Deleting a variable the active release lists in\n`required_variables` is `422 required_variable`. App keys may not write `PLATFORM_*` names\n(`403 reserved_variable`). Host keys may write the supported\nsettings `PLATFORM_MODE`,\n`PLATFORM_IDLE_TIMEOUT` (seconds, 1-86400, default 300),\n`PLATFORM_EXEC_TIMEOUT` (seconds, 1-600, default 30, D30),\n`PLATFORM_ADMIN_UI` (`off` for existing unset apps; new apps use the\nhost default from D109, factory `off`; `on`, or a comma-separated\nIP/CIDR allow-list; D29), `PLATFORM_STORAGE_ALLOWANCE` (bytes ≥\n1 MiB or `unlimited`, default; D32), `PLATFORM_EGRESS` (`off` for\nexisting unset apps; new apps use the host default from D109, factory\n`on`: public internet and the container's DNS resolvers\nonly; D35), `PLATFORM_LAN_EGRESS` (`off`, default, or `on`: adds\nRFC 1918 and IPv6 unique-local destinations, and only ever while\n`PLATFORM_EGRESS` is `on`; D66) and `PLATFORM_MEMORY_LIMIT` (bytes\nfrom 64 MiB to 1 TiB or `unlimited`, default; reactive termination\nplus a kernel backstop, D37). A change to `PLATFORM_EGRESS`,\n`PLATFORM_LAN_EGRESS` or `PLATFORM_MEMORY_LIMIT` restarts a running\nworker once, like an ordinary variable. LAN egress is subordinate to\negress: `PLATFORM_LAN_EGRESS=on` with `PLATFORM_EGRESS=off` stores the\ngrant but allows no connection, and revoking `PLATFORM_EGRESS`\noverrides it. Both settings are per app and host-key only, so an app\nkey can never grant itself LAN access (`403 reserved_variable`).\nRevoking LAN access restarts the worker, which drops its established\nconnections, and every later connect is decided by the new policy. An IP/CIDR `PLATFORM_ADMIN_UI`\nsees the client address as D28 defines it: without a trusted\nproxy that is the proxy's own address, so it cannot tell clients\napart. The worker itself is told the same resolved address through\nthe gateway-owned channel (D43), so PocketBase's own per-client\nhandling and logging use it too. Mapped IPv4 addresses use their\neffective IPv4 prefix.\nWith `on`, native superuser authentication governs access from\nevery client that can reach the hostname. Changing the mode to\n`disabled` drains ordinary requests\nfor up to 5 s inside `maintenance` and stops the worker\n(`restart.outcome: stopped`). `PLATFORM_NOTIFY` (`on` or `off`) switches\nthis app's alerts (D41). Any other `PLATFORM_` name is\n`422 reserved_variable`. Deleting a\nplatform setting resets it to its default. A name controlled by the\nlauncher (D11) is `422 reserved_variable`. Platform settings cannot\nbe secret. The whole patch is validated first and committed in one\ntransaction. App-key writes revalidate the key's app binding, expiry\nand revocation in that transaction. The patch and any required restart\ncontinue if the client disconnects after the request is accepted.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -9050,23 +9050,15 @@
       "NotificationSettings": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Host notification channels, event selection and per-channel settings\n(D41, granular kinds D56, per-connector selections D57). Credentials\n(`webhook.headers`, `telegram.bot_token`, `smtp.password`) are\nwrite-only and masked as null on read when set. The original five\nkinds keep their meaning; the granular kinds are opt-in and default\noff (absent from a stored selection). Each connector carries its own\n`events` list and delivers only those kinds; a null list means the\nconnector inherits the legacy top-level `events` as a compatibility\nfallback, while an explicitly empty list (`[]`) means it is sent\nnothing — never \"everything\". The top-level `events` therefore stays\nthe fallback for an existing setup and for an API client that still\nwrites only that field; it never overrides a connector that has its\nown list. A routine scheduled start is reported only as\n`scheduled_wake`, never also as `worker_started`, and it does not\nconfirm a PocketBase job ran. Payloads carry a stable `event` type,\nthe kind as `type`, and compact allowlisted fields per kind\n(worker/version/reason data, app mode or changed names, key\nlabel/scope/id metadata — never key values or hashes, variable\nvalues, auth material, DB records or raw logs). There is no\n`key_rotated` kind: no first-class platform-key rotation operation\nexists, so none is faked. For `app_deleted` the app's\n`PLATFORM_NOTIFY` decision is captured before its row is removed.\nThe dashboard groups the kinds for selection only; groups are never\nstored, so a group is just a shortcut over the same flat list.\nPATCH validation and storage are unchanged otherwise.\nPATCH merges with the stored settings: an absent top-level key or\nchannel field keeps its value; a null channel deletes that channel;\nan absent or null credential keeps the stored credential (so a read\nbody can be patched back unchanged); an empty credential string is\nrejected. Whole settings are stored sealed (D41) and validated as\none unit before commit.\n\nA read also carries `delivery`, a bounded, payload-free summary of\nin-memory delivery health (D48). It is counters only — never a\nmessage, address, URL or credential — and is ignored on PATCH.\n",
+        "description": "Where this host sends its alerts (D41, D134). Every channel that is set up receives\nevery alert, in the same words. The list of alerts is fixed: an app that crashed or\nfailed to start, a failed deployment, a memory or storage limit reached, low disk space,\na failed or skipped backup, and a scheduled job that was missed or put at risk. Routine\nstarts, stops and deployments, late wakes, and changes to apps and keys are only logged\n(`GET /api/v1/host/logs`). An app's own alerts can be switched off with its\n`PLATFORM_NOTIFY` variable. The same alert is sent at most once in ten minutes per\nchannel.\n\nCredentials (`webhook.headers`, `telegram.bot_token`) are write-only and read as null.\nPATCH merges with the stored settings: an absent channel or field keeps its value, a\nnull channel removes that channel, and an absent or null credential keeps the stored\none, so a read body can be sent back unchanged. The merged settings are validated as\none unit and stored sealed. `delivery` and `retired` are read-only and ignored on PATCH.\n",
         "properties": {
-          "events": {
-            "type": "array",
-            "uniqueItems": true,
-            "maxItems": 18,
-            "description": "Legacy host-wide selection (D41/D56). D57 keeps it as the compatibility fallback for a connector whose own `events` is null, so existing setups and existing API clients keep working; it is ignored by a connector that has its own list. Empty subscribes to nothing.",
-            "items": {
-              "$ref": "#/components/schemas/NotificationEventKind"
-            }
-          },
           "webhook": {
             "type": [
               "object",
               "null"
             ],
             "additionalProperties": false,
+            "description": "One JSON POST per alert: `event` (the event name, `test` for a test), `app` (null for\nan alert about the host), `time` (RFC 3339, UTC), `title`, `message`, and `text` (the\ntitle, message and time as plain text, which chat webhooks such as Slack display).\n",
             "required": [
               "url"
             ],
@@ -9075,7 +9067,7 @@
                 "type": "string",
                 "format": "uri",
                 "maxLength": 2048,
-                "description": "http is accepted only for loopback hosts; otherwise https. Userinfo and fragments are rejected."
+                "description": "https, or http to a loopback host only. Userinfo and fragments are rejected."
               },
               "headers": {
                 "type": [
@@ -9087,32 +9079,7 @@
                 },
                 "writeOnly": true,
                 "maxProperties": 32,
-                "description": "Custom headers (may carry auth; treated as a credential). Null/absent on PATCH keeps them; an empty object clears them."
-              },
-              "body_template": {
-                "type": "string",
-                "maxLength": 8192,
-                "description": "Custom-preset body with {{event}}, {{type}}, {{category}}, {{app}}, {{message}} and {{time}} placeholders, substituted with JSON-escaped values ({{type}} is the subscribed kind). Empty uses a structured JSON payload. Must be empty for the ntfy preset."
-              },
-              "preset": {
-                "type": "string",
-                "enum": [
-                  "custom",
-                  "ntfy"
-                ],
-                "default": "custom"
-              },
-              "events": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "uniqueItems": true,
-                "maxItems": 18,
-                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
-                "items": {
-                  "$ref": "#/components/schemas/NotificationEventKind"
-                }
+                "description": "Extra headers, for example a secret the receiver checks. Null or absent on PATCH keeps them; an empty object clears them."
               }
             }
           },
@@ -9122,7 +9089,6 @@
               "null"
             ],
             "additionalProperties": false,
-            "description": "Messages are formatted (HTML) for readability; see D73.",
             "required": [
               "chat_id"
             ],
@@ -9138,65 +9104,20 @@
               "chat_id": {
                 "type": "string",
                 "maxLength": 64
-              },
-              "api_base": {
-                "type": "string",
-                "format": "uri",
-                "maxLength": 512,
-                "description": "Bot API base; defaults to https://api.telegram.org. http is accepted only for loopback hosts (local Bot API server or test mock)."
-              },
-              "events": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "uniqueItems": true,
-                "maxItems": 18,
-                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
-                "items": {
-                  "$ref": "#/components/schemas/NotificationEventKind"
-                }
               }
             }
           },
-          "smtp": {
+          "email": {
             "type": [
               "object",
               "null"
             ],
             "additionalProperties": false,
+            "description": "Sent through host mail (`/api/v1/host/mail`), which must be set up first; otherwise PATCH answers `422 validation_failed`.",
             "required": [
-              "host",
-              "from",
               "to"
             ],
             "properties": {
-              "host": {
-                "type": "string",
-                "maxLength": 253
-              },
-              "port": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 65535,
-                "default": 587
-              },
-              "username": {
-                "type": "string",
-                "maxLength": 254
-              },
-              "password": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "writeOnly": true,
-                "maxLength": 512
-              },
-              "from": {
-                "type": "string",
-                "maxLength": 254
-              },
               "to": {
                 "type": "array",
                 "minItems": 1,
@@ -9205,62 +9126,28 @@
                   "type": "string",
                   "maxLength": 254
                 }
-              },
-              "tls": {
-                "type": "string",
-                "enum": [
-                  "starttls",
-                  "tls",
-                  "none"
-                ],
-                "default": "starttls",
-                "description": "starttls/tls encrypt and (for starttls) fail closed when not advertised. none sends in cleartext - LAN relays only."
-              },
-              "events": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "uniqueItems": true,
-                "maxItems": 18,
-                "description": "This connector's own selection (D57): exactly these kinds are delivered to it. An empty array means it receives nothing; null (or absent) keeps the legacy top-level `events` fallback.",
-                "items": {
-                  "$ref": "#/components/schemas/NotificationEventKind"
-                }
               }
+            }
+          },
+          "retired": {
+            "type": "array",
+            "readOnly": true,
+            "uniqueItems": true,
+            "description": "Settings from a version before D134 that no longer apply, reported until that channel is saved again or removed. `smtp`: alerts had a mail server of their own; email alerts are off until host mail is set up and recipients are entered. `webhook_format`: the webhook used a body template or the ntfy preset; it now receives the standard JSON.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "smtp",
+                "webhook_format"
+              ]
             }
           },
           "delivery": {
             "$ref": "#/components/schemas/NotificationDelivery",
             "readOnly": true,
-            "description": "Read-only delivery health (D48). Present on read responses; ignored on PATCH."
+            "description": "Read-only delivery health (D48)."
           }
         }
-      },
-      "NotificationEventKind": {
-        "type": "string",
-        "description": "One subscribable notification kind (D41/D56). The five original kinds are `resource_breach`, `activation_failed`, `crash`, `recovery_failed` and `low_storage`; the granular kinds are opt-in. `crash` covers worker crashes and failed starts. `worker_started`/`worker_stopped` carry the D55 `reason`; `worker_restarted` is a successful explicit restart; `scheduled_wake` is a routine scheduled start (reported instead of `worker_started` for that transition), independent of `scheduled_wake_late`, `scheduled_wake_missed` and `scheduled_wake_failed`. `app_created`/`app_updated`/`app_deployed`/`app_deleted` cover successful app creation, variable/setting/hostname updates, activation and deletion. `backup_failed` reports a failed deploy backup or a scheduled or manual backup that failed or was skipped (D91). `key_created`/`key_revoked` cover the first-class platform-key operations (there is no key-rotation operation and no `key_rotated` kind). No-ops notify nothing.",
-        "enum": [
-          "resource_breach",
-          "activation_failed",
-          "crash",
-          "recovery_failed",
-          "low_storage",
-          "worker_started",
-          "worker_stopped",
-          "worker_restarted",
-          "scheduled_wake",
-          "scheduled_wake_late",
-          "scheduled_wake_missed",
-          "scheduled_wake_failed",
-          "app_created",
-          "app_updated",
-          "app_deployed",
-          "app_deleted",
-          "key_created",
-          "key_revoked",
-          "backup_failed"
-        ]
       },
       "NotificationDelivery": {
         "type": "object",

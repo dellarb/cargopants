@@ -109,6 +109,23 @@ impl Mail {
         }
     }
 
+    /// Whether the host has an upstream account.
+    pub fn configured(&self) -> bool {
+        self.shared.upstream.read().expect("mail").is_some()
+    }
+
+    /// Send a plain-text message from the host's own address (D134). `None`: no account is set up.
+    pub async fn send_text(
+        &self,
+        to: Vec<String>,
+        subject: &str,
+        body: String,
+        id: &str,
+    ) -> Option<Result<(), SendError>> {
+        let up = self.shared.upstream.read().expect("mail").clone()?;
+        Some(send_text(up, to, subject, body, id).await)
+    }
+
     fn listen(&self) -> std::io::Result<()> {
         let mut started = self.started.lock().expect("mail");
         if *started {
@@ -521,6 +538,40 @@ pub fn send_upstream(
     }
 }
 
+/// One plain-text message to `to`. `id` becomes the `Message-ID`, so a repeat can be recognised.
+async fn send_text(
+    up: Arc<Upstream>,
+    to: Vec<String>,
+    subject: &str,
+    body: String,
+    id: &str,
+) -> Result<(), SendError> {
+    use lettre::message::{
+        Mailbox,
+        header::{ContentType, MIME_VERSION_1_0},
+    };
+    let invalid = |_| SendError::Permanent("a mail address is invalid".into());
+    let mailbox = |a: &str| a.parse().map(|a| Mailbox::new(None, a)).map_err(invalid);
+    let domain = up.from.rsplit('@').next().unwrap_or("localhost");
+    let mut message = lettre::Message::builder()
+        .from(mailbox(&up.from)?)
+        .subject(subject)
+        .date_now()
+        .message_id(Some(format!("<{id}@{domain}>")))
+        .header(MIME_VERSION_1_0)
+        .header(ContentType::TEXT_PLAIN);
+    for a in &to {
+        message = message.to(mailbox(a)?);
+    }
+    let message = message
+        .body(body)
+        .map_err(|_| SendError::Permanent("the message could not be built".into()))?
+        .formatted();
+    tokio::task::spawn_blocking(move || send_upstream(&up, &up.from, &to, &message))
+        .await
+        .unwrap_or_else(|_| Err(SendError::Permanent("the mail task failed".into())))
+}
+
 /// The error and its sources, joined. Holds no credentials: lettre never puts them in errors.
 fn error_chain(e: &dyn std::error::Error) -> String {
     let mut out = e.to_string();
@@ -680,21 +731,14 @@ pub async fn test_host(p: &Arc<Platform>, to: &str) -> Result<Value, ApiError> {
         .expect("mail")
         .clone()
         .ok_or_else(not_configured)?;
-    let date = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc2822)
-        .unwrap_or_default();
-    let message = format!(
-        "From: <{from}>\r\nTo: <{to}>\r\nSubject: Test email\r\nDate: {date}\r\nMessage-ID: <{id}@{domain}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThis test message confirms that host mail can reach its upstream mail server.\r\n",
-        from = cfg.from,
-        domain = cfg.from.rsplit('@').next().unwrap_or("localhost"),
-        id = crypto::random_hex::<12>(),
-    );
-    let rcpt = vec![to];
-    let result = tokio::task::spawn_blocking(move || {
-        send_upstream(&cfg, &cfg.from, &rcpt, message.as_bytes())
-    })
-    .await
-    .map_err(|e| ApiError::internal("mail test task", e))?;
+    let result = send_text(
+        cfg,
+        vec![to],
+        "Test email",
+        "This test message confirms that host mail can reach its upstream mail server.".into(),
+        &crypto::random_hex::<12>(),
+    )
+    .await;
     match result {
         Ok(()) => Ok(json!({"sent": true})),
         Err(e) => Err(ApiError::new(

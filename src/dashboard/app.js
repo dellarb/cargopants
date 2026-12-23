@@ -3743,7 +3743,7 @@
     PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "admin", hint: "Whether PocketBase's own admin answers on the app's address.", more: "Off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart. The host can always open it from this dashboard.", reset: "off" },
     PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "The most disk the app may use, in bytes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
     PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "The most memory the app may use, in bytes.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
-    PLATFORM_NOTIFY: { label: "Event notifications", kind: "switch", hint: "Sends this app's events to the host's notification channels.", more: "On (default) delivers this app's subscribed event notifications to the host channels; off suppresses them for this app only. Host-wide events (low storage) still apply. No restart.", reset: "on" },
+    PLATFORM_NOTIFY: { label: "Notifications", kind: "switch", hint: "Sends an alert when something goes wrong with this app.", more: "On (default) sends this app's alerts to the channels on the Host page. Off silences this app only. No restart.", reset: "on" },
   };
 
   async function renderVariablesTab(app, slot, alertSlot) {
@@ -4457,184 +4457,69 @@
     fetchLogs(false);
   }
 
-  /* ---------- Host notifications card (D41, per-connector D57) ---------- */
+  /* ---------- Host notifications card (D41, D134) ---------- */
 
-  /* The exact event kinds, grouped for selection only (D57). A group is a
-   * dashboard shortcut over the same flat list: only the selected kinds are
-   * persisted, never a group or a rule, and every kind appears exactly once. */
-  var NOTIFICATION_GROUPS = [
-    {
-      key: "problems",
-      title: "Problems",
-      hint: "Crashes, failed deployments and failed recoveries, plus scheduled wakes that came up late, missed their minute or failed to start. A crash already combines a worker crash and a failed start.",
-    },
-    {
-      key: "capacity",
-      title: "Host & capacity",
-      hint: "Low disk space on the host and per-app resource or storage limits. Low disk is host-wide and has no app.",
-    },
-    {
-      key: "worker",
-      title: "Worker lifecycle",
-      hint: "Every start, stop and restart, with the lifecycle reason in the message.",
-    },
-    {
-      key: "schedules",
-      title: "Schedules",
-      hint: "Routine scheduled wakes: the platform started or kept a worker for scheduled jobs. It does not confirm a PocketBase job ran.",
-    },
-    {
-      key: "apps",
-      title: "Apps & releases",
-      hint: "Successful app creation, updates, deployments and deletions. A no-op change notifies nothing.",
-    },
-    {
-      key: "keys",
-      title: "Keys & access",
-      hint: "Platform keys only. There is no key-rotation operation: creating a replacement and revoking the old key are separate events.",
-    },
+  /* Every channel receives every alert; the list of alerts is fixed on the server. */
+  var ALERT_CHANNELS = [
+    { value: "webhook", label: "Webhook" },
+    { value: "telegram", label: "Telegram" },
+    { value: "email", label: "Email" },
   ];
 
-  var NOTIFICATION_EVENTS = [
-    { value: "crash", label: "Worker crash or failed start", group: "problems" },
-    { value: "activation_failed", label: "Failed deployment or activation", group: "problems" },
-    { value: "recovery_failed", label: "Failed recovery (the revert also failed)", group: "problems" },
-    { value: "scheduled_wake_late", label: "Scheduled worker ready late", group: "problems" },
-    { value: "scheduled_wake_missed", label: "Scheduled worker missed its due minute", group: "problems" },
-    { value: "scheduled_wake_failed", label: "Scheduled wake failed to start", group: "problems" },
-    { value: "backup_failed", label: "Backup failed or skipped", group: "problems" },
-    { value: "low_storage", label: "Low disk space on the host (host-wide)", group: "capacity" },
-    { value: "resource_breach", label: "App resource or storage limit breach", group: "capacity" },
-    { value: "worker_started", label: "Worker started", group: "worker" },
-    { value: "worker_stopped", label: "Worker stopped", group: "worker" },
-    { value: "worker_restarted", label: "Worker restarted", group: "worker" },
-    { value: "scheduled_wake", label: "Routine scheduled wake or keep-awake start", group: "schedules" },
-    { value: "app_created", label: "App created", group: "apps" },
-    { value: "app_updated", label: "App updated (variables, settings or hostnames)", group: "apps" },
-    { value: "app_deployed", label: "App deployed (release activated)", group: "apps" },
-    { value: "app_deleted", label: "App deleted", group: "apps" },
-    { value: "key_created", label: "Key created", group: "keys" },
-    { value: "key_revoked", label: "Key revoked", group: "keys" },
-  ];
-
-  var CONNECTOR_TYPES = [
-    { value: "webhook", label: "Webhook (custom or ntfy)", short: "Webhook" },
-    { value: "telegram", label: "Telegram", short: "Telegram" },
-    { value: "smtp", label: "SMTP email", short: "SMTP email" },
-  ];
-
-  function maskedHint(isSet) {
-    return isSet ? "A credential is stored (masked). Leave blank to keep it." : "No credential stored yet.";
-  }
-
-  /* Form fields for one connector type. Returns { nodes, build() } where
-   * build() yields the PATCH value for that channel or null after a toast. */
-  function connectorForm(type, cfg) {
-    var nodes = [];
+  /* The form of one channel. `build()` yields its PATCH value, or null after a toast. */
+  function channelForm(type, current) {
     if (type === "webhook") {
-      var w = cfg.webhook;
-      var preset = choiceInput([{ value: "custom", label: "Custom" }, { value: "ntfy", label: "ntfy" }], w ? w.preset : "custom");
-      var url = textInput({ placeholder: "https://example.test/hook or https://ntfy.sh/topic", value: w ? w.url : "" });
+      var url = textInput({ placeholder: "https://example.test/hook", value: current ? current.url : "" });
       var headers = el("textarea", { rows: 3, placeholder: "Authorization: Bearer …" });
-      var tpl = el("textarea", { rows: 3, placeholder: "{\"text\": \"{{message}}\"}" });
-      tpl.value = w ? w.body_template || "" : "";
-      nodes.push(choiceField("Preset", preset));
-      nodes.push(field("Webhook URL", url, w && w.preset === "ntfy" ? "For ntfy, end the URL with the topic path segment." : "http:// is accepted only for loopback; otherwise https."));
-      nodes.push(field("Webhook headers (one per line: Name: value)", headers, w && w.headers === null ? maskedHint(true) + " Enter new headers to replace them." : "May carry auth; treated as a credential and never shown back."));
-      nodes.push(field("Webhook body template", tpl, "Placeholders {{event}}, {{category}}, {{app}}, {{message}}, {{time}} are substituted safely. Empty sends a structured JSON payload. Leave empty for ntfy."));
-      return { nodes: nodes, build: function () {
-        var wh = { url: url.value.trim(), preset: preset.value, body_template: tpl.value };
-        var text = headers.value.trim();
-        if (text !== "") {
-          var parsed = {};
-          var lines = text.split(/\r?\n/);
+      return {
+        nodes: [
+          field("Webhook URL", url, "Receives one JSON POST per alert."),
+          field("Secret headers (optional, one per line)", headers, current && current.headers === null
+            ? "Headers are stored. Leave blank to keep them, or enter new ones to replace them."
+            : "For example a token your receiver checks. Never shown again."),
+        ],
+        build: function () {
+          var value = { url: url.value.trim() };
+          var lines = headers.value.split(/\r?\n/).filter(function (line) { return line.trim() !== ""; });
+          if (!lines.length) return value;
+          value.headers = {};
           for (var i = 0; i < lines.length; i++) {
-            var line = lines[i].trim();
-            if (!line) continue;
-            var colon = line.indexOf(":");
-            if (colon < 1) { toast("error", "Webhook header lines must look like “Name: value”."); return null; }
-            parsed[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+            var colon = lines[i].indexOf(":");
+            if (colon < 1) { toast("error", "Write each header as “Name: value”."); return null; }
+            value.headers[lines[i].slice(0, colon).trim()] = lines[i].slice(colon + 1).trim();
           }
-          wh.headers = parsed;
-        }
-        return wh;
-      } };
+          return value;
+        },
+      };
     }
     if (type === "telegram") {
-      var t = cfg.telegram;
-      var token = textInput({ type: "password", autocomplete: "off", placeholder: t ? "stored (masked)" : "bot token" });
-      var chat = textInput({ placeholder: "e.g. 812345678", value: t ? t.chat_id : "" });
-      var base = textInput({ placeholder: "https://api.telegram.org", value: t ? t.api_base || "" : "" });
-      nodes.push(field("Telegram bot token", token, maskedHint(!!t)));
-      nodes.push(field("Your Telegram ID", chat, "For alerts to you by DM — message @userinfobot in Telegram to find yours. For a group, enter the group ID (starts with -100) or a public @channel name instead."));
-      nodes.push(field("Telegram API base (advanced)", base, "Default https://api.telegram.org. A local Bot API server or test mock may use a loopback http URL."));
-      return { nodes: nodes, build: function () {
-        var obj = { chat_id: chat.value.trim() };
-        if (token.value.trim() !== "") obj.bot_token = token.value.trim();
-        if (base.value.trim() !== "") obj.api_base = base.value.trim();
-        return obj;
-      } };
-    }
-    var m = cfg.smtp;
-    var host = textInput({ placeholder: "mail.example.test", value: m ? m.host : "" });
-    var port = textInput({ type: "number", value: m ? String(m.port) : "587" });
-    var user = textInput({ placeholder: "username (blank = no auth)", value: m ? m.username : "" });
-    var pass = textInput({ type: "password", autocomplete: "off", placeholder: m && m.password === null ? "stored (masked)" : "" });
-    var from = textInput({ placeholder: "platform@example.test", value: m ? m.from : "" });
-    var to = textInput({ placeholder: "ops@example.test, alerts@example.test", value: m ? m.to.join(", ") : "" });
-    var tls = selectInput([{ value: "starttls", label: "STARTTLS" }, { value: "tls", label: "Implicit TLS" }, { value: "none", label: "No encryption (cleartext)" }], m ? m.tls : "starttls");
-    var warn = el("div", { class: "spacer-06", "data-testid": "smtp-plain-warning" });
-    nodes.push(field("SMTP host", host), field("SMTP port", port), field("SMTP username", user),
-      field("SMTP password", pass, maskedHint(!!m && m.password === null)), field("SMTP from address", from),
-      field("SMTP recipients (comma-separated)", to),
-      field("SMTP encryption", tls, "starttls fails closed when the server does not offer it. “No encryption” is cleartext for trusted LAN relays without login only."), warn);
-    function refresh() {
-      warn.textContent = "";
-      if (tls.value !== "none") return;
-      var authenticated = user.value.trim() !== "" || pass.value !== "" || !!(m && m.password === null);
-      warn.appendChild(alertBox("warning", authenticated ? "Authenticated plain SMTP is not recommended" : "Cleartext SMTP",
-        authenticated
-          ? "With no encryption the SMTP username, password and every message cross the network in cleartext. Use STARTTLS or implicit TLS for any server that requires a login; keep “No encryption” for a trusted LAN relay that needs none."
-          : "Messages are sent unencrypted. Use only for a trusted LAN relay; prefer STARTTLS or implicit TLS."));
-    }
-    [tls, user, pass].forEach(function (c) { c.addEventListener("input", refresh); c.addEventListener("change", refresh); });
-    refresh();
-    return { nodes: nodes, build: function () {
-      var sm = {
-        host: host.value.trim(), port: Number(port.value.trim()), username: user.value.trim(), from: from.value.trim(),
-        to: to.value.split(/[\s,]+/).filter(function (s) { return s !== ""; }), tls: tls.value,
+      var token = textInput({ type: "password", autocomplete: "off" });
+      var chat = textInput({ placeholder: "e.g. 812345678", value: current ? current.chat_id : "" });
+      return {
+        nodes: [
+          field("Telegram bot token", token, current ? "A token is stored. Leave blank to keep it." : "From @BotFather in Telegram."),
+          field("Chat ID", chat, "Your own ID (message @userinfobot to find it), a group ID, or a public @channel. Send your bot a message first, or add it to the group."),
+        ],
+        build: function () {
+          var value = { chat_id: chat.value.trim() };
+          if (token.value.trim() !== "") value.bot_token = token.value.trim();
+          return value;
+        },
       };
-      if (pass.value !== "") sm.password = pass.value;
-      return sm;
-    } };
+    }
+    var to = textInput({ placeholder: "ops@example.test, alerts@example.test", value: current ? current.to.join(", ") : "" });
+    return {
+      nodes: [field("Recipients (comma-separated)", to, "Sent with the Email settings above, which must be set up first.")],
+      build: function () {
+        return { to: to.value.split(/[\s,]+/).filter(function (address) { return address !== ""; }) };
+      },
+    };
   }
 
-  function connectorSummary(type, cfg) {
-    if (type === "webhook") return (cfg.webhook.preset === "ntfy" ? "ntfy · " : "") + cfg.webhook.url;
-    if (type === "telegram") return "chat " + cfg.telegram.chat_id;
-    return cfg.smtp.host + ":" + cfg.smtp.port + " → " + cfg.smtp.to.join(", ");
-  }
-
-  /* D57: the kinds one connector really delivers on. Its own list wins
-   * (including a deliberately empty one); with none it inherits the legacy
-   * host-wide selection. Never "everything". */
-  function connectorEvents(cfg, type) {
-    var channel = cfg[type];
-    if (!channel) return [];
-    return Array.isArray(channel.events) ? channel.events : (cfg.events || []);
-  }
-
-  /* Per-connector summary for the table: a count, the groups represented,
-   * and an explicit empty state that says it receives nothing. */
-  function eventsSummary(events) {
-    if (!events || events.length === 0) return "None selected — receives nothing";
-    if (events.length === NOTIFICATION_EVENTS.length) return "All " + NOTIFICATION_EVENTS.length + " events";
-    var groups = NOTIFICATION_GROUPS.filter(function (group) {
-      return NOTIFICATION_EVENTS.some(function (kind) {
-        return kind.group === group.key && events.indexOf(kind.value) >= 0;
-      });
-    }).map(function (group) { return group.title; });
-    return events.length + " of " + NOTIFICATION_EVENTS.length + " · " + groups.join(", ");
+  function channelSummary(type, current) {
+    if (!current) return "Not set up";
+    if (type === "webhook") return current.url;
+    return type === "telegram" ? "chat " + current.chat_id : current.to.join(", ");
   }
 
   /* Read-only dialog with arbitrary content; close only. */
@@ -4743,7 +4628,7 @@
       card.appendChild(errorAlert(err));
       return;
     }
-    card.appendChild(el("p", { class: "muted small" }, "Apps can send through one upstream account. The password is never shown again."));
+    card.appendChild(el("p", { class: "muted small" }, "One upstream account for apps that use host mail, and for email notifications. The password is never shown again."));
     var hostIn = textInput({ value: cfg.host || "", placeholder: "smtp.example.com" });
     var portIn = textInput({ type: "number", value: cfg.port ? String(cfg.port) : "587" });
     var userIn = textInput({ value: cfg.username || "", autocomplete: "off" });
@@ -4846,10 +4731,9 @@
 
   async function renderNotificationsCard(wrap, alertSlot) {
     var card = el("div", { class: "card" });
-    var addBtn = el("button", { type: "button", class: "button primary small" }, "Add notification");
-    var actions = el("div", { class: "card-head-actions" }, addBtn);
+    var actions = el("div", { class: "card-head-actions" });
     card.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Notifications"), actions));
-    card.appendChild(el("p", { class: "muted small" }, "Get told about host and app events. Each app can opt out in its settings."));
+    card.appendChild(el("p", { class: "muted small" }, "Get a message when something goes wrong: an app crashes or won't start, a deployment or backup fails, a limit is reached, a scheduled job is missed, or the disk is nearly full. Each app can opt out in its settings."));
     wrap.appendChild(card);
     var cfg;
     try {
@@ -4858,173 +4742,93 @@
       card.appendChild(errorAlert(err));
       return;
     }
+    var healthBtn = el("button", { type: "button", class: "button small" }, "Delivery health");
+    healthBtn.addEventListener("click", function () { openDeliveryHealth(cfg.delivery); });
+    actions.appendChild(healthBtn);
 
-    /* Delivery health (D48): counters only, never a payload or destination.
-     * Opened from a button in the card head as a dialog. */
-    if (cfg.delivery) {
-      var healthBtn = el("button", { type: "button", class: "button small" }, "Delivery health");
-      healthBtn.addEventListener("click", function () { openDeliveryHealth(cfg.delivery); });
-      actions.appendChild(healthBtn);
-    }
-
-    function eventPicker(selected) {
-      var chosen = selected || [];
-      var boxes = {};
-      var groupState = [];
-      var summary = el("p", { class: "small muted event-selection-summary", "data-testid": "event-selection-summary" });
-      var nodes = [el("h3", null, "Events for this connector")];
-      nodes.push(el("p", { class: "small muted" }, "Only the events selected here are delivered to this connector. Groups are shortcuts over one flat selection; nothing about a group is stored."));
-      NOTIFICATION_GROUPS.forEach(function (group) {
-        var kinds = NOTIFICATION_EVENTS.filter(function (kind) { return kind.group === group.key; });
-        var groupBoxes = [];
-        var section = el("div", { class: "event-group", role: "group", "aria-labelledby": "event-group-" + group.key });
-        var toggle = el("input", { type: "checkbox", class: "event-group-toggle", "aria-label": "Toggle all " + group.title + " events" });
-        var count = el("span", { class: "small muted event-group-count" });
-        section.appendChild(el("div", { class: "event-group-head" },
-          toggle,
-          el("h4", { id: "event-group-" + group.key }, group.title),
-          count));
-        if (group.hint) section.appendChild(el("p", { class: "small muted" }, group.hint));
-        var grid = el("div", { class: "event-grid" });
-        kinds.forEach(function (kind) {
-          var box = el("input", { type: "checkbox", "data-event": kind.value });
-          box.checked = chosen.indexOf(kind.value) >= 0;
-          boxes[kind.value] = box;
-          groupBoxes.push(box);
-          box.addEventListener("change", function () { sync(); });
-          grid.appendChild(el("label", { class: "checkbox-line" }, box, document.createTextNode(kind.label)));
-        });
-        section.appendChild(grid);
-        nodes.push(section);
-        groupState.push({ group: group, toggle: toggle, count: count, boxes: groupBoxes });
-      });
-      nodes.push(summary);
-
-      function sync() {
-        var total = 0;
-        groupState.forEach(function (state) {
-          var picked = state.boxes.filter(function (box) { return box.checked; }).length;
-          total += picked;
-          var all = picked === state.boxes.length;
-          var none = picked === 0;
-          state.toggle.checked = all;
-          /* A partial choice is exposed as the mixed state, not as a
-           * misleading "some are on" checkbox (D57, accessibility). */
-          state.toggle.indeterminate = !all && !none;
-          state.toggle.setAttribute("aria-checked", all ? "true" : (none ? "false" : "mixed"));
-          state.count.textContent = picked + " of " + state.boxes.length;
-        });
-        var allSelected = total === NOTIFICATION_EVENTS.length;
-        summary.textContent = total === 0
-          ? "Nothing selected: this connector will receive no events."
-          : (allSelected ? "All " + total + " events selected." : total + " of " + NOTIFICATION_EVENTS.length + " events selected.");
-      }
-
-      groupState.forEach(function (state) {
-        state.toggle.addEventListener("click", function () {
-          var all = state.boxes.every(function (box) { return box.checked; });
-          state.boxes.forEach(function (box) { box.checked = !all; });
-          sync();
-        });
-      });
-      sync();
-
-      return { nodes: nodes,
-        value: function () { return NOTIFICATION_EVENTS.map(function (k) { return k.value; }).filter(function (v) { return boxes[v].checked; }); } };
-    }
-
-    async function save(patch) {
+    async function save(type, value) {
+      var patch = {};
+      patch[type] = value;
       await transport.request("/api/v1/host/notifications", { method: "PATCH", body: patch });
       toast("success", "Notification settings saved.");
       renderHost();
     }
 
-    function openEditor(type) {
-      var meta = CONNECTOR_TYPES.filter(function (c) { return c.value === type; })[0];
-      var form = connectorForm(type, cfg);
-      /* An existing connector reopens on its effective selection; a new one
-       * starts empty so adding it never silently subscribes it to events. */
-      var events = eventPicker(cfg[type] ? connectorEvents(cfg, type) : []);
+    /* D134: what an upgrade could not carry over stays here until that channel is saved. */
+    if (cfg.retired.indexOf("smtp") >= 0) {
+      var dismiss = el("button", { type: "button", class: "button small" }, "I don't need email alerts");
+      dismiss.addEventListener("click", async function () {
+        try {
+          await save("email", null);
+        } catch (err) {
+          alertSlot.appendChild(errorAlert(err));
+        }
+      });
+      card.appendChild(alertBox("warning", "Email alerts are off", [
+        el("p", null, "Your old mail server settings for alerts were not carried over. Set up Email above, then enter the recipients here again."), dismiss]));
+    }
+    if (cfg.retired.indexOf("webhook_format") >= 0) {
+      card.appendChild(alertBox("warning", "Webhook messages have a new format",
+        "Your old body template or ntfy preset is no longer used. The webhook now receives standard JSON. Check that your receiver accepts it, then edit and save the webhook to clear this notice."));
+    }
+
+    function openEditor(channel) {
+      var form = channelForm(channel.value, cfg[channel.value]);
       formDialog({
-        title: (cfg[type] ? "Edit " : "Add ") + meta.short,
-        confirmDiscard: true,
-        nodes: form.nodes.concat(events.nodes),
+        title: (cfg[channel.value] ? "Edit " : "Set up ") + channel.label,
+        nodes: form.nodes,
         saveLabel: "Save notification settings",
         action: async function () {
           var value = form.build();
           if (value === null) return false;
-          /* D57: the selection belongs to this connector. Only the flat kind
-           * list is persisted; the legacy top-level list is left untouched
-           * so a connector without its own list keeps falling back to it. */
-          value.events = events.value();
-          var patch = {};
-          patch[type] = value;
-          await save(patch);
+          await save(channel.value, value);
         },
       });
     }
 
-    function openSelector() {
-      var available = CONNECTOR_TYPES.filter(function (c) { return !cfg[c.value]; });
-      var select = selectInput(available.map(function (c) { return { value: c.value, label: c.label }; }), available[0].value);
-      var modal = formDialog({
-        title: "Add notification",
-        nodes: [field("Connector type", select)],
-        saveLabel: "Continue",
-        action: async function () { var type = select.value; setTimeout(function () { openEditor(type); }, 0); },
-      });
-      return modal;
+    async function sendTest(channel, button) {
+      setBusy(button, true, "Sending…");
+      try {
+        var result = await transport.request("/api/v1/host/notifications/test", { method: "POST", body: { channel: channel.value } });
+        if (result.delivered) toast("success", "Test " + channel.label + " delivered.");
+        else toast("error", "Test " + channel.label + " failed: " + result.error);
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+      } finally {
+        setBusy(button, false);
+      }
     }
 
-    addBtn.addEventListener("click", openSelector);
-    var configured = CONNECTOR_TYPES.filter(function (c) { return !!cfg[c.value]; });
-    if (configured.length === CONNECTOR_TYPES.length) addBtn.disabled = true;
-
-    if (configured.length === 0) {
-      card.appendChild(el("p", { class: "muted" }, "No notification connectors configured. Add one to be told about host events."));
-    } else {
-      var tableWrap = el("div", { class: "table-wrap" });
-      var table = el("table", null);
-      table.appendChild(el("tr", null, el("th", null, "Connector"), el("th", null, "Destination"), el("th", null, "Events"), el("th", { class: "sort-blank" }, "")));
-      configured.forEach(function (c) {
-        var testBtn = el("button", { type: "button", class: "button small" }, "Test");
-        testBtn.addEventListener("click", async function () {
-          setBusy(testBtn, true, "Sending…");
-          try {
-            var result = await transport.request("/api/v1/host/notifications/test", { method: "POST", body: { channel: c.value } });
-            if (result && result.delivered) toast("success", "Test " + c.short + " delivered.");
-            else toast("error", "Test " + c.short + " failed: " + (result && result.error ? result.error : "unknown error"));
-          } catch (err) {
-            alertSlot.appendChild(errorAlert(err));
-          } finally {
-            setBusy(testBtn, false);
-          }
-        });
-        var editBtn = el("button", { type: "button", class: "button small", "aria-label": "Edit " + c.short }, "Edit");
-        editBtn.addEventListener("click", function () { openEditor(c.value); });
-        var delBtn = el("button", { type: "button", class: "button danger small", "aria-label": "Delete " + c.short }, "Delete");
-        delBtn.addEventListener("click", function () {
-          confirmDialog({
-            title: "Delete " + c.short + " notifications?",
-            body: "The connector and its stored credential are removed. Other connectors keep working.",
-            confirmLabel: "Delete",
-            danger: true,
-            action: async function () {
-              var patch = {};
-              patch[c.value] = null;
-              await save(patch);
-            },
-          });
-        });
-        table.appendChild(el("tr", null,
-          el("td", null, el("strong", null, c.short)),
-          el("td", { class: "small mono" }, connectorSummary(c.value, cfg)),
-          el("td", { class: "small", title: "Events delivered to this connector" }, eventsSummary(connectorEvents(cfg, c.value))),
-          el("td", { "data-label": "", class: "row-actions" }, testBtn, editBtn, delBtn)));
+    function confirmRemove(channel) {
+      confirmDialog({
+        title: "Remove " + channel.label + " notifications?",
+        body: "Its settings are deleted. Other channels keep working.",
+        confirmLabel: "Remove",
+        danger: true,
+        action: function () { return save(channel.value, null); },
       });
-      tableWrap.appendChild(table);
-      card.appendChild(tableWrap);
     }
+
+    var table = el("table", null,
+      el("tr", null, el("th", null, "Channel"), el("th", null, "Sends to"), el("th", { class: "sort-blank" }, "")));
+    ALERT_CHANNELS.forEach(function (channel) {
+      var current = cfg[channel.value];
+      var edit = el("button", { type: "button", class: "button small", "aria-label": (current ? "Edit " : "Set up ") + channel.label }, current ? "Edit" : "Set up");
+      edit.addEventListener("click", function () { openEditor(channel); });
+      var buttons = [edit];
+      if (current) {
+        var test = el("button", { type: "button", class: "button small", "aria-label": "Test " + channel.label }, "Test");
+        test.addEventListener("click", function () { sendTest(channel, test); });
+        var remove = el("button", { type: "button", class: "button danger small", "aria-label": "Remove " + channel.label }, "Remove");
+        remove.addEventListener("click", function () { confirmRemove(channel); });
+        buttons = [test, edit, remove];
+      }
+      table.appendChild(el("tr", null,
+        el("td", null, el("strong", null, channel.label)),
+        el("td", { class: current ? "small mono" : "small muted" }, channelSummary(channel.value, current)),
+        el("td", { "data-label": "", class: "row-actions" }, buttons)));
+    });
+    card.appendChild(el("div", { class: "table-wrap" }, table));
   }
 
   /* In-memory delivery counters (D48) in a dialog: counters only, never a
@@ -5038,7 +4842,7 @@
         ["Retried attempts", String(delivery.retried)],
         ["Recovered by a retry", String(delivery.retry_succeeded)],
         ["Queue / concurrency", delivery.queue_capacity + " queued capacity, " + delivery.concurrency + " at once"],
-        ["Attempts per channel", "up to " + delivery.max_attempts_per_channel + " (D48)"],
+        ["Attempts per channel", "up to " + delivery.max_attempts_per_channel],
       ]),
       el("p", { class: "small muted", "data-testid": "delivery-health-note" },
         "Counters for this gateway process only, and they reset on restart. Dropped messages had no attempt. Failed deliveries had no confirmed success. A webhook can process a request before returning an error, so retries can produce duplicates."),

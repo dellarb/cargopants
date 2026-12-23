@@ -14,6 +14,7 @@ import ssl
 import threading
 import time
 import unittest
+from email import message_from_string
 from pathlib import Path
 
 from harness import BOOTSTRAP, SUPERUSER_PASSWORD, Gateway, Workdir, wait_for, zip_release
@@ -242,8 +243,25 @@ class ManagedMail(unittest.TestCase):
         self.assertEqual((s, b), (200, {"sent": True}))
         self.assertEqual([(m["from"], m["to"]) for m in sink.messages],
                          [(f"<{HOST_FROM}>", ["<operator@example.net>"])])
-        self.assertIn(f"From: <{HOST_FROM}>", sink.messages[0]["data"])
+        self.assertRegex(sink.messages[0]["data"], r"(?m)^From: <?host-mail@example\.org>?\s*$")
         self.assertEqual(gw.api("PATCH", "/api/v1/host/mail", account)[0], 200)
+
+        # D134: email alerts use this account and need only recipients.
+        s, _, b = gw.api("PATCH", "/api/v1/host/notifications", {"email": {"to": ["ops@example.net", "two@example.net"]}})
+        self.assertEqual((s, b["email"]), (200, {"to": ["ops@example.net", "two@example.net"]}), b)
+        self.assertEqual(gw.api("POST", "/api/v1/host/notifications/test", {"channel": "email"})[2]["delivered"], True)
+        self.assertEqual(gw.upload("beta", zip_release("notes-broken-hook"))[0], 201)
+        s, _, b = gw.activate("beta", "3.0.0-broken-hook")
+        self.assertEqual((s, b["error"]["code"]), (422, "activation_failed"), b)
+        wait_for(lambda: any("Deployment failed: beta" in m["data"] for m in sink.messages), 20, "alert email")
+        alert = sink.messages[-1]
+        self.assertEqual((alert["from"], sorted(alert["to"])),
+                         (f"<{HOST_FROM}>", ["<ops@example.net>", "<two@example.net>"]))
+        self.assertRegex(alert["data"], r"(?m)^Message-ID: <[0-9a-f]+@example\.org>\s*$")
+        body = message_from_string(alert["data"]).get_payload(decode=True).decode()
+        self.assertRegex(body, r"\AVersion 3\.0\.0-broken-hook didn't start\. The previous version is running again\."
+                               r"\r?\n\d{4}-\d\d-\d\d \d\d:\d\d UTC\s*\Z")
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/notifications", {"email": None})[0], 200)
 
         # Opt in: stock PocketBase settings now name the relay; the host From is read-only.
         mail = self.mail(gw, "alpha", {"use_host_mail": True, "sender_name": "Alpha Mail"})

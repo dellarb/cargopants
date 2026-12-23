@@ -9,7 +9,7 @@ A record that changed keeps its ID and states today's rule. Where a record was r
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
 two records seem to disagree, the higher number wins; please report it.
 
-To add one, take the next free number (after D133), put it under its topic, and correct every
+To add one, take the next free number (after D134), put it under its topic, and correct every
 record it changes in the same commit.
 
 ## Topics
@@ -25,9 +25,9 @@ record it changes in the same commit.
 - [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only)
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
-- [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-event-mapping-bounded-delivery), [D48](#d48--notification-delivery-reliability-bounded-retry-honest-counters-standards-compliant-mail), [D56](#d56--granular-opt-in-notifications-reuse-the-d41-selector-transports-and-bounds), [D57](#d57--each-connector-selects-its-own-events-the-old-global-list-stays-as-a-fallback), [D73](#d73--telegram-messages-are-formatted-the-other-channels-keep-the-plain-body), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48)
+- [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-and-bounded-delivery), [D48](#d48--notification-delivery-bounded-retries-and-honest-counters), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48), [D134](#d134--a-fixed-list-of-alerts-one-short-message-three-simple-channels-supersedes-d56-d57-d73-amends-d41-d48-d120-d125)
 - [Backup, restore and import](#backup-restore-and-import): [D18](#d18--import-collisions-amended-by-d80), [D59](#d59--local-zip-backups-with-a-deliberate-staged-same-app-restore), [D80](#d80--lossless-application-zip-supersedes-d17-and-amends-d6-d18-d42-d59-d66-and-d70), [D81](#d81--a-restore-rebuilds-its-release-from-the-archive-amends-d59-and-d80), [D83](#d83--backup-policy-belongs-to-the-host-amends-d59-and-d80), [D93](#d93--import-on-an-apps-page-attaches-the-archive-to-that-app-amends-d80), [D106](#d106--host-backup-destination-and-independent-recovery-extends-d59-d80-d83), [D112](#d112--portable-snapshot-identity-and-blocking-deploy-backups-supersedes-d107-extends-d80-d93-and-d106), [D113](#d113--one-backup-identity-block-in-the-archive-and-in-restic-tags-extends-d80-d106-and-d112), [D133](#d133--large-backups-and-a-size-check-before-the-app-stops-amends-d59-d84-d112)
-- [Superseded](#superseded): [D17](#d17--export-passphrase-and-format-superseded-by-d80), [D94](#d94--trusted-add-ons-and-the-private-pdf-reader-channel-superseded-by-d103), [D103](#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions), [D107](#d107--fast-deploy-with-zip-fallback-superseded-by-d112)
+- [Superseded](#superseded): [D17](#d17--export-passphrase-and-format-superseded-by-d80), [D56](#d56--granular-opt-in-notifications-reuse-the-d41-selector-transports-and-bounds-superseded-by-d134), [D57](#d57--each-connector-selects-its-own-events-the-old-global-list-stays-as-a-fallback-superseded-by-d134), [D73](#d73--telegram-messages-are-formatted-the-other-channels-keep-the-plain-body-superseded-by-d134), [D94](#d94--trusted-add-ons-and-the-private-pdf-reader-channel-superseded-by-d103), [D103](#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions), [D107](#d107--fast-deploy-with-zip-fallback-superseded-by-d112)
 
 ## Conventions and naming
 
@@ -60,7 +60,7 @@ Error bodies never contain secret values, key material or passwords.
 | Variable restart / explicit restart | 60 s total |
 | App creation incl. superuser provisioning | 20 s |
 | Backup capture | 600 s |
-| Import upload | 600 s; staging validation 300 s |
+| Import upload | 600 s; staging validation 600 s (D133) |
 | Deletion | 30 s, then `deletion_incomplete` |
 | Logs query | 5 s |
 | App request body (proxy, D89, D90) | ≤ `request_body_max_bytes` (default 128 MiB) for methods other than GET/HEAD, streamed with ≤ 30 s between chunks; GET/HEAD ≤ 64 KiB (D121), read in 30 s |
@@ -1002,8 +1002,7 @@ deletion (D64 duties remain separate), hostnames, import or export.
   `401 key_expired` — and its sessions are already gone (D10).
 - **What it costs: the audit stub.** The row is the only record in the platform
   of that key's name, scope and dates; deleting it is the operator explicitly
-  giving that up. Notifications already emitted for `key.created` /
-  `key.revoked` are unaffected, and `key.revoked` is not re-emitted. Deleting an
+  giving that up. The host log's own `host.key_*` entries (D120) stay. Deleting an
   app still removes its keys (D4) without needing this parameter.
 - **The dashboard splits the list by purpose and by life.**
   `GET /api/v1/keys` still returns every row (D4), unchanged. The keys page
@@ -1042,8 +1041,8 @@ deletion (D64 duties remain separate), hostnames, import or export.
   already-disabled host key is never refused as a lockout. A revoked or expired
   row is `409 key_not_revoked`. The dashboard shows the toggle as a checkbox in the keys
   table, disabled for the supplied key.
-- **No notification.** Disabling is reversible and creates no audit stub, so it emits no
-  `key_revoked` event.
+- **Not a revocation.** Disabling is reversible and creates no audit stub, so it logs no
+  `host.key_revoked`.
 
 ### D79 — Apps can be enabled and disabled by a Deploy key (builds on D30, D53)
 
@@ -3275,7 +3274,7 @@ route-by-route multi-app key matrix have their own tests.
 - **Authorisation.** Host keys and the host-only dashboard may write it; an
   app key or app-set key writing any `PLATFORM_*` name is `403
   reserved_variable` (D5), so an app can never grant itself LAN access.
-  Changing it is audited like every variable change (D56 `app updated` with
+  Changing it is logged like every variable change (`host.app_updated`, D120, with
   the changed names) and refused destinations keep the existing
   `app.egress_blocked` log entry, whose message now names the private-network
   allowance when it is on.
@@ -3367,8 +3366,8 @@ defined once in `src/events.rs`: `app.worker_started`, `app.worker_stopped`
 `app.egress_blocked` (D35, at most one entry a minute with a count) and `app.egress_broker_failed` (D39, once per broker exit, with a
 non-secret `reason`), plus from the D40 wake monitor `app.cron_wake_late`
 and `app.cron_wake_missed` (at most one each per due minute), and `app.backup_failed` (D91: a backup that failed or, when scheduled, was skipped). Emitting
-writes the lifecycle entry only;
-Delivery (D41) attaches to the same call and must never block it (I16).
+writes the lifecycle entry;
+the alerts among them (D134) are raised by the same call, which they must never block (I16).
 
 ### D74 — PocketBase's own log is readable, host-only and read-only
 
@@ -3539,7 +3538,9 @@ step already goes through, instead of opening the database in the gateway's proc
     minute**, with `suppressed` counting the rest), `host.logout`.
   - Keys: `host.key_created`, `host.key_rotated`, `host.key_revoked` (metadata only).
   - Settings and apps: `host.settings_changed` (changed field names and the key id),
-    `host.app_created`, `host.app_deleted`, `host.app_logs_cleared` (app id and key id),
+    `host.app_created`, `host.app_updated` (D134: hostnames added, removed or made primary, and
+    the names of changed variables, never values), `host.app_deleted`, `host.app_logs_cleared`
+    (app id and key id),
     `host.logs_cleared` (the host log itself).
   - App lifecycle, mirrored from the D34 app events with the same `fields` (including D55's
     `reason`, D118's `startup_ms`) plus `app_id`, and the message prefixed `<app id>: `:
@@ -3557,303 +3558,96 @@ step already goes through, instead of opening the database in the gateway's proc
 
 ## Notifications and mail
 
-### D41 — Notifications: sealed host settings, event mapping, bounded delivery
+### D41 — Notifications: sealed host settings and bounded delivery
 
-- **Channels and settings.** Three host-level channels — webhook (custom
-  headers/body plus an `ntfy` preset), Telegram, SMTP — configured as one
-  typed resource at `/api/v1/host/notifications` (D21: separate from host
-  settings), host-scope only, with a per-channel test endpoint. The whole
-  settings object (event selection and all channel fields) is stored as a
-  single sealed row (`notification_settings`, schema v5) under the platform
-  encryption key (D12) with AAD `host-notifications-v1`; the row counts in
-  `secrets_exist`, so the key is never regenerated over it. Reads mask
-  credentials as `null` (`webhook.headers`, `telegram.bot_token`,
-  `smtp.password`). PATCH merges into the stored settings in one
-  transaction: absent keys keep their value, a `null` channel deletes it,
-  an absent/`null` credential keeps the stored one (a read body can be
-  patched back unchanged), an empty credential string is rejected, and
-  `webhook.headers` is replaced wholesale (`{}` clears). The merged result
-  is validated as a unit (URLs, header names/values, Telegram token and
-  chat shapes, SMTP addresses/ports) before commit.
-- **Delivery connectivity is the gateway's own**, separate from app egress
-  (spec §5): a dedicated HTTPS-capable client (no proxy from the
-  environment, redirects never followed, 2xx only counts as delivered).
-  `http://` webhook/Telegram targets are accepted only for loopback hosts
-  (custom headers may carry auth; all other targets must be `https`);
-  URL userinfo and fragments are rejected. No destination-IP filtering is
-  applied (the caller is already a host admin who can configure any
-  destination; this differs from the sandboxed-worker egress broker, D35).
-  That deliberately includes the platform's own loopback listener: a webhook
-  may address the management port. Accepted as operator-authorised behaviour
-  (pen test, 2026-12-12, informational, no privilege crossed — nothing secret
-  is served there, redirects are never followed, and no further destination
-  filtering is added for it).
-  SMTP `tls` is `starttls` (default; fails closed when not advertised),
-  `tls` (implicit) or `none` (cleartext, trusted LAN relays without login
-  only). `none` stays accepted with a username/password so existing relays
-  keep working, but the dashboard and agent docs warn that authenticated
-  plain SMTP exposes the credentials and every message; defaults unchanged. Telegram
-  `api_base` defaults to `https://api.telegram.org` and may point at a
-  local Bot API server or a test mock.
-- **Event mapping** (extended by D56). Subscriptions are the five contract kinds; internal
-  D34 events map as: `app.resource_limit_exceeded` and
-  `app.storage_allowance_exceeded` → `resource_breach`;
-  `app.activation_failed` → `activation_failed`, except
-  `fields.outcome == "revert_failed"` → `recovery_failed`;
-  `app.crashed` and `app.start_failed` → `crash`;
-  `host.storage_floor_crossed` → `low_storage` (host event: no app, the
-  per-app toggle does not apply); `app.backup_failed` → `backup_failed` (D91). Every other D34 event was logged only
-  under D41; D56 subscribes several of them granularly. Delivery attaches at `Platform::log_event` (the one
-  call all lifecycle events pass through) plus the host-floor edge in
-  `check_host_floor`; events synthesised inside the log writer or the
-  egress-broker callback bypass it and are unsubscribed by this mapping.
-- **Per-app toggle.** `PLATFORM_NOTIFY` is `on` (default) or `off`, host
-  keys only (D11); it is a platform-only change (no worker restart, never
-  in the worker environment). `off` suppresses that app's notifications;
-  host events still deliver. It exports/imports like other non-credential
-  platform settings (D17/D18); the host notification settings and their
-  credentials are never exported.
-- **Bounds (I16).** Delivery never blocks lifecycle or API work: producers
-  `try_send` into a 256-deep in-memory queue (full ⇒ drop and count), a
-  single consumer filters by subscription and toggle, then delivers under
-  a semaphore of 4 concurrent deliveries. D48 allows bounded retries with
-  5 s connect, 10 s per attempt and **no persistent queue** (a restart
-  drops queued items). Dedup/cooldown is 600 s per (channel, kind, app),
-  recorded at attempt time even on failure. The test endpoint bypasses
-  queue, cooldown and toggle (operator-triggered, one attempt, 15 s bound)
-  and reports `{delivered, error}` with a sanitized error string.
-- **Failure logging, never recursion.** Failures are logged to the gateway
-  stderr with a sanitized reason (channel, event, kind and HTTP/reply code
-  only — never URLs, bodies or provider error text, and never via
-  `format!("{e:#}")` on transport errors, whose messages can embed the
-  Telegram bot token in the request path), and, for app events, as a
-  lifecycle entry with `fields.event = "notification.delivery_failed"`
-  (not a D34 event, so it cannot re-enqueue). Successes are not logged.
-- **Payloads are built, not templated by a shell/engine.** The custom
-  webhook `body_template` substitutes only `{{event}}`, `{{category}}`,
-  `{{app}}`, `{{message}}` and `{{time}}` with JSON-escaped values (authors
-  quote placeholders); an empty template sends a structured JSON payload.
-  The ntfy preset posts `{topic (last URL path segment), title, message,
-  priority}` JSON to the URL origin. Telegram posts `sendMessage` JSON;
-  SMTP sends a plain-text message with a generated subject. Message,
-  fields and body sizes are truncated/bounded (Telegram text 4096 chars;
-  webhook body 16 KiB; SMTP DATA 32 KiB) and CR/LF in header/address
-  fields is rejected at validation.
-- **Provider limits.** No delivery depends on a provider account beyond
-  operator-supplied credentials in the sealed settings. Practical limits:
-  Telegram message text is capped at 4096 characters and the Bot API
-  rate-limits bots (our 4-way concurrency and 600 s cooldowns keep volume
-  far below public limits); ntfy/server payload limits are the receiving
-  server's; webhook receivers define their own limits (bodies over 16 KiB
-  fail the attempt and are logged); SMTP servers define size/recipient
-  limits (10 recipients, 32 KiB DATA here). All CI delivery tests use
-  loopback mocks; no real message is sent without operator configuration
-  and an explicit test or subscribed event.
+What is sent, the message and the channels are D134's. This record keeps the settings and the bounds.
+The original record is in the [archive](decision-archive.md#d41--notifications-sealed-host-settings-event-mapping-bounded-delivery).
 
-### D48 — Notification delivery reliability: bounded retry, honest counters, standards-compliant mail
+- **Settings.** One typed resource at `/api/v1/host/notifications` (D21: separate from host
+  settings), host scope only, with a test endpoint per channel. It is stored as one sealed row
+  (`notification_settings`) under the platform encryption key (D12) with AAD
+  `host-notifications-v1`; the row counts in `secrets_exist`, so the key is never regenerated over
+  it. Reads show credentials as `null`. PATCH merges in one transaction: an absent key keeps its
+  value, a `null` channel removes it, an absent or `null` credential keeps the stored one (so a
+  read body can be sent back unchanged), and `webhook.headers` is replaced as a whole (`{}` clears
+  it). The merged result is validated as one unit before commit.
+- **Connectivity is the gateway's own**, separate from app egress: no proxy from the environment,
+  redirects never followed, only 2xx counts as delivered. A webhook URL must be `https`, or `http`
+  to a loopback host; userinfo and fragments are refused. Destination addresses are not filtered,
+  the platform's own loopback listener included: the caller already holds host authority, and
+  nothing secret is served there.
+- **Per-app toggle.** `PLATFORM_NOTIFY` is `on` (default) or `off`, host keys only (D11). It needs no
+  restart and never reaches the worker. `off` silences that app; alerts about the host still go
+  out. It travels in archives like other platform settings; the channels never do.
+- **Bounds (I16).** Producers `try_send` into a queue of 256 in memory (full: drop and count). One
+  consumer applies the toggle and the cooldown, then at most 4 deliveries run at once. A webhook or
+  Telegram attempt has 5 s to connect and 10 s in all; an email attempt has 30 s, so that host
+  mail's own reason is reported. The same alert (channel, title) is sent at most once in 600 s,
+  counted from the attempt even if it fails. There is no persistent queue: a restart drops what is
+  queued. The test endpoint skips the queue, cooldown and toggle, and makes one attempt.
+- **Failures are logged, never notified.** stderr gets the channel, event and a sanitised reason; an
+  app's alert also leaves a `notification.delivery_failed` lifecycle entry, which is not a D34
+  event and so cannot raise another alert. The reason is the platform's own words and numeric
+  codes, never transport error text, which can hold the Telegram token.
 
-A reliability fix for D41 delivery that changes no destination and no TLS
-setting. The SMTP connection and message encoding are D125's.
+### D48 — Notification delivery: bounded retries and honest counters
 
-- **Retry classification.** Background delivery makes at most three attempts
-  per channel (the first, then backoff delays of 1 s and 4 s), under the
-  unchanged per-attempt timeout (10 s), the unchanged 4-way semaphore and the
-  unchanged 256-deep queue. A permit is held for the whole chain, so a retry
-  never adds concurrency and a producer still only `try_send`s, so retries
-  can never block app or API work (I16). Retries cover refused or failed
-  connections and transient responses including HTTP 429 or 5xx, Telegram
-  `error_code` 429 or 5xx, and SMTP 4xx replies (`DeliveryError::retryable`).
-  A webhook may already have processed a request before returning an error.
-  Receivers should tolerate duplicate effects.
-  **Never retried:** permanent rejections (other HTTP codes, SMTP 5xx, TLS
-  trust failures, malformed configuration) and **uncertain acceptance** — a
-  timeout, or anything but the server's own refusal once the SMTP message is
-  being sent, which is classified `Ambiguous` and reported as "delivery
-  outcome uncertain". Retrying those could deliver a message twice, so they
-  are reported once and counted as failed. There is still no persistent queue
-  and no silent fallback: a delivery that is not attempted is a counted drop.
-  The operator test endpoint keeps D41's single-attempt semantics and its
-  `{delivered, error}` shape.
-- **Visible final-failure and drop counts.** `GET /api/v1/host/notifications`
-  additionally returns `delivery`, a bounded summary of counters only —
-  `queued`, `queue_capacity`, `concurrency`, `max_attempts_per_channel`,
-  `delivered`, `dropped`, `failed`, `retried`, `retry_succeeded`. It never contains a
-  message, an address, a URL, a header value or a credential, and it is
-  ignored on PATCH. The counters are in memory and cumulative for the
-  running gateway, so they reset with a restart (there is no persistent
-  state); they supplement, and do not replace, the existing
-  `notification.delivery_failed` lifecycle entry, which now records
-  `fields.attempts`, and the sanitized stderr line, which now records
-  `attempts=`. The dashboard's Notifications card shows the counters with an
-  explicit distinction between zero-attempt drops and attempted deliveries
-  with no confirmed success. A confirmed success counts once in `delivered`,
-  including when it also counts in `retry_succeeded`.
-- **Standards-compliant message shape.** The SMTP DATA payload is built by
-  one function from the existing notification (no template engine, no shell):
-  a generated `Subject`, `Date` (RFC 5322, always UTC), `Message-ID`,
-  `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and a transfer
-  encoding that keeps the message ASCII. The `Message-ID` is
-  `<timestamp>.<event>.<delivery-id>@<sender-domain>`, where the delivery id
-  is random per delivery and therefore identical on every attempt of the same
-  delivery, so a receiving server can deduplicate a retried message; its
-  domain comes from the configured sender address (never from a destination)
-  and falls back to the reserved `.invalid` domain. A non-ASCII Subject is
-  encoded as RFC 2047 `UTF-8` base64 encoded-words folded at character
-  boundaries, so no multi-byte character is split and every encoded-word stays
-  within 75 characters. CR/LF (and NUL) in any header or address field are
-  refused before a socket is opened (`Rejected("header injection refused")`),
-  the message is at most 32 KiB, and `starttls` fails closed when the server
-  does not advertise it.
-- **Scope.** No new endpoint, no new setting, no change to `NotificationSettings`
-  PATCH semantics, no durable queue, no new network destination, and no
-  change to app egress (D35) or to the sandbox. All evidence is produced with
-  offline and loopback mocks; no real message is sent.
+The original record is in the [archive](decision-archive.md#d48--notification-delivery-reliability-bounded-retry-honest-counters-standards-compliant-mail).
+
+- **Retries.** At most three attempts per channel (after 1 s and 4 s), and only for a failed
+  connection, HTTP or Telegram 429 and 5xx, or a temporary mail failure as host mail classifies it
+  (D108). A refusal or a timeout is never retried. One of the 4 delivery slots is held for the whole
+  chain, so a retry adds no concurrency.
+- **A retry can repeat a message.** A webhook may have acted before it answered with an error, and a
+  mail connection can be lost after the server took the message. Every attempt of one email has the
+  same `Message-ID`, so the receiving server can drop a repeat.
+- **Counters.** `GET /api/v1/host/notifications` also returns `delivery`: `queued`,
+  `queue_capacity`, `concurrency`, `max_attempts_per_channel`, `delivered`, `dropped`, `failed`,
+  `retried` and `retry_succeeded`. They hold no message, address or URL, are kept in memory and start
+  again with the gateway. A drop had no attempt; a failure had at least one and no confirmed
+  success.
 
 ### D125 — One SMTP client (amends D41, D48)
 
-- Notification email uses `lettre`, the SMTP client the mail relay already uses (D108). The
-  platform's own SMTP, STARTTLS and header-encoding code is gone.
-- The commands are still sent one by one, because D48's retry rule depends on how far the
-  conversation got: before the message is sent, a dropped connection, a garbled reply or a 4xx
-  may be retried; afterwards only the server's own 4xx may.
-- Certificates are checked against the container's system store, as for the relay, instead of a
-  list compiled into the gateway. A private CA works through `SSL_CERT_FILE` for both.
+- Notification email is sent by host mail (D108, D134) with `lettre`, the client its relay uses. The
+  platform has no SMTP, STARTTLS or header-encoding code of its own.
+- Certificates are checked against the container's system store. A private CA works through
+  `SSL_CERT_FILE`.
 
-### D56 — Granular opt-in notifications reuse the D41 selector, transports and bounds
+### D134 — A fixed list of alerts, one short message, three simple channels (supersedes D56, D57, D73; amends D41, D48, D120, D125)
 
-- **Choice**: extend the one global `events` selection with opt-in kinds
-  (`worker_started`, `worker_stopped`, `worker_restarted`,
-  `scheduled_wake`, `scheduled_wake_late`, `scheduled_wake_missed`,
-  `scheduled_wake_failed`, `app_created`, `app_updated`, `app_deployed`,
-  `app_deleted`, `key_created`, `key_revoked`). The five D41 kinds keep
-  their names, relative order, mapping and meaning, so a stored sealed
-  selection round-trips unchanged and every new kind defaults off by
-  absence. (D57 later gives each connector its own selection; the
-  transport, storage, merge/validation, toggle, bounds and payload rules
-  below are unchanged and still hold.) The same sealed storage, merge/validation,
-  per-app `PLATFORM_NOTIFY` toggle, bounded queue, cooldown, retries
-  (D48) and no-recursion paths apply; no provider, durable queue, log
-  forwarding, job instrumentation or lifecycle behaviour is added.
-- **Stable type and allowlisted payloads.** Structured webhook payloads
-  carry `event` (a D34 name or a D56 action type such as `app.created` /
-  `key.revoked`), `type` and `category` (both the subscribed kind; a new
-  `{{type}}` template placeholder is additive), `app`, `message`, `time`
-  and `fields`. Granular `fields` are filtered to a per-kind allowlist
-  at construction: version/generation/reason for worker transitions,
-  due/ready/outcome data for scheduled wakes, changed variable or
-  setting *names* and hostname actions for `app_updated`, and
-  label/scope/identifier/expiry metadata (plus granular permission
-  switches when present) for key events. Key tokens and hashes, auth
-  headers, variable values (including secrets), DB records and raw logs
-  never appear.
-- **Worker and scheduled mapping (uses D55, adds no lifecycle logic).**
-  `app.worker_started` → `worker_started`, except D55 reasons
-  `cron_wake`/`cron_keep_awake` → `scheduled_wake` only: one log entry
-  produces at most one notification, so selecting both never duplicates
-  a routine scheduled start. A scheduled wake claims only that the
-  platform started/kept the worker for scheduled jobs — never that a
-  PocketBase job ran or finished (D36). `app.worker_stopped` →
-  `worker_stopped` (with its `reason`), `app.restarted` →
-  `worker_restarted`, `app.activated` → `app_deployed`, and
-  `app.cron_wake_late`/`_missed`/`_failed` → the three independent
-  scheduled-problem kinds. Failed starts still map to `crash`.
-- **App and key producers fire only on committed success.** `app_created`
-  after creation/import publication; `app_updated` after a variables
-  patch commits (only names that really change; a same-value set against
-  the effective value and deleting an absent name are no-ops — a secret
-  set counts, since sealed values are not compared) and after a hostname
-  add/remove/primary change that actually changes a row (idempotent
-  re-adds and re-primarying the current name notify nothing);
-  `app_deployed` only via a successful activation; `key_created` after
-  the key row inserts and `key_revoked` only when revocation actually
-  transitions the row (an idempotent re-revoke notifies nothing).
-  No-op starts/stops already log nothing (D55) and so notify nothing.
-- **No faked rotation.** A rotation (D65) is not a create and not a
-  revoke: the key, its scope and its expiry are unchanged and no
-  credential changes hands beyond the one response, so no `key_created`
-  or `key_revoked` is emitted for it. The delegated PocketBase identity
-  rotation is not a platform key either. There is no `key_rotated` kind;
-  if rotation ever needs to notify, it gets its own kind then.
-- **Deletion captures before removal.** `finish_deletion` captures the
-  app's mode and `PLATFORM_NOTIFY` decision before any step removes the
-  row, and enqueues `app_deleted` (with `keys_removed`/`worker_stopped`
-  counts) only after every step succeeds; the consumer applies the
-  captured toggle instead of looking up the deleted row. A toggle-off
-  app's deletion delivers nothing, exactly as the toggle promises.
-- **Cooldown does not collapse unrelated activity.** The existing
-  600 s per-(channel, kind, app) cooldown is unchanged, except key
-  events add the key id as a discriminator: creating or revoking a
-  different key for the same app is not suppressed by an earlier key.
-  Every other kind remains distinct by kind, as before.
+- **Choice: what is sent is fixed.** There is no event selection. Every channel receives every alert:
 
-### D57 — Each connector selects its own events; the old global list stays as a fallback
+  | Event | Title |
+  | --- | --- |
+  | `app.crashed` | App crashed |
+  | `app.start_failed` (not one that belongs to a deploy) | App failed to start |
+  | `app.activation_failed` | Deployment failed |
+  | `app.resource_limit_exceeded` | Memory limit reached |
+  | `app.storage_allowance_exceeded` | Storage limit reached |
+  | `host.storage_floor_crossed` | Low disk space |
+  | `app.backup_failed` | Backup failed, or Backup skipped |
+  | `app.cron_wake_missed` | Scheduled job missed |
+  | `app.cron_wake_failed` | Scheduled job at risk |
 
-- **Choice**: every configured connector (webhook, Telegram, SMTP) carries
-  its own `events` list and delivers only those kinds. Nothing else about
-  D41/D48/D56 changes: the same three connector types and counts, the same
-  sealed storage and merge/validation, the same per-app `PLATFORM_NOTIFY`
-  opt-out, the same bounded best-effort delivery with timeouts, queue,
-  cooldown and D48 retries, and the same allowlisted payload schemas. There
-  is no per-destination routing rule, no new provider, no durable queue, no
-  additional log system and no group object.
-- **Empty is a decision, not inheritance.** A connector's own empty list
-  (`events: []`) means it receives nothing. The only fallback is the legacy
-  top-level `events`: a connector whose list is `null`/absent inherits that
-  list. So a connector can never silently start receiving everything, and
-  the two empty-looking states stay distinguishable on the wire.
-- **Upgrade is lossless and needs no rewrite.** A stored D41/D56
-  configuration has no per-connector lists, so every connector deserialises
-  with `events: null` and keeps delivering exactly the stored global
-  selection to every configured connector — the old behaviour, verbatim.
-  No sealed blob is rewritten, no credential is touched, and clearing a
-  connector's list (`null`) restores that fallback deliberately.
-- **Existing API clients are handled explicitly.** The top-level `events`
-  field remains readable and writable: an existing client that configures
-  channels and PATCHes the global list keeps controlling every connector
-  that has no list of its own, and changes take effect immediately. Reading
-  the settings shows `events: null` per inheriting connector, so the
-  fallback is visible rather than implied. Once a client (or the dashboard)
-  writes a connector's own list, only that connector is pinned; the global
-  list no longer reaches it. A global write never widens or empties a
-  pinned connector.
-- **Dashboard grouping is presentation only.** The selector shows the exact
-  kinds in six labelled groups (Problems; Host & capacity; Worker
-  lifecycle; Schedules; Apps & releases; Keys & access), each with an
-  all/none toggle and an accessible mixed state for a partial choice. Only
-  the resulting flat kind list is persisted; a group, a partial selection
-  and a "select all" shortcut are never stored as a rule, and every kind
-  appears exactly once.
-- **Unchanged semantics that a per-connector filter must not disturb.**
-  `app_deleted` still applies the toggle captured before its row vanished,
-  the cooldown stays per (channel, kind, app) with the D56 key-id
-  discriminator, the operator test endpoint still bypasses selections (one
-  synthetic message on the saved channel), and credentials remain write-only
-  and masked as `null` on read with no embedded secret in any response.
-
-### D73 — Telegram messages are formatted; the other channels keep the plain body
-
-**Choice.** Telegram delivery renders an HTML message (`parse_mode: HTML`) instead
-of the shared plain-text body: a bold emoji title with the plain-language kind
-label and app, the producer's sentence, one detail line built from the same
-allowlisted fields (byte counts humanised, `snake_case` values spaced, timestamps
-shown as `YYYY-MM-DD HH:MM UTC`), and the machine event name in a monospace
-footer. No JSON reaches the chat. Webhook and SMTP keep the existing plain-text
-body unchanged, so custom templates, the ntfy preset and SMTP framing are
-unaffected.
-
-- **Escaping is load-bearing.** Every interpolated value (title, message, detail,
-  footer) is HTML-escaped before interpolation, so producer text can never become
-  Telegram markup. The rendered message never exceeds Telegram's 4096-character
-  limit: only the message sentence shrinks.
-- **Plain fallback.** If Telegram rejects the formatted message with error 400
-  (nothing was delivered), delivery resends once with the plain body and no
-  `parse_mode` — the same "not accepted yet, safe to retry" reasoning as D48.
-  No other error is resent by this path; D48 retries are unchanged.
-- **Test messages** carry their own identity (`Test notification`) instead of
-  borrowing the `crash` kind and `app.worker_started` event they previously
-  claimed; other channels are unchanged.
-- **No contract surface changes.** The API, settings shape, event kinds and
-  bounds are untouched; this is presentation of the Telegram payload only.
+  A deploy stopped by its own backup raises the backup alert only. Everything else is only logged:
+  routine starts, stops and deploys, late wakes, and changes to apps and keys.
+- **One message everywhere**: a title (`Deployment failed: notes`), one sentence, and the time in UTC.
+  The webhook receives JSON with `event`, `app`, `time`, `title`, `message` and `text` (all of it as
+  plain text, which chat webhooks display). Telegram receives the title in bold with every value
+  HTML-escaped. There are no templates or presets.
+- **Three channels.** Webhook: a URL and optional headers. Telegram: a bot token and a chat ID. Email:
+  recipients only (1 to 10), sent from the host mail address through its account (D108). Setting
+  recipients while host mail is not set up is `422 validation_failed`.
+- **App updates are logged** (D120: `host.app_updated`), with the names of what changed and never
+  values. Before, only a notification carried them.
+- **Upgrade.** A stored webhook keeps its URL and headers, and Telegram its token and chat. Older
+  selections and a custom Telegram `api_base` are ignored. Two things cannot carry over, and the
+  read lists them in `retired` until that channel is saved or removed: `smtp`, the alerts' own mail
+  server (email alerts are off until recipients are entered), and `webhook_format`, a body template
+  or the ntfy preset. The dashboard shows both as warnings; startup also reports the first on stderr.
+- *Why*: nobody should have to choose between nineteen event kinds to hear that an app is down, and an
+  alert someone forgot to select is worse than one too many. Email had two sets of server settings.
 
 ### D108 — Opt-in managed mail relay (extends D35, D42, D66)
 
@@ -4174,6 +3968,21 @@ destination.
 Superseded. There is one archive format for backup, restore and import (D80); there is no
 export endpoint, passphrase, `export.json` or `variables.age`.
 The original record is in the [archive](decision-archive.md#d17--export-passphrase-and-format-superseded-by-d80).
+
+### D56 — Granular opt-in notifications reuse the D41 selector, transports and bounds (superseded by D134)
+
+Superseded. The list of alerts is fixed (D134).
+The original record is in the [archive](decision-archive.md#d56--granular-opt-in-notifications-reuse-the-d41-selector-transports-and-bounds).
+
+### D57 — Each connector selects its own events; the old global list stays as a fallback (superseded by D134)
+
+Superseded. Every channel receives every alert (D134); `events` is refused as an unknown field.
+The original record is in the [archive](decision-archive.md#d57--each-connector-selects-its-own-events-the-old-global-list-stays-as-a-fallback).
+
+### D73 — Telegram messages are formatted; the other channels keep the plain body (superseded by D134)
+
+Superseded. Every channel sends the same words (D134).
+The original record is in the [archive](decision-archive.md#d73--telegram-messages-are-formatted-the-other-channels-keep-the-plain-body).
 
 ### D94 — Trusted add-ons and the private PDF Reader channel (superseded by D103)
 

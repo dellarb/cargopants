@@ -1,15 +1,11 @@
-//! Host notifications (D41): sealed host settings, event mapping,
-//! and bounded, non-blocking delivery to webhook/ntfy, Telegram and SMTP.
+//! Host notifications (D41, D134): a fixed list of problems, one short message, three channels.
 //!
-//! Producers (`Platform::log_event`, the host-floor edge) only ever
-//! `try_send` into a bounded queue. A single consumer task filters by each
-//! connector's own subscribed kinds (D57) and the per-app `PLATFORM_NOTIFY`
-//! toggle, applies a
-//! per-(channel, kind, app) cooldown, and delivers under a small semaphore
-//! with bounded retries (D48), no persistent queue, and no
-//! error path that logs through `log_event` (recursion, I16). Failures are
-//! logged to stderr with sanitized reasons and, for app events, as a
-//! `notification.delivery_failed` lifecycle entry.
+//! Producers (`Platform::log_event`, the host-floor edge) only ever `try_send` into a bounded
+//! queue. A single consumer task applies the per-app `PLATFORM_NOTIFY` toggle and a repeat
+//! cooldown, and delivers under a small semaphore with bounded retries (D48). There is no
+//! persistent queue, and no error path logs through `log_event` (recursion, I16). Failures go to
+//! stderr with sanitised reasons and, for an app's alert, to a `notification.delivery_failed`
+//! lifecycle entry.
 
 use crate::{
     crypto::Crypto,
@@ -17,11 +13,12 @@ use crate::{
     error::ApiError,
     events::Event,
     logs::{Level, LogStore},
+    mail::Mail,
     platform::Platform,
 };
 use anyhow::Result;
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -37,413 +34,318 @@ use tokio::sync::{Mutex, Semaphore, mpsc};
 pub const QUEUE: usize = 256;
 const CONCURRENCY: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
-const TEST_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longer than host mail's own upstream timeout, so that its reason is the one reported.
+const EMAIL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same alert for the same app is sent once in this time.
 const COOLDOWN: Duration = Duration::from_secs(600);
-/// D48: bounded retries for background delivery only — at most two extra
-/// attempts, each still under `ATTEMPT_TIMEOUT` and the shared semaphore,
-/// with short backoff between them. The operator test endpoint stays
-/// single-attempt (D41). HTTP retries can duplicate webhook effects
-/// if the receiver acted before returning an error.
+/// D48: background delivery makes at most two extra attempts, after these waits and only for
+/// a failure worth repeating. The test endpoint makes one attempt.
 const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
-/// The backoff chain a delivery uses. A value rather than the constant so the
-/// integration tests can substitute a short chain through the same seam as
-/// `Transport` without changing the production schedule: the retry *count*
-/// (the cap `RETRY_BACKOFFS.len()` enforces) and the retryable classification
-/// are what the tests prove, and they stay the same; only the real sleep is
-/// shortened. Production always uses `RETRY_BACKOFFS`.
 fn backoffs() -> &'static [Duration] {
     BACKOFFS.get_or_init(|| RETRY_BACKOFFS.to_vec()).as_slice()
 }
 
-/// Test seam: install a shorter backoff chain for this process (the
-/// `set_transport` equivalent for the retry schedule). Ignored when called
-/// after the first delivery has read the chain.
+/// Test seam: a shorter wait between attempts for this process. Ignored after the first delivery.
 #[doc(hidden)]
 pub fn test_set_retry_backoffs(chain: &[Duration]) -> bool {
     BACKOFFS.set(chain.to_vec()).is_ok()
 }
 
 static BACKOFFS: std::sync::OnceLock<Vec<Duration>> = std::sync::OnceLock::new();
-const MAX_MESSAGE_CHARS: usize = 2000;
-const MAX_WEBHOOK_BODY: usize = 16 * 1024;
-const MAX_SMTP_DATA: usize = 32 * 1024;
-const MAX_CONFIG_BYTES: usize = 64 * 1024;
-pub const DEFAULT_TELEGRAM_API_BASE: &str = "https://api.telegram.org";
+const MAX_MESSAGE_CHARS: usize = 1000;
+const TELEGRAM_API: &str = "https://api.telegram.org";
 const AAD: &[u8] = b"host-notifications-v1";
 
-// ------------------------------------------------------------------ kinds
+// ------------------------------------------------------------------ message
 
-/// The subscribable kinds (the contract's `events` enum, spec §6). The
-/// first five are the original D41 problem kinds, in their original order,
-/// so a stored selection keeps its meaning and order; the D56 granular
-/// kinds follow and are opt-in (absent from a stored selection means off).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    ResourceBreach,
-    ActivationFailed,
-    Crash,
-    RecoveryFailed,
-    LowStorage,
-    WorkerStarted,
-    WorkerStopped,
-    WorkerRestarted,
-    ScheduledWake,
-    ScheduledWakeLate,
-    ScheduledWakeMissed,
-    ScheduledWakeFailed,
-    AppCreated,
-    AppUpdated,
-    AppDeployed,
-    AppDeleted,
-    KeyCreated,
-    KeyRevoked,
-    BackupFailed,
-}
-
-impl Category {
-    pub const ALL: [Category; 19] = [
-        Category::ResourceBreach,
-        Category::ActivationFailed,
-        Category::Crash,
-        Category::RecoveryFailed,
-        Category::LowStorage,
-        Category::WorkerStarted,
-        Category::WorkerStopped,
-        Category::WorkerRestarted,
-        Category::ScheduledWake,
-        Category::ScheduledWakeLate,
-        Category::ScheduledWakeMissed,
-        Category::ScheduledWakeFailed,
-        Category::AppCreated,
-        Category::AppUpdated,
-        Category::AppDeployed,
-        Category::AppDeleted,
-        Category::KeyCreated,
-        Category::KeyRevoked,
-        Category::BackupFailed,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Category::ResourceBreach => "resource_breach",
-            Category::ActivationFailed => "activation_failed",
-            Category::Crash => "crash",
-            Category::RecoveryFailed => "recovery_failed",
-            Category::LowStorage => "low_storage",
-            Category::WorkerStarted => "worker_started",
-            Category::WorkerStopped => "worker_stopped",
-            Category::WorkerRestarted => "worker_restarted",
-            Category::ScheduledWake => "scheduled_wake",
-            Category::ScheduledWakeLate => "scheduled_wake_late",
-            Category::ScheduledWakeMissed => "scheduled_wake_missed",
-            Category::ScheduledWakeFailed => "scheduled_wake_failed",
-            Category::AppCreated => "app_created",
-            Category::AppUpdated => "app_updated",
-            Category::AppDeployed => "app_deployed",
-            Category::AppDeleted => "app_deleted",
-            Category::KeyCreated => "key_created",
-            Category::KeyRevoked => "key_revoked",
-            Category::BackupFailed => "backup_failed",
+/// D134: the title and sentence of the alert an event raises, or `None` for an event that is
+/// only logged. This is the whole list of what is sent.
+fn describe(
+    event: Event,
+    app: Option<&str>,
+    log: &str,
+    fields: &Value,
+) -> Option<(String, String)> {
+    let text = |key: &str| fields.get(key).and_then(Value::as_str);
+    let number = |key: &str| fields.get(key).and_then(Value::as_u64);
+    let bytes = |key: &str| number(key).map_or_else(|| "?".to_string(), human_bytes);
+    let version = text("version").unwrap_or("?");
+    let due = text("due_at").map_or_else(|| "now".to_string(), |t| format!("at {}", when(t)));
+    let (title, message) = match event {
+        Event::Crashed => (
+            "App crashed",
+            format!(
+                "It stopped on its own after {} s ({}). See its logs.",
+                number("uptime_seconds").unwrap_or(0),
+                text("status").unwrap_or("unknown reason"),
+            ),
+        ),
+        // The deploy's own alert covers a start that belongs to it.
+        Event::StartFailed if matches!(text("reason"), Some("activation" | "rollback")) => {
+            return None;
         }
-    }
-
-    pub fn parse(s: &str) -> Option<Category> {
-        Category::ALL.into_iter().find(|c| c.as_str() == s)
-    }
-
-    /// D73: the plain-language label shown in a Telegram title.
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::ResourceBreach => "Resource limit",
-            Category::ActivationFailed => "Deployment failed",
-            Category::Crash => "Crash",
-            Category::RecoveryFailed => "Recovery failed",
-            Category::LowStorage => "Low disk space",
-            Category::WorkerStarted => "Worker started",
-            Category::WorkerStopped => "Worker stopped",
-            Category::WorkerRestarted => "Worker restarted",
-            Category::ScheduledWake => "Scheduled wake",
-            Category::ScheduledWakeLate => "Scheduled wake late",
-            Category::ScheduledWakeMissed => "Scheduled wake missed",
-            Category::ScheduledWakeFailed => "Scheduled wake failed",
-            Category::AppCreated => "App created",
-            Category::AppUpdated => "App updated",
-            Category::AppDeployed => "App deployed",
-            Category::AppDeleted => "App deleted",
-            Category::KeyCreated => "Key created",
-            Category::KeyRevoked => "Key revoked",
-            Category::BackupFailed => "Backup failed",
-        }
-    }
-
-    /// D73: the severity emoji prefixed to a Telegram title.
-    pub fn emoji(self) -> &'static str {
-        match self {
-            Category::ResourceBreach
-            | Category::ActivationFailed
-            | Category::Crash
-            | Category::LowStorage
-            | Category::BackupFailed => "🔴",
-            Category::RecoveryFailed => "🟣",
-            Category::WorkerStarted | Category::AppDeployed => "🟢",
-            Category::WorkerStopped => "⚪",
-            Category::WorkerRestarted => "🔄",
-            Category::ScheduledWake => "⏰",
-            Category::ScheduledWakeLate
-            | Category::ScheduledWakeMissed
-            | Category::ScheduledWakeFailed => "🟠",
-            Category::AppCreated => "✨",
-            Category::AppUpdated => "✏️",
-            Category::AppDeleted => "🗑️",
-            Category::KeyCreated => "🔑",
-            Category::KeyRevoked => "🔒",
-        }
-    }
-}
-
-/// D41/D56 mapping from the internal D34 events to a subscribable kind.
-/// Anything not listed here is logged only and never delivered.
-///
-/// D56 precedence: a successful start whose D55 reason is `cron_wake` or
-/// `cron_keep_awake` is a routine scheduled wake, not a plain
-/// `worker_started` — one log entry yields at most one notification, so
-/// selecting both never duplicates the same start. A scheduled wake says
-/// only that the platform started (or kept) the worker for scheduled
-/// jobs; it is not proof any PocketBase job ran (D36/D40).
-pub fn category_of(event: Event, fields: &Value) -> Option<Category> {
-    match event {
-        Event::ResourceLimitExceeded | Event::StorageAllowanceExceeded => {
-            Some(Category::ResourceBreach)
-        }
-        Event::ActivationFailed => Some(
-            if fields.get("outcome").and_then(Value::as_str) == Some("revert_failed") {
-                Category::RecoveryFailed
-            } else {
-                Category::ActivationFailed
+        Event::StartFailed => (
+            "App failed to start",
+            format!("Version {version} didn't start. See its logs."),
+        ),
+        // A deploy stopped by its backup is reported as the failed backup.
+        Event::ActivationFailed if text("stage") == Some("snapshot") => return None,
+        Event::ActivationFailed => (
+            "Deployment failed",
+            match text("outcome") {
+                Some("reverted") => format!(
+                    "Version {version} didn't start. The previous version is running again."
+                ),
+                Some("revert_failed") => format!(
+                    "Version {version} didn't start, and the previous version didn't either. The app is down."
+                ),
+                _ => format!("Version {version} didn't start. The app is down."),
             },
         ),
-        Event::Crashed | Event::StartFailed => Some(Category::Crash),
-        Event::StorageFloorCrossed => Some(Category::LowStorage),
-        Event::WorkerStarted => {
-            let reason = fields.get("reason").and_then(Value::as_str);
-            Some(
-                if matches!(reason, Some("cron_wake") | Some("cron_keep_awake")) {
-                    Category::ScheduledWake
-                } else {
-                    Category::WorkerStarted
-                },
-            )
-        }
-        Event::WorkerStopped => Some(Category::WorkerStopped),
-        Event::Restarted => Some(Category::WorkerRestarted),
-        Event::Activated => Some(Category::AppDeployed),
-        Event::CronWakeLate => Some(Category::ScheduledWakeLate),
-        Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
-        Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
-        Event::BackupFailed => Some(Category::BackupFailed),
-        _ => None,
+        Event::ResourceLimitExceeded => (
+            "Memory limit reached",
+            format!(
+                "It reached its {} memory limit and was stopped. It can start again in a moment.",
+                bytes("limit_bytes")
+            ),
+        ),
+        Event::StorageAllowanceExceeded => (
+            "Storage limit reached",
+            format!(
+                "It uses {} of its {} storage allowance and was stopped.",
+                bytes("total_bytes"),
+                bytes("allowance_bytes")
+            ),
+        ),
+        Event::StorageFloorCrossed => (
+            "Low disk space",
+            format!(
+                "{} is free, below the {} that must stay free. Uploads and deploys are refused until there is more.",
+                bytes("free_bytes"),
+                bytes("floor_bytes")
+            ),
+        ),
+        Event::BackupFailed => (
+            if text("outcome") == Some("skipped") {
+                "Backup skipped"
+            } else {
+                "Backup failed"
+            },
+            sentence(log),
+        ),
+        Event::CronWakeMissed => (
+            "Scheduled job missed",
+            format!("The app was not ready for a job due {due}. PocketBase does not run it later."),
+        ),
+        Event::CronWakeFailed => (
+            "Scheduled job at risk",
+            format!("The app didn't start for a job due {due}, so the job may not run."),
+        ),
+        _ => return None,
+    };
+    Some((
+        match app {
+            Some(app) => format!("{title}: {app}"),
+            None => title.to_string(),
+        },
+        message,
+    ))
+}
+
+/// A log line as a sentence: a capital and a full stop.
+fn sentence(line: &str) -> String {
+    let mut chars = line.trim_end_matches('.').chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
     }
 }
 
-/// D56: the compact `fields` allowlist for one granular kind. Anything not
-/// listed is dropped before a notification can leave the platform, so a
-/// producer cannot leak a value, credential, record or log line by
-/// putting it in `fields`. The five original D41 kinds keep their
-/// existing platform-built fields unchanged.
-fn allowlisted_fields(category: Category, event_type: &str, fields: &Value) -> Value {
-    let keys: &[&str] = match category {
-        Category::WorkerStarted | Category::ScheduledWake => &["version", "generation", "reason"],
-        Category::WorkerStopped => &["reason", "generation", "uptime_seconds"],
-        Category::WorkerRestarted | Category::AppDeployed => &["version", "attempt_id", "reason"],
-        Category::ScheduledWakeLate | Category::ScheduledWakeMissed => &[
-            "due_at",
-            "ready_at",
-            "lead_seconds",
-            "outcome",
-            "execution",
-            "version",
-        ],
-        Category::ScheduledWakeFailed => &["due_at"],
-        Category::AppCreated => &["mode", "imported"],
-        Category::AppUpdated => &["change", "variables", "hostname"],
-        Category::AppDeleted => &["mode", "keys_removed", "worker_stopped"],
-        Category::BackupFailed => &["trigger", "outcome", "release"],
-        Category::KeyCreated => &[
-            "key_id",
-            "key_name",
-            "scope_type",
-            "app_id",
-            "expires_at",
-            "permissions",
-        ],
-        Category::KeyRevoked => &[
-            "key_id",
-            "key_name",
-            "scope_type",
-            "app_id",
-            "expires_at",
-            "permissions",
-            "revoked_at",
-        ],
-        _ => return fields.clone(),
-    };
-    let mut out = Map::new();
-    out.insert("event".to_string(), Value::String(event_type.to_string()));
-    if let Some(src) = fields.as_object() {
-        for k in keys {
-            if let Some(v) = src.get(*k) {
-                out.insert((*k).to_string(), v.clone());
-            }
+/// `2026-12-24T10:12:33Z` as `2026-12-24 10:12 UTC`.
+fn when(rfc3339: &str) -> String {
+    match (rfc3339.get(..10), rfc3339.get(11..16)) {
+        (Some(date), Some(time)) => format!("{date} {time} UTC"),
+        _ => rfc3339.to_string(),
+    }
+}
+
+fn human_bytes(n: u64) -> String {
+    let n = n as f64;
+    if n >= 1073741824.0 {
+        format!("{:.1} GB", n / 1073741824.0)
+    } else {
+        format!("{:.0} MB", n / 1048576.0)
+    }
+}
+
+/// One alert, in the words every channel sends.
+#[derive(Clone, Debug)]
+pub struct Notification {
+    /// The D34 event name, or `test`.
+    pub event: String,
+    pub app: Option<String>,
+    pub title: String,
+    pub message: String,
+    /// RFC 3339, UTC.
+    pub at: String,
+    /// D48: the same for every attempt, so that a repeated email keeps its `Message-ID`.
+    pub id: String,
+}
+
+impl Notification {
+    fn new(event: &str, app: Option<&str>, title: String, message: &str) -> Notification {
+        Notification {
+            event: event.to_string(),
+            app: app.map(str::to_string),
+            title,
+            message: truncate(message, MAX_MESSAGE_CHARS),
+            at: db::now_string(),
+            id: crate::crypto::random_hex::<12>(),
         }
     }
-    Value::Object(out)
+
+    /// The alert for one event, if it is on the list. `log` is the event's own log line.
+    pub fn from_event(
+        app: Option<&str>,
+        event: Event,
+        log: &str,
+        fields: &Value,
+    ) -> Option<Notification> {
+        let (title, message) = describe(event, app, log, fields)?;
+        Some(Notification::new(event.as_str(), app, title, &message))
+    }
+
+    pub fn test_message() -> Notification {
+        Notification::new(
+            "test",
+            None,
+            "Test notification".to_string(),
+            "Alerts from this server reach you here. Nothing is wrong.",
+        )
+    }
+
+    /// The message below the title: the sentence, then the time.
+    pub fn body(&self) -> String {
+        format!("{}\n{}", self.message, when(&self.at))
+    }
+
+    pub fn webhook_json(&self) -> Value {
+        json!({
+            "event": self.event,
+            "app": self.app,
+            "time": self.at,
+            "title": self.title,
+            "message": self.message,
+            "text": format!("{}\n{}", self.title, self.body()),
+        })
+    }
+
+    pub fn telegram_html(&self) -> String {
+        let escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        format!("<b>{}</b>\n{}", escape(&self.title), escape(&self.body()))
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
 }
 
 // ------------------------------------------------------------------ config
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Preset {
-    #[default]
-    Custom,
-    Ntfy,
-}
-impl Preset {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Preset::Custom => "custom",
-            Preset::Ntfy => "ntfy",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Preset> {
-        match s {
-            "custom" => Some(Preset::Custom),
-            "ntfy" => Some(Preset::Ntfy),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TlsMode {
-    #[default]
-    StartTls,
-    Tls,
-    None,
-}
-impl TlsMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TlsMode::StartTls => "starttls",
-            TlsMode::Tls => "tls",
-            TlsMode::None => "none",
-        }
-    }
-    pub fn parse(s: &str) -> Option<TlsMode> {
-        match s {
-            "starttls" => Some(TlsMode::StartTls),
-            "tls" => Some(TlsMode::Tls),
-            "none" => Some(TlsMode::None),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
 pub struct WebhookCfg {
     pub url: String,
-    #[serde(default)]
-    pub preset: Preset,
-    #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub body_template: String,
-    /// D57: this connector's own selection. `None` keeps the legacy
-    /// host-wide `events` as a compatibility fallback; `Some([])` is a
-    /// deliberate "deliver nothing".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub events: Option<Vec<Category>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TelegramCfg {
-    #[serde(default)]
     pub bot_token: String,
     pub chat_id: String,
-    #[serde(default)]
-    pub api_base: String,
-    /// D57: see `WebhookCfg::events`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub events: Option<Vec<Category>>,
 }
 
-fn default_smtp_port() -> u16 {
-    587
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SmtpCfg {
-    pub host: String,
-    #[serde(default = "default_smtp_port")]
-    pub port: u16,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    pub password: String,
-    pub from: String,
+/// Recipients only: host mail (D108) is the sender.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EmailCfg {
     pub to: Vec<String>,
-    #[serde(default)]
-    pub tls: TlsMode,
-    /// D57: see `WebhookCfg::events`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub events: Option<Vec<Category>>,
 }
-impl Default for SmtpCfg {
-    fn default() -> SmtpCfg {
-        SmtpCfg {
-            host: String::new(),
-            port: default_smtp_port(),
-            username: String::new(),
-            password: String::new(),
-            from: String::new(),
-            to: Vec::new(),
-            tls: TlsMode::default(),
-            events: None,
-        }
-    }
+
+/// D134: something an older version stored that alerts no longer use. Reported until the operator
+/// saves that channel again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Retired {
+    /// A mail server of its own for alerts: email alerts are off until recipients are entered.
+    Smtp,
+    /// A body template or the ntfy preset: the webhook now receives the standard message.
+    WebhookFormat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "Stored")]
 pub struct NotificationConfig {
-    /// The legacy host-wide selection (D41/D56). D57 keeps it as the
-    /// compatibility fallback for a connector that has no selection of its
-    /// own, so an existing setup — and an existing API client that still
-    /// PATCHes this field — keeps working unchanged.
-    #[serde(default)]
-    pub events: Vec<Category>,
-    #[serde(default)]
     pub webhook: Option<WebhookCfg>,
-    #[serde(default)]
     pub telegram: Option<TelegramCfg>,
-    #[serde(default)]
-    pub smtp: Option<SmtpCfg>,
+    pub email: Option<EmailCfg>,
+    pub retired: Vec<Retired>,
 }
 
-impl NotificationConfig {
-    /// D57: the selection one connector actually delivers on. Its own
-    /// selection wins, including a deliberately empty one; with none it
-    /// falls back to the legacy host-wide `events` (never to "everything").
-    pub fn events_for(&self, channel: Channel) -> &[Category] {
-        let own = match channel {
-            Channel::Webhook => self.webhook.as_ref().and_then(|w| w.events.as_deref()),
-            Channel::Telegram => self.telegram.as_ref().and_then(|t| t.events.as_deref()),
-            Channel::Smtp => self.smtp.as_ref().and_then(|s| s.events.as_deref()),
-        };
-        own.unwrap_or(self.events.as_slice())
+/// The stored shape, including what versions before D134 wrote.
+#[derive(Deserialize)]
+struct Stored {
+    #[serde(default)]
+    webhook: Option<StoredWebhook>,
+    #[serde(default)]
+    telegram: Option<TelegramCfg>,
+    #[serde(default)]
+    email: Option<EmailCfg>,
+    #[serde(default)]
+    retired: Vec<Retired>,
+    #[serde(default)]
+    smtp: Option<IgnoredAny>,
+}
+#[derive(Deserialize)]
+struct StoredWebhook {
+    url: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    preset: String,
+    #[serde(default)]
+    body_template: String,
+}
+
+impl From<Stored> for NotificationConfig {
+    fn from(s: Stored) -> NotificationConfig {
+        let mut retired = s.retired;
+        if s.smtp.is_some() {
+            retired.push(Retired::Smtp);
+        }
+        if let Some(w) = &s.webhook
+            && (w.preset == "ntfy" || !w.body_template.trim().is_empty())
+        {
+            retired.push(Retired::WebhookFormat);
+        }
+        NotificationConfig {
+            webhook: s.webhook.map(|w| WebhookCfg {
+                url: w.url,
+                headers: w.headers,
+            }),
+            telegram: s.telegram,
+            email: s.email,
+            retired,
+        }
     }
 }
 
@@ -464,109 +366,45 @@ pub fn load_config(
     }
 }
 
-/// D57: one connector's selection as the read shape — a kind list when it
-/// has its own, `null` when it falls back to the legacy host-wide one.
-fn events_json(events: Option<&[Category]>) -> Value {
-    match events {
-        Some(list) => json!(list.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
-        None => Value::Null,
-    }
-}
-
-/// The masked read shape (D41): credentials become `null` when set, so a
-/// read body patched back unchanged keeps every stored credential.
+/// The masked read shape (D41): a stored credential reads as `null`, and `null` sent back
+/// keeps it.
 pub fn masked_json(cfg: &NotificationConfig) -> Value {
-    let webhook = cfg.webhook.as_ref().map(|w| {
-        json!({
+    json!({
+        "webhook": cfg.webhook.as_ref().map(|w| json!({
             "url": w.url,
-            "preset": w.preset.as_str(),
             "headers": if w.headers.is_empty() { json!({}) } else { Value::Null },
-            "body_template": w.body_template,
-            // D57: null means "no selection of its own" (legacy fallback),
-            // not an empty selection — patching the read body back is
-            // lossless.
-            "events": events_json(w.events.as_deref()),
-        })
-    });
-    let telegram = cfg.telegram.as_ref().map(|t| {
-        json!({
+        })),
+        "telegram": cfg.telegram.as_ref().map(|t| json!({
             "bot_token": Value::Null,
             "chat_id": t.chat_id,
-            "api_base": t.api_base,
-            "events": events_json(t.events.as_deref()),
-        })
-    });
-    let smtp = cfg.smtp.as_ref().map(|s| {
-        let mut m = json!({
-            "host": s.host,
-            "port": s.port,
-            "username": s.username,
-            "from": s.from,
-            "to": s.to,
-            "tls": s.tls.as_str(),
-        });
-        if !s.password.is_empty() {
-            m["password"] = Value::Null;
-        }
-        m["events"] = events_json(s.events.as_deref());
-        m
-    });
-    json!({
-        "events": cfg.events.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-        "webhook": webhook,
-        "telegram": telegram,
-        "smtp": smtp,
+        })),
+        "email": cfg.email,
+        "retired": cfg.retired,
     })
 }
 
 // ------------------------------------------------------------------ errors
 
-/// A delivery failure with a message safe to log and return: built only from
-/// our own strings and numeric provider codes, never from transport error
-/// text (which can embed request URLs — including the Telegram bot token).
+/// A delivery failure that is safe to log and return: our own words and numeric codes, never
+/// transport error text, which can hold a URL and so the Telegram bot token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryError {
     Timeout,
     Connect,
-    Tls,
     Http(u16),
     Rejected(String),
-    /// The provider explicitly rejected the message *before* accepting it
-    /// with a transient code (HTTP 429 or 5xx, Telegram error 429/5xx, or an
-    /// SMTP 4xx reply). Safe to retry: nothing was accepted.
-    TransientRejected(String),
-    /// The message may already have been accepted (a connection dropped
-    /// after the SMTP DATA terminator, or an attempt timed out mid-flight).
-    /// Never retried: a retry could deliver a duplicate.
-    Ambiguous,
+    /// Worth another attempt: the receiver was unreachable or asked to try later.
+    Transient(String),
     NotConfigured,
 }
 impl DeliveryError {
-    fn rejected(msg: &str) -> DeliveryError {
-        DeliveryError::Rejected(truncate(msg, 120))
-    }
-    fn transient(msg: &str) -> DeliveryError {
-        DeliveryError::TransientRejected(truncate(msg, 120))
-    }
-    /// D48 retries failed connections and transient replies (HTTP 429/5xx,
-    /// even if a webhook processed the message before returning an error,
-    /// Telegram error 429/5xx, SMTP 4xx before acceptance). Timeouts and
-    /// `Ambiguous` are excluded (acceptance is uncertain), as are permanent
-    /// rejections (other HTTP codes, SMTP 5xx, TLS trust, bad config).
+    /// D48: a failed connection, HTTP 429 or 5xx, or a temporary mail failure. A timeout is not
+    /// repeated: the receiver may have the message.
     fn retryable(&self) -> bool {
         match self {
-            DeliveryError::Connect | DeliveryError::TransientRejected(_) => true,
-            DeliveryError::Http(code) => *code == 429 || (500..=599).contains(code),
+            DeliveryError::Connect | DeliveryError::Transient(_) => true,
+            DeliveryError::Http(code) => *code == 429 || *code >= 500,
             _ => false,
-        }
-    }
-    /// An SMTP negative reply (D48): 4xx is transient (not accepted,
-    /// retryable), anything else is a permanent rejection.
-    fn smtp_reply(code: u16) -> DeliveryError {
-        if (400..=499).contains(&code) {
-            DeliveryError::transient(&format!("server replied {code}"))
-        } else {
-            DeliveryError::rejected(&format!("server replied {code}"))
         }
     }
 }
@@ -575,16 +413,9 @@ impl std::fmt::Display for DeliveryError {
         match self {
             DeliveryError::Timeout => write!(f, "timed out"),
             DeliveryError::Connect => write!(f, "connection failed"),
-            DeliveryError::Tls => write!(f, "tls handshake failed"),
-            DeliveryError::Http(code) => write!(f, "provider replied http {code}"),
-            DeliveryError::Rejected(msg) => write!(f, "provider rejected: {msg}"),
-            DeliveryError::TransientRejected(msg) => {
-                write!(f, "provider temporarily rejected: {msg}")
-            }
-            DeliveryError::Ambiguous => {
-                write!(f, "delivery outcome uncertain (not retried)")
-            }
-            DeliveryError::NotConfigured => write!(f, "channel not configured"),
+            DeliveryError::Http(code) => write!(f, "the receiver replied HTTP {code}"),
+            DeliveryError::Rejected(why) | DeliveryError::Transient(why) => write!(f, "{why}"),
+            DeliveryError::NotConfigured => write!(f, "not set up"),
         }
     }
 }
@@ -594,435 +425,27 @@ impl std::error::Error for DeliveryError {}
 pub enum Channel {
     Webhook,
     Telegram,
-    Smtp,
+    Email,
 }
 impl Channel {
-    pub const ALL: [Channel; 3] = [Channel::Webhook, Channel::Telegram, Channel::Smtp];
+    pub const ALL: [Channel; 3] = [Channel::Webhook, Channel::Telegram, Channel::Email];
     pub fn as_str(self) -> &'static str {
         match self {
             Channel::Webhook => "webhook",
             Channel::Telegram => "telegram",
-            Channel::Smtp => "smtp",
+            Channel::Email => "email",
         }
     }
     pub fn parse(s: &str) -> Option<Channel> {
         Channel::ALL.into_iter().find(|c| c.as_str() == s)
     }
-}
-
-/// D48: the domain part of an SMTP sender address, used only as the
-/// `Message-ID` right hand side. Never a destination; an absent or unusable
-/// sender falls back to the reserved `.invalid` domain.
-fn sender_domain_of(cfg: &SmtpCfg) -> Option<String> {
-    cfg.from
-        .rsplit_once('@')
-        .map(|(_, d)| d.to_ascii_lowercase())
-        .filter(|d| !d.is_empty() && d.len() <= 253 && !d.contains(['\r', '\n', '<', '>']))
-}
-
-fn configured_channels(cfg: &NotificationConfig) -> Vec<Channel> {
-    let mut out = Vec::new();
-    if cfg.webhook.is_some() {
-        out.push(Channel::Webhook);
-    }
-    if cfg.telegram.is_some() {
-        out.push(Channel::Telegram);
-    }
-    if cfg.smtp.is_some() {
-        out.push(Channel::Smtp);
-    }
-    out
-}
-
-// ------------------------------------------------------------------ message
-
-#[derive(Clone, Debug)]
-pub struct Notification {
-    /// The stable machine-readable event type: a D34 name (`app.crashed`)
-    /// for lifecycle-derived notifications, or a D56 action type
-    /// (`app.created`, `key.revoked`, …) for platform mutations that have
-    /// no lifecycle log entry.
-    pub event: String,
-    pub category: Category,
-    pub app: Option<String>,
-    pub message: String,
-    pub fields: Value,
-    pub at: String,
-    /// D48: a random per-delivery id, stable across retries of this delivery
-    /// (so a retried SMTP message keeps the same `Message-ID`).
-    pub id: u64,
-    /// D56: the per-app `PLATFORM_NOTIFY` decision captured when the
-    /// notification was produced. `Some` is set only where the app row is
-    /// about to disappear (`app_deleted`), so the consumer must not
-    /// re-derive the toggle from a row that no longer exists; `None`
-    /// keeps the existing delivery-time lookup.
-    pub captured_notify: Option<bool>,
-}
-
-impl Notification {
-    fn build(
-        event_type: &str,
-        category: Category,
-        app: Option<String>,
-        message: &str,
-        fields: Value,
-        captured_notify: Option<bool>,
-    ) -> Notification {
-        Notification {
-            event: event_type.to_string(),
-            category,
-            app,
-            message: truncate(message, MAX_MESSAGE_CHARS),
-            fields: allowlisted_fields(category, event_type, &fields),
-            at: db::now_string(),
-            id: delivery_id(),
-            captured_notify,
+    fn configured(self, cfg: &NotificationConfig) -> bool {
+        match self {
+            Channel::Webhook => cfg.webhook.is_some(),
+            Channel::Telegram => cfg.telegram.is_some(),
+            Channel::Email => cfg.email.is_some(),
         }
     }
-
-    /// From a lifecycle event for one app (the `log_event` hook).
-    pub fn from_event(
-        app: &str,
-        event: Event,
-        message: &str,
-        fields: &Value,
-    ) -> Option<Notification> {
-        let category = category_of(event, fields)?;
-        Some(Notification::build(
-            event.as_str(),
-            category,
-            Some(app.to_string()),
-            message,
-            fields.clone(),
-            None,
-        ))
-    }
-
-    /// A host-level event (no app; the per-app toggle does not apply).
-    pub fn host(event: Event, message: &str, fields: Value) -> Option<Notification> {
-        let category = category_of(event, &fields)?;
-        Some(Notification::build(
-            event.as_str(),
-            category,
-            None,
-            message,
-            fields,
-            None,
-        ))
-    }
-
-    /// A successful platform mutation with no lifecycle log entry of its
-    /// own (D56: app created/updated/deleted, key created/revoked). The
-    /// caller invokes this only after the mutation committed; `fields`
-    /// is filtered to the category allowlist in `build`, so no key
-    /// value, auth material, variable value or record can ride along.
-    /// `captured_notify` carries a pre-captured per-app toggle decision
-    /// for `app_deleted` (the row is gone by delivery time).
-    #[allow(clippy::too_many_arguments)]
-    pub fn synthetic(
-        event_type: &'static str,
-        category: Category,
-        app: Option<String>,
-        message: &str,
-        fields: Value,
-        captured_notify: Option<bool>,
-    ) -> Notification {
-        Notification::build(event_type, category, app, message, fields, captured_notify)
-    }
-
-    /// The synthetic message behind the test endpoint (never a real event).
-    pub fn test_message() -> Notification {
-        Notification {
-            event: Event::WorkerStarted.as_str().to_string(),
-            category: Category::Crash,
-            app: None,
-            message: "test notification sent from notification settings".to_string(),
-            fields: json!({"event": Event::WorkerStarted.as_str(), "test": true}),
-            at: db::now_string(),
-            id: delivery_id(),
-            captured_notify: None,
-        }
-    }
-
-    /// D56: the cooldown discriminator beyond (channel, kind, app). Key
-    /// events for different keys of one app are unrelated activity and
-    /// must not collapse into one another; everything else keeps the
-    /// existing per-(channel, kind, app) dedup.
-    fn cooldown_extra(&self) -> String {
-        if matches!(self.category, Category::KeyCreated | Category::KeyRevoked) {
-            self.fields
-                .get("key_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        } else {
-            String::new()
-        }
-    }
-
-    pub fn title(&self) -> String {
-        format!(
-            "notification: {} ({})",
-            self.category.as_str(),
-            self.app.as_deref().unwrap_or("host")
-        )
-    }
-
-    /// Plain-text body shared by ntfy and SMTP, and Telegram's plain
-    /// fallback (D73).
-    pub fn body_text(&self) -> String {
-        let mut s = format!(
-            "{}\nevent: {}\ncategory: {}\napp: {}\ntime: {}\n\n{}",
-            self.title(),
-            self.event.as_str(),
-            self.category.as_str(),
-            self.app.as_deref().unwrap_or("host"),
-            self.at,
-            self.message,
-        );
-        if let Some(extra) = self.fields.as_object().filter(|o| o.len() > 1) {
-            let rest: Map<String, Value> = extra
-                .iter()
-                .filter(|(k, _)| *k != "event")
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if !rest.is_empty() {
-                let text = truncate(&Value::Object(rest).to_string(), 1000);
-                s.push_str(&format!("\nfields: {text}"));
-            }
-        }
-        s
-    }
-
-    /// D73: the Telegram rendering (HTML `parse_mode`): a bold title, the
-    /// producer's sentence, one plain detail line built from the same
-    /// allowlisted fields, and the machine event name as a footer. No
-    /// JSON reaches the chat; every interpolated value is HTML-escaped.
-    /// The result never exceeds Telegram's 4096-character limit: only
-    /// the message sentence shrinks.
-    pub fn telegram_text(&self) -> String {
-        let is_test = self.fields.get("test").and_then(Value::as_bool) == Some(true);
-        let (title, mut message, detail, footer) = if is_test {
-            (
-                "🧪 Test notification — host".to_string(),
-                "Sent from notification settings to check this Telegram connector.".to_string(),
-                "test · nothing was changed".to_string(),
-                "test".to_string(),
-            )
-        } else {
-            let (emoji, label) = match self.category {
-                Category::ResourceBreach if self.event.contains("storage") => {
-                    ("🟠", "Storage allowance")
-                }
-                c => (c.emoji(), c.label()),
-            };
-            let detail = self
-                .fields
-                .as_object()
-                .map(|o| {
-                    o.iter()
-                        .filter(|(k, _)| k.as_str() != "event")
-                        .filter_map(|(k, v)| field_text(k, v))
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                })
-                .unwrap_or_default();
-            (
-                format!(
-                    "{emoji} {label} — {}",
-                    self.app.as_deref().unwrap_or("host")
-                ),
-                self.message.clone(),
-                detail,
-                self.event.clone(),
-            )
-        };
-        loop {
-            let mut s = format!("<b>{}</b>\n{}", html_escape(&title), html_escape(&message));
-            if !detail.is_empty() {
-                s.push_str(&format!("\n{}", html_escape(&detail)));
-            }
-            s.push_str(&format!("\n<code>{}</code>", html_escape(&footer)));
-            let excess = s.chars().count().saturating_sub(4096);
-            if excess == 0 {
-                return s;
-            }
-            let keep = message.chars().count().saturating_sub(excess + 3);
-            message = truncate(&message, keep);
-            if keep == 0 {
-                // Detail values are each capped in `field_text`, so this
-                // is unreachable in practice; never loop forever.
-                return s.chars().take(4096).collect();
-            }
-        }
-    }
-}
-
-/// D73: escape a value interpolated into a Telegram HTML message.
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn human_bytes(n: u64) -> String {
-    if n >= 1 << 30 {
-        format!("{:.1} GB", n as f64 / 1073741824.0)
-    } else if n >= 1 << 20 {
-        format!("{:.1} MB", n as f64 / 1048576.0)
-    } else if n >= 1 << 10 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{n} B")
-    }
-}
-
-/// D73: one allowlisted field as a `label value` detail fragment, or
-/// `None` when the field says nothing (an absent optional value).
-fn field_text(key: &str, value: &Value) -> Option<String> {
-    let label = match key {
-        "key_name" => "name".to_string(),
-        "scope_type" => "scope".to_string(),
-        "rss_bytes" => "rss".to_string(),
-        "limit_bytes" => "limit".to_string(),
-        "total_bytes" => "total".to_string(),
-        "allowance_bytes" => "allowance".to_string(),
-        "free_bytes" => "free".to_string(),
-        "floor_bytes" => "floor".to_string(),
-        "uptime_seconds" => "uptime".to_string(),
-        "lead_seconds" => "lead".to_string(),
-        "due_at" => "due".to_string(),
-        "ready_at" => "ready".to_string(),
-        "expires_at" => "expires".to_string(),
-        "revoked_at" => "revoked".to_string(),
-        other => other.replace('_', " "),
-    };
-    let text = match value {
-        Value::Null => match key {
-            "expires_at" => return Some("no expiry".to_string()),
-            "ready_at" => "never".to_string(),
-            _ => return None,
-        },
-        Value::Bool(b) => {
-            return Some(if *b {
-                label.clone()
-            } else {
-                format!("not {label}")
-            });
-        }
-        Value::Number(n) => {
-            if key.ends_with("_bytes") {
-                n.as_u64().map(human_bytes).unwrap_or_else(|| n.to_string())
-            } else if key.ends_with("_seconds") {
-                format!("{n} s")
-            } else {
-                n.to_string()
-            }
-        }
-        Value::String(s) => {
-            if matches!(key, "due_at" | "ready_at" | "expires_at" | "revoked_at")
-                && s.is_ascii()
-                && s.len() >= 16
-                && s.as_bytes().get(10) == Some(&b'T')
-            {
-                format!("{} {} UTC", &s[..10], &s[11..16])
-            } else if matches!(
-                key,
-                "reason"
-                    | "change"
-                    | "outcome"
-                    | "mode"
-                    | "scope_type"
-                    | "resource"
-                    | "enforcement"
-                    | "execution"
-            ) {
-                s.replace('_', " ")
-            } else {
-                s.clone()
-            }
-        }
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(o) => {
-            let granted = o
-                .iter()
-                .filter(|(_, v)| *v == &Value::Bool(true))
-                .map(|(k, _)| k.replace('_', " "))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if granted.is_empty() {
-                "none".to_string()
-            } else {
-                granted
-            }
-        }
-    };
-    if text.is_empty() {
-        return None;
-    }
-    let text = truncate(&text, 160);
-    Some(truncate(&format!("{label} {text}"), 180))
-}
-
-/// D48: a fresh random per-delivery id (OS CSPRNG, `getrandom` as elsewhere);
-/// a test-only fallback keeps this infallible without weakening anything.
-fn delivery_id() -> u64 {
-    let mut buf = [0u8; 8];
-    if getrandom::fill(&mut buf).is_ok() {
-        return u64::from_le_bytes(buf);
-    }
-    static FALLBACK: AtomicU64 = AtomicU64::new(1);
-    FALLBACK.fetch_add(1, Ordering::Relaxed)
-}
-
-fn truncate(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    let keep = max_chars.saturating_sub(3);
-    let mut out: String = s.chars().take(keep).collect();
-    out.push_str("...");
-    out
-}
-
-/// Escape a string for substitution inside a JSON string literal in an
-/// operator template (the surrounding quotes are the template author's).
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Substitute the documented placeholders with JSON-escaped values.
-/// Unknown placeholders are left untouched. No template engine, no shell.
-fn render_template(tpl: &str, n: &Notification) -> String {
-    let subs: [(&str, &str); 6] = [
-        ("{{event}}", n.event.as_str()),
-        ("{{type}}", n.category.as_str()),
-        ("{{category}}", n.category.as_str()),
-        ("{{app}}", n.app.as_deref().unwrap_or("host")),
-        ("{{message}}", &n.message),
-        ("{{time}}", &n.at),
-    ];
-    let mut out = tpl.to_string();
-    for (key, val) in subs {
-        out = out.replace(key, &json_escape(val));
-    }
-    out
 }
 
 // ------------------------------------------------------------------ merge + validate (D41)
@@ -1033,45 +456,6 @@ fn bad(msg: &str) -> ApiError {
 fn invalid(field: &str, msg: &str) -> ApiError {
     ApiError::validation(msg.to_string()).details(json!({"field": field}))
 }
-fn cred_invalid(field: &str) -> ApiError {
-    invalid(
-        field,
-        "credential must not be empty; omit it to keep the stored value, or send the channel as null to remove it",
-    )
-}
-
-/// D57: parse one connector's `events` value. An array is that connector's
-/// own selection, canonicalised to the D41/D56 kind order, and `[]` is a
-/// deliberate "deliver nothing" (never "inherit everything"); `null`
-/// removes the selection so the connector inherits the legacy host-wide
-/// one again.
-fn merge_events(v: &Value, field: &str) -> Result<Option<Vec<Category>>, ApiError> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Array(items) => {
-            if items.len() > Category::ALL.len() {
-                return Err(invalid(field, "too many event kinds"));
-            }
-            let mut wanted: Vec<Category> = Vec::new();
-            for item in items {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| bad(&format!("{field} entries must be strings")))?;
-                let cat = Category::parse(s).ok_or_else(|| invalid(field, "unknown event kind"))?;
-                if !wanted.contains(&cat) {
-                    wanted.push(cat);
-                }
-            }
-            Ok(Some(
-                Category::ALL
-                    .into_iter()
-                    .filter(|c| wanted.contains(c))
-                    .collect(),
-            ))
-        }
-        _ => Err(bad(&format!("{field} must be an array"))),
-    }
-}
 
 fn check_known(obj: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), ApiError> {
     if let Some(k) = obj.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -1080,9 +464,8 @@ fn check_known(obj: &Map<String, Value>, allowed: &[&str], what: &str) -> Result
     Ok(())
 }
 
-/// A required string field: absent is the caller's concern, null is a
-/// validation error, a non-string is a bad request.
-fn req_string(v: &Value, field: &str) -> Result<String, ApiError> {
+/// A required string field: null is a validation error, any other type a bad request.
+fn string(v: &Value, field: &str) -> Result<String, ApiError> {
     match v {
         Value::String(s) => Ok(s.clone()),
         Value::Null => Err(invalid(field, "must not be null")),
@@ -1090,357 +473,164 @@ fn req_string(v: &Value, field: &str) -> Result<String, ApiError> {
     }
 }
 
-fn opt_string(v: &Value, field: &str) -> Result<String, ApiError> {
-    match v {
-        Value::String(s) => Ok(s.clone()),
-        Value::Null => Ok(String::new()),
-        _ => Err(bad(&format!("{field} must be a string"))),
+/// The fields of one channel in a PATCH: `None` when it is absent, `Some(None)` to remove it.
+#[allow(clippy::type_complexity)]
+fn channel<'a>(
+    patch: &'a Map<String, Value>,
+    name: &str,
+    fields: &[&str],
+) -> Result<Option<Option<&'a Map<String, Value>>>, ApiError> {
+    match patch.get(name) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::Object(m)) => {
+            check_known(m, fields, name)?;
+            Ok(Some(Some(m)))
+        }
+        Some(_) => Err(bad(&format!("{name} must be an object or null"))),
     }
 }
 
-/// Merge a PATCH body into the stored settings (D41 semantics). Shape
-/// errors are 400; semantic validation of the merged result is `validate`.
+/// Merge a PATCH body into the stored settings (D41). Shape errors are 400; the merged result is
+/// judged by `validate`.
 pub fn merge(cur: &mut NotificationConfig, patch: &Value) -> Result<(), ApiError> {
     let obj = patch
         .as_object()
         .ok_or_else(|| bad("notification settings must be an object"))?;
     check_known(
         obj,
-        &["events", "webhook", "telegram", "smtp"],
+        // The last two are read-only: a read body can be sent back unchanged.
+        &["webhook", "telegram", "email", "delivery", "retired"],
         "notification settings",
     )?;
-    if let Some(v) = obj.get("events") {
-        match v {
-            Value::Null => cur.events.clear(),
-            Value::Array(items) => {
-                let mut wanted: Vec<Category> = Vec::new();
-                for item in items {
-                    let s = item
-                        .as_str()
-                        .ok_or_else(|| bad("events entries must be strings"))?;
-                    let cat = Category::parse(s)
-                        .ok_or_else(|| invalid("events", "unknown event kind"))?;
-                    if !wanted.contains(&cat) {
-                        wanted.push(cat);
-                    }
-                }
-                cur.events = Category::ALL
-                    .into_iter()
-                    .filter(|c| wanted.contains(c))
-                    .collect();
-            }
-            _ => return Err(bad("events must be an array")),
-        }
-    }
-    if let Some(v) = obj.get("webhook") {
-        match v {
-            Value::Null => cur.webhook = None,
-            Value::Object(m) => {
-                check_known(
-                    m,
-                    &["url", "headers", "body_template", "preset", "events"],
-                    "webhook",
-                )?;
-                let mut w = cur.webhook.clone().unwrap_or_default();
-                if let Some(v) = m.get("events") {
-                    w.events = merge_events(v, "webhook.events")?;
-                }
+    if let Some(change) = channel(obj, "webhook", &["url", "headers"])? {
+        cur.retired.retain(|r| *r != Retired::WebhookFormat);
+        cur.webhook = match change {
+            None => None,
+            Some(m) => {
+                let mut w = cur.webhook.take().unwrap_or_default();
                 if let Some(v) = m.get("url") {
-                    w.url = req_string(v, "webhook.url")?;
+                    w.url = string(v, "webhook.url")?;
                 }
-                if let Some(v) = m.get("headers") {
-                    match v {
-                        Value::Null => {}
-                        Value::Object(h) => {
-                            let mut map = BTreeMap::new();
-                            for (name, val) in h {
-                                let val = val
+                match m.get("headers") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Object(h)) => {
+                        w.headers = h
+                            .iter()
+                            .map(|(name, v)| {
+                                let value = v
                                     .as_str()
                                     .ok_or_else(|| bad("webhook header values must be strings"))?;
-                                map.insert(name.clone(), val.to_string());
-                            }
-                            w.headers = map;
-                        }
-                        _ => return Err(bad("webhook.headers must be an object")),
+                                Ok((name.clone(), value.to_string()))
+                            })
+                            .collect::<Result<_, ApiError>>()?;
                     }
+                    Some(_) => return Err(bad("webhook.headers must be an object")),
                 }
-                if let Some(v) = m.get("body_template") {
-                    w.body_template = opt_string(v, "webhook.body_template")?;
-                }
-                if let Some(v) = m.get("preset") {
-                    w.preset = match v {
-                        Value::Null => Preset::Custom,
-                        Value::String(s) => Preset::parse(s)
-                            .ok_or_else(|| invalid("webhook.preset", "unknown preset"))?,
-                        _ => return Err(bad("webhook.preset must be a string")),
-                    };
-                }
-                cur.webhook = Some(w);
+                Some(w)
             }
-            _ => return Err(bad("webhook must be an object or null")),
-        }
+        };
     }
-    if let Some(v) = obj.get("telegram") {
-        match v {
-            Value::Null => cur.telegram = None,
-            Value::Object(m) => {
-                check_known(
-                    m,
-                    &["bot_token", "chat_id", "api_base", "events"],
-                    "telegram",
-                )?;
-                let mut t = cur.telegram.clone().unwrap_or_default();
-                if let Some(v) = m.get("events") {
-                    t.events = merge_events(v, "telegram.events")?;
-                }
-                if let Some(v) = m.get("bot_token") {
-                    match v {
-                        Value::Null => {}
-                        Value::String(s) => {
-                            if s.is_empty() {
-                                return Err(cred_invalid("telegram.bot_token"));
-                            }
-                            t.bot_token = s.clone();
-                        }
-                        _ => return Err(bad("telegram.bot_token must be a string")),
-                    }
+    if let Some(change) = channel(obj, "telegram", &["bot_token", "chat_id"])? {
+        cur.telegram = match change {
+            None => None,
+            Some(m) => {
+                let mut t = cur.telegram.take().unwrap_or_default();
+                match m.get("bot_token") {
+                    None | Some(Value::Null) => {}
+                    Some(v) => t.bot_token = string(v, "telegram.bot_token")?,
                 }
                 if let Some(v) = m.get("chat_id") {
-                    t.chat_id = req_string(v, "telegram.chat_id")?;
+                    t.chat_id = string(v, "telegram.chat_id")?;
                 }
-                if let Some(v) = m.get("api_base") {
-                    t.api_base = opt_string(v, "telegram.api_base")?;
-                }
-                cur.telegram = Some(t);
+                Some(t)
             }
-            _ => return Err(bad("telegram must be an object or null")),
-        }
+        };
     }
-    if let Some(v) = obj.get("smtp") {
-        match v {
-            Value::Null => cur.smtp = None,
-            Value::Object(m) => {
-                check_known(
-                    m,
-                    &[
-                        "host", "port", "username", "password", "from", "to", "tls", "events",
-                    ],
-                    "smtp",
-                )?;
-                let mut s = cur.smtp.clone().unwrap_or_default();
-                if let Some(v) = m.get("events") {
-                    s.events = merge_events(v, "smtp.events")?;
-                }
-                if let Some(v) = m.get("host") {
-                    s.host = req_string(v, "smtp.host")?;
-                }
-                if let Some(v) = m.get("port") {
-                    s.port = match v {
-                        Value::Null => default_smtp_port(),
-                        _ => {
-                            let n = v
-                                .as_u64()
-                                .ok_or_else(|| bad("smtp.port must be an integer"))?;
-                            if !(1..=65535).contains(&n) {
-                                return Err(invalid("smtp.port", "must be between 1 and 65535"));
-                            }
-                            n as u16
-                        }
-                    };
-                }
-                if let Some(v) = m.get("username") {
-                    s.username = opt_string(v, "smtp.username")?;
-                }
-                if let Some(v) = m.get("password") {
-                    match v {
-                        Value::Null => {}
-                        Value::String(p) => {
-                            if p.is_empty() {
-                                return Err(cred_invalid("smtp.password"));
-                            }
-                            s.password = p.clone();
-                        }
-                        _ => return Err(bad("smtp.password must be a string")),
+    if let Some(change) = channel(obj, "email", &["to"])? {
+        cur.retired.retain(|r| *r != Retired::Smtp);
+        cur.email = match change {
+            None => None,
+            Some(m) => {
+                let mut e = cur.email.take().unwrap_or_default();
+                match m.get("to") {
+                    None => {}
+                    Some(Value::Array(items)) => {
+                        e.to = items
+                            .iter()
+                            .map(|v| string(v, "email.to"))
+                            .collect::<Result<_, _>>()?;
                     }
+                    Some(_) => return Err(bad("email.to must be an array")),
                 }
-                if let Some(v) = m.get("from") {
-                    s.from = req_string(v, "smtp.from")?;
-                }
-                if let Some(v) = m.get("to") {
-                    match v {
-                        Value::Null => return Err(invalid("smtp.to", "must not be null")),
-                        Value::Array(items) => {
-                            let mut to = Vec::new();
-                            for item in items {
-                                let a = item
-                                    .as_str()
-                                    .ok_or_else(|| bad("smtp.to entries must be strings"))?;
-                                to.push(a.to_string());
-                            }
-                            s.to = to;
-                        }
-                        _ => return Err(bad("smtp.to must be an array")),
-                    }
-                }
-                if let Some(v) = m.get("tls") {
-                    s.tls = match v {
-                        Value::Null => TlsMode::StartTls,
-                        Value::String(t) => TlsMode::parse(t)
-                            .ok_or_else(|| invalid("smtp.tls", "unknown tls mode"))?,
-                        _ => return Err(bad("smtp.tls must be a string")),
-                    };
-                }
-                cur.smtp = Some(s);
+                Some(e)
             }
-            _ => return Err(bad("smtp must be an object or null")),
-        }
+        };
     }
     Ok(())
-}
-
-fn valid_host(host: &str) -> bool {
-    if host.parse::<IpAddr>().is_ok() {
-        return true;
-    }
-    !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
-fn valid_addr(a: &str) -> bool {
-    if a.len() > 254
-        || a.bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-    {
-        return false;
-    }
-    match a.split_once('@') {
-        Some((local, domain)) => {
-            !local.is_empty()
-                && local.len() <= 64
-                && !a[local.len() + 1..].contains('@')
-                && valid_host(domain)
-        }
-        None => false,
-    }
 }
 
 fn is_loopback_host(host: &str) -> bool {
     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Validate a delivery URL and return it parsed: http(s) only, host
-/// present, no userinfo/fragment, http only to loopback (D41).
-fn validate_url(raw: &str, field: &str) -> Result<reqwest::Url, ApiError> {
+/// A webhook URL: http(s), a host, no credentials or fragment, and http only to loopback (D41).
+fn validate_url(raw: &str) -> Result<(), ApiError> {
+    let wrong = |why: &str| Err(invalid("webhook.url", why));
     if raw.len() > 2048 {
-        return Err(invalid(field, "url is too long"));
+        return wrong("url is too long");
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| invalid(field, "not a valid url"))?;
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return wrong("not a valid url");
+    };
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(invalid(field, "url scheme must be http or https"));
+        return wrong("url scheme must be http or https");
     }
-    let host = url
-        .host_str()
-        .ok_or_else(|| invalid(field, "url must have a host"))?;
+    let Some(host) = url.host_str() else {
+        return wrong("url must have a host");
+    };
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-        return Err(invalid(
-            field,
-            "url must not contain credentials or a fragment",
-        ));
+        return wrong("url must not contain credentials or a fragment");
     }
     if url.scheme() == "http" && !is_loopback_host(host) {
-        return Err(invalid(
-            field,
-            "http targets are only allowed for loopback hosts",
-        ));
+        return wrong("http targets are only allowed for loopback hosts");
     }
-    Ok(url)
+    Ok(())
 }
 
-fn valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
-
-/// Validate (and normalize) the merged settings as one unit (D41).
-pub fn validate(cfg: &mut NotificationConfig) -> Result<(), ApiError> {
+/// Validate the merged settings as one unit (D41).
+pub fn validate(cfg: &NotificationConfig) -> Result<(), ApiError> {
     if let Some(w) = &cfg.webhook {
-        let url = validate_url(&w.url, "webhook.url")?;
+        validate_url(&w.url)?;
         if w.headers.len() > 32 {
             return Err(invalid("webhook.headers", "at most 32 headers"));
         }
-        let mut total = 0usize;
-        for (name, val) in &w.headers {
-            if !valid_header_name(name) {
+        let mut total = 0;
+        for (name, value) in &w.headers {
+            if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
                 return Err(invalid("webhook.headers", "invalid header name"));
             }
-            if val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) || val.len() > 2048 {
+            if value.len() > 2048 || reqwest::header::HeaderValue::from_str(value).is_err() {
                 return Err(invalid("webhook.headers", "invalid header value"));
             }
-            total += name.len() + val.len();
+            total += name.len() + value.len();
         }
         if total > 8192 {
             return Err(invalid("webhook.headers", "headers are too large"));
         }
-        if w.body_template.len() > 8192 {
-            return Err(invalid(
-                "webhook.body_template",
-                "body template is too large",
-            ));
-        }
-        if w.preset == Preset::Ntfy {
-            if !w.body_template.is_empty() {
-                return Err(invalid(
-                    "webhook.body_template",
-                    "must be empty for the ntfy preset",
-                ));
-            }
-            if ntfy_topic(&url).is_none() {
-                return Err(invalid(
-                    "webhook.url",
-                    "ntfy url must end with a topic path segment",
-                ));
-            }
-        }
     }
-    if let Some(t) = &mut cfg.telegram {
+    if let Some(t) = &cfg.telegram {
         let token_ok = t.bot_token.split_once(':').is_some_and(|(id, rest)| {
             !id.is_empty()
                 && id.bytes().all(|b| b.is_ascii_digit())
                 && rest.len() >= 20
+                && t.bot_token.len() <= 256
                 && rest
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
         if !token_ok {
-            return Err(invalid("telegram.bot_token", "not a bot token shape"));
+            return Err(invalid("telegram.bot_token", "not a bot token"));
         }
         let chat_ok = !t.chat_id.is_empty()
             && t.chat_id.len() <= 64
@@ -1450,57 +640,24 @@ pub fn validate(cfg: &mut NotificationConfig) -> Result<(), ApiError> {
         if !chat_ok {
             return Err(invalid("telegram.chat_id", "invalid chat id"));
         }
-        if t.api_base.is_empty() {
-            t.api_base = DEFAULT_TELEGRAM_API_BASE.to_string();
-        }
-        let base = validate_url(&t.api_base, "telegram.api_base")?;
-        if base.query().is_some() {
-            return Err(invalid("telegram.api_base", "must not contain a query"));
-        }
-        while t.api_base.ends_with('/') {
-            t.api_base.pop();
-        }
     }
-    if let Some(s) = &cfg.smtp {
-        if !valid_host(&s.host) {
-            return Err(invalid("smtp.host", "invalid host"));
-        }
-        if !(1..=65535).contains(&s.port) {
-            return Err(invalid("smtp.port", "must be between 1 and 65535"));
-        }
-        if !valid_addr(&s.from) {
-            return Err(invalid("smtp.from", "invalid sender address"));
-        }
-        if s.to.is_empty() || s.to.len() > 10 || !s.to.iter().all(|a| valid_addr(a)) {
-            return Err(invalid(
-                "smtp.to",
-                "recipients must be 1 to 10 valid addresses",
-            ));
-        }
-        if s.username.bytes().any(|b| b.is_ascii_control()) || s.username.len() > 254 {
-            return Err(invalid("smtp.username", "invalid username"));
-        }
-        if s.password.bytes().any(|b| b.is_ascii_control()) || s.password.len() > 512 {
-            return Err(invalid("smtp.password", "invalid password"));
-        }
+    if let Some(e) = &cfg.email
+        && (e.to.is_empty()
+            || e.to.len() > 10
+            || e.to.iter().any(|a| crate::validate::email(a).is_err()))
+    {
+        return Err(invalid(
+            "email.to",
+            "recipients must be 1 to 10 valid addresses",
+        ));
     }
     Ok(())
 }
 
-fn ntfy_topic(url: &reqwest::Url) -> Option<String> {
-    url.path_segments()?
-        .filter_map(|seg| {
-            let seg = seg.trim_end_matches('/');
-            (!seg.is_empty()).then(|| seg.to_string())
-        })
-        .next_back()
-}
-
 // ------------------------------------------------------------------ transport
 
-/// The delivery seam (mirrors `Provision`): the real transport in
-/// production, recording fakes in tests. Built-in providers only —
-/// this is not a plugin framework (spec §6).
+/// The delivery seam (mirrors `Provision`): the real transport in production, recording fakes in
+/// tests. Built-in channels only; this is not a plugin framework (spec §6).
 pub trait Transport: Send + Sync {
     fn send_webhook<'a>(
         &'a self,
@@ -1512,87 +669,73 @@ pub trait Transport: Send + Sync {
         cfg: &'a TelegramCfg,
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>>;
-    fn send_smtp<'a>(
+    fn send_email<'a>(
         &'a self,
-        cfg: &'a SmtpCfg,
+        cfg: &'a EmailCfg,
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>>;
 }
 
-fn send_on<'a>(
-    t: &'a dyn Transport,
-    cfg: &'a NotificationConfig,
+/// One bounded attempt on one channel.
+async fn attempt(
+    t: &dyn Transport,
+    cfg: &NotificationConfig,
     channel: Channel,
-    msg: &'a Notification,
-) -> BoxFuture<'a, Result<(), DeliveryError>> {
-    match channel {
-        Channel::Webhook => match &cfg.webhook {
-            Some(w) => t.send_webhook(w, msg),
-            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
-        },
-        Channel::Telegram => match &cfg.telegram {
-            Some(tg) => t.send_telegram(tg, msg),
-            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
-        },
-        Channel::Smtp => match &cfg.smtp {
-            Some(s) => t.send_smtp(s, msg),
-            None => Box::pin(async { Err(DeliveryError::NotConfigured) }),
-        },
-    }
-}
-
-fn http_err(e: &reqwest::Error) -> DeliveryError {
-    if e.is_timeout() {
-        DeliveryError::Timeout
-    } else if e.is_connect() {
-        DeliveryError::Connect
-    } else {
-        DeliveryError::Rejected("http request failed".to_string())
+    msg: &Notification,
+) -> Result<(), DeliveryError> {
+    let sending = match channel {
+        Channel::Webhook => cfg.webhook.as_ref().map(|w| t.send_webhook(w, msg)),
+        Channel::Telegram => cfg.telegram.as_ref().map(|c| t.send_telegram(c, msg)),
+        Channel::Email => cfg.email.as_ref().map(|e| t.send_email(e, msg)),
+    };
+    let limit = match channel {
+        Channel::Email => EMAIL_TIMEOUT,
+        _ => HTTP_TIMEOUT,
+    };
+    match tokio::time::timeout(limit, sending.ok_or(DeliveryError::NotConfigured)?).await {
+        Ok(result) => result,
+        Err(_) => Err(DeliveryError::Timeout),
     }
 }
 
 pub struct RealTransport {
     http: reqwest::Client,
-    /// Test CAs; production trusts the system store (D125).
-    extra_roots: Vec<lettre::transport::smtp::client::Certificate>,
+    mail: Arc<Mail>,
+    telegram: String,
 }
 
 impl RealTransport {
-    pub fn new() -> Result<RealTransport> {
+    pub fn new(mail: Arc<Mail>) -> Result<RealTransport> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(ATTEMPT_TIMEOUT)
+            .timeout(HTTP_TIMEOUT)
             .pool_max_idle_per_host(0)
             .retry(reqwest::retry::never())
             .build()?;
         Ok(RealTransport {
             http,
-            extra_roots: Vec::new(),
+            mail,
+            telegram: TELEGRAM_API.to_string(),
         })
     }
 
-    #[cfg(test)]
-    fn with_extra_roots(
-        mut self,
-        roots: Vec<lettre::transport::smtp::client::Certificate>,
-    ) -> RealTransport {
-        self.extra_roots = roots;
+    /// Test seam: a local stand-in for Telegram's API.
+    #[doc(hidden)]
+    pub fn with_telegram_api(mut self, base: &str) -> RealTransport {
+        self.telegram = base.to_string();
         self
     }
+}
 
-    async fn post_json(
-        &self,
-        url: &str,
-        payload: &Value,
-    ) -> Result<reqwest::Response, DeliveryError> {
-        self.http
-            .post(url)
-            .json(payload)
-            .send()
-            .await
-            .map_err(|e| http_err(&e))
+fn http_error(e: reqwest::Error) -> DeliveryError {
+    if e.is_connect() {
+        DeliveryError::Connect
+    } else if e.is_timeout() {
+        DeliveryError::Timeout
+    } else {
+        DeliveryError::Rejected("the request failed".to_string())
     }
 }
 
@@ -1603,59 +746,11 @@ impl Transport for RealTransport {
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async move {
-            let (url, body, content_type) = if cfg.preset == Preset::Ntfy {
-                let u = reqwest::Url::parse(&cfg.url)
-                    .map_err(|_| DeliveryError::rejected("invalid url"))?;
-                let topic =
-                    ntfy_topic(&u).ok_or_else(|| DeliveryError::rejected("ntfy topic missing"))?;
-                let payload = json!({
-                    "topic": topic,
-                    "title": msg.title(),
-                    "message": msg.body_text(),
-                    "priority": 3,
-                });
-                (
-                    u.origin().ascii_serialization(),
-                    payload.to_string(),
-                    "application/json",
-                )
-            } else if cfg.body_template.trim().is_empty() {
-                let payload = json!({
-                    "event": msg.event.as_str(),
-                    "type": msg.category.as_str(),
-                    "category": msg.category.as_str(),
-                    "app": msg.app,
-                    "message": msg.message,
-                    "time": msg.at,
-                    "fields": msg.fields,
-                });
-                (cfg.url.clone(), payload.to_string(), "application/json")
-            } else {
-                let body = render_template(&cfg.body_template, msg);
-                let ct = if serde_json::from_str::<Value>(&body).is_ok() {
-                    "application/json"
-                } else {
-                    "text/plain; charset=utf-8"
-                };
-                (cfg.url.clone(), body, ct)
-            };
-            if body.len() > MAX_WEBHOOK_BODY {
-                return Err(DeliveryError::rejected("payload too large"));
-            }
-            let mut req = self
-                .http
-                .post(&url)
-                .header(reqwest::header::CONTENT_TYPE, content_type)
-                .body(body);
+            let mut req = self.http.post(&cfg.url).json(&msg.webhook_json());
             for (name, value) in &cfg.headers {
-                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| DeliveryError::rejected("invalid header name"))?;
-                let value = reqwest::header::HeaderValue::from_str(value)
-                    .map_err(|_| DeliveryError::rejected("invalid header value"))?;
                 req = req.header(name, value);
             }
-            let resp = req.send().await.map_err(|e| http_err(&e))?;
-            let status = resp.status();
+            let status = req.send().await.map_err(http_error)?.status();
             if status.is_success() {
                 Ok(())
             } else {
@@ -1670,262 +765,58 @@ impl Transport for RealTransport {
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async move {
-            if cfg.bot_token.is_empty() {
-                return Err(DeliveryError::NotConfigured);
-            }
-            let base = if cfg.api_base.is_empty() {
-                DEFAULT_TELEGRAM_API_BASE
-            } else {
-                cfg.api_base.as_str()
-            };
-            let url = format!(
-                "{}/bot{}/sendMessage",
-                base.trim_end_matches('/'),
-                cfg.bot_token
-            );
-            let payload = json!({
-                "chat_id": cfg.chat_id,
-                "text": msg.telegram_text(),
-                "parse_mode": "HTML",
-                "disable_web_page_preview": true,
-            });
-            let resp = self.post_json(&url, &payload).await?;
-            let status = resp.status();
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/bot{}/sendMessage",
+                    self.telegram, cfg.bot_token
+                ))
+                .json(&json!({
+                    "chat_id": cfg.chat_id,
+                    "text": msg.telegram_html(),
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": true,
+                }))
+                .send()
+                .await
+                .map_err(http_error)?;
+            let status = resp.status().as_u16();
             let body: Value = resp.json().await.unwrap_or(Value::Null);
-            if !status.is_success() || body.get("ok").and_then(Value::as_bool) != Some(true) {
-                let code = body
-                    .get("error_code")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(status.as_u16() as i64);
-                // D48: the Bot API rate limit (429) and provider-side 5xx
-                // are transient — the message was not sent.
-                if code == 400 {
-                    // D73: Telegram rejected the formatted message, so
-                    // nothing was delivered; resend once as plain text.
-                    let plain = json!({
-                        "chat_id": cfg.chat_id,
-                        "text": truncate(&msg.body_text(), 4096),
-                        "disable_web_page_preview": true,
-                    });
-                    if let Ok(resp) = self.post_json(&url, &plain).await
-                        && resp.status().is_success()
-                    {
-                        let body: Value = resp.json().await.unwrap_or(Value::Null);
-                        if body.get("ok").and_then(Value::as_bool) == Some(true) {
-                            return Ok(());
-                        }
-                    }
-                }
-                let msg = format!("telegram error {code}");
-                return Err(if code == 429 || (500..=599).contains(&code) {
-                    DeliveryError::transient(&msg)
-                } else {
-                    DeliveryError::rejected(&msg)
-                });
+            if status == 200 && body["ok"] == json!(true) {
+                return Ok(());
             }
-            Ok(())
+            let code = body["error_code"].as_u64().unwrap_or(status.into());
+            let why = match code {
+                400 => "Telegram refused the message (error 400): check the chat ID, and that the bot is in that chat".to_string(),
+                401 | 404 => format!("Telegram refused the bot token (error {code})"),
+                403 => "Telegram refused the message (error 403): the bot was blocked, or never started, by that chat".to_string(),
+                code => format!("Telegram error {code}"),
+            };
+            Err(if code == 429 || code >= 500 {
+                DeliveryError::Transient(why)
+            } else {
+                DeliveryError::Rejected(why)
+            })
         })
     }
 
-    fn send_smtp<'a>(
+    fn send_email<'a>(
         &'a self,
-        cfg: &'a SmtpCfg,
+        cfg: &'a EmailCfg,
         msg: &'a Notification,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
-        Box::pin(async move { self.smtp_send(cfg, msg).await })
-    }
-}
-
-// ------------------------------------------------------------------ SMTP
-
-/// A stable per-delivery `Message-ID` (D48): derived from the delivery's
-/// random id, the event and the delivery timestamp, so every attempt of the
-/// same delivery presents the same id and a receiving server can deduplicate
-/// a retried message. The domain part is the sender's, never a configurable
-/// destination.
-fn message_id(n: &Notification, id: u64, domain: Option<&str>) -> String {
-    let domain = domain
-        .filter(|d| !d.is_empty())
-        .unwrap_or("platform.invalid");
-    let stamp = n.at.trim_matches(|c: char| !c.is_ascii_digit());
-    format!("<{stamp}.{}.{id}@{domain}>", n.event.as_str())
-}
-
-/// Build the message for one notification (D48, D125). `Date` and a stable
-/// `Message-ID` are set here; header and body encoding are lettre's. A CR, LF
-/// or NUL in a header or address field is refused before anything touches the
-/// network, and the whole message stays under `MAX_SMTP_DATA`.
-fn smtp_message(
-    cfg: &SmtpCfg,
-    n: &Notification,
-    now: time::OffsetDateTime,
-) -> Result<lettre::Message, DeliveryError> {
-    use lettre::message::{Mailbox, header::ContentType};
-    let subject = n.title();
-    let mut headerish = [cfg.from.as_str(), cfg.username.as_str(), subject.as_str()]
-        .into_iter()
-        .chain(cfg.to.iter().map(String::as_str));
-    if headerish.any(|s| s.contains(['\r', '\n', '\0'])) {
-        return Err(DeliveryError::rejected("header injection refused"));
-    }
-    let mailbox = |address: &str, why: &str| {
-        address
-            .parse()
-            .map(|a| Mailbox::new(None, a))
-            .map_err(|_| DeliveryError::rejected(why))
-    };
-    let mut builder = lettre::Message::builder()
-        .from(mailbox(&cfg.from, "invalid sender address")?)
-        .subject(subject.as_str())
-        .date(now.into())
-        .message_id(Some(message_id(n, n.id, sender_domain_of(cfg).as_deref())))
-        .header(ContentType::TEXT_PLAIN);
-    for to in &cfg.to {
-        builder = builder.to(mailbox(to, "invalid recipient address")?);
-    }
-    let message = builder
-        .body(n.body_text())
-        .map_err(|_| DeliveryError::rejected("message could not be built"))?;
-    if message.formatted().len() > MAX_SMTP_DATA {
-        return Err(DeliveryError::rejected("payload too large"));
-    }
-    Ok(message)
-}
-
-/// An SMTP failure before the message was handed over (D48): nothing was
-/// accepted, so only the reply code or the kind of failure decides a retry.
-fn smtp_err(e: lettre::transport::smtp::Error) -> DeliveryError {
-    if let Some(code) = e.status() {
-        return DeliveryError::smtp_reply(code.into());
-    }
-    // lettre reports a hang-up between commands this way as well.
-    if e.is_response() {
-        return DeliveryError::transient("incomplete or malformed server reply");
-    }
-    if e.is_client() {
-        return DeliveryError::rejected("the server lacks a required SMTP feature");
-    }
-    // An implicit-TLS handshake reports its failure as an I/O error of this kind.
-    let mut source = std::error::Error::source(&e);
-    while let Some(cause) = source {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>()
-            && io.kind() == std::io::ErrorKind::InvalidData
-        {
-            return DeliveryError::Tls;
-        }
-        source = cause.source();
-    }
-    if e.is_tls() {
-        DeliveryError::Tls
-    } else {
-        DeliveryError::Connect
-    }
-}
-
-impl RealTransport {
-    fn smtp_tls(
-        &self,
-        host: &str,
-    ) -> Result<lettre::transport::smtp::client::TlsParameters, DeliveryError> {
-        let mut builder = lettre::transport::smtp::client::TlsParameters::builder(host.to_string());
-        for root in &self.extra_roots {
-            builder = builder.add_root_certificate(root.clone());
-        }
-        builder.build().map_err(|_| DeliveryError::Tls)
-    }
-
-    /// One submission over lettre's connection (D125). The commands are issued
-    /// one by one rather than through its `send`, because the retry rule
-    /// (D48) depends on whether the message itself had been handed over.
-    async fn smtp_send(&self, cfg: &SmtpCfg, msg: &Notification) -> Result<(), DeliveryError> {
-        use lettre::transport::smtp::{
-            authentication::{Credentials, Mechanism},
-            client::AsyncSmtpConnection,
-            commands::{Data, Mail, Rcpt},
-            extension::{ClientId, Extension, MailParameter},
-            response::Severity,
-        };
-        if cfg.from.is_empty() || cfg.to.is_empty() {
-            return Err(DeliveryError::NotConfigured);
-        }
-        let message = smtp_message(cfg, msg, db::now())?;
-        let hello = ClientId::Domain("platform.local".into());
-        let implicit = match cfg.tls {
-            TlsMode::Tls => Some(self.smtp_tls(&cfg.host)?),
-            TlsMode::StartTls | TlsMode::None => None,
-        };
-        let mut conn = AsyncSmtpConnection::connect_tokio1(
-            (cfg.host.as_str(), cfg.port),
-            None, // the caller bounds the whole attempt
-            &hello,
-            implicit,
-            None,
-        )
-        .await
-        .map_err(smtp_err)?;
-        if cfg.tls == TlsMode::StartTls {
-            if !conn.can_starttls() {
-                return Err(DeliveryError::rejected(
-                    "server does not advertise STARTTLS",
-                ));
+        Box::pin(async move {
+            match self
+                .mail
+                .send_text(cfg.to.clone(), &msg.title, msg.body(), &msg.id)
+                .await
+            {
+                None => Err(DeliveryError::Rejected("host mail is not set up".into())),
+                Some(Ok(())) => Ok(()),
+                Some(Err(e)) if e.temporary() => Err(DeliveryError::Transient(e.reason().into())),
+                Some(Err(e)) => Err(DeliveryError::Rejected(e.reason().into())),
             }
-            conn.starttls(self.smtp_tls(&cfg.host)?, &hello)
-                .await
-                .map_err(|e| match smtp_err(e) {
-                    DeliveryError::Connect => DeliveryError::Tls,
-                    other => other,
-                })?;
-        }
-        if !cfg.username.is_empty() {
-            let credentials = Credentials::new(cfg.username.clone(), cfg.password.clone());
-            conn.auth(&[Mechanism::Login, Mechanism::Plain], &credentials)
-                .await
-                .map_err(|e| {
-                    if e.is_client() {
-                        DeliveryError::rejected("server does not offer AUTH LOGIN or PLAIN")
-                    } else {
-                        smtp_err(e)
-                    }
-                })?;
-        }
-        let envelope = message.envelope();
-        let mut options = Vec::new();
-        if !cfg.from.is_ascii() || cfg.to.iter().any(|a| !a.is_ascii()) {
-            if !conn.server_info().supports_feature(Extension::SmtpUtfEight) {
-                return Err(DeliveryError::rejected(
-                    "server does not accept international addresses",
-                ));
-            }
-            options.push(MailParameter::SmtpUtfEight);
-        }
-        conn.command(Mail::new(envelope.from().cloned(), options))
-            .await
-            .map_err(smtp_err)?;
-        for to in envelope.to() {
-            conn.command(Rcpt::new(to.clone(), vec![]))
-                .await
-                .map_err(smtp_err)?;
-        }
-        let ready = conn.command(Data).await.map_err(smtp_err)?;
-        if ready.code().severity != Severity::PositiveIntermediate {
-            return Err(DeliveryError::rejected("malformed server reply"));
-        }
-        // D48: from here the server may already have accepted the message.
-        // Only its own negative reply says otherwise; anything else is
-        // `Ambiguous` and never retried.
-        let done = conn
-            .message(&message.formatted())
-            .await
-            .map_err(|e| match e.status() {
-                Some(code) => DeliveryError::smtp_reply(code.into()),
-                None => DeliveryError::Ambiguous,
-            })?;
-        if done.code().severity != Severity::PositiveCompletion {
-            return Err(DeliveryError::Ambiguous);
-        }
-        // Accepted. The goodbye is a courtesy and must not turn into a failure.
-        let _ = tokio::time::timeout(Duration::from_secs(1), conn.quit()).await;
-        Ok(())
+        })
     }
 }
 
@@ -2025,7 +916,8 @@ pub struct NotifyService {
     crypto: Arc<Crypto>,
     logs: Arc<LogStore>,
     semaphore: Arc<Semaphore>,
-    cooldown: Mutex<HashMap<(Channel, Category, String, String), Instant>>,
+    /// When each (channel, title) was last sent; a title names the problem and the app.
+    cooldown: Mutex<HashMap<(Channel, String), Instant>>,
 }
 
 impl NotifyService {
@@ -2055,30 +947,22 @@ impl NotifyService {
     async fn load_for(&self, n: &Notification) -> Option<(NotificationConfig, bool)> {
         let crypto = self.crypto.clone();
         let app = n.app.clone();
-        let captured = n.captured_notify;
         let res = self
             .db
             .run(
                 move |c| -> std::result::Result<Option<(NotificationConfig, bool)>, String> {
                     let cfg = load_config(c, &crypto)?;
-                    // D56: a deletion captured its toggle before the row was
-                    // removed; the row (and its variables) no longer exist
-                    // here by design, so that captured decision is the toggle.
-                    let allow = if let Some(allowed) = captured {
-                        allowed
-                    } else {
-                        match &app {
-                            None => true,
-                            Some(id) => {
-                                let exists = db::get_app(c, id)
+                    let allow = match &app {
+                        None => true,
+                        Some(id) => {
+                            let exists = db::get_app(c, id)
+                                .map_err(|e| e.to_string())?
+                                .is_some_and(|a| a.lifecycle != "deleting");
+                            exists
+                                && db::get_variable(c, id, "PLATFORM_NOTIFY")
                                     .map_err(|e| e.to_string())?
-                                    .is_some_and(|a| a.lifecycle != "deleting");
-                                exists
-                                    && db::get_variable(c, id, "PLATFORM_NOTIFY")
-                                        .map_err(|e| e.to_string())?
-                                        .as_deref()
-                                        != Some("off")
-                            }
+                                    .as_deref()
+                                    != Some("off")
                         }
                     };
                     Ok(Some((cfg, allow)))
@@ -2100,12 +984,7 @@ impl NotifyService {
         if map.len() > 512 {
             map.retain(|_, t| now.duration_since(*t) < COOLDOWN);
         }
-        let key = (
-            channel,
-            n.category,
-            n.app.clone().unwrap_or_default(),
-            n.cooldown_extra(),
-        );
+        let key = (channel, n.title.clone());
         match map.get(&key) {
             Some(t) if now.duration_since(*t) < COOLDOWN => true,
             _ => {
@@ -2120,10 +999,9 @@ impl NotifyService {
             self.handle.failed.fetch_add(1, Ordering::Relaxed);
         }
         eprintln!(
-            "notification delivery failed: channel={} category={} event={} app={} attempts={attempts}: {err}",
+            "notification delivery failed: channel={} event={} app={} attempts={attempts}: {err}",
             channel.as_str(),
-            n.category.as_str(),
-            n.event.as_str(),
+            n.event,
             n.app.as_deref().unwrap_or("host"),
         );
         if let Some(app) = &n.app {
@@ -2138,26 +1016,10 @@ impl NotifyService {
                 json!({
                     "event": "notification.delivery_failed",
                     "channel": channel.as_str(),
-                    "category": n.category.as_str(),
+                    "alert": n.event,
                     "attempts": attempts,
                 }),
             );
-        }
-    }
-
-    /// One delivery to one channel under the per-attempt timeout (D41).
-    async fn attempt(
-        &self,
-        cfg: &NotificationConfig,
-        channel: Channel,
-        n: &Notification,
-    ) -> Result<(), DeliveryError> {
-        let transport = self.handle.transport();
-        let fut = send_on(transport.as_ref(), cfg, channel, n);
-        match tokio::time::timeout(ATTEMPT_TIMEOUT, fut).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(DeliveryError::Timeout),
         }
     }
 
@@ -2170,7 +1032,7 @@ impl NotifyService {
     async fn deliver(&self, cfg: &NotificationConfig, channel: Channel, n: &Notification) {
         let mut attempts = 1u64;
         let err = loop {
-            match self.attempt(cfg, channel, n).await {
+            match attempt(self.handle.transport().as_ref(), cfg, channel, n).await {
                 Ok(()) => {
                     self.handle.delivered.fetch_add(1, Ordering::Relaxed);
                     if attempts > 1 {
@@ -2201,10 +1063,8 @@ impl NotifyService {
         if !allowed {
             return;
         }
-        // D57: each connector filters on its own effective selection, so a
-        // kind subscribed to by one connector never reaches another.
-        for channel in configured_channels(&cfg) {
-            if !cfg.events_for(channel).contains(&n.category) {
+        for channel in Channel::ALL {
+            if !channel.configured(&cfg) {
                 continue;
             }
             if self.cooldown_blocks(channel, &n).await {
@@ -2225,7 +1085,7 @@ impl NotifyService {
                     self.fail(
                         &n,
                         channel,
-                        &DeliveryError::rejected("local concurrency limit"),
+                        &DeliveryError::Rejected("too many alerts at once".into()),
                         0,
                     );
                 }
@@ -2250,86 +1110,6 @@ impl Platform {
         Some(tokio::spawn(async move { svc.run(rx).await }))
     }
 
-    /// D56: enqueue one successful app mutation (created/updated). The
-    /// caller calls this only after the mutation committed, with
-    /// allowlisted fields; delivery stays bounded and best-effort.
-    pub fn notify_app_event(&self, app: &str, category: Category, message: &str, fields: Value) {
-        let event_type = match category {
-            Category::AppCreated => "app.created",
-            Category::AppUpdated => "app.updated",
-            Category::AppDeployed => "app.deployed",
-            _ => return,
-        };
-        self.notify.enqueue(Notification::synthetic(
-            event_type,
-            category,
-            Some(app.to_string()),
-            message,
-            fields,
-            None,
-        ));
-    }
-
-    /// D56: enqueue a successful app deletion. `captured_notify` is the
-    /// app's `PLATFORM_NOTIFY` decision captured before its row was
-    /// removed; the consumer applies it instead of a delivery-time lookup.
-    pub fn notify_app_deleted(&self, app: &str, fields: Value, captured_notify: bool) {
-        self.notify.enqueue(Notification::synthetic(
-            "app.deleted",
-            Category::AppDeleted,
-            Some(app.to_string()),
-            "app deleted",
-            fields,
-            Some(captured_notify),
-        ));
-    }
-
-    /// D56: enqueue a platform-key creation or revocation with only safe
-    /// label/scope/identifier metadata — never the token or its hash.
-    /// D65 rotation keeps the key and its scope, so it is neither event:
-    /// no `key_rotated` kind exists and none is faked from create/revoke.
-    pub fn notify_key_event(&self, category: Category, key: &db::KeyRow) {
-        let (event_type, verb) = match category {
-            Category::KeyCreated => ("key.created", "created"),
-            Category::KeyRevoked => ("key.revoked", "revoked"),
-            _ => return,
-        };
-        let mut fields = json!({
-            "key_id": key.id,
-            "key_name": key.name,
-            "scope_type": key.scope_type,
-            "app_id": key.app_id,
-            "expires_at": key.expires_at,
-        });
-        if category == Category::KeyRevoked
-            && let Some(at) = &key.revoked_at
-        {
-            fields["revoked_at"] = json!(at);
-        }
-        if key.app_permissions & crate::keys::AppPermissions::GRANULAR != 0 {
-            fields["permissions"] =
-                json!(crate::keys::AppPermissions::from_bits(key.app_permissions));
-        }
-        self.hostlog.event(
-            if category == Category::KeyCreated {
-                crate::hostlog::KEY_CREATED
-            } else {
-                crate::hostlog::KEY_REVOKED
-            },
-            Level::Info,
-            format!("key {} ({}) {verb}", key.id, key.name),
-            fields.clone(),
-        );
-        self.notify.enqueue(Notification::synthetic(
-            event_type,
-            category,
-            key.app_id.clone(),
-            &format!("platform key {verb}"),
-            fields,
-            None,
-        ));
-    }
-
     pub async fn notification_config(&self) -> Result<NotificationConfig, ApiError> {
         let crypto = self.crypto.clone();
         self.db
@@ -2350,6 +1130,7 @@ impl Platform {
     /// Merge one PATCH body into the stored settings and persist atomically
     /// (D41): load, merge, validate and seal inside one DB transaction.
     pub async fn update_notification_settings(&self, patch: Value) -> Result<Value, ApiError> {
+        let no_sender = patch.get("email").is_some_and(|e| !e.is_null()) && !self.mail.configured();
         let crypto = self.crypto.clone();
         let cfg = self
             .db
@@ -2358,12 +1139,15 @@ impl Platform {
                     let mut cur = load_config(c, &crypto)
                         .map_err(|e| ApiError::internal("notification settings", e))?;
                     merge(&mut cur, &patch)?;
-                    validate(&mut cur)?;
+                    validate(&cur)?;
+                    if no_sender {
+                        return Err(invalid(
+                            "email",
+                            "set up host mail first: email alerts are sent through it",
+                        ));
+                    }
                     let bytes = serde_json::to_vec(&cur)
                         .map_err(|e| ApiError::internal("notification settings", e))?;
-                    if bytes.len() > MAX_CONFIG_BYTES {
-                        return Err(ApiError::validation("notification settings are too large"));
-                    }
                     let sealed = crypto.seal(&bytes, AAD);
                     db::put_notification_sealed(c, &sealed)?;
                     Ok(cur)
@@ -2378,21 +1162,15 @@ impl Platform {
     /// reported in-band with a sanitized error.
     pub async fn test_notification(&self, channel: Channel) -> Result<Value, ApiError> {
         let cfg = self.notification_config().await?;
-        if !configured_channels(&cfg).contains(&channel) {
+        if !channel.configured(&cfg) {
             return Err(invalid("channel", "notification channel is not configured"));
         }
         let msg = Notification::test_message();
-        let transport = self.notify.transport();
-        let fut = send_on(transport.as_ref(), &cfg, channel, &msg);
-        let (delivered, error) = match tokio::time::timeout(TEST_TIMEOUT, fut).await {
-            Ok(Ok(())) => (true, None),
-            Ok(Err(e)) => (false, Some(e.to_string())),
-            Err(_) => (false, Some(DeliveryError::Timeout.to_string())),
-        };
+        let result = attempt(self.notify.transport().as_ref(), &cfg, channel, &msg).await;
         Ok(json!({
             "channel": channel.as_str(),
-            "delivered": delivered,
-            "error": error,
+            "delivered": result.is_ok(),
+            "error": result.err().map(|e| e.to_string()),
         }))
     }
 }
@@ -2400,1060 +1178,109 @@ impl Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    const MARKER_TOKEN: &str = concat!("123456789:AA", "markerTokenForUnitTestsOnly123456");
-    const MARKER_PASS: &str = "marker-smtp-password-1";
-    const MARKER_HEADER: &str = "marker-header-secret-1";
-
-    fn full_patch() -> Value {
-        json!({
-            "events": ["crash", "low_storage", "activation_failed"],
-            "webhook": {
-                "url": "https://hooks.example.test/ntfy42",
-                "preset": "custom",
-                "headers": {"Authorization": MARKER_HEADER},
-                "body_template": "{\"text\": \"{{message}}\"}"
-            },
-            "telegram": {"bot_token": MARKER_TOKEN, "chat_id": "-10012345"},
-            "smtp": {
-                "host": "mail.example.test", "port": 587,
-                "username": "platform@example.test", "password": MARKER_PASS,
-                "from": "platform@example.test", "to": ["ops@example.test"],
-                "tls": "starttls"
-            }
-        })
-    }
-
-    fn stored() -> NotificationConfig {
-        let mut cfg = NotificationConfig::default();
-        merge(&mut cfg, &full_patch()).unwrap();
-        validate(&mut cfg).unwrap();
-        cfg
-    }
-
+    /// D134: the whole list. An event that is not here is only logged.
     #[test]
-    fn mapping_is_exhaustive_and_matches_d41() {
-        for e in Event::ALL {
-            let plain = category_of(e, &json!({}));
-            let want = match e {
-                Event::ResourceLimitExceeded | Event::StorageAllowanceExceeded => {
-                    Some(Category::ResourceBreach)
-                }
-                Event::ActivationFailed => Some(Category::ActivationFailed),
-                Event::Crashed | Event::StartFailed => Some(Category::Crash),
-                Event::StorageFloorCrossed => Some(Category::LowStorage),
-                Event::WorkerStarted => Some(Category::WorkerStarted),
-                Event::WorkerStopped => Some(Category::WorkerStopped),
-                Event::Restarted => Some(Category::WorkerRestarted),
-                Event::Activated => Some(Category::AppDeployed),
-                Event::CronWakeLate => Some(Category::ScheduledWakeLate),
-                Event::CronWakeMissed => Some(Category::ScheduledWakeMissed),
-                Event::CronWakeFailed => Some(Category::ScheduledWakeFailed),
-                Event::BackupFailed => Some(Category::BackupFailed),
-                _ => None,
-            };
-            assert_eq!(plain, want, "{e:?}");
-        }
-        // D56: a routine scheduled start is its own kind, never also a
-        // plain worker start (one entry, one notification).
-        for reason in ["cron_wake", "cron_keep_awake"] {
-            assert_eq!(
-                category_of(Event::WorkerStarted, &json!({"reason": reason})),
-                Some(Category::ScheduledWake),
-                "{reason}"
-            );
-        }
-        for reason in ["request", "start_now", "restart", "always_on"] {
-            assert_eq!(
-                category_of(Event::WorkerStarted, &json!({"reason": reason})),
-                Some(Category::WorkerStarted),
-                "{reason}"
-            );
-        }
-        assert_eq!(
-            category_of(
+    fn only_problems_raise_an_alert_and_each_reads_as_a_sentence() {
+        let fields = json!({
+            "version": "2.1.0", "outcome": "reverted", "due_at": "2026-12-24T10:15:00Z",
+            "limit_bytes": 268435456u64, "total_bytes": 3221225472u64, "allowance_bytes": 2147483648u64,
+            "free_bytes": 524288000u64, "floor_bytes": 1073741824u64,
+            "uptime_seconds": 42, "status": "exit status: 2",
+        });
+        let log = "scheduled backup failed: the data filesystem is out of space";
+        let sent: Vec<(Event, String, String)> = Event::ALL
+            .into_iter()
+            .filter_map(|e| describe(e, Some("notes"), log, &fields).map(|(t, m)| (e, t, m)))
+            .collect();
+        let expected = [
+            (
+                Event::StartFailed,
+                "App failed to start: notes",
+                "Version 2.1.0 didn't start. See its logs.",
+            ),
+            (
+                Event::Crashed,
+                "App crashed: notes",
+                "It stopped on its own after 42 s (exit status: 2). See its logs.",
+            ),
+            (
                 Event::ActivationFailed,
-                &json!({"outcome": "revert_failed"})
-            ),
-            Some(Category::RecoveryFailed)
-        );
-        assert_eq!(
-            category_of(Event::ActivationFailed, &json!({"outcome": "reverted"})),
-            Some(Category::ActivationFailed)
-        );
-    }
-
-    #[test]
-    fn masked_read_never_contains_credentials_and_round_trips() {
-        let cfg = stored();
-        let masked = masked_json(&cfg);
-        let text = masked.to_string();
-        for marker in [MARKER_TOKEN, MARKER_PASS, MARKER_HEADER] {
-            assert!(!text.contains(marker), "masked read leaked a credential");
-        }
-        assert_eq!(masked["telegram"]["bot_token"], Value::Null);
-        assert_eq!(masked["smtp"]["password"], Value::Null);
-        assert_eq!(masked["webhook"]["headers"], Value::Null);
-        // Patching the masked body back changes nothing (D41 merge rules).
-        let mut again = cfg.clone();
-        merge(&mut again, &masked).unwrap();
-        validate(&mut again).unwrap();
-        assert_eq!(again, cfg);
-    }
-
-    #[test]
-    fn merge_semantics_keep_delete_and_reject_empty_credentials() {
-        let mut cfg = stored();
-        // Absent keys keep everything.
-        merge(&mut cfg, &json!({})).unwrap();
-        assert_eq!(cfg, stored());
-        // Null channel deletes only that channel.
-        merge(&mut cfg, &json!({"telegram": null})).unwrap();
-        assert!(cfg.telegram.is_none() && cfg.smtp.is_some());
-        // Empty credential strings are rejected.
-        let mut cfg = stored();
-        assert!(merge(&mut cfg, &json!({"smtp": {"password": ""}})).is_err());
-        assert!(merge(&mut cfg, &json!({"telegram": {"bot_token": ""}})).is_err());
-        // Unknown events, fields and kinds are rejected.
-        assert!(merge(&mut cfg, &json!({"events": ["nope"]})).is_err());
-        assert!(merge(&mut cfg, &json!({"bogus": 1})).is_err());
-        assert!(merge(&mut cfg, &json!({"smtp": {"bogus": 1}})).is_err());
-        // Events null clears; ordering canonicalises to ALL order.
-        merge(&mut cfg, &json!({"events": null})).unwrap();
-        assert!(cfg.events.is_empty());
-        merge(
-            &mut cfg,
-            &json!({"events": ["crash", "resource_breach", "crash"]}),
-        )
-        .unwrap();
-        assert_eq!(cfg.events, vec![Category::ResourceBreach, Category::Crash]);
-    }
-
-    #[test]
-    fn validation_rejects_bad_urls_tokens_and_addresses() {
-        let mut cfg = stored();
-        cfg.webhook.as_mut().unwrap().url = "https://user:pass@hooks.example.test/x".into();
-        assert!(validate(&mut cfg).is_err(), "userinfo url");
-        let mut cfg = stored();
-        cfg.webhook.as_mut().unwrap().url = "http://hooks.example.test/x".into();
-        assert!(validate(&mut cfg).is_err(), "cleartext non-loopback");
-        let mut cfg = stored();
-        cfg.webhook.as_mut().unwrap().url = "http://127.0.0.1:8080/x".into();
-        assert!(validate(&mut cfg).is_ok(), "loopback http allowed");
-        let mut cfg = stored();
-        cfg.webhook
-            .as_mut()
-            .unwrap()
-            .headers
-            .insert("X-Test".into(), "a\r\nb".into());
-        assert!(validate(&mut cfg).is_err(), "header crlf");
-        let mut cfg = stored();
-        cfg.telegram.as_mut().unwrap().bot_token = "not-a-token".into();
-        assert!(validate(&mut cfg).is_err(), "token shape");
-        let mut cfg = stored();
-        cfg.smtp.as_mut().unwrap().from = "not an address".into();
-        assert!(validate(&mut cfg).is_err(), "from address");
-        let mut cfg = stored();
-        cfg.smtp.as_mut().unwrap().to.clear();
-        assert!(validate(&mut cfg).is_err(), "empty recipients");
-        let mut cfg = NotificationConfig::default();
-        assert!(
-            merge(&mut cfg, &json!({"smtp": {"port": 70000}})).is_err(),
-            "port range"
-        );
-    }
-
-    #[test]
-    fn granular_kinds_are_off_by_default_and_round_trip_with_the_old_five() {
-        // A stored D41 selection has none of the new kinds: opt-in only.
-        let mut cfg = NotificationConfig::default();
-        merge(&mut cfg, &json!({"events": ["crash", "low_storage"]})).unwrap();
-        assert_eq!(cfg.events, vec![Category::Crash, Category::LowStorage]);
-        // New kinds merge, canonicalise to ALL order (old five first, in
-        // their original relative order), and a masked read patched back
-        // preserves both the selection and every credential.
-        merge(
-            &mut cfg,
-            &json!({
-                "events": ["key_revoked", "worker_started", "crash", "scheduled_wake", "app_deleted"]
-            }),
-        )
-        .unwrap();
-        assert_eq!(
-            cfg.events,
-            vec![
-                Category::Crash,
-                Category::WorkerStarted,
-                Category::ScheduledWake,
-                Category::AppDeleted,
-                Category::KeyRevoked,
-            ]
-        );
-        let mut full = stored();
-        merge(
-            &mut full,
-            &json!({"events": ["worker_stopped", "key_created", "scheduled_wake_failed"]}),
-        )
-        .unwrap();
-        let masked = masked_json(&full);
-        let mut again = full.clone();
-        merge(&mut again, &masked).unwrap();
-        validate(&mut again).unwrap();
-        assert_eq!(again, full);
-        // Every kind parses back from its stable string form.
-        for c in Category::ALL {
-            assert_eq!(Category::parse(c.as_str()), Some(c), "{}", c.as_str());
-        }
-    }
-
-    #[test]
-    fn telegram_text_is_formatted_escaped_and_bounded() {
-        // Markup in a producer string can never become Telegram markup,
-        // and no JSON reaches the chat.
-        let n = Notification::from_event(
-            "blog",
-            Event::Crashed,
-            "worker <b>exited</b> & gone",
-            &json!({"reason": "crashed", "status": "signal 9", "uptime_seconds": 340, "generation": 4}),
-        )
-        .unwrap();
-        let text = n.telegram_text();
-        assert!(text.starts_with("<b>🔴 Crash — blog</b>"), "{text}");
-        assert!(
-            text.contains("worker &lt;b&gt;exited&lt;/b&gt; &amp; gone"),
-            "{text}"
-        );
-        assert!(text.contains("uptime 340 s"), "{text}");
-        assert!(text.ends_with("<code>app.crashed</code>"), "{text}");
-        assert!(!text.contains("fields:"), "{text}");
-        // Every kind renders a titled, bounded message.
-        for c in Category::ALL {
-            let n = Notification::synthetic(
-                c.as_str(),
-                c,
-                Some("blog".to_string()),
-                "message",
-                json!({}),
-                None,
-            );
-            let text = n.telegram_text();
-            assert!(
-                text.starts_with(&format!("<b>{} ", c.emoji())),
-                "{c:?}: {text}"
-            );
-            assert!(text.chars().count() <= 4096, "{c:?}");
-        }
-        // A message that escapes fivefold still fits Telegram's limit.
-        let n = Notification::synthetic(
-            "app.crashed",
-            Category::Crash,
-            Some("blog".to_string()),
-            &"&".repeat(9000),
-            json!({}),
-            None,
-        );
-        assert!(n.telegram_text().chars().count() <= 4096);
-        // The operator test has its own identity, not crash/worker_started.
-        let t = Notification::test_message().telegram_text();
-        assert!(t.starts_with("<b>🧪 Test notification — host</b>"), "{t}");
-        assert!(!t.contains("crash"), "{t}");
-    }
-
-    #[test]
-    fn granular_payloads_are_allowlisted_and_compact() {
-        // A lifecycle producer field outside the per-kind allowlist can
-        // never reach a destination, whatever the caller put there.
-        let n = Notification::from_event(
-            "notes",
-            Event::WorkerStarted,
-            "worker started on release 1.0.0 (request)",
-            &json!({
-                "version": "1.0.0", "generation": 3, "reason": "request",
-                "token": "must-not-leave", "password": "must-not-leave",
-                "record": {"secret": true}
-            }),
-        )
-        .unwrap();
-        assert_eq!(n.category, Category::WorkerStarted);
-        assert_eq!(n.event, "app.worker_started");
-        assert_eq!(
-            n.fields,
-            json!({"event": "app.worker_started", "version": "1.0.0", "generation": 3, "reason": "request"})
-        );
-        assert!(!n.body_text().contains("must-not-leave"));
-        // A failed scheduled wake keeps only its due minute: the raw start
-        // error text is not forwarded.
-        let n = Notification::from_event(
-            "notes",
-            Event::CronWakeFailed,
-            "scheduled-job wake could not start the worker",
-            &json!({"due_at": "2026-01-05T12:34:00Z", "reason": "raw error with /paths"}),
-        )
-        .unwrap();
-        assert_eq!(n.category, Category::ScheduledWakeFailed);
-        assert_eq!(
-            n.fields,
-            json!({"event": "app.cron_wake_failed", "due_at": "2026-01-05T12:34:00Z"})
-        );
-        // Key synthetic events carry label/scope/identifier metadata only,
-        // even if a caller mistakenly adds the token or hash.
-        let n = Notification::synthetic(
-            "key.created",
-            Category::KeyCreated,
-            Some("notes".into()),
-            "platform key created",
-            json!({
-                "key_id": "k_1", "key_name": "deployer", "scope_type": "app",
-                "app_id": "notes", "expires_at": null,
-                "token": "must-not-leave", "token_hash": "must-not-leave"
-            }),
-            None,
-        );
-        let text = n.fields.to_string();
-        assert!(!text.contains("must-not-leave"), "{text}");
-        assert_eq!(n.fields["event"], "key.created");
-        assert_eq!(n.cooldown_extra(), "k_1");
-        // The cron precedence gives a scheduled start the scheduled kind
-        // (and the D55 reason), as a single notification.
-        let n = Notification::from_event(
-            "jobs",
-            Event::WorkerStarted,
-            "worker started on release 1.0.0 (cron_wake)",
-            &json!({"version": "1.0.0", "generation": 1, "reason": "cron_wake"}),
-        )
-        .unwrap();
-        assert_eq!(n.category, Category::ScheduledWake);
-        assert_eq!(n.fields["reason"], "cron_wake");
-        assert_eq!(n.cooldown_extra(), "");
-    }
-
-    #[test]
-    fn per_connector_selection_round_trips_and_falls_back() {
-        // Legacy setup: no connector has its own selection, so each falls
-        // back to the host-wide list (never to "everything").
-        let mut cfg = stored();
-        assert!(cfg.webhook.as_ref().unwrap().events.is_none());
-        assert_eq!(cfg.events_for(Channel::Webhook), cfg.events.as_slice());
-        assert_eq!(cfg.events_for(Channel::Smtp), cfg.events.as_slice());
-
-        // Own selection wins, including a deliberately empty one, and a
-        // list canonicalises to the kind order with duplicates removed.
-        merge(
-            &mut cfg,
-            &json!({
-                "webhook": {"events": []},
-                "telegram": {"events": ["key_created", "crash", "crash"]}
-            }),
-        )
-        .unwrap();
-        assert!(cfg.events_for(Channel::Webhook).is_empty());
-        assert_eq!(
-            cfg.events_for(Channel::Telegram),
-            [Category::Crash, Category::KeyCreated].as_slice()
-        );
-        // SMTP keeps the legacy fallback untouched.
-        assert_eq!(cfg.events_for(Channel::Smtp), cfg.events.as_slice());
-
-        // Masked read: an array for an own selection, null for the legacy
-        // fallback, and patching it back is lossless.
-        let masked = masked_json(&cfg);
-        assert_eq!(masked["webhook"]["events"], json!([]));
-        assert_eq!(
-            masked["telegram"]["events"],
-            json!(["crash", "key_created"])
-        );
-        assert_eq!(masked["smtp"]["events"], Value::Null);
-        let mut again = cfg.clone();
-        merge(&mut again, &masked).unwrap();
-        validate(&mut again).unwrap();
-        assert_eq!(again, cfg);
-
-        // Null removes one connector's selection and restores the fallback.
-        merge(&mut cfg, &json!({"telegram": {"events": null}})).unwrap();
-        assert!(cfg.telegram.as_ref().unwrap().events.is_none());
-        assert_eq!(cfg.events_for(Channel::Telegram), cfg.events.as_slice());
-
-        // Unknown kinds and non-arrays are rejected per connector field.
-        assert!(merge(&mut cfg, &json!({"webhook": {"events": ["nope"]}})).is_err());
-        assert!(merge(&mut cfg, &json!({"smtp": {"events": "crash"}})).is_err());
-    }
-
-    #[test]
-    fn template_substitution_is_json_safe() {
-        let n = Notification::from_event(
-            "notes",
-            Event::ActivationFailed,
-            "bad \"quote\" and\nnewline",
-            &json!({"version": "1"}),
-        )
-        .unwrap();
-        let rendered = render_template(
-            "{\"m\": \"{{message}}\", \"a\": \"{{app}}\", \"t\": \"{{type}}\", \"e\": \"{{event}}\"}",
-            &n,
-        );
-        let v: Value = serde_json::from_str(&rendered).unwrap();
-        assert_eq!(v["m"], "bad \"quote\" and\nnewline");
-        assert_eq!(v["a"], "notes");
-        assert_eq!(v["t"], "activation_failed");
-        assert_eq!(v["e"], "app.activation_failed");
-        assert_eq!(truncate("12345678", 5), "12...");
-    }
-
-    // ------------------------------------------------------------ loopback mocks
-
-    /// Read one HTTP request: headers plus exactly Content-Length body.
-    async fn read_http_request<S>(stream: &mut S) -> Vec<u8>
-    where
-        S: AsyncRead + Unpin,
-    {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 1024];
-        loop {
-            let want = buf
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-                .map(|hdr_end| {
-                    let head = String::from_utf8_lossy(&buf[..hdr_end]).to_lowercase();
-                    let len: usize = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length:"))
-                        .and_then(|v| v.trim().parse().ok())
-                        .unwrap_or(0);
-                    hdr_end + 4 + len
-                });
-            if let Some(want) = want
-                && buf.len() >= want
-            {
-                break;
-            }
-            match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
-                Ok(Ok(0)) | Err(_) => break,
-                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
-                _ => break,
-            }
-        }
-        buf
-    }
-
-    #[tokio::test]
-    async fn webhook_and_ntfy_deliver_to_loopback_mock() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let transport = RealTransport::new().unwrap();
-        let msg = Notification::from_event(
-            "notes",
-            Event::Crashed,
-            "worker exited",
-            &json!({"status": "signal"}),
-        )
-        .unwrap();
-        // Custom preset first.
-        let cfg = WebhookCfg {
-            url: format!("http://127.0.0.1:{port}/hook"),
-            preset: Preset::Custom,
-            headers: BTreeMap::from([("Authorization".into(), MARKER_HEADER.into())]),
-            body_template: "plain {{category}} for {{app}}: {{message}}".into(),
-            events: None,
-        };
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let req = read_http_request(&mut sock).await;
-            sock.write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            req
-        });
-        transport.send_webhook(&cfg, &msg).await.unwrap();
-        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
-        assert!(req.starts_with("POST /hook"), "{req}");
-        assert!(req.contains(MARKER_HEADER), "{req}");
-        assert!(
-            req.contains("plain crash for notes: worker exited"),
-            "{req}"
-        );
-        // ntfy preset: JSON to the origin with topic from the path.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cfg = WebhookCfg {
-            url: format!("http://127.0.0.1:{port}/alerts42"),
-            preset: Preset::Ntfy,
-            headers: BTreeMap::new(),
-            body_template: String::new(),
-            events: None,
-        };
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let req = read_http_request(&mut sock).await;
-            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
-                .await
-                .unwrap();
-            req
-        });
-        transport.send_webhook(&cfg, &msg).await.unwrap();
-        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
-        assert!(
-            req.starts_with("POST / HTTP"),
-            "ntfy posts to origin: {req}"
-        );
-        assert!(req.contains("\"topic\":\"alerts42\""), "{req}");
-    }
-
-    /// D56: the structured JSON payload of a granular kind, over a real
-    /// loopback HTTP delivery, carries the stable type and only the
-    /// allowlisted fields.
-    #[tokio::test]
-    async fn granular_webhook_payload_is_structured_and_safe_to_loopback_mock() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cfg = WebhookCfg {
-            url: format!("http://127.0.0.1:{port}/hook"),
-            preset: Preset::Custom,
-            headers: BTreeMap::new(),
-            body_template: String::new(),
-            events: None,
-        };
-        let msg = Notification::synthetic(
-            "app.created",
-            Category::AppCreated,
-            Some("notes".into()),
-            "app created",
-            json!({"mode": "on-demand", "imported": false, "token": MARKER_TOKEN}),
-            None,
-        );
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let req = read_http_request(&mut sock).await;
-            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
-                .await
-                .unwrap();
-            req
-        });
-        RealTransport::new()
-            .unwrap()
-            .send_webhook(&cfg, &msg)
-            .await
-            .unwrap();
-        let req = String::from_utf8_lossy(&server.await.unwrap()).to_string();
-        assert!(
-            !req.contains(MARKER_TOKEN),
-            "payload leaked a secret: {req}"
-        );
-        let body = req.split("\r\n\r\n").nth(1).expect("request body");
-        let payload: Value = serde_json::from_str(body).unwrap();
-        assert_eq!(payload["event"], "app.created");
-        assert_eq!(payload["type"], "app_created");
-        assert_eq!(payload["category"], "app_created");
-        assert_eq!(payload["app"], "notes");
-        assert_eq!(payload["fields"]["mode"], "on-demand");
-        assert_eq!(payload["fields"]["imported"], false);
-    }
-
-    async fn smtp_line<S>(s: &mut S) -> String
-    where
-        S: AsyncRead + Unpin,
-    {
-        let mut buf = Vec::new();
-        loop {
-            let mut b = [0u8; 1];
-            match s.read(&mut b).await {
-                Ok(1) => {
-                    buf.push(b[0]);
-                    if b[0] == b'\n' {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        String::from_utf8_lossy(&buf).trim_end().to_string()
-    }
-
-    /// One SMTP conversation from the greeting on; returns the captured
-    /// envelope+data lines. `greet=false` for the post-STARTTLS phase,
-    /// where the client speaks first.
-    async fn smtp_dialogue<S>(mut stream: S, advertised: &[&str], greet: bool) -> Vec<String>
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
-        let mut seen = Vec::new();
-        if greet {
-            stream.write_all(b"220 mock ESMTP\r\n").await.unwrap();
-        }
-        loop {
-            let line = smtp_line(&mut stream).await;
-            seen.push(line.clone());
-            let upper = line.to_ascii_uppercase();
-            if upper.contains("DATA") && !upper.contains("DATABASE") {
-                stream.write_all(b"354 go\r\n").await.unwrap();
-                loop {
-                    let data_line = smtp_line(&mut stream).await;
-                    seen.push(data_line.clone());
-                    if data_line == "." {
-                        break;
-                    }
-                }
-                stream.write_all(b"250 queued\r\n").await.unwrap();
-            } else if upper.starts_with("EHLO") {
-                let mut reply = String::from("250-mock\r\n");
-                for (i, ext) in advertised.iter().enumerate() {
-                    let sep = if i + 1 == advertised.len() { ' ' } else { '-' };
-                    reply.push_str(&format!("250{sep}{ext}\r\n"));
-                }
-                if advertised.is_empty() {
-                    reply.push_str("250 OK\r\n");
-                }
-                stream.write_all(reply.as_bytes()).await.unwrap();
-            } else if upper.starts_with("AUTH LOGIN") && line.trim() == "AUTH LOGIN" {
-                stream.write_all(b"334 VXNlcm5hbWU6\r\n").await.unwrap();
-                let _user = smtp_line(&mut stream).await;
-                stream.write_all(b"334 UGFzc3dvcmQ6\r\n").await.unwrap();
-                let _pass = smtp_line(&mut stream).await;
-                stream.write_all(b"235 ok\r\n").await.unwrap();
-            } else if upper.starts_with("QUIT") {
-                stream.write_all(b"221 bye\r\n").await.unwrap();
-                break;
-            } else {
-                stream.write_all(b"250 ok\r\n").await.unwrap();
-            }
-        }
-        seen
-    }
-
-    fn smtp_cfg(port: u16, tls: TlsMode) -> SmtpCfg {
-        SmtpCfg {
-            host: "127.0.0.1".into(),
-            port,
-            username: "platform@example.test".into(),
-            password: MARKER_PASS.into(),
-            from: "platform@example.test".into(),
-            to: vec!["ops@example.test".into()],
-            tls,
-            events: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn smtp_plaintext_mock_authenticates_and_sends() {
-        let msg = Notification::from_event("notes", Event::Crashed, "boom\n.dotline", &json!({}))
-            .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.unwrap();
-            smtp_dialogue(sock, &["AUTH LOGIN PLAIN"], true).await
-        });
-        let transport = RealTransport::new().unwrap();
-        transport
-            .send_smtp(&smtp_cfg(port, TlsMode::None), &msg)
-            .await
-            .unwrap();
-        let seen = server.await.unwrap();
-        let text = seen.join("\n");
-        assert!(text.contains("AUTH LOGIN"), "{text}");
-        assert!(text.contains("MAIL FROM:<platform@example.test>"), "{text}");
-        assert!(text.contains("RCPT TO:<ops@example.test>"), "{text}");
-        assert!(
-            text.contains("Subject: notification: crash (notes)"),
-            "{text}"
-        );
-        assert!(text.contains("..dotline"), "dot-stuffed: {text}");
-    }
-
-    // ---------------------------------------------------------- D48 message shape
-
-    fn smtp_text(cfg: &SmtpCfg, n: &Notification, at: time::OffsetDateTime) -> String {
-        String::from_utf8(smtp_message(cfg, n, at).unwrap().formatted()).unwrap()
-    }
-
-    #[test]
-    fn smtp_message_carries_date_utf8_subject_and_a_stable_message_id() {
-        let cfg = smtp_cfg(25, TlsMode::None);
-        let app = "notes-\u{e9}\u{e8}".to_string(); // non-ASCII app id
-        let n = Notification::from_event(
-            &app,
-            Event::Crashed,
-            "worker exited \u{2014} boom",
-            &json!({}),
-        )
-        .unwrap();
-        let at = db::parse_time("2026-01-05T12:34:56Z").unwrap();
-        let data = smtp_text(&cfg, &n, at);
-        // A well-formed RFC 5322 Date, always UTC.
-        assert!(
-            data.contains("\r\nDate: Mon, 05 Jan 2026 12:34:56 +0000\r\n"),
-            "{data}"
-        );
-        // The Subject is RFC 2047-encoded when it is not plain ASCII, and a
-        // folded encoded-word header never contains a raw newline.
-        let subject = data
-            .split("\r\n")
-            .find(|l| l.starts_with("Subject: "))
-            .expect("subject header");
-        assert!(subject.contains("=?utf-8?b?"), "{subject}");
-        assert!(data.is_ascii(), "{data}");
-        // A stable Message-ID for this delivery: stable, and never derived from
-        // a destination address.
-        let id_line = data
-            .split("\r\n")
-            .find(|l| l.starts_with("Message-ID: "))
-            .expect("message-id header");
-        assert!(
-            id_line.ends_with("@example.test>"),
-            "message id uses the sender domain: {id_line}"
-        );
-        assert!(!id_line.contains("ops@"), "{id_line}");
-        assert!(
-            data.contains("Content-Type: text/plain; charset=utf-8"),
-            "{data}"
-        );
-        // Rebuilding the same delivery yields the same Message-ID.
-        let again = smtp_text(&cfg, &n, at);
-        assert_eq!(
-            again.split("\r\n").find(|l| l.starts_with("Message-ID: ")),
-            Some(id_line)
-        );
-        // Different deliveries get different ids.
-        let other = Notification::from_event(&app, Event::Crashed, "x", &json!({})).unwrap();
-        let other_data = smtp_text(&cfg, &other, at);
-        assert_ne!(
-            other_data
-                .split("\r\n")
-                .find(|l| l.starts_with("Message-ID: ")),
-            Some(id_line)
-        );
-    }
-
-    #[test]
-    fn a_long_non_ascii_subject_folds_on_character_boundaries() {
-        use base64::{Engine, engine::general_purpose::STANDARD as B64};
-        let app = "gr\u{fc}\u{df}e-".repeat(20) + "\u{1f600}\u{1f600}";
-        let n = Notification::from_event(&app, Event::Crashed, "boom", &json!({})).unwrap();
-        let at = db::parse_time("2026-01-05T12:34:56Z").unwrap();
-        let data = smtp_text(&smtp_cfg(25, TlsMode::None), &n, at);
-        let from = data.find("Subject: ").unwrap() + "Subject: ".len();
-        let mut folded = String::new();
-        for (i, line) in data[from..].split("\r\n").enumerate() {
-            if i > 0 && !line.starts_with(' ') {
-                break;
-            }
-            folded.push_str(line);
-        }
-        let mut decoded = String::new();
-        for word in folded.split(' ').filter(|w| w.starts_with("=?")) {
-            assert!(word.len() <= 75, "word too long: {word}");
-            let b64 = word.strip_prefix("=?utf-8?b?").unwrap();
-            let bytes = B64.decode(b64.strip_suffix("?=").unwrap()).unwrap();
-            decoded.push_str(std::str::from_utf8(&bytes).expect("split a character"));
-        }
-        assert!(decoded.contains(&app), "{decoded}");
-    }
-
-    #[test]
-    fn smtp_message_refuses_header_injection_before_connecting() {
-        let mut cfg = smtp_cfg(25, TlsMode::None);
-        cfg.to = vec!["ops@example.test\r\nBcc: leak@example.test".into()];
-        let n = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
-        let err =
-            smtp_message(&cfg, &n, db::parse_time("2026-01-05T12:34:56Z").unwrap()).unwrap_err();
-        assert!(
-            err.to_string().contains("header injection refused"),
-            "{err}"
-        );
-        let cfg = smtp_cfg(25, TlsMode::None);
-        for bad in ["a\r\nb", "a\nb", "a\u{0}b", "\u{e9}\r\nBcc: x@example.test"] {
-            let mut n = Notification::from_event("notes", Event::Crashed, "x", &json!({})).unwrap();
-            n.app = Some(bad.into());
-            assert!(smtp_message(&cfg, &n, db::now()).is_err(), "{bad:?}");
-        }
-    }
-
-    /// Accept one connection, answer each command from `reply` (`None` hangs
-    /// up), and return what `send_smtp` made of it.
-    async fn smtp_scripted(
-        tls: TlsMode,
-        reply: impl Fn(&str) -> Option<&'static str> + Send + 'static,
-    ) -> DeliveryError {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            if sock.write_all(b"220 mock\r\n").await.is_err() {
-                return;
-            }
-            let mut data = false;
-            loop {
-                let line = smtp_line(&mut sock).await;
-                if data && line != "." {
-                    continue;
-                }
-                data = line == "DATA";
-                let Some(text) = reply(&line) else { return };
-                if sock.write_all(text.as_bytes()).await.is_err() {
-                    return;
-                }
-            }
-        });
-        let n = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
-        RealTransport::new()
-            .unwrap()
-            .send_smtp(&smtp_cfg(port, tls), &n)
-            .await
-            .unwrap_err()
-    }
-
-    /// D48: what may be retried is decided by whether the message could have
-    /// been accepted, at every step of the conversation.
-    #[tokio::test]
-    async fn smtp_failures_are_retried_only_when_nothing_was_accepted() {
-        fn ok(line: &str) -> Option<&'static str> {
-            Some(match line {
-                l if l.starts_with("EHLO") => "250-mock\r\n250 AUTH PLAIN\r\n",
-                l if l.starts_with("AUTH") => "235 ok\r\n",
-                "DATA" => "354 go\r\n",
-                _ => "250 ok\r\n",
-            })
-        }
-        type Reply = fn(&str) -> Option<&'static str>;
-        let cases: [(&str, Reply, bool); 8] = [
-            (
-                "drop at MAIL",
-                |l| if l.starts_with("MAIL") { None } else { ok(l) },
-                true,
+                "Deployment failed: notes",
+                "Version 2.1.0 didn't start. The previous version is running again.",
             ),
             (
-                "451 at RCPT",
-                |l| {
-                    if l.starts_with("RCPT") {
-                        Some("451 later\r\n")
-                    } else {
-                        ok(l)
-                    }
-                },
-                true,
+                Event::StorageAllowanceExceeded,
+                "Storage limit reached: notes",
+                "It uses 3.0 GB of its 2.0 GB storage allowance and was stopped.",
             ),
             (
-                "550 at RCPT",
-                |l| {
-                    if l.starts_with("RCPT") {
-                        Some("550 no\r\n")
-                    } else {
-                        ok(l)
-                    }
-                },
-                false,
+                Event::StorageFloorCrossed,
+                "Low disk space: notes",
+                "500 MB is free, below the 1.0 GB that must stay free. Uploads and deploys are refused until there is more.",
             ),
             (
-                "535 at AUTH",
-                |l| {
-                    if l.starts_with("AUTH") {
-                        Some("535 no\r\n")
-                    } else {
-                        ok(l)
-                    }
-                },
-                false,
+                Event::ResourceLimitExceeded,
+                "Memory limit reached: notes",
+                "It reached its 256 MB memory limit and was stopped. It can start again in a moment.",
             ),
             (
-                "451 after the message",
-                |l| {
-                    if l == "." {
-                        Some("451 later\r\n")
-                    } else {
-                        ok(l)
-                    }
-                },
-                true,
+                Event::CronWakeFailed,
+                "Scheduled job at risk: notes",
+                "The app didn't start for a job due at 2026-12-24 10:15 UTC, so the job may not run.",
             ),
             (
-                "554 after the message",
-                |l| if l == "." { Some("554 no\r\n") } else { ok(l) },
-                false,
+                Event::CronWakeMissed,
+                "Scheduled job missed: notes",
+                "The app was not ready for a job due at 2026-12-24 10:15 UTC. PocketBase does not run it later.",
             ),
             (
-                "drop after the message",
-                |l| if l == "." { None } else { ok(l) },
-                false,
-            ),
-            (
-                "garbage after the message",
-                |l| if l == "." { Some("what\r\n") } else { ok(l) },
-                false,
+                Event::BackupFailed,
+                "Backup failed: notes",
+                "Scheduled backup failed: the data filesystem is out of space.",
             ),
         ];
-        for (name, reply, retry) in cases {
-            let err = smtp_scripted(TlsMode::None, reply).await;
-            assert_eq!(err.retryable(), retry, "{name}: {err:?}");
-            let uncertain = name.starts_with("drop after") || name.starts_with("garbage");
-            assert_eq!(
-                err == DeliveryError::Ambiguous,
-                uncertain,
-                "{name}: {err:?}"
-            );
+        assert_eq!(sent.len(), expected.len(), "{sent:?}");
+        for (got, want) in sent.iter().zip(expected) {
+            assert_eq!((got.0, got.1.as_str(), got.2.as_str()), want);
         }
     }
 
-    #[tokio::test]
-    async fn smtp_untrusted_certificate_is_a_tls_failure() {
-        for tls in [TlsMode::Tls, TlsMode::StartTls] {
-            let (_, server_cfg) = test_pki();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
-            tokio::spawn(async move {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                if tls == TlsMode::StartTls {
-                    sock.write_all(b"220 mock\r\n").await.unwrap();
-                    smtp_line(&mut sock).await;
-                    sock.write_all(b"250-mock\r\n250 STARTTLS\r\n")
-                        .await
-                        .unwrap();
-                    smtp_line(&mut sock).await;
-                    sock.write_all(b"220 go\r\n").await.unwrap();
-                }
-                let _ = acceptor.accept(sock).await;
-            });
-            let n = Notification::from_event("notes", Event::Crashed, "x", &json!({})).unwrap();
-            let err = RealTransport::new()
-                .unwrap()
-                .send_smtp(&smtp_cfg(port, tls), &n)
-                .await
-                .unwrap_err();
-            assert_eq!(err, DeliveryError::Tls);
-        }
-    }
-
-    #[tokio::test]
-    async fn smtp_mock_sees_date_message_id_and_a_utf8_body() {
-        let msg = Notification::from_event(
-            "caf\u{e9}".to_string().as_str(),
-            Event::Crashed,
-            "\u{fc}mlaut boom \u{1f680}",
-            &json!({}),
-        )
-        .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.unwrap();
-            smtp_dialogue(sock, &["AUTH LOGIN"], true).await
-        });
-        RealTransport::new()
-            .unwrap()
-            .send_smtp(&smtp_cfg(port, TlsMode::None), &msg)
-            .await
-            .unwrap();
-        let seen = server.await.unwrap();
-        let text = seen.join("\n");
-        assert!(text.contains("Date: "), "{text}");
-        assert!(text.contains("Message-ID: <"), "{text}");
-        assert!(text.contains("=?utf-8?b?"), "encoded subject: {text}");
-    }
-
-    #[tokio::test]
-    async fn smtp_starttls_refused_when_not_advertised() {
-        let msg = Notification::from_event("notes", Event::Crashed, "boom", &json!({})).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.unwrap();
-            let _ = smtp_dialogue(sock, &["AUTH LOGIN"], true).await;
-        });
-        let transport = RealTransport::new().unwrap();
-        let err = transport
-            .send_smtp(&smtp_cfg(port, TlsMode::StartTls), &msg)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("STARTTLS"), "{err}");
-        let _ = server.await;
-    }
-
-    // ------------------------------------------------------------ TLS SMTP mocks
-
-    fn test_pki() -> (
-        Vec<lettre::transport::smtp::client::Certificate>,
-        Arc<rustls::ServerConfig>,
-    ) {
-        use rcgen::{CertificateParams, IsCa, KeyPair, PKCS_ED25519};
-        let ca_key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
-        let mut ca_params = CertificateParams::new(vec![]).unwrap();
-        ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
-        let srv_key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
-        let srv_params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
-        let srv = srv_params.signed_by(&srv_key, &ca, &ca_key).unwrap();
-        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
-            rustls::pki_types::PrivatePkcs8KeyDer::from(srv_key.serialize_der()),
+    #[test]
+    fn one_failure_raises_one_alert() {
+        let at = |event, fields: Value| describe(event, Some("notes"), "x", &fields);
+        // A deploy's own start failure is told by the deploy; its failed backup by the backup.
+        assert_eq!(
+            at(Event::StartFailed, json!({"reason": "activation"})),
+            None
         );
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let cfg = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![srv.der().clone()], key)
-            .unwrap();
-        let root = lettre::transport::smtp::client::Certificate::from_der(ca.der().to_vec());
-        (vec![root.unwrap()], Arc::new(cfg))
+        assert_eq!(at(Event::StartFailed, json!({"reason": "rollback"})), None);
+        assert!(at(Event::StartFailed, json!({"reason": "request"})).is_some());
+        assert_eq!(
+            at(Event::ActivationFailed, json!({"stage": "snapshot"})),
+            None
+        );
+        let down = at(
+            Event::ActivationFailed,
+            json!({"outcome": "revert_failed", "version": "2"}),
+        );
+        assert!(down.unwrap().1.contains("The app is down."));
+        let (title, _) = at(Event::BackupFailed, json!({"outcome": "skipped"})).unwrap();
+        assert_eq!(title, "Backup skipped: notes");
     }
 
-    #[tokio::test]
-    async fn smtp_implicit_tls_mock() {
-        let (roots, server_cfg) = test_pki();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
-        let server = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.unwrap();
-            let tls = acceptor.accept(sock).await.unwrap();
-            smtp_dialogue(tls, &["AUTH LOGIN"], true).await
-        });
-        let msg =
-            Notification::from_event("notes", Event::Crashed, "tls boom", &json!({})).unwrap();
-        let transport = RealTransport::new().unwrap().with_extra_roots(roots);
-        transport
-            .send_smtp(&smtp_cfg(port, TlsMode::Tls), &msg)
-            .await
+    #[test]
+    fn messages_are_bounded_and_escaped_for_telegram() {
+        let long = format!("<script>&{}", "x".repeat(5000));
+        let n = Notification::from_event(Some("notes"), Event::BackupFailed, &long, &json!({}))
             .unwrap();
-        let seen = server.await.unwrap();
-        assert!(seen.join("\n").contains("MAIL FROM"));
-    }
-
-    #[tokio::test]
-    async fn smtp_starttls_upgrade_mock() {
-        let (roots, server_cfg) = test_pki();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            sock.write_all(b"220 mock ESMTP\r\n").await.unwrap();
-            let mut seen = Vec::new();
-            loop {
-                let line = smtp_line(&mut sock).await;
-                seen.push(line.clone());
-                if line.eq_ignore_ascii_case("STARTTLS") {
-                    sock.write_all(b"220 go ahead\r\n").await.unwrap();
-                    break;
-                }
-                sock.write_all(b"250-mock\r\n250 STARTTLS\r\n")
-                    .await
-                    .unwrap();
-            }
-            let tls = acceptor.accept(sock).await.unwrap();
-            let mut rest = smtp_dialogue(tls, &["AUTH LOGIN"], false).await;
-            seen.append(&mut rest);
-            seen
-        });
-        let msg =
-            Notification::from_event("notes", Event::Crashed, "upgrade boom", &json!({})).unwrap();
-        let transport = RealTransport::new().unwrap().with_extra_roots(roots);
-        transport
-            .send_smtp(&smtp_cfg(port, TlsMode::StartTls), &msg)
-            .await
-            .unwrap();
-        let seen = server.await.unwrap();
-        let text = seen.join("\n");
-        assert!(text.contains("STARTTLS"), "{text}");
-        assert!(text.contains("MAIL FROM"), "{text}");
+        assert_eq!(n.message.chars().count(), MAX_MESSAGE_CHARS);
+        let html = n.telegram_html();
+        assert!(
+            html.starts_with("<b>Backup failed: notes</b>\n&lt;script&gt;&amp;"),
+            "{html}"
+        );
+        assert!(html.chars().count() < 4096);
+        assert!(n.body().ends_with(" UTC"));
     }
 }
