@@ -701,7 +701,7 @@ async fn first_activation_preflight_and_failure_without_a_previous_release() {
 }
 
 #[tokio::test]
-async fn failed_target_and_failed_revert_disable_the_app_and_keep_the_previous_selection() {
+async fn failed_target_and_failed_revert_keep_the_mode_and_the_previous_selection() {
     let h = Harness::new().await;
     app_with_base(&h, "notes").await;
     // This is about the target and the revert; the host's deploy backup (on by default, D83)
@@ -733,7 +733,8 @@ async fn failed_target_and_failed_revert_disable_the_app_and_keep_the_previous_s
         (StatusCode::OK, Some("unchanged")),
         "{b}"
     );
-    // Target fails, previous fails too (no launcher here): revert_failed, disabled.
+    assert_eq!(b["url"], "https://notes.example.test", "{b}");
+    // Target fails, previous fails too (no launcher here): revert_failed, mode unchanged (D129).
     let (s, b) = h.activate("notes", BOOTSTRAP, "2").await;
     assert_eq!(
         (s, code(&b)),
@@ -759,11 +760,14 @@ async fn failed_target_and_failed_revert_disable_the_app_and_keep_the_previous_s
             st["health"].as_str(),
             st["lifecycle"].as_str()
         ),
-        (Some("disabled"), Some("start_failed"), Some("deployed"))
+        (Some("on-demand"), Some("start_failed"), Some("deployed"))
     );
+    // The failure earned a cooldown, so a request does not start a crash loop.
+    let rt = h.p.existing_runtime("notes").unwrap();
+    assert!(rt.cooldown.lock().unwrap().remaining().is_some());
     let (_, _, b) = raw(&h.shared, "GET", "notes.example.test", "/", None, None).await;
-    assert_eq!(code(&b), "app_disabled");
-    // Disabled by a failed revert: re-activating the same version is a real retry, not a no-op.
+    assert_eq!(code(&b), "app_unavailable");
+    // Not healthy: re-activating the same version is a real retry, not a no-op.
     let (s, b) = h.activate("notes", BOOTSTRAP, "1").await;
     assert_eq!(
         (s, b["error"]["details"]["outcome"].as_str()),

@@ -226,7 +226,7 @@ Both templates run these, in this order, with `set -euo pipefail`.
 | Version check | `GET /api/v1/info` → `pocketbase_version` | Compared to the ZIP's `manifest.json` `pocketbase`. A mismatch would be `422 incompatible_runtime` on upload; catching it here gives a clearer message. |
 | Upload | `POST /api/v1/apps/$APP/releases`, `Content-Type: application/zip`, `--data-binary @release.zip` | `201` stored, `200` already present (idempotent), `409 version_conflict` different content under a used version. |
 | Upload (opt-in note) | same request plus `-H "X-Release-Notes: …"` | D58. Optional; without it the request is exactly the one above. |
-| Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. `200` with `outcome` `activated` (done), `unchanged` (already live), `reverted` (new release failed, previous code restarted), `revert_failed` (both failed, app disabled), `failed` or `interrupted`. |
+| Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. `200` with `outcome` `activated` (done), `unchanged` (already live), `reverted` (new release failed, previous code restarted), `revert_failed` (both failed, app not serving), `failed` or `interrupted`. |
 | 504 handling | `GET /api/v1/apps/$APP/active` | On `504 activation_timeout` the template polls up to 12 times, 5 s apart (≈ 60 s more), and matches `details.attempt_id` from the 504 against `intent.attempt_id` or `last.attempt_id` — never a blind retry of the PUT. |
 | Verify | `GET /api/v1/apps/$APP/active` | Must show `active_version` equal to the deployed version and `in_progress: false`, with a final `last.outcome`. Anything else fails the job. |
 | Diagnostics | `GET /api/v1/info`, `GET /api/v1/apps/$APP` | On failure only: the app's `state` (lifecycle, mode, health) and the redacted `errors[]` from the activation result. |
@@ -343,9 +343,8 @@ up healthy, the platform stops it and starts the previous release once —
 - **Migrations that already ran are never undone.** PocketBase's `pb_data`
   moved forward and stays there. If the new migration dropped a column or
   reformatted values, the old code now runs against the new schema.
-- If the revert also fails, the app is **disabled** (`revert_failed`) and
-  stays disabled until a host key changes `PLATFORM_MODE`. The workflow
-  cannot do that — app keys cannot write `PLATFORM_*`.
+- If the revert also fails (`revert_failed`), the app serves nothing until a
+  release starts. Fix the cause and deploy again.
 
 **Rolling back a version on purpose** is just another activation — activate
 the earlier version (`PUT /api/v1/apps/{id}/active` with that version). It is
@@ -418,7 +417,7 @@ So, for any release that ships a migration:
 | `422 incompatible_runtime` | `manifest.json` `pocketbase` differs from the app's pinned version (D84). | Match the app's `pocketbase` (`GET /api/v1/apps/{id}`). |
 | `422 missing_variables` | `required_variables` are not all set. | Set them with a host key; see step 3. |
 | `422 activation_failed`, `outcome: reverted` | The new release failed to start; the previous code is running again. | Read `details.errors[].message` (PocketBase output excerpt) and the job's logs step. |
-| `422 activation_failed`, `outcome: revert_failed` | Both releases failed; the app is **disabled**. | A host key must fix it and change `PLATFORM_MODE` back. |
+| `422 activation_failed`, `outcome: revert_failed` | Both releases failed to start; the app serves nothing. | Fix the cause and deploy again. |
 | `409 operation_in_progress` | Something else is operating on the app (another run, a dashboard action, a variable restart). | Wait and re-read `GET /active`; the workflow's concurrency group prevents the common case. |
 | `503 capacity` | No worker slot free to validate the release. | Retry the job later; nothing was changed. |
 | `504 activation_timeout` | The platform is still working. | The template already polls `GET /active` for the matching `attempt_id`; do not re-run the PUT by hand blindly. |

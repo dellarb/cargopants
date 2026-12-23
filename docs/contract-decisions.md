@@ -9,7 +9,7 @@ A record that changed keeps its ID and states today's rule. Where a record was r
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
 two records seem to disagree, the higher number wins; please report it.
 
-To add one, take the next free number (after D128), put it under its topic, and correct every
+To add one, take the next free number (after D129), put it under its topic, and correct every
 record it changes in the same commit.
 
 ## Topics
@@ -20,7 +20,7 @@ record it changes in the same commit.
 - [PocketBase administration and users](#pocketbase-administration-and-users): [D6](#d6--initial-superuser-mechanism-no-argvlog-exposure), [D29](#d29--native-dashboard-policy-platform_admin_ui-i13), [D42](#d42--delegated-pocketbase-administration), [D46](#d46--account-administration-with-a-schema-defined-user-model), [D70](#d70--every-app-has-its-own-managed-identity-by-default), [D71](#d71--host-human-account-creation-is-authorized-on-its-own), [D75](#d75--the-managed-identitys-email-names-the-platform), [D76](#d76--a-hosts-dashboard-session-opens-any-apps-native-admin-amends-d29-d19-i1-i13), [D78](#d78--a-blocked-native-admin-request-answers-a-generic-403-forbidden-amends-d29-d76), [D104](#d104--regular-users-in-the-app-users-tab-extends-d46), [D105](#d105--one-click-stock-admin-extends-d76-d72-d29), [D110](#d110--managed-pocketbase-access-per-app-extends-d42-d71-d76-d80-d105-d108-d109), [D111](#d111--resumable-managed-access-changes-extends-d110-d108-d13), [D114](#d114--one-managed-sign-in-per-burst-and-a-visible-rate-limit-extends-d42), [D119](#d119--one-click-admin-signs-in-as-the-managed-superuser-amends-d105)
 - [Releases and PocketBase versions](#releases-and-pocketbase-versions): [D126](#d126--partial-release-uploads), [D7](#d7--archive-layout-normalisation-path-safety-and-limits), [D8](#d8--deterministic-content-hash), [D9](#d9--manifest-and-compatibility-normalisation), [D20](#d20--upload-idempotence), [D26](#d26--release-storage-publication-and-recovery), [D58](#d58--release-notes-are-optional-write-once-plain-text-in-a-request-header), [D84](#d84--per-app-pocketbase-runtimes-amends-d9-d59-d80), [D86](#d86--count-only-pending-staged-releases-re-activating-an-older-release-is-rollback-amends-d85), [D87](#d87--release-upload-accepts-zip-targz-and-tar-amends-d7), [D123](#d123--a-runtime-upgrade-can-keep-the-active-release-amends-d84)
 - [Variables and settings](#variables-and-settings): [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D25](#d25--worker-environment-and-private-temp-directory), [D44](#d44--a-worker-is-told-its-own-directories), [D47](#d47--stock-directory-layout-as-seen-by-hooks), [D109](#d109--host-level-application-defaults)
-- [Activation and lifecycle](#activation-and-lifecycle): [D13](#d13--activation-budget-serialisation-idempotence-and-disconnects), [D14](#d14--failure-outcomes), [D15](#d15--first-activation-of-a-disabled-or-empty-app), [D16](#d16--deletion), [D27](#d27--activation-details), [D30](#d30--lifecycle-durability-mode-changes-restart-eviction-cooldown), [D53](#d53--route-level-start-and-stop-are-transient-runtime-actions), [D54](#d54--no-worker-cap-unless-the-operator-configures-one), [D55](#d55--lifecycle-reasons-name-the-initiator-of-the-transition), [D118](#d118--worker-startup-time-in-the-lifecycle-log-extends-d55), [D124](#d124--a-suggested-worker-cap-amends-d54)
+- [Activation and lifecycle](#activation-and-lifecycle): [D13](#d13--activation-budget-serialisation-idempotence-and-disconnects), [D14](#d14--failure-outcomes), [D15](#d15--first-activation-of-a-disabled-or-empty-app), [D16](#d16--deletion), [D129](#d129--a-failed-deploy-never-disables-the-app-amends-d13-d14-d15), [D27](#d27--activation-details), [D30](#d30--lifecycle-durability-mode-changes-restart-eviction-cooldown), [D53](#d53--route-level-start-and-stop-are-transient-runtime-actions), [D54](#d54--no-worker-cap-unless-the-operator-configures-one), [D55](#d55--lifecycle-reasons-name-the-initiator-of-the-transition), [D118](#d118--worker-startup-time-in-the-lifecycle-log-extends-d55), [D124](#d124--a-suggested-worker-cap-amends-d54)
 - [Traffic, storage and resource limits](#traffic-storage-and-resource-limits): [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89), [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91)
 - [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only)
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
@@ -2211,9 +2211,9 @@ changes and may leave no record for that ID.
 
 **Idempotence**: `PUT` with the currently active version on a **healthy** app
 (last start succeeded or the app is dormant after a successful activation;
-`health: ok`, app not disabled by a failed revert) returns
+`health: ok`) returns
 `200` with `outcome: "unchanged"` and starts nothing. If the active version is
-**not healthy** (`health: unknown`, `health: start_failed`, or disabled after a failed revert),
+**not healthy** (`health: unknown` or `health: start_failed`),
 the same `PUT` performs a full activation of that version as an explicit
 retry (no revert target: the "previous" is itself).
 
@@ -2226,7 +2226,7 @@ See [state-machine.md](state-machine.md). Summary:
 | Target ready | target | unchanged | `activated` | 200 |
 | Same healthy version | unchanged | unchanged | `unchanged` | 200 |
 | Target failed, previous restarted | previous | unchanged | `reverted` | 422 `activation_failed` |
-| Target failed, previous failed | previous | `disabled` | `revert_failed` | 422 `activation_failed` |
+| Target failed, previous failed | previous | unchanged (D129) | `revert_failed` | 422 `activation_failed` |
 | Target failed, no previous | none (app stays `undeployed`) | unchanged | `failed` | 422 `activation_failed` |
 | Preflight rejected | unchanged | unchanged | none recorded | 404/409/422 |
 | Gateway crashed mid-activation | unchanged (previous) | unchanged | `interrupted` (recorded at next start) | — |
@@ -2243,11 +2243,22 @@ migrations are never undone.
 - **Empty (undeployed) app**: normal activation without a revert target.
 - **Disabled app**: the release is started privately for validation (no
   route, no traffic), then stopped. On success the release becomes active and
-  the mode stays `disabled`; the operator re-enables via `PLATFORM_MODE`.
-  Failure is reported like any other; a disabled app has nothing to disable.
+  the mode stays `disabled` until `POST /enable` (D79) or `PLATFORM_MODE`.
+  Failure is reported like any other.
 - Validation always starts a worker, even for dormant on-demand apps; the
   validated worker is then stopped for on-demand apps (it will wake on the
   next request) and kept for always-on apps.
+
+### D129 — A failed deploy never disables the app (amends D13, D14, D15)
+
+- **Choice: `revert_failed` leaves `PLATFORM_MODE` alone.** The app keeps its previous selection
+  with `health: start_failed` and answers `503 app_unavailable`. The D30 cooldown bounds further
+  starts, so a persistent disable added nothing, and the next good activation serves at once.
+- **`url` in the activation result.** `activated` and `unchanged` carry the primary public URL
+  (D72), or `null` for a disabled app. It says where to look; it is not a reachability check.
+- **Upgrading.** An app an earlier version disabled this way stays disabled until it is enabled.
+- *Rationale:* a caller that read `outcome: activated` could be looking at an app that still
+  answered `503 app_disabled`, with no hint in the outcome that another call was needed.
 
 ### D27 — Activation details
 

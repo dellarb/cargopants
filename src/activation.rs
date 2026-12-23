@@ -706,19 +706,18 @@ impl Platform {
             .as_deref()
             .and_then(Mode::parse)
             .unwrap_or(Mode::OnDemand);
-        let last_outcome = app
-            .last_activation
-            .as_deref()
-            .and_then(|t| serde_json::from_str::<Value>(t).ok())
-            .and_then(|v| v["outcome"].as_str().map(str::to_string));
         let same = app.active_version.as_deref() == Some(version);
-        let disabled_by_revert =
-            mode == Mode::Disabled && last_outcome.as_deref() == Some("revert_failed");
-        if same && app.health == "ok" && !disabled_by_revert {
+        // D129: where the app answers, so a deploy can be checked. A disabled app has no such place.
+        let url = match crate::lifecycle::primary_public_url(&app.hostnames) {
+            url if mode != Mode::Disabled && !url.is_empty() => Value::String(url),
+            _ => Value::Null,
+        };
+        if same && app.health == "ok" {
             return Ok(json!({
                 "outcome": "unchanged",
                 "attempted_version": version,
                 "active_version": app.active_version,
+                "url": url,
                 "state": self.state_of(id).await,
             }));
         }
@@ -815,7 +814,7 @@ impl Platform {
                 let w = self.keep_or_stop(&rt, w, keep(mode), "activation").await;
                 let record = attempt.record("activated", Some("not_needed"), true, &[]);
                 if let Err(e) = self
-                    .finish(id, Some(version), Some("ok"), Some(&record), None)
+                    .finish(id, Some(version), Some("ok"), Some(&record))
                     .await
                 {
                     if let Some(w) = w {
@@ -838,6 +837,7 @@ impl Platform {
                     "outcome": "activated",
                     "attempted_version": version,
                     "active_version": version,
+                    "url": url,
                     "record": public_record(&record),
                     "state": self.state_of(id).await,
                 }));
@@ -856,7 +856,7 @@ impl Platform {
             ));
         }
         let data_changed = errors[0].spawned;
-        let (outcome, recovery, active, health, new_mode, worker) = match revert_to.as_deref() {
+        let (outcome, recovery, active, health, worker) = match revert_to.as_deref() {
             Some(prev) => match self
                 .launch(
                     &rt,
@@ -869,17 +869,17 @@ impl Platform {
             {
                 Ok(w) => {
                     let w = self.keep_or_stop(&rt, w, keep(mode), "rollback").await;
-                    ("reverted", "reverted", Some(prev), "ok", None, w)
+                    ("reverted", "reverted", Some(prev), "ok", w)
                 }
                 Err((e, _)) => {
                     errors.push(e);
-                    let disable = Some(Mode::Disabled.as_str());
+                    // D129: the mode stays. The cooldown bounds further starts.
+                    self.note_start_failure(&rt);
                     (
                         "revert_failed",
                         "revert_failed",
                         Some(prev),
                         "start_failed",
-                        disable,
                         None,
                     )
                 }
@@ -891,22 +891,11 @@ impl Platform {
                 previous.as_deref(),
                 "start_failed",
                 None,
-                None,
             ),
-            None => (
-                "failed",
-                "no_previous",
-                None,
-                app.health.as_str(),
-                None,
-                None,
-            ),
+            None => ("failed", "no_previous", None, app.health.as_str(), None),
         };
         let record = attempt.record(outcome, Some(recovery), data_changed, &errors);
-        if let Err(e) = self
-            .finish(id, active, Some(health), Some(&record), new_mode)
-            .await
-        {
+        if let Err(e) = self.finish(id, active, Some(health), Some(&record)).await {
             if let Some(w) = worker {
                 self.stop_worker(&rt, w, "activation").await;
             }
@@ -928,7 +917,7 @@ impl Platform {
             "activation_failed",
             match outcome {
                 "reverted" => "the new release failed to start; the previous release was restarted (code only, data was not rolled back)",
-                "revert_failed" => "the new release and the previous release both failed to start; the app is now disabled",
+                "revert_failed" => "the new release and the previous release both failed to start; the app keeps its mode and is not serving until a release starts",
                 _ => "the release failed to start",
             },
         )
@@ -999,10 +988,7 @@ impl Platform {
             Ok(w) => ("ok", Some(w), Ok("restarted")),
             Err((e, _)) => ("start_failed", None, Err(vec![e])),
         };
-        if let Err(e) = self
-            .finish(id, Some(&version), Some(health), None, None)
-            .await
-        {
+        if let Err(e) = self.finish(id, Some(&version), Some(health), None).await {
             eprintln!("app {id}: persisting the restart outcome: {}", e.message);
             if let Some(w) = worker {
                 self.stop_worker(rt, w, "settings_restart").await;
@@ -1057,7 +1043,7 @@ impl Platform {
             self.stop_worker(rt, slot.take().expect("running worker"), "mode_disabled")
                 .await,
         );
-        self.finish(id, Some(&version), None, None, None).await?;
+        self.finish(id, Some(&version), None, None).await?;
         drop(slot);
         self.reload_routes().await?;
         Ok(true)
@@ -1145,10 +1131,7 @@ impl Platform {
             }
             Err((e, _)) => ("start_failed", None, Err(e)),
         };
-        if let Err(e) = self
-            .finish(id, Some(&version), Some(health), None, None)
-            .await
-        {
+        if let Err(e) = self.finish(id, Some(&version), Some(health), None).await {
             if let Some(w) = worker {
                 self.stop_worker(&rt, w, "restart").await;
             }
@@ -1251,7 +1234,6 @@ impl Platform {
         active: Option<&str>,
         health: Option<&str>,
         record: Option<&Value>,
-        mode: Option<&str>,
     ) -> Result<(), ApiError> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(ApiError::new(
@@ -1264,7 +1246,6 @@ impl Platform {
         let active = active.map(str::to_string);
         let health = health.map(str::to_string);
         let last = record.map(Value::to_string);
-        let mode = mode.map(str::to_string);
         self.db
             .run(move |c| {
                 db::finish_operation(
@@ -1274,7 +1255,6 @@ impl Platform {
                         active_version: active.as_deref(),
                         health: health.as_deref(),
                         last: last.as_deref(),
-                        mode: mode.as_deref(),
                     },
                 )
             })

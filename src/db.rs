@@ -3607,8 +3607,6 @@ pub struct Finish<'a> {
     pub health: Option<&'a str>,
     /// `Some` replaces `last_activation`.
     pub last: Option<&'a str>,
-    /// `Some("disabled")` after a failed revert.
-    pub mode: Option<&'a str>,
 }
 
 pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlite::Result<()> {
@@ -3628,17 +3626,6 @@ pub fn finish_operation(c: &mut Connection, app_id: &str, f: &Finish) -> rusqlit
         tx.execute(
             "UPDATE releases SET activated_at = COALESCE(activated_at, ?3) WHERE app_id = ?1 AND version = ?2",
             params![app_id, version, now_string()],
-        )?;
-    }
-    if let Some(mode) = f.mode {
-        upsert_var(
-            &tx,
-            app_id,
-            "PLATFORM_MODE",
-            Some(mode),
-            None,
-            false,
-            &now_string(),
         )?;
     }
     tx.commit()
@@ -4415,7 +4402,6 @@ mod tests {
                     active_version: Some(version),
                     health: None,
                     last: None,
-                    mode: None,
                 },
             )
             .unwrap();

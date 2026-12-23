@@ -3508,11 +3508,12 @@ components:
         state: {$ref: "#/components/schemas/AppState"}
     ActivationResult:
       type: object
-      required: [outcome, attempted_version, active_version, state]
+      required: [outcome, attempted_version, active_version, url, state]
       properties:
         outcome: {$ref: "#/components/schemas/ActivationOutcome"}
         attempted_version: {$ref: "#/components/schemas/Version"}
         active_version: {type: [string, "null"]}
+        url: {type: [string, "null"], description: "D129: the app's primary public URL (`https://<primary hostname>`). `null` when the app is disabled, so nothing answers there, or has no valid primary hostname. The platform does not check DNS or the certificate: request it to confirm."}
         record: {$ref: "#/components/schemas/ActivationRecord"}
         state: {$ref: "#/components/schemas/AppState"}
     Variable:

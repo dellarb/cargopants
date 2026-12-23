@@ -10,7 +10,7 @@ An app's state is three persisted fields plus one observed field:
 | Field | Values | Persisted | Who changes it |
 | --- | --- | --- | --- |
 | `lifecycle` | `undeployed`, `deployed`, `maintenance`, `deleting` | yes | platform operations |
-| `mode` | `on-demand`, `always-on`, `disabled` | yes (`PLATFORM_MODE`) | host callers; the platform sets `disabled` after a failed revert |
+| `mode` | `on-demand`, `always-on`, `disabled` | yes (`PLATFORM_MODE`) | host callers; a Deploy key may enable and disable (D79). The platform never changes it (D129) |
 | `health` | `ok`, `start_failed`, `unknown`, `degraded` | first three yes; `degraded` in memory only | result of the last start attempt of the active release; `degraded` = running worker whose egress broker exited (D39) |
 | `runtime` | `stopped`, `starting`, `running`, `stopping` | no (in memory) | gateway |
 
@@ -115,7 +115,7 @@ explicit restart use the same eviction to find their slot.
 maintenance ──────────────────┘ │                             │
    │  target ready  ────────────┼──► deployed (active=target, health ok)
    │  target failed, previous ready ─► deployed (active=previous, outcome reverted)
-   │  target failed, previous failed ► deployed (active=previous, mode=disabled,
+   │  target failed, previous failed ► deployed (active=previous, mode unchanged,
    │                                            health start_failed, outcome revert_failed)
    │  gateway crash ──(next start)──► prior lifecycle, outcome interrupted
    ▼

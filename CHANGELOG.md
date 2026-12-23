@@ -7,7 +7,12 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D128)
+## V1 candidate (decisions D1–D129)
+
+- **A failed deploy no longer disables the app (D129).** When the new and the previous release both
+  fail to start, the app keeps its mode and serves again with the next good deploy. Activation
+  answers now carry the app's `url`. **When upgrading:** an app disabled by an earlier failed deploy
+  stays disabled until you enable it.
 
 - **Plain-HTTP cookie default, a hardened Compose (D128).** `COOKIE_SECURE` now defaults to
   `false`: a trial on a laptop signs in over plain HTTP with no proxy. `compose.yaml` sets

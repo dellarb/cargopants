@@ -234,22 +234,29 @@ class ReleaseFlows(unittest.TestCase):
             self.assertEqual((b["error"]["state"]["health"], b["error"]["state"]["runtime"]), ("start_failed", "stopped"))
             self.assertIn("NOTES_FAIL is set", b["error"]["details"]["errors"][0]["message"])
             self.assertNotIn(SECRET, json.dumps(b))
-            # Failed revert: target broken and the previous release now fails too -> disabled.
+            # Failed revert: target broken and the previous release now fails too. The mode stays (D129).
             s, _, b = gw.activate("notes", "3.0.0-broken-hook", key)
             d = b["error"]["details"]
-            self.assertEqual((s, d["outcome"], d["active_version"], b["error"]["state"]["mode"]), (422, "revert_failed", "2.0.0", "disabled"), b)
+            self.assertEqual((s, d["outcome"], d["active_version"], b["error"]["state"]["mode"]), (422, "revert_failed", "2.0.0", "on-demand"), b)
             self.assertEqual(len(d["errors"]), 2)
-            self.assertEqual(code(gw.host(HOST)[2]), "app_disabled")
-            self.assertEqual(pocketbase_pids(), [], "a disabled app has no worker")
+            self.assertEqual(code(gw.host(HOST)[2]), "app_unavailable")
+            self.assertEqual(pocketbase_pids(), [], "the cooldown holds further starts")
             # The active release cannot be deleted; an inactive one can.
             self.assertEqual(code(gw.api("DELETE", "/api/v1/apps/notes/releases/2.0.0", key=key)[2]), "release_active")
             self.assertEqual(gw.api("DELETE", "/api/v1/apps/notes/releases/3.0.0-broken-migration", key=key)[0], 204)
             self.assertFalse((app_dir / "releases" / "3.0.0-broken-migration").exists())
-            # Fix the variable, then re-validate the disabled app privately: it never takes traffic.
+            # Fix the variable and activate: the app serves again with no second call.
             s, _, b = gw.set_vars("notes", {"NOTES_FAIL": None}, key)
             self.assertEqual((s, b["restart"]["outcome"]), (200, "dormant"), b)
             s, _, b = gw.activate("notes", "2.0.0", key)
-            self.assertEqual((s, b["outcome"], b["state"]["mode"], b["state"]["runtime"]), (200, "activated", "disabled", "stopped"), b)
+            self.assertEqual((s, b["outcome"], b["state"]["mode"], b["url"]), (200, "activated", "on-demand", f"https://{HOST}"), b)
+            self.assertEqual(gw.host(HOST)[0], 200)
+            # A disabled app is re-validated privately: it never takes traffic.
+            self.assertEqual(gw.set_vars("notes", {"NOTES_FAIL": {"value": "1"}}, key)[0], 422)
+            self.assertEqual(gw.set_vars("notes", {"PLATFORM_MODE": {"value": "disabled"}})[0], 200)
+            self.assertEqual(gw.set_vars("notes", {"NOTES_FAIL": None}, key)[0], 200)
+            s, _, b = gw.activate("notes", "2.0.0", key)
+            self.assertEqual((s, b["outcome"], b["state"]["mode"], b["state"]["runtime"], b["url"]), (200, "activated", "disabled", "stopped", None), b)
             self.assertEqual(code(gw.host(HOST)[2]), "app_disabled")
             self.assertEqual(pocketbase_pids(), [])
             # Only a host key re-enables the mode.

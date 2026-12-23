@@ -2204,7 +2204,7 @@ impl Platform {
         {
             // Bounded drain failure: nothing was stopped, so finish and keep serving.
             drop(slot);
-            if let Err(e) = self.finish(id, Some(&version), None, None, None).await {
+            if let Err(e) = self.finish(id, Some(&version), None, None).await {
                 eprintln!("app {id}: recording the backup skip: {}", e.message);
             }
             let _ = self.reload_routes().await;
@@ -2250,10 +2250,7 @@ impl Platform {
         }
         *slot = worker;
         drop(slot);
-        if let Err(e) = self
-            .finish(id, Some(&version), Some(health), None, None)
-            .await
-        {
+        if let Err(e) = self.finish(id, Some(&version), Some(health), None).await {
             eprintln!("app {id}: recording the backup outcome: {}", e.message);
         }
         let _ = self.reload_routes().await;
@@ -2495,7 +2492,7 @@ impl Platform {
             // Nothing has been stopped or changed: leave the app exactly as it was.
             drop(slot);
             drop(reserved);
-            if let Err(e) = self.finish(id, Some(&current), None, None, None).await {
+            if let Err(e) = self.finish(id, Some(&current), None, None).await {
                 eprintln!("app {id}: recording the aborted restore: {}", e.message);
             }
             let _ = self.reload_routes().await;
@@ -2785,8 +2782,7 @@ impl Platform {
                     None
                 };
                 // Keep the old tree until the durable intent has cleared.
-                self.finish(id, Some(&release), Some("ok"), None, None)
-                    .await?;
+                self.finish(id, Some(&release), Some("ok"), None).await?;
                 release::remove_tree(&old).ok();
                 release::remove_tree(&stage_dir).ok();
                 // The intent is gone: the restore is committed, so what it replaced is too.
@@ -2896,8 +2892,7 @@ impl Platform {
                         }
                     }
                 }
-                self.finish(id, Some(&current), Some(health), None, None)
-                    .await?;
+                self.finish(id, Some(&current), Some(health), None).await?;
                 *slot = worker;
                 drop(slot);
                 self.reload_routes().await?;
@@ -3356,8 +3351,7 @@ impl Platform {
         if let (Some(uid), true) = (uid, self.isolation.identities) {
             let _ = crate::isolation::prepare_app_tree(&self.app_dir(id), uid);
         }
-        self.finish(id, Some(current), Some(health), None, None)
-            .await?;
+        self.finish(id, Some(current), Some(health), None).await?;
         let mut slot = rt.worker.lock().await;
         *slot = worker;
         drop(slot);

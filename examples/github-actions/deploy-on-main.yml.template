@@ -280,7 +280,7 @@ jobs:
           PY
             case "$final" in
               reverted)      echo "::error::release $version failed; the previous code was restarted (data may have changed)" ;;
-              revert_failed) echo "::error::release $version and the previous code both failed; the app is disabled and needs a host key" ;;
+              revert_failed) echo "::error::release $version and the previous code both failed to start; fix and deploy again" ;;
               inactive:*)    echo "::error::active version is ${final#inactive:}, not $version" ;;
               *)             echo "::error::release $version is not live ($final)" ;;
             esac

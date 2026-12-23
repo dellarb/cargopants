@@ -460,18 +460,17 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 
 | `outcome` | Meaning | What to do |
 | --- | --- | --- |
-| `activated` | New version live | done |
+| `activated` | New version live | request `url` to confirm; `url` is `null` when the app is disabled |
 | `unchanged` | Already active and healthy | nothing |
 | `reverted` | New version failed; previous code restarted | read `errors`, fix, upload a new version |
-| `revert_failed` | Both failed; app **disabled** | fix and activate; a host admin must re-enable the mode |
+| `revert_failed` | Both failed; the app keeps its mode but serves nothing | fix and activate; it serves again as soon as a release starts |
 | `failed` | First deploy failed (app still undeployed), or a retry of the active version failed | fix and retry |
 | `interrupted` | The platform restarted during the attempt; nothing was retried | re-read state, retry if needed |
 
 On failure the answer is `422 activation_failed`; `details.errors[]` gives
 each failed start (`version`, `stage`, `message` with an excerpt of
 PocketBase's output, secrets removed). A disabled app is validated privately
-when you activate it and stays disabled; only a host key can change
-`PLATFORM_MODE`.
+when you activate it and stays disabled until you enable it (section 4b).
 
 **Code is reverted, data is not.** Migrations that ran are never undone
 (`data_may_have_changed: true`). Write migrations that the previous version
@@ -887,7 +886,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   Invalid merged settings are `422 validation_failed` with `details.field`.
 - **Event kinds** map from the platform's internal events: `crash` =
   worker crash or failed start, `activation_failed` = an activation that
-  failed, `recovery_failed` = the revert also failed (app now disabled),
+  failed, `recovery_failed` = the revert also failed (app not serving),
   `resource_breach` = memory/storage limit enforcement, `low_storage` =
   host free space crossed the floor (host-wide; no app). Each connector
   carries its own `events` list (D57) and delivers exactly those kinds:

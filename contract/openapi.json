@@ -6826,6 +6826,7 @@
           "outcome",
           "attempted_version",
           "active_version",
+          "url",
           "state"
         ],
         "properties": {
@@ -6840,6 +6841,13 @@
               "string",
               "null"
             ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "D129: the app's primary public URL (`https://<primary hostname>`). `null` when the app is disabled, so nothing answers there, or has no valid primary hostname. The platform does not check DNS or the certificate: request it to confirm."
           },
           "record": {
             "$ref": "#/components/schemas/ActivationRecord"
