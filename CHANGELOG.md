@@ -2,6 +2,11 @@
 
 Unreleased candidate. **Nothing here is tagged, published or deployed.**
 
+Release candidate `v0.1.0-rc.1` is tagged from this changelog. Its image is
+built for linux/amd64 and linux/arm64 as `ghcr.io/dellarb/cargopants:v0.1.0-rc.1`;
+the README quick start pulls that image. Publication is pending: the tag's
+release workflow run is queued, not yet pushed.
+
 ## V1 candidate (decisions D1–D126)
 
 - **Upload a PocketBase folder or individual files (D126).** Review the changes

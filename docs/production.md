@@ -5,7 +5,8 @@ One container, one data directory, one env file. This page is what you do;
 
 ## Prerequisites
 
-- A Linux AMD64 server with Docker and Compose 2.24 or later. ARM64 is untested.
+- A Linux server, AMD64 or ARM64, with Docker and Compose 2.24 or later. The image is
+  built for both; the suites run on native AMD64 and ARM64 is untested there.
 - A hostname for managing the platform, such as `manage.example.com`, and a
   name for each app, such as `notes.example.com`, all pointing at the server.
   A wildcard record (`*.example.com`) covers every app at once.
@@ -27,14 +28,15 @@ From a published image, `compose.yaml` and `.env` are all you need:
 mkdir -p /srv/platform && cd /srv/platform
 cp /path/to/checkout/compose.yaml .
 (umask 077
- echo "PLATFORM_IMAGE=registry.example.com/platform:v1.0.0" > .env
+ echo "PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:v0.1.0-rc.1" > .env
  echo "MANAGEMENT_HOST=manage.example.com" >> .env
  echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env)
 docker compose pull
 docker compose up -d --wait
 ```
 
-No image is published yet. When one is, use its exact version or digest.
+Use its exact version tag or digest. The image is published for Linux AMD64
+and ARM64. The current tag is a release candidate, not for production.
 
 Then:
 
