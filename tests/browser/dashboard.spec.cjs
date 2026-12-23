@@ -505,6 +505,27 @@ async function main() {
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   });
 
+  await step("dropping a file on the window shows the drop veil and opens its upload", async () => {
+    // A synthetic drag carrying one archive: the veil appears, and dropping it opens
+    // the upload dialog with the archive already chosen.
+    const dataTransfer = await page.evaluateHandle((bytes) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "dropped.zip", { type: "application/zip" }));
+      return dt;
+    }, Array.from(releaseZip));
+    await page.dispatchEvent("body", "dragenter", { dataTransfer });
+    await page.locator(".drop-veil").waitFor();
+    assert.match(await page.locator(".drop-veil").innerText(), /Drop to upload a release/);
+    await page.dispatchEvent("body", "drop", { dataTransfer });
+    const droppedDialog = page.getByRole("dialog");
+    await droppedDialog.waitFor();
+    assert.equal(await page.locator(".drop-veil").count(), 0, "the veil clears on drop");
+    assert.equal(await droppedDialog.getByLabel("Upload source").inputValue(), "archive");
+    assert.match(await droppedDialog.locator(".drop-note").innerText(), /Dropped: dropped\.zip/);
+    await droppedDialog.getByRole("button", { name: "Cancel" }).click();
+    await droppedDialog.waitFor({ state: "detached" });
+  });
+
   await step("create missing variables from a failed deploy and fill them in", async () => {
     await page.getByText("Staged", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Deploy" }).first().click();

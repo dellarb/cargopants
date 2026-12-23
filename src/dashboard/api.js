@@ -989,6 +989,54 @@
     return { entries: entries, replace: Array.from(replace), size: size };
   }
 
+  /* A drag carries the files and, when the browser knows the folders, their paths.
+     Flattened to the { name, webkitRelativePath, size } shape releaseSelection reads:
+     files carry their paths, dropped directories are read recursively. */
+  function droppedFiles(dt) {
+    if (!dt) return [];
+    var listed = Array.from(dt.files || []);
+    var entries = Array.from(dt.items || [])
+      .map(function (item) { return item.webkitGetAsEntry && item.webkitGetAsEntry(); })
+      .filter(Boolean);
+    if (!entries.length || entries.every(function (e) { return e.isFile; })) return listed;
+    var out = [];
+    function walk(entry, prefix) {
+      if (entry.isFile) { out.push({ name: entry.name, webkitRelativePath: prefix + entry.name, size: 0, entry: entry }); return; }
+      if (!entry.isDirectory) return;
+      var reader = entry.createReader();
+      readPage();
+      // readEntries hands back at most a page of children per call until it returns none.
+      function readPage() {
+        reader.readEntries(function (children) {
+          if (!children.length) return;
+          children.forEach(function (child) { walk(child, prefix + entry.name + "/"); });
+          readPage();
+        });
+      }
+    }
+    entries.forEach(function (entry) { walk(entry, ""); });
+    return out;
+  }
+
+  /* A dropped directory's files are read through entry.file() before the tar can
+     reference them. */
+  function resolveDropped(files) {
+    return Promise.all(Array.from(files || []).map(function (f) {
+      if (!f.entry || !f.entry.file) return Promise.resolve(f);
+      return new Promise(function (resolve, reject) {
+        f.entry.file(function (file) { resolve(file); }, reject);
+      });
+    }));
+  }
+
+  /* Where an upload opens for what was dropped: one archive goes straight to the
+     archive field, anything else opens the folder or files builder. */
+  function droppedUploadMode(files) {
+    var list = Array.from(files || []);
+    if (list.length !== 1 || list[0].webkitRelativePath) return "folder";
+    return /\.(zip|tar|tgz|tar\.gz)$/i.test(list[0].name || "") ? "archive" : "files";
+  }
+
   // Plain tar lets Blob reference the selected files without reading them into JS.
   function releaseTar(manifest, entries) {
     var encoder = new TextEncoder();
@@ -1047,6 +1095,9 @@
     nextReleaseVersion: nextReleaseVersion,
     releaseSelection: releaseSelection,
     releaseTar: releaseTar,
+    droppedFiles: droppedFiles,
+    resolveDropped: resolveDropped,
+    droppedUploadMode: droppedUploadMode,
     formatBytes: formatBytes,
     formatDateTime: formatDateTime,
     logLine: logLine,

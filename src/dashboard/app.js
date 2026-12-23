@@ -15,11 +15,14 @@
   var config = window.DASHBOARD_CONFIG || {};
   var transport = api.createTransport(config.authMode === "session" ? "session" : "bearer");
 
+
   var state = {
     authenticated: false,
     booting: true,
     productName: null,
     caller: null,
+    // Set by the Releases tab while it is on screen: uploads a dropped set of files.
+    dropUpload: null,
   };
 
 
@@ -3143,11 +3146,19 @@
     card.appendChild(listSlot);
     var available = [];
     uploadBtn.disabled = true;
-    uploadBtn.addEventListener("click", openUploadDialog);
+    uploadBtn.addEventListener("click", function () { openUploadDialog(); });
+    // While this tab is on screen, files dropped anywhere in the window open the
+    // upload dialog with them chosen.
+    state.dropUpload = function (files) {
+      api.resolveDropped(files).then(function (resolved) {
+        if (!resolved.length) { toast("error", "Nothing to upload."); return; }
+        openUploadDialog({ files: resolved, mode: api.droppedUploadMode(files) });
+      }, function () { toast("error", "Could not read the dropped files."); });
+    };
 
     /* Built fresh on each open: no stale file or note survives a cancel, and
      * the single release-notes id exists in the DOM only while open. */
-    function openUploadDialog() {
+    function openUploadDialog(dropped) {
       var dialogAlert = el("div", null);
       var fileInput = el("input", { type: "file", accept: ".zip,.tgz,.tar.gz,.tar,application/zip,application/gzip,application/x-tar" });
       var fileInfo = el("span", { class: "hint" }, "");
@@ -3203,12 +3214,23 @@
         field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
       var archive = el("div", null, field("Release archive (max 64 MiB)", fileInput), fileInfo,
         el("a", { href: "/SKILL.md" }, "Archive packaging guide"));
+      // Files dropped anywhere on the window stand in for the pickers: `dropped.files`
+      // are already resolved File objects (dropped folders keep their paths).
+      var droppedFiles = dropped && dropped.files && dropped.files.length ? dropped.files : null;
+      var droppedOne = droppedFiles && droppedFiles.length === 1 ? droppedFiles[0] : null;
+      var dropNote = null;
+      if (droppedFiles) {
+        dropNote = el("p", { class: "hint drop-note" }, droppedOne && dropped.mode === "archive"
+          ? "Dropped: " + droppedOne.name
+          : "Dropped " + droppedFiles.length + (droppedFiles.length === 1 ? " file" : " files") + " — change the source or pick again to replace them.");
+      }
 
       function selectedBase() { return bases.find(function (r) { return r.version === base.value; }); }
       function selection() {
         var loose = mode.value === "files";
         if (loose && !dest.value.trim()) throw new Error("Enter a destination folder.");
-        return api.releaseSelection(loose ? files.files : folder.files, loose ? dest.value.trim() : "",
+        var chosen = loose ? files.files : folder.files;
+        return api.releaseSelection(chosen && chosen.length ? chosen : droppedFiles || [], loose ? dest.value.trim() : "",
           clears.filter(function (box) { return selectedBase() && box.checked && !box.disabled; }).map(function (box) { return box.value; }));
       }
       function review() {
@@ -3237,24 +3259,28 @@
             picked.entries.map(function (e) { return el("div", null, e.path); })));
         } catch (err) { preview.appendChild(alertBox("error", null, err.message)); }
       }
-      [mode, base, folder, files].concat(clears).forEach(function (control) { control.addEventListener("change", review); });
+      [mode, base, folder, files].concat(clears).forEach(function (control) { control.addEventListener("change", function () { review(); }); });
       dest.addEventListener("input", review);
+      if (dropped) {
+        mode.value = dropped.mode;
+        if (dropped.mode === "archive" && droppedOne) fileInfo.textContent = droppedOne.name + " · " + api.formatBytes(droppedOne.size);
+      }
       review();
-      var modal = formDialog({
+            var modal = formDialog({
         title: "Upload release",
         confirmDiscard: true,
         saveLabel: "Upload",
         busyLabel: "Uploading…",
         nodes: [
-          field("Upload source", mode), builder, archive,
+          field("Upload source", mode), builder, archive, dropNote,
           dialogAlert,
           notesField,
-        ],
+        ].filter(Boolean),
         action: async function () {
           var file, contentType;
           var headers = {};
           if (mode.value === "archive") {
-            file = fileInput.files[0];
+            file = (fileInput.files && fileInput.files[0]) || (droppedOne && droppedOne.name && /\.(zip|tar|tgz|tar\.gz)$/i.test(droppedOne.name) ? droppedOne : null);
             var name = file && file.name.toLowerCase();
             contentType = name && (name.endsWith(".zip") ? "application/zip" : name.endsWith(".tar") ? "application/x-tar" :
               /\.(tgz|tar\.gz)$/.test(name) ? "application/gzip" : null);
@@ -5974,10 +6000,72 @@
     }
   }
 
+  /* ---------- Drag and drop ----------
+
+     On the Releases tab (and nowhere else) a file dragged anywhere over the window
+     shows a full-window drop veil; dropping uploads it. The veil never takes pointer
+     events, so it cannot break dragleave counting or a drop on the page beneath. */
+  var dropVeil = null;
+  var dragDepth = 0;
+
+  function hasFiles(event) {
+    var dt = event.dataTransfer;
+    if (!dt) return false;
+    var types = Array.from(dt.types || []);
+    return types.indexOf("Files") >= 0 || (dt.files && dt.files.length > 0);
+  }
+
+  function showDropVeil(on) {
+    if (on && !dropVeil) {
+      var title = el("strong", null, "Drop to upload a release");
+      var hint = el("span", null, "Archive, project folder or files — the upload form opens with what you dropped.");
+      dropVeil = el("div", { class: "drop-veil", "aria-hidden": "true" }, el("div", { class: "drop-veil-box" }, title, hint));
+      document.body.appendChild(dropVeil);
+    } else if (!on && dropVeil) {
+      dropVeil.remove();
+      dropVeil = null;
+    }
+    document.body.classList.toggle("dragging-files", !!on);
+  }
+
+  function dropAllowed() {
+    return state.authenticated && !!state.dropUpload;
+  }
+
+  window.addEventListener("dragenter", function (event) {
+    if (!dropAllowed() || !hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    showDropVeil(true);
+  });
+  window.addEventListener("dragover", function (event) {
+    if (!dropAllowed() || !hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", function (event) {
+    if (!dropVeil) return;
+    // Leaving the window is the only reset; moves between children do not count.
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 || event.relatedTarget === null) { dragDepth = 0; showDropVeil(false); }  });
+  window.addEventListener("drop", function (event) {
+    if (!dropVeil && !dropAllowed()) return;
+    dragDepth = 0;
+    showDropVeil(false);
+    if (!dropAllowed() || !hasFiles(event)) return;
+    event.preventDefault();
+    var files = api.droppedFiles(event.dataTransfer);
+    if (!files.length) { toast("error", "Nothing to upload."); return; }
+    state.dropUpload(files);
+  });
+
   /* ---------- Router & boot ---------- */
 
   function renderRoute() {
     closeModal();
+    state.dropUpload = null;
+    dragDepth = 0;
+    showDropVeil(false);
     if (!state.authenticated) {
       renderLogin(state.booting ? null : undefined);
       return;
