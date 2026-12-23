@@ -2,9 +2,9 @@ name: Release
 # Release tags: v<core> (final) or v<core>-beta.<n> / v<core>-rc.<n> (pre-release). Pushing a tag
 # runs the complete release checks (release-checks.yml, slow tests included), builds the runtime
 # image and pushes it to GHCR as the exact tag, then creates a GitHub release (marked prerelease
-# when the tag has a suffix). A manual run builds the image without pushing, so the path can be
-# rehearsed. No floating tags (latest, major.minor) are
-# published.
+# when the tag has a suffix). A stable tag also moves `latest`; a pre-release tag leaves `latest`
+# where it is, so `latest` is always the newest stable release. A manual run builds the image
+# without pushing, so the path can be rehearsed.
 # Nothing here is pushed or tagged by the repository itself: the operator pushes the tag.
 on:
   push:
@@ -105,6 +105,7 @@ jobs:
           images: ${{ needs.prepare.outputs.image }}
           tags: |
             type=raw,value=${{ needs.prepare.outputs.tag }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
       - name: Build (and push for a tag)
         id: build
         uses: docker/build-push-action@v6

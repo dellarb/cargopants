@@ -2,10 +2,10 @@
 
 Unreleased candidate. **Nothing here is tagged, published or deployed.**
 
-Release candidate `v0.1.0-rc.1` is tagged from this changelog. Its image is
-built for linux/amd64 and linux/arm64 as `ghcr.io/dellarb/cargopants:v0.1.0-rc.1`;
-the README quick start pulls that image. Publication is pending: the tag's
-release workflow run is queued, not yet pushed.
+Releases publish the image for linux/amd64 and linux/arm64 to
+`ghcr.io/dellarb/cargopants`, with `latest` moving to each stable release. The
+README quick start pulls `latest`; the product is in development until the
+first release is tagged.
 
 ## V1 candidate (decisions D1–D126)
 

@@ -1,5 +1,9 @@
 <p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="Cargo Pants: a pocket for every app"></p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/status-in%20development-orange.svg" alt="In development">
+</p>
+
 # Cargo Pants
 
 **Self-hosted PocketBase: run multiple stock PocketBase apps on one server with one Docker container.**
@@ -17,27 +21,31 @@ Compose 2.24+.
    mkdir cargopants && cd cargopants
    ```
 
-2. **Create a `compose.yaml`.** `MANAGEMENT_HOST` is the hostname you'll open the
-   dashboard on; `MANAGEMENT_KEY` is your sign-in key.
+2. **Create a `compose.yaml`:**
 
    ```yaml
    services:
      platform:
-       image: ghcr.io/dellarb/cargopants:v0.1.0-rc.1
+       image: ghcr.io/dellarb/cargopants:latest
        user: "0:0"
        cap_drop: [ALL]
        cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
        security_opt: [no-new-privileges:true]
        ports:
-         - "127.0.0.1:8080:8080"
+         - "8080:8080"
        volumes:
          - ./data:/data
        environment:
          MANAGEMENT_HOST: manage.example.com
          MANAGEMENT_KEY: change-me-to-a-long-random-secret
+         # Local plain HTTP (no HTTPS proxy in front yet). On a server with an
+         # HTTPS reverse proxy, remove this line (cookies are then Secure-only).
          COOKIE_SECURE: "false"
        restart: unless-stopped
    ```
+
+   `MANAGEMENT_HOST` is the hostname you open the dashboard on, and
+   `MANAGEMENT_KEY` is the sign-in key.
 
 3. **Start Cargo Pants:**
 
@@ -50,12 +58,12 @@ Compose 2.24+.
    **Apps → New app** to create `notes`, then
    [deploy the sample app](examples/README.md#deploy-from-the-dashboard).
 
-The image is published for `linux/amd64` and `linux/arm64` as the exact tag
-only; there is no `latest`. The [Compose file](compose.yaml) adds memory, CPU,
-log and health-check limits for a real install — start from it for anything
-beyond a trial. `COOKIE_SECURE: "false"` is for plain-HTTP local use only; on a
-server, put an HTTPS [reverse proxy](docs/reverse-proxy.md) in front of
-`127.0.0.1:8080` and drop that line.
+The image is published for `linux/amd64` and `linux/arm64` as `latest` (the
+newest release). The [Compose file](compose.yaml) adds memory, CPU, log and
+health-check limits for a real install — start from it for anything beyond a
+trial. On a server, put an HTTPS [reverse proxy](docs/reverse-proxy.md) in front
+of port 8080, leave `COOKIE_SECURE` at its default, and publish the port on
+`127.0.0.1` only.
 
 Keep `./data` and your `compose.yaml` across restarts: the data directory holds
 every app and the encryption key.

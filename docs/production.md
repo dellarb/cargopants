@@ -28,15 +28,15 @@ From a published image, `compose.yaml` and `.env` are all you need:
 mkdir -p /srv/platform && cd /srv/platform
 cp /path/to/checkout/compose.yaml .
 (umask 077
- echo "PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:v0.1.0-rc.1" > .env
+ echo "PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:latest" > .env
  echo "MANAGEMENT_HOST=manage.example.com" >> .env
  echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env)
 docker compose pull
 docker compose up -d --wait
 ```
 
-Use its exact version tag or digest. The image is published for Linux AMD64
-and ARM64. The current tag is a release candidate, not for production.
+`latest` is the newest release for Linux AMD64 and ARM64. For an install you
+upgrade by hand, pin the version tag or digest of that release instead.
 
 Then:
 
