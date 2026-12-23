@@ -2038,8 +2038,8 @@
     slot.appendChild(buildBackupsCard(app));
   }
 
-  /* Releases: the app's own tab, with resource usage (what it uses, and whether
-   * it is being kept awake for jobs) below the list. */
+  /* Releases: the app's own tab, with resource usage (what it uses, and its
+   * scheduled-job status) below the list. */
   function renderReleasesSection(app, slot, alertSlot, refreshHead) {
     var wrap = el("div", { class: "stack" });
     var releasesCard = el("section", { class: "card releases-card", id: "releases", "aria-label": "Releases" });
@@ -2222,7 +2222,7 @@
     }
   }
 
-  var JOB_STATUS_LABEL = { scheduled: "kept awake for jobs", "always-on-fallback": "always-on fallback" };
+  var JOB_STATUS_LABEL = { scheduled: "schedules detected", "always-on-fallback": "always-on fallback" };
 
   /* The app's own PocketBase cron jobs, one row each: what runs, when in words,
    * the raw expression, and a live countdown to the next run (in UTC, as PocketBase). */
@@ -2235,7 +2235,7 @@
       card.appendChild(el("p", { class: "muted" }, app.resources ? "This app reports no scheduled jobs." : "Refresh to check scheduled jobs."));
       return card;
     }
-    if (jobs.status && jobs.status !== "none") headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status));
+    if (jobs.status && jobs.status !== "none") headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status + (jobs.status === "scheduled" ? " (wake or keep-awake is decided by host settings and app mode)" : "")));
     if (jobs.running) headBadges.appendChild(badge(jobs.running + " running", "ok"));
     if (jobs.reason) card.appendChild(el("p", { class: "small muted" }, jobs.reason));
     var list = (jobs.jobs || []).map(function (job) { return { job: job, next: api.nextCronRun(job.expression) }; });
