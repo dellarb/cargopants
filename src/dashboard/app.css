@@ -626,7 +626,7 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 /* Key wizard (D69): one row per app, one column per switch, so a set of apps scans as a grid.
    There is no include checkbox: a row is in the set exactly when one of its switches is on. */
 .perm-grid { display: grid; gap: 0.35rem; min-width: 0; }
-.perm-row { display: grid; grid-template-columns: minmax(4.5rem, 1fr) repeat(5, 3rem) minmax(4.5rem, 5rem); gap: 0.25rem 0.4rem; align-items: center; min-width: 0; }
+.perm-row { display: grid; grid-template-columns: minmax(4.5rem, 1fr) repeat(3, minmax(4.5rem, 6rem)); gap: 0.25rem 0.4rem; align-items: center; min-width: 0; }
 .perm-head { font-size: 0.75rem; color: var(--muted); align-items: end; line-height: 1.2; }
 /* A heading explains itself on hover; the dotted rule is what says so. */
 .perm-col { border-bottom: 1px dotted currentColor; cursor: help; justify-self: center; }

@@ -15,25 +15,20 @@ Callers:
   session is host scope; cookie-authenticated writes also need the CSRF
   token (D10).
 - **app**: an app key. It is scoped either to **one app** or to an **explicit
-  set of apps**, each app with its own subset of the six app permissions
+  set of apps**, each app with its own subset of the three app permissions
   (D60, D85). On a route with an app ID, only the addressed app's own entry counts:
   an app outside the key's scope gets `404 app_not_found` (indistinguishable
   from a missing app), and an app in scope without the route's permission gets
   `403 forbidden_scope`. Duties never add up across apps. Any `host`-only route
   gets `403 forbidden_scope` (D5).
 
-**Upload Releases** (`upload_releases`, D85) uploads complete or partial release bundles (D126) and never
-runs them. Only **Deploy** activates (promotes), replaces or deletes a release, and either
-one reads the release views (`GET /apps/{id}`, `/releases`, `/active`, written
-`deploy or upload_releases` below). The dashboard calls `read_records` and `edit_records` **DB
-Read** and **DB Edit**; the API names are unchanged.
-
-**Administer this app** (`administer_app`, D69, dashboard: Administer App) is the full grant for the one app it
-names: Upload Releases, Deploy, DB Read, DB Edit and Users, the app settings and custom accounts (D42, D46)
-and the app's native PocketBase superusers. It never reaches host access, key
-management, app creation or deletion, or another app. The five ordinary switches never
-imply it, and a key's stored switches stay as issued: the server expands Administer
-when it decides, and `GET /api/v1/info` reports the expansion.
+**Upload code** (`upload_releases`) stages complete or partial bundles.
+**Deploy & manage** (`deploy`) activates, rolls back and deletes inactive releases,
+controls app availability, variables, logs and external names. Either reads release views.
+Deployed code has database access independently of these API grants.
+**Data access** (`data_access`, D127) discovers ordinary base collections and reads,
+creates, updates and deletes records across them, bypassing application rules.
+Users, superusers, settings, backups and restores require host authority.
 
 `✓` allowed, `–` refused. Phase = implementing phase. The app permission column names the independent
 required key switch. App-key discovery is independent of switches.
@@ -61,7 +56,7 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/keys/{key_id} | – | ✓ | – | 1 | changes a live key's name, expiry and whole scope in place; the token never changes (D67); the supplied management key (`409 supplied_key`, D45) and dead rows (`409 key_not_revoked`) are refused | |
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
-| GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | deploy |
+| GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | |
 | POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
@@ -102,39 +97,39 @@ required key switch. App-key discovery is independent of switches.
 | PATCH | /api/v1/backup-destination | – | ✓ | – | 11 | set destination and sealed credentials (D112) | |
 | GET | /api/v1/backup-deploy | – | ✓ | – | 11 | the deploy backup policy; host only (D83) | |
 | PATCH | /api/v1/backup-deploy | – | ✓ | – | 11 | change the deploy backup policy; host only (D83) | |
-| GET | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | this app's history and the read-only policies that apply to it (D83) | administer_app |
-| POST | /api/v1/apps/{id}/backups | – | ✓ | ✓ | 11 | manual archive now, variables, data and notes optional (D80, D83) | administer_app |
-| POST | /api/v1/apps/{id}/backups/import | – | ✓ | ✓ | 11 | attach an uploaded archive of this app to its backups; nothing restored (D93) | administer_app |
-| PATCH | /api/v1/apps/{id}/backups/{backup} | – | ✓ | ✓ | 11 | edit notes, database only (D83) | administer_app |
-| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | ✓ | 11 | streams the private plaintext ZIP including selected credentials (D80) | administer_app |
-| DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | ✓ | 11 | removes one archive of any type (D80, D83) | administer_app |
-| POST | /api/v1/apps/{id}/restores | – | ✓ | ✓ | 11 | manual, confirmed restore of this app's archive, data and variables optional (D59, D80) | administer_app |
+| GET | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | this app's history and the read-only policies that apply to it (D83) | |
+| POST | /api/v1/apps/{id}/backups | – | ✓ | – | 11 | manual archive now, variables, data and notes optional (D80, D83) | |
+| POST | /api/v1/apps/{id}/backups/import | – | ✓ | – | 11 | attach an uploaded archive of this app to its backups; nothing restored (D93) | |
+| PATCH | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | edit notes, database only (D83) | |
+| GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the private plaintext ZIP including selected credentials (D80) | |
+| DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | removes one archive of any type (D80, D83) | |
+| POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive, data and variables optional (D59, D80) | |
 | POST | /api/v1/imports | – | ✓ | ✓ | 5 | staged new app with selected data and variables; an app-set key needs the create duty and cannot set hostnames, security overrides or a superuser (D18, D51, D80, D83) | |
-| PUT | /api/v1/apps/{id}/pocketbase/policy | – | ✓ | – | 10 | D42 |  |
+| GET | /api/v1/apps/{id}/pocketbase/collections | – | ✓ | ✓ | 10 | D127 | data_access |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
-| GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | read_records |
-| POST | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | edit_records |
-| GET | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | read_records |
-| PATCH | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | edit_records |
-| DELETE | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | edit_records |
-| GET | /api/v1/apps/{id}/pocketbase/users | – | ✓ | ✓ | 10 | D42 | manage_users |
-| POST | /api/v1/apps/{id}/pocketbase/users | – | ✓ | ✓ | 10 | D42 | manage_users |
-| GET | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
-| PATCH | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
-| DELETE | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | ✓ | 10 | D42 | manage_users |
-| GET | /api/v1/apps/{id}/pocketbase/accounts | – | ✓ | ✓ | 10 | D104 | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
-| POST | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | ✓ | 10 | D46 | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
-| PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D46 | administer_app |
-| DELETE | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | ✓ | 10 | D104 | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69, managed account read-only | administer_app |
-| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | ✓ | 10 | D69, managed account read-only | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
-| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69, edit email/password or revoke tokens | administer_app |
-| DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | ✓ | 10 | D69 | administer_app |
-| GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
-| PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | ✓ | 10 | D42 | administer_app |
+| GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | data_access |
+| POST | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | data_access |
+| GET | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | data_access |
+| PATCH | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | data_access |
+| DELETE | /api/v1/apps/{id}/pocketbase/records/{collection}/{record} | – | ✓ | ✓ | 10 | D42 | data_access |
+| GET | /api/v1/apps/{id}/pocketbase/users | – | ✓ | – | 10 | D42 | |
+| POST | /api/v1/apps/{id}/pocketbase/users | – | ✓ | – | 10 | D42 | |
+| GET | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | – | 10 | D42 | |
+| PATCH | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | – | 10 | D42 | |
+| DELETE | /api/v1/apps/{id}/pocketbase/users/{record} | – | ✓ | – | 10 | D42 | |
+| GET | /api/v1/apps/{id}/pocketbase/accounts | – | ✓ | – | 10 | D104 | |
+| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | – | 10 | D46 | |
+| POST | /api/v1/apps/{id}/pocketbase/accounts/{collection} | – | ✓ | – | 10 | D46 | |
+| GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D46 | |
+| PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D46 | |
+| DELETE | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D104 | |
+| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D69, managed account read-only | |
+| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D69, managed account read-only | |
+| GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69 | |
+| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69, edit email/password or revoke tokens | |
+| DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69 | |
+| GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | – | 10 | D42 | |
+| PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | – | 10 | D42 | |
 
 ## Field-level rules
 
@@ -155,4 +150,4 @@ required key switch. App-key discovery is independent of switches.
 | Edit a live key's name, expiry, scope and app duties without changing its token | host (D67); never the supplied management key and never a revoked or expired row |
 | Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `MANAGEMENT_KEY` and a restart |
 | Choose which apps a key reaches and which permissions it holds on each | host (D60); existing host, bootstrap/management and single-app keys keep their scope |
-| Enroll a PocketBase app, select native record fields or rotate the managed identity (D42) | host |
+| Rotate the managed identity (D42) | host |

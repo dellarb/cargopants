@@ -254,10 +254,10 @@ async fn while_off_every_managed_account_feature_is_refused_by_the_api() {
             None,
         ),
         (
-            "PUT",
-            "/api/v1/apps/{id}/pocketbase/policy",
-            "/api/v1/apps/notes/pocketbase/policy",
-            Some(json!({"collections": {"posts": ["title"]}})),
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/collections",
+            "/api/v1/apps/notes/pocketbase/collections",
+            None,
         ),
         (
             "POST",

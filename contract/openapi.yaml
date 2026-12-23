@@ -110,9 +110,9 @@ paths:
         Anonymous callers get only product, versions and links: never
         operator config, secrets or app inventory. An authenticated caller
         additionally gets `caller` (its own key ID, scope, app and expiry). An
-        app key also gets `caller.effective_permissions` (D61): the five switches it
+        app key also gets `caller.effective_permissions` (D61): the three switches it
         actually holds, including the legacy Deploy bundle that `scope.permissions`
-        omits, and with Administer this app expanded to every ordinary grant (D69). An
+        omits. An
         app-set key gets `caller.effective_apps`, the same expansion for each of its apps.
       x-status: implemented
       x-phase: 1
@@ -679,12 +679,11 @@ paths:
     get:
       tags: [apps]
       operationId: listApps
-      summary: List apps. App keys see only their own app.
+      summary: List scoped apps independently of per-app grants.
       description: Includes the latest sampled worker CPU and resident memory when available (D33).
       x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
-      x-app-permission: deploy
       parameters:
         - in: header
           name: X-Session-Activity
@@ -1999,12 +1998,10 @@ paths:
         Reads platform state only; no archive is opened, so a running backup
         cannot stall the read. `policies` is read-only: the schedules that cover
         this app (without their app lists) and whether and how many deploy backups
-        are kept. Backup policy is configured only by host keys. An app key needs
-        Administer on the app.
+        are kept. Backup policy is configured only by host keys.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: Policies and the history (newest first, bounded).
@@ -2017,7 +2014,7 @@ paths:
     post:
       tags: [backups]
       operationId: createAppBackup
-      summary: Take one archive of this app now (D80). Host, or an app key with Administer.
+      summary: Take one archive of this app now (D80). Host only.
       description: |
         The manual trigger. Enters the app's exclusive `maintenance`, drains
         ordinary requests for at most 5 s, stops the worker, writes and verifies
@@ -2030,8 +2027,7 @@ paths:
         touched; an app without an active release is `409 app_undeployed`.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -2060,7 +2056,7 @@ paths:
     post:
       tags: [backups]
       operationId: importAppBackup
-      summary: Attach an uploaded archive of this app to its backups (D93). Host, or an app key with Administer.
+      summary: Attach an uploaded archive of this app to its backups (D93). Host only.
       description: |
         Multipart with one `archive` part (`application/zip`), a v3 backup with this
         application UUID or a legacy v2 ZIP with this application ID (D112). The archive is read in full and verified exactly like a
@@ -2076,8 +2072,7 @@ paths:
         No worker is touched and no operation lock is taken.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -2111,12 +2106,11 @@ paths:
     patch:
       tags: [backups]
       operationId: updateAppBackupNotes
-      summary: Edit a backup's notes (D83). Host, or an app key with Administer.
+      summary: Edit a backup's notes (D83). Host only.
       description: Notes live in the platform database only; the archive is never rewritten.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -2139,14 +2133,13 @@ paths:
     delete:
       tags: [backups]
       operationId: deleteAppBackup
-      summary: Delete one archive of any type (D80). Host, or an app key with Administer.
+      summary: Delete one archive of any type (D80). Host only.
       description: |
         Removes the local file or forgets the remote snapshot and removes the history row of the exact 64-character ID
         recorded for **this** app, whatever its type. The app is not touched.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       responses:
@@ -2163,7 +2156,7 @@ paths:
     get:
       tags: [backups]
       operationId: downloadAppBackup
-      summary: Download one backup as a ZIP (D80). Host, or an app key with Administer.
+      summary: Download one backup as a ZIP (D80). Host only.
       description: |
         Streams the stored ZIP or a temporary ZIP from the configured Restic repository. No worker is touched and no operation lock is
         taken: an archive is a finished file. The ZIP is **not encrypted** and
@@ -2172,8 +2165,7 @@ paths:
         or deletion. Only v2 imports as a new app or restores over this app.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: The archive.
@@ -2191,7 +2183,7 @@ paths:
     post:
       tags: [backups]
       operationId: restoreAppBackup
-      summary: Restore one recorded backup of this app (D59, D80). Manual and confirmed; host, or an app key with Administer.
+      summary: Restore one recorded backup of this app (D59, D80). Manual and confirmed; host only.
       description: |
         Requires the exact 64-character backup ID recorded for **this** app and
         `confirm: true`; another app's archive, a short ID, `latest` or a path is
@@ -2219,8 +2211,7 @@ paths:
         `409 incompatible_runtime`.
       x-status: implemented
       x-phase: 11
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -2440,33 +2431,6 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "500": {$ref: "#/components/responses/Internal"}
-  /api/v1/apps/{id}/pocketbase/policy:
-    parameters:
-      - {$ref: "#/components/parameters/AppIdPath"}
-    put:
-      operationId: configurePocketBaseDelegation
-      description: Bounded PocketBase administration on the management hostname (D42).
-      x-phase: 10
-      x-status: implemented
-      x-scopes: [host]
-      parameters:
-        - {$ref: "#/components/parameters/CsrfToken"}
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/DelegationPolicy"}}}
-      responses:
-        "204": {description: Completed.}
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "413": {$ref: "#/components/responses/TooLarge"}
-        "415": {$ref: "#/components/responses/UnsupportedMedia"}
-        "422": {$ref: "#/components/responses/Unprocessable"}
-        "500": {$ref: "#/components/responses/Internal"}
-        "503": {$ref: "#/components/responses/Unavailable"}
-
   /api/v1/apps/{id}/pocketbase/identity/rotate:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
@@ -2491,17 +2455,42 @@ paths:
         "500": {$ref: "#/components/responses/Internal"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /api/v1/apps/{id}/pocketbase/records/{collection}:
+  /api/v1/apps/{id}/pocketbase/collections:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
-      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID configured by the host.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
     get:
-      operationId: listDelegatedRecords
-      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      operationId: listDataCollections
+      description: "D127. Discover ordinary base collection IDs, names and supported visible scalar fields."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
-      x-app-permission: read_records
+      x-app-permission: data_access
+      responses:
+        "200":
+          description: Collection metadata.
+          content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, required: [id, name, fields], properties: {id: {type: string}, name: {type: string}, fields: {type: array, items: {type: object}}}}}}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /api/v1/apps/{id}/pocketbase/records/{collection}:
+    parameters:
+      - {$ref: "#/components/parameters/AppIdPath"}
+      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
+    get:
+      operationId: listDelegatedRecords
+      description: "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      x-phase: 10
+      x-status: implemented
+      x-scopes: [host, app]
+      x-app-permission: data_access
       parameters:
         - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1}}
       responses:
@@ -2521,11 +2510,11 @@ paths:
 
     post:
       operationId: createDelegatedRecord
-      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      description: "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
-      x-app-permission: edit_records
+      x-app-permission: data_access
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2547,15 +2536,15 @@ paths:
   /api/v1/apps/{id}/pocketbase/records/{collection}/{record}:
     parameters:
       - {$ref: "#/components/parameters/AppIdPath"}
-      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID configured by the host.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
+      - {name: collection, in: path, required: true, description: "Exact native PocketBase base collection ID.", schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
       - {name: record, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{15}$"}}
     get:
       operationId: getDelegatedRecord
-      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      description: "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
-      x-app-permission: read_records
+      x-app-permission: data_access
       responses:
         "200":
           description: Projected PocketBase response.
@@ -2573,11 +2562,11 @@ paths:
 
     patch:
       operationId: editDelegatedRecord
-      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      description: "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
-      x-app-permission: edit_records
+      x-app-permission: data_access
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2598,11 +2587,11 @@ paths:
 
     delete:
       operationId: deleteDelegatedRecord
-      description: "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
+      description: "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies."
       x-phase: 10
       x-status: implemented
       x-scopes: [host, app]
-      x-app-permission: edit_records
+      x-app-permission: data_access
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       responses:
@@ -2626,8 +2615,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: manage_users
+      x-scopes: [host]
       parameters:
         - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1}}
       responses:
@@ -2650,8 +2638,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: manage_users
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2679,8 +2666,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: manage_users
+      x-scopes: [host]
       responses:
         "200":
           description: Projected PocketBase response.
@@ -2701,8 +2687,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: manage_users
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2726,8 +2711,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: manage_users
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       responses:
@@ -2751,8 +2735,7 @@ paths:
       description: List non-system auth collections and editable fields (D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: Projected PocketBase response.
@@ -2774,11 +2757,10 @@ paths:
       - {name: collection, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{1,64}$"}}
     get:
       operationId: listDelegatedAccounts
-      description: Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).
+      description: Native-validated account administration of a non-system auth collection; host only (D46, D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1}}
       responses:
@@ -2798,11 +2780,10 @@ paths:
 
     post:
       operationId: createDelegatedAccount
-      description: Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).
+      description: Native-validated account administration of a non-system auth collection; host only (D46, D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2828,11 +2809,10 @@ paths:
       - {name: record, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{15}$"}}
     get:
       operationId: getDelegatedAccount
-      description: Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).
+      description: Native-validated account administration of a non-system auth collection; host only (D46, D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: Projected PocketBase response.
@@ -2850,11 +2830,10 @@ paths:
 
     patch:
       operationId: editDelegatedAccount
-      description: Update editable fields (a new password resets the user's sign-in and ends their sessions) or send @revokeTokens=true alone to invalidate sessions; needs Administer this app (D46, D104).
+      description: Update editable fields (a new password resets the user's sign-in and ends their sessions) or send @revokeTokens=true alone to invalidate sessions; host only (D46, D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2875,11 +2854,10 @@ paths:
 
     delete:
       operationId: deleteDelegatedAccount
-      description: Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).
+      description: Native-validated account administration of a non-system auth collection; host only (D46, D104).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       responses:
@@ -2900,11 +2878,10 @@ paths:
       - {$ref: "#/components/parameters/AppIdPath"}
     get:
       operationId: listPocketbaseSuperusers
-      description: Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.
+      description: Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1}}
       responses:
@@ -2924,11 +2901,10 @@ paths:
 
     post:
       operationId: createPocketbaseSuperuser
-      description: Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.
+      description: Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -2955,11 +2931,10 @@ paths:
       - {name: record, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9_]{15}$"}}
     get:
       operationId: getPocketbaseSuperuser
-      description: Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.
+      description: Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: Native account metadata.
@@ -2977,11 +2952,10 @@ paths:
 
     patch:
       operationId: editPocketbaseSuperuser
-      description: Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.
+      description: Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -3002,11 +2976,10 @@ paths:
 
     delete:
       operationId: deletePocketbaseSuperuser
-      description: Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.
+      description: Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       responses:
@@ -3030,8 +3003,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       responses:
         "200":
           description: Projected PocketBase response.
@@ -3052,8 +3024,7 @@ paths:
       description: Bounded PocketBase administration on the management hostname (D42).
       x-phase: 10
       x-status: implemented
-      x-scopes: [host, app]
-      x-app-permission: administer_app
+      x-scopes: [host]
       parameters:
         - {$ref: "#/components/parameters/CsrfToken"}
       requestBody:
@@ -3645,31 +3616,13 @@ components:
         app: {$ref: "#/components/schemas/AppId"}
         permissions: {$ref: "#/components/schemas/AppKeyPermissions"}
     AppKeyPermissions:
-      description: "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `upload_releases` and `deploy` on and the other four switches off (D61, D85). `upload_releases` uploads immutable release bundles without running them; only `deploy` activates, replaces or deletes a release, and either switch reads the release views (D85). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it."
+      description: "D127. Omitted permissions grant upload_releases and deploy. Explicit switches default off. Data access allows reading, creating, changing and deleting records across current and future ordinary base collections, bypassing app rules."
       type: object
       additionalProperties: false
       properties:
         upload_releases: {type: boolean, default: false}
         deploy: {type: boolean, default: false}
-        read_records: {type: boolean, default: false}
-        edit_records: {type: boolean, default: false}
-        manage_users: {type: boolean, default: false}
-        administer_app: {type: boolean, default: false}
-    DelegationPolicy:
-      type: object
-      additionalProperties: false
-      required: [collections]
-      properties:
-        collections:
-          type: object
-          maxProperties: 32
-          description: PocketBase base collection IDs mapped to explicitly approved scalar field names.
-          additionalProperties:
-            type: array
-            minItems: 1
-            maxItems: 32
-            uniqueItems: true
-            items: {type: string, pattern: "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"}
+        data_access: {type: boolean, default: false}
     AccountCollections:
       type: object
       required: [items]
@@ -3891,10 +3844,10 @@ components:
             key_id: {type: string}
             scope: {$ref: "#/components/schemas/KeyScope"}
             effective_permissions:
-              description: "Only for a single-app key (D61): its resolved switches, with Administer this app expanded to every ordinary grant (D69). A key issued without `permissions` (the legacy Deploy bundle) reports `deploy: true` and the rest false; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field."
+              description: "Only for a single-app key (D61): its resolved switches. A key issued without `permissions` (the legacy Deploy bundle) reports both upload and deploy enabled; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field."
               $ref: "#/components/schemas/AppKeyPermissions"
             effective_apps:
-              description: "Only for an app-set key (D69): one entry per app in its set, with the switches it holds there after Administer this app is expanded to every ordinary grant. `scope.apps` keeps the switches exactly as issued."
+              description: "Only for an app-set key (D69): one entry per app in its set, with the switches it holds there. `scope.apps` keeps the switches exactly as issued."
               type: array
               items: {$ref: "#/components/schemas/KeyAppScope"}
             expires_at: {type: [string, "null"], format: date-time}

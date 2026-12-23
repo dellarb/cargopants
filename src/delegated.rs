@@ -387,7 +387,7 @@ pub(crate) async fn handoff_login(p: &Platform, app: &str) -> Option<HandoffLogi
 }
 
 /// Identity existence is separate from policy. An app that predates default provisioning
-/// gets its identity (no policy, no access) the first time an authorized operation that
+/// gets its identity (no stored policy) the first time an authorized operation that
 /// already stops its worker needs it; an existing identity is never replaced. The sealed
 /// row is stored first and the native `ensure` is idempotent, so a run that stored the row
 /// and then failed (or was killed) before PocketBase had the managed superuser is repaired
@@ -609,55 +609,20 @@ fn audit(
     );
 }
 
-pub async fn configure(
-    State(p): State<Arc<Platform>>,
-    Path(id): Path<String>,
-    Extension(caller): Extension<Caller>,
-    JsonBody(policy): JsonBody<Policy>,
-) -> Result<StatusCode, ApiError> {
-    if policy.collections.len() > 32
-        || policy.collections.iter().any(|(id, fields)| {
-            !identifier(id)
-                || fields.is_empty()
-                || fields.len() > 32
-                || fields.iter().any(|name| !field_name(name))
-        })
-    {
-        return Err(ApiError::validation(
-            "invalid PocketBase collection or field policy",
-        ));
-    }
-    host_change(p, id, caller, Some(policy)).await
-}
-
 pub async fn rotate(
     State(p): State<Arc<Platform>>,
     Path(id): Path<String>,
     Extension(caller): Extension<Caller>,
 ) -> Result<StatusCode, ApiError> {
-    host_change(p, id, caller, None).await
-}
-
-async fn host_change(
-    p: Arc<Platform>,
-    id: String,
-    caller: Caller,
-    policy: Option<Policy>,
-) -> Result<StatusCode, ApiError> {
     // Once the operation starts, keep its worker and lifecycle locks through
     // the native commit and reaping even if the HTTP caller disconnects.
     tokio::spawn(async move {
-        let operation = if policy.is_some() {
-            "configure"
-        } else {
-            "rotate"
-        };
-        let result = change_identity(&p, &id, policy).await;
+        let result = change_identity(&p, &id).await;
         audit(
             &p,
             &id,
             &caller,
-            operation,
+            "rotate",
             result
                 .as_ref()
                 .err()
@@ -671,7 +636,7 @@ async fn host_change(
     .map_err(|_| failed())?
 }
 
-async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Result<(), ApiError> {
+async fn change_identity(p: &Platform, id: &str) -> Result<(), ApiError> {
     let before = p.app_row(id).await?;
     require_access(p, id).await?;
     let rt = p.runtime_for(id, before.port);
@@ -684,7 +649,6 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
         return Err(ApiError::app_not_found());
     }
     let mut worker = rt.worker.lock().await;
-    let rotate = policy.is_none();
     // A rotation of an app that never had an identity just creates one.
     let mut fresh = false;
     let mut current = match enrollment(p, id).await? {
@@ -697,7 +661,7 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
             }
         }
     };
-    let rotate = rotate && !fresh;
+    let rotate = !fresh;
     if rotate && current.identity.next.is_none() {
         current.identity.next = Some(crypto::random_hex::<24>());
     }
@@ -725,9 +689,6 @@ async fn change_identity(p: &Platform, id: &str, policy: Option<Policy>) -> Resu
     if let Some(next) = current.identity.next.take() {
         current.identity.password.zeroize();
         current.identity.password = next;
-    }
-    if policy.is_some() {
-        current.policy = policy;
     }
     store(p, id, &current).await
 }
@@ -1136,13 +1097,14 @@ fn field_name(text: &str) -> bool {
 
 #[derive(Clone, Copy)]
 pub enum Target {
+    Collections,
     Records,
     Users,
-    /// Any non-system auth collection, with native validation (administer_app only).
+    /// Any non-system auth collection, with native validation (host only).
     Accounts,
     AccountCollections,
     Settings,
-    /// D69: the app's native PocketBase superusers (Administer this app only).
+    /// D69: the app's native PocketBase superusers (host only).
     Superusers,
 }
 
@@ -1156,6 +1118,7 @@ pub async fn handle(
     let id = params.get("id").ok_or_else(ApiError::app_not_found)?;
     let method = req.method().clone();
     let operation = match (target, &method) {
+        (Target::Collections, _) => "collections.list",
         (Target::Records, &Method::GET) => "records.read",
         (Target::Records, _) => "records.write",
         (Target::Users, &Method::GET) => "users.read",
@@ -1223,7 +1186,7 @@ async fn execute(
     detail: &mut Option<Value>,
 ) -> Result<Response, ApiError> {
     let method = req.method().clone();
-    let record_target = matches!(target, Target::Records);
+    let record_target = matches!(target, Target::Records | Target::Collections);
     if method == Method::HEAD {
         return Err(ApiError::new(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -1282,33 +1245,32 @@ async fn execute(
                 .get("collection")
                 .filter(|name| identifier(name))
                 .ok_or_else(ApiError::forbidden_scope)?;
-            let fields = enrolled
-                .policy
-                .as_ref()
-                .ok_or_else(ApiError::forbidden_scope)?
-                .collections
-                .get(name)
-                .ok_or_else(ApiError::forbidden_scope)?;
-            Some((name.as_str(), Some(fields)))
+            Some(name.as_str())
         }
-        Target::Users => Some((USERS, None)),
-        Target::Accounts => Some((
+        Target::Users => Some(USERS),
+        Target::Accounts => Some(
             params
                 .get("collection")
                 .filter(|name| identifier(name))
                 .ok_or_else(ApiError::forbidden_scope)?
                 .as_str(),
-            None,
-        )),
-        Target::Settings | Target::Superusers | Target::AccountCollections => None,
+        ),
+        Target::Collections
+        | Target::Settings
+        | Target::Superusers
+        | Target::AccountCollections => None,
     };
     let lease = if matches!(
         target,
-        Target::Records | Target::Superusers | Target::Accounts | Target::AccountCollections
+        Target::Records
+            | Target::Collections
+            | Target::Superusers
+            | Target::Accounts
+            | Target::AccountCollections
     ) {
         // An operator's explicit Stop is a hold, not ordinary idle sleep. Delegated
         // record calls may wake an idle on-demand worker, but must respect that hold.
-        if matches!(target, Target::Records)
+        if matches!(target, Target::Records | Target::Collections)
             && rt
                 .manually_stopped
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -1338,10 +1300,6 @@ async fn execute(
                 })?,
         )
     } else {
-        enrolled
-            .policy
-            .as_ref()
-            .ok_or_else(ApiError::forbidden_scope)?;
         None
     };
     // The worker lock is held only to bind this operation to one live generation of the
@@ -1370,8 +1328,8 @@ async fn execute(
     };
     let identity = &enrolled.identity;
     let token = sign_in(&native, &rt, identity, record_target).await?;
-    if matches!(target, Target::AccountCollections) {
-        return account_collections(&native, &token).await;
+    if matches!(target, Target::Collections | Target::AccountCollections) {
+        return collections(&native, &token, record_target).await;
     }
     if matches!(target, Target::Superusers) {
         return superusers(
@@ -1386,7 +1344,7 @@ async fn execute(
         )
         .await;
     }
-    if let Some((collection, fields)) = collection {
+    if let Some(collection) = collection {
         let schema_path = format!("/api/collections/{collection}");
         let schema = if record_target {
             native
@@ -1398,7 +1356,7 @@ async fn execute(
                 .await?
         };
         let accounts = matches!(target, Target::Accounts);
-        let mut projection = collection_fields(collection, fields, &schema, accounts)?;
+        let mut projection = collection_fields(collection, &schema, record_target, accounts)?;
         if accounts && method == Method::GET {
             for field in schema["fields"].as_array().ok_or_else(failed)? {
                 if field["type"] == "autodate"
@@ -1424,7 +1382,7 @@ async fn execute(
                 validate_record(
                     input,
                     &projection,
-                    fields.is_none(),
+                    !record_target,
                     accounts,
                     method == Method::POST,
                 )?;
@@ -1752,20 +1710,20 @@ impl Native<'_> {
         if let Caller::App { key_id, .. } | Caller::Apps { key_id, .. } = self.caller {
             let key_id = key_id.clone();
             let app = self.app.to_string();
-            let key = self
-                .p
+            // The host can remove Data access without rotating the token or
+            // removing the app from the key during a multi-step native call.
+            self.p
                 .db
                 .run(move |c| {
-                    let key = db::key_by_id(c, &key_id)?;
-                    let scoped = match &key {
-                        Some(k) => db::key_app_permission(c, k, &app)?.is_some(),
-                        None => false,
-                    };
-                    Ok::<_, rusqlite::Error>(key.filter(|_| scoped))
+                    db::check_key_app_permission(
+                        c,
+                        &key_id,
+                        &app,
+                        crate::keys::AppPermission::DataAccess,
+                    )
                 })
                 .await?
-                .ok_or_else(|| key_error(db::KeyError::Invalid))?;
-            key.check_active().map_err(key_error)?;
+                .map_err(key_error)?;
         }
         if self.p.existing_runtime(self.app).is_none_or(|rt| {
             rt.generation.load(std::sync::atomic::Ordering::Acquire) != self.generation
@@ -1885,19 +1843,26 @@ impl Native<'_> {
     }
 }
 
-async fn account_collections(native: &Native<'_>, token: &str) -> Result<Response, ApiError> {
+async fn collections(
+    native: &Native<'_>,
+    token: &str,
+    records: bool,
+) -> Result<Response, ApiError> {
     let mut items = Vec::new();
+    let kind = if records { "base" } else { "auth" };
     for page in 1..=100 {
         let path = format!(
-            "/api/collections?filter=type%3D%27auth%27%26%26system%3Dfalse&perPage=25&page={page}&sort=id"
+            "/api/collections?filter=type%3D%27{kind}%27%26%26system%3Dfalse&perPage=25&page={page}&sort=id"
         );
-        let result = native.call(Method::GET, &path, Some(token), None).await?;
+        let result = native
+            .call_inner(Method::GET, &path, Some(token), None, records)
+            .await?;
         let schemas = result["items"].as_array().ok_or_else(failed)?;
         for schema in schemas {
             let Some(id) = schema["id"].as_str().filter(|id| identifier(id)) else {
                 continue;
             };
-            let allowed = collection_fields(id, None, schema, true)?;
+            let allowed = collection_fields(id, schema, records, !records)?;
             let mut fields = Vec::new();
             for field in schema["fields"].as_array().ok_or_else(failed)? {
                 let Some(name) = field["name"]
@@ -1924,11 +1889,11 @@ async fn account_collections(native: &Native<'_>, token: &str) -> Result<Respons
 
 fn collection_fields(
     collection: &str,
-    allowed: Option<&BTreeSet<String>>,
     schema: &Value,
+    records: bool,
     accounts: bool,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let expected_type = if allowed.is_some() { "base" } else { "auth" };
+    let expected_type = if records { "base" } else { "auth" };
     if schema["id"] != collection || schema["type"] != expected_type || schema["system"] != false {
         return Err(ApiError::forbidden_scope());
     }
@@ -1937,14 +1902,18 @@ fn collection_fields(
         Some("select") => field["maxSelect"] == 1,
         _ => false,
     };
-    if accounts {
+    if accounts || records {
         // Stock PocketBase validates the values; the gateway only bounds which
         // fields exist: the schema's visible, non-system scalar fields.
         let fields = schema["fields"].as_array().ok_or_else(failed)?;
-        let mut names: BTreeSet<String> = ["email", "verified", "emailVisibility"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let mut names: BTreeSet<String> = if records {
+            BTreeSet::new()
+        } else {
+            ["email", "verified", "emailVisibility"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
         for field in fields {
             if let Some(name) = field["name"].as_str()
                 && field["hidden"] == false
@@ -1957,25 +1926,10 @@ fn collection_fields(
         }
         return Ok(names);
     }
-    let Some(allowed) = allowed else {
-        return Ok(["email", "name", "verified"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect());
-    };
-    let fields = schema["fields"].as_array().ok_or_else(failed)?;
-    let valid = allowed.iter().all(|name| {
-        fields.iter().any(|field| {
-            field["name"] == name.as_str()
-                && field["hidden"] == false
-                && field["system"] == false
-                && scalar_type(field)
-        })
-    });
-    if !valid {
-        return Err(ApiError::forbidden_scope());
-    }
-    Ok(allowed.clone())
+    Ok(["email", "name", "verified"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
 }
 
 fn scalar(value: &Value) -> bool {

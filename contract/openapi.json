@@ -75,7 +75,7 @@
         ],
         "operationId": "getInfo",
         "summary": "Discovery and caller identity.",
-        "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry). An\napp key also gets `caller.effective_permissions` (D61): the five switches it\nactually holds, including the legacy Deploy bundle that `scope.permissions`\nomits, and with Administer this app expanded to every ordinary grant (D69). An\napp-set key gets `caller.effective_apps`, the same expansion for each of its apps.\n",
+        "description": "Anonymous callers get only product, versions and links: never\noperator config, secrets or app inventory. An authenticated caller\nadditionally gets `caller` (its own key ID, scope, app and expiry). An\napp key also gets `caller.effective_permissions` (D61): the three switches it\nactually holds, including the legacy Deploy bundle that `scope.permissions`\nomits. An\napp-set key gets `caller.effective_apps`, the same expansion for each of its apps.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -1146,7 +1146,7 @@
           "apps"
         ],
         "operationId": "listApps",
-        "summary": "List apps. App keys see only their own app.",
+        "summary": "List scoped apps independently of per-app grants.",
         "description": "Includes the latest sampled worker CPU and resident memory when available (D33).",
         "x-status": "implemented",
         "x-phase": 1,
@@ -1154,7 +1154,6 @@
           "host",
           "app"
         ],
-        "x-app-permission": "deploy",
         "parameters": [
           {
             "in": "header",
@@ -3385,14 +3384,12 @@
         ],
         "operationId": "getAppBackups",
         "summary": "This app's backups and the automatic policies that apply to it (D83).",
-        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. `policies` is read-only: the schedules that cover\nthis app (without their app lists) and whether and how many deploy backups\nare kept. Backup policy is configured only by host keys. An app key needs\nAdminister on the app.\n",
+        "description": "Reads platform state only; no archive is opened, so a running backup\ncannot stall the read. `policies` is read-only: the schedules that cover\nthis app (without their app lists) and whether and how many deploy backups\nare kept. Backup policy is configured only by host keys.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "Policies and the history (newest first, bounded).",
@@ -3420,15 +3417,13 @@
           "backups"
         ],
         "operationId": "createAppBackup",
-        "summary": "Take one archive of this app now (D80). Host, or an app key with Administer.",
+        "summary": "Take one archive of this app now (D80). Host only.",
         "description": "The manual trigger. Enters the app's exclusive `maintenance`, drains\nordinary requests for at most 5 s, stops the worker, writes and verifies\none archive and restores the prior run behaviour, exactly as a scheduled\nbackup does. The archive always holds the active release, app settings\nand optional notes. The variables part includes every ordinary and secret value.\nData includes unmodified pb_data and managed credentials if present.\nLocal ZIP is plaintext. Remote Restic captures the staged files directly (D106). Both parts default to true. An app\nanother operation holds is `409 operation_in_progress` and nothing is\ntouched; an app without an active release is `409 app_undeployed`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -3496,15 +3491,13 @@
           "backups"
         ],
         "operationId": "importAppBackup",
-        "summary": "Attach an uploaded archive of this app to its backups (D93). Host, or an app key with Administer.",
+        "summary": "Attach an uploaded archive of this app to its backups (D93). Host only.",
         "description": "Multipart with one `archive` part (`application/zip`), a v3 backup with this\napplication UUID or a legacy v2 ZIP with this application ID (D112). The archive is read in full and verified exactly like a\nstored one, then recorded as a backup of **this** app with the type its\nmetadata names and notes `Imported from <file name>`. Nothing is created,\nreplaced or restored: Restore (`POST /apps/{id}/restores`) applies it,\nand its normal confirmation and part choice apply. The archive must\nbelong to this app (`422 validation_failed` otherwise, naming the\narchive's own app: use `POST /imports` to create an app from it) and\ncarry a PocketBase runtime this image bundles (`422 incompatible_runtime`).\nImporting the same archive twice records two entries. An imported\nscheduled or deploy-type archive rotates with its type like any other.\nNo worker is touched and no operation lock is taken.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -3584,15 +3577,13 @@
           "backups"
         ],
         "operationId": "updateAppBackupNotes",
-        "summary": "Edit a backup's notes (D83). Host, or an app key with Administer.",
+        "summary": "Edit a backup's notes (D83). Host only.",
         "description": "Notes live in the platform database only; the archive is never rewritten.",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -3644,15 +3635,13 @@
           "backups"
         ],
         "operationId": "deleteAppBackup",
-        "summary": "Delete one archive of any type (D80). Host, or an app key with Administer.",
+        "summary": "Delete one archive of any type (D80). Host only.",
         "description": "Removes the local file or forgets the remote snapshot and removes the history row of the exact 64-character ID\nrecorded for **this** app, whatever its type. The app is not touched.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -3694,15 +3683,13 @@
           "backups"
         ],
         "operationId": "downloadAppBackup",
-        "summary": "Download one backup as a ZIP (D80). Host, or an app key with Administer.",
+        "summary": "Download one backup as a ZIP (D80). Host only.",
         "description": "Streams the stored ZIP or a temporary ZIP from the configured Restic repository. No worker is touched and no operation lock is\ntaken: an archive is a finished file. The ZIP is **not encrypted** and\ncan expose all app credentials including the settings key and secrets.\nProtect every copy. Legacy ZIPs remain downloadable until normal rotation\nor deletion. Only v2 imports as a new app or restores over this app.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "The archive.",
@@ -3744,15 +3731,13 @@
           "backups"
         ],
         "operationId": "restoreAppBackup",
-        "summary": "Restore one recorded backup of this app (D59, D80). Manual and confirmed; host, or an app key with Administer.",
+        "summary": "Restore one recorded backup of this app (D59, D80). Manual and confirmed; host only.",
         "description": "Requires the exact 64-character backup ID recorded for **this** app and\n`confirm: true`; another app's archive, a short ID, `latest` or a path is\nrefused. The app's exclusive operation and `maintenance` lifecycle are\ntaken, ordinary requests drain for at most 5 s, the worker is stopped and\nthe exact archive is extracted to a private staging directory and\nvalidated (metadata, per-file digests, a supported PocketBase version (D84),\n`pb_data/data.db` integrity, and the archived release hashing to the\nstored release row) before `pb_data` is swapped. The archive is\nself-contained (D81): when the app's release row or tree is missing or no\nlonger matches the recorded content hash, the release is rebuilt from the\nverified archive, published by rename and recorded, and `release_recovered`\nreports it; a rebuilt tree must still hash to the stored row when that row\nsurvives, and the publication is rolled back with the restore. `data` and `variables`\nchoose which of the archive's optional parts are restored (default: all\nit holds; asking for a part it lacks is 400). Configuration\nis always restored, subject to explicit security overrides.\nOmitting Data retains the current database and managed identity.\nOmitting Variables retains existing ordinary variables and secrets.\nThe original tree and saved database state allow rollback of every\nreplaced component on failure or interruption. Host keys and routing stay unchanged.\nD84: data and its runtime travel together. Restoring the data pins the\napp to the runtime the archive was captured with (the way back to an\nolder runtime); restoring without data onto a different runtime is\n`409 incompatible_runtime`.\n",
         "x-status": "implemented",
         "x-phase": 11,
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4123,72 +4108,6 @@
         }
       }
     },
-    "/api/v1/apps/{id}/pocketbase/policy": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/AppIdPath"
-        }
-      ],
-      "put": {
-        "operationId": "configurePocketBaseDelegation",
-        "description": "Bounded PocketBase administration on the management hostname (D42).",
-        "x-phase": 10,
-        "x-status": "implemented",
-        "x-scopes": [
-          "host"
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DelegationPolicy"
-              }
-            }
-          }
-        },
-        "responses": {
-          "204": {
-            "description": "Completed."
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "413": {
-            "$ref": "#/components/responses/TooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          },
-          "422": {
-            "$ref": "#/components/responses/Unprocessable"
-          },
-          "500": {
-            "$ref": "#/components/responses/Internal"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          }
-        }
-      }
-    },
     "/api/v1/apps/{id}/pocketbase/identity/rotate": {
       "parameters": [
         {
@@ -4245,6 +4164,96 @@
         }
       }
     },
+    "/api/v1/apps/{id}/pocketbase/collections": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppIdPath"
+        }
+      ],
+      "get": {
+        "operationId": "listDataCollections",
+        "description": "D127. Discover ordinary base collection IDs, names and supported visible scalar fields.",
+        "x-phase": 10,
+        "x-status": "implemented",
+        "x-scopes": [
+          "host",
+          "app"
+        ],
+        "x-app-permission": "data_access",
+        "responses": {
+          "200": {
+            "description": "Collection metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "fields"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/apps/{id}/pocketbase/records/{collection}": {
       "parameters": [
         {
@@ -4254,7 +4263,7 @@
           "name": "collection",
           "in": "path",
           "required": true,
-          "description": "Exact native PocketBase base collection ID configured by the host.",
+          "description": "Exact native PocketBase base collection ID.",
           "schema": {
             "type": "string",
             "pattern": "^[a-z0-9_]{1,64}$"
@@ -4263,14 +4272,14 @@
       ],
       "get": {
         "operationId": "listDelegatedRecords",
-        "description": "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
+        "description": "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
           "host",
           "app"
         ],
-        "x-app-permission": "read_records",
+        "x-app-permission": "data_access",
         "parameters": [
           {
             "name": "page",
@@ -4328,14 +4337,14 @@
       },
       "post": {
         "operationId": "createDelegatedRecord",
-        "description": "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
+        "description": "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
           "host",
           "app"
         ],
-        "x-app-permission": "edit_records",
+        "x-app-permission": "data_access",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4397,7 +4406,7 @@
           "name": "collection",
           "in": "path",
           "required": true,
-          "description": "Exact native PocketBase base collection ID configured by the host.",
+          "description": "Exact native PocketBase base collection ID.",
           "schema": {
             "type": "string",
             "pattern": "^[a-z0-9_]{1,64}$"
@@ -4415,14 +4424,14 @@
       ],
       "get": {
         "operationId": "getDelegatedRecord",
-        "description": "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
+        "description": "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
           "host",
           "app"
         ],
-        "x-app-permission": "read_records",
+        "x-app-permission": "data_access",
         "responses": {
           "200": {
             "description": "Projected PocketBase response.",
@@ -4468,14 +4477,14 @@
       },
       "patch": {
         "operationId": "editDelegatedRecord",
-        "description": "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
+        "description": "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
           "host",
           "app"
         ],
-        "x-app-permission": "edit_records",
+        "x-app-permission": "data_access",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4529,14 +4538,14 @@
       },
       "delete": {
         "operationId": "deleteDelegatedRecord",
-        "description": "D42: authorized record calls check the configured collection policy before waking an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
+        "description": "D127: Data access bypasses app rules for ordinary base collections. Calls may wake an idle on-demand app through the normal request path; an explicit Stop is respected and the normal idle timeout applies.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
           "host",
           "app"
         ],
-        "x-app-permission": "edit_records",
+        "x-app-permission": "data_access",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4591,10 +4600,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "manage_users",
         "parameters": [
           {
             "name": "page",
@@ -4656,10 +4663,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "manage_users",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4733,10 +4738,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "manage_users",
         "responses": {
           "200": {
             "description": "Projected PocketBase response.",
@@ -4786,10 +4789,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "manage_users",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4847,10 +4848,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "manage_users",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -4905,10 +4904,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "Projected PocketBase response.",
@@ -4970,14 +4967,12 @@
       ],
       "get": {
         "operationId": "listDelegatedAccounts",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
+        "description": "Native-validated account administration of a non-system auth collection; host only (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "name": "page",
@@ -5035,14 +5030,12 @@
       },
       "post": {
         "operationId": "createDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
+        "description": "Native-validated account administration of a non-system auth collection; host only (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5121,14 +5114,12 @@
       ],
       "get": {
         "operationId": "getDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
+        "description": "Native-validated account administration of a non-system auth collection; host only (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "Projected PocketBase response.",
@@ -5174,14 +5165,12 @@
       },
       "patch": {
         "operationId": "editDelegatedAccount",
-        "description": "Update editable fields (a new password resets the user's sign-in and ends their sessions) or send @revokeTokens=true alone to invalidate sessions; needs Administer this app (D46, D104).",
+        "description": "Update editable fields (a new password resets the user's sign-in and ends their sessions) or send @revokeTokens=true alone to invalidate sessions; host only (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5235,14 +5224,12 @@
       },
       "delete": {
         "operationId": "deleteDelegatedAccount",
-        "description": "Native-validated account administration of a non-system auth collection; needs Administer this app (D46, D104).",
+        "description": "Native-validated account administration of a non-system auth collection; host only (D46, D104).",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5293,14 +5280,12 @@
       ],
       "get": {
         "operationId": "listPocketbaseSuperusers",
-        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
+        "description": "Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "name": "page",
@@ -5358,14 +5343,12 @@
       },
       "post": {
         "operationId": "createPocketbaseSuperuser",
-        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
+        "description": "Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5442,14 +5425,12 @@
       ],
       "get": {
         "operationId": "getPocketbaseSuperuser",
-        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
+        "description": "Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "Native account metadata.",
@@ -5495,14 +5476,12 @@
       },
       "patch": {
         "operationId": "editPocketbaseSuperuser",
-        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
+        "description": "Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5556,14 +5535,12 @@
       },
       "delete": {
         "operationId": "deletePocketbaseSuperuser",
-        "description": "Native PocketBase superusers (D69). Host or Administer App only. Wakes a sleeping app independently of the public admin UI and collection policy. The managed account is read-only and its email reserved. No credentials are returned.",
+        "description": "Native PocketBase superusers (D69). Host only. Wakes a sleeping app independently of the public admin UI. The managed account is read-only and its email reserved. No credentials are returned.",
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -5618,10 +5595,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "responses": {
           "200": {
             "description": "Projected PocketBase response.",
@@ -5671,10 +5646,8 @@
         "x-phase": 10,
         "x-status": "implemented",
         "x-scopes": [
-          "host",
-          "app"
+          "host"
         ],
-        "x-app-permission": "administer_app",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfToken"
@@ -7086,7 +7059,7 @@
         }
       },
       "AppKeyPermissions": {
-        "description": "Explicit app-only switches. An omitted permissions object keeps the legacy Deploy bundle, which is exactly `upload_releases` and `deploy` on and the other four switches off (D61, D85). `upload_releases` uploads immutable release bundles without running them; only `deploy` activates, replaces or deletes a release, and either switch reads the release views (D85). `administer_app` is the full grant for that one app (D69): it holds every other switch there, plus app settings, custom accounts and native superuser management, and never host access, key management or app creation or deletion. The other four switches never imply it.",
+        "description": "D127. Omitted permissions grant upload_releases and deploy. Explicit switches default off. Data access allows reading, creating, changing and deleting records across current and future ordinary base collections, bypassing app rules.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -7098,45 +7071,9 @@
             "type": "boolean",
             "default": false
           },
-          "read_records": {
+          "data_access": {
             "type": "boolean",
             "default": false
-          },
-          "edit_records": {
-            "type": "boolean",
-            "default": false
-          },
-          "manage_users": {
-            "type": "boolean",
-            "default": false
-          },
-          "administer_app": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
-      "DelegationPolicy": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "collections"
-        ],
-        "properties": {
-          "collections": {
-            "type": "object",
-            "maxProperties": 32,
-            "description": "PocketBase base collection IDs mapped to explicitly approved scalar field names.",
-            "additionalProperties": {
-              "type": "array",
-              "minItems": 1,
-              "maxItems": 32,
-              "uniqueItems": true,
-              "items": {
-                "type": "string",
-                "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
-              }
-            }
           }
         }
       },
@@ -7693,11 +7630,11 @@
                 "$ref": "#/components/schemas/KeyScope"
               },
               "effective_permissions": {
-                "description": "Only for a single-app key (D61): its resolved switches, with Administer this app expanded to every ordinary grant (D69). A key issued without `permissions` (the legacy Deploy bundle) reports `deploy: true` and the rest false; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field.",
+                "description": "Only for a single-app key (D61): its resolved switches. A key issued without `permissions` (the legacy Deploy bundle) reports both upload and deploy enabled; an explicit object is echoed as issued. Host keys hold everything and app-set keys list each app's switches in `scope.apps`, so neither carries this field.",
                 "$ref": "#/components/schemas/AppKeyPermissions"
               },
               "effective_apps": {
-                "description": "Only for an app-set key (D69): one entry per app in its set, with the switches it holds there after Administer this app is expanded to every ordinary grant. `scope.apps` keeps the switches exactly as issued.",
+                "description": "Only for an app-set key (D69): one entry per app in its set, with the switches it holds there. `scope.apps` keeps the switches exactly as issued.",
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/KeyAppScope"

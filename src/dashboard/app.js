@@ -1498,15 +1498,6 @@
 
   /* ---------- App detail ---------- */
 
-  function canManageSuperusers(id) {
-    var caller = state.caller || {};
-    return isHostCaller() ||
-      (caller.scope && caller.scope.app === id && caller.effective_permissions && caller.effective_permissions.administer_app) ||
-      (caller.effective_apps || []).some(function (entry) {
-        return entry.app === id && entry.permissions.administer_app;
-      });
-  }
-
   function renderSuperusersTab(app, slot) {
     slot.classList.add("stack", "users-tab");
     if (managedAccessOff(app)) {
@@ -2019,7 +2010,7 @@
     }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });
-    var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || canManageSuperusers(app.id); });
+    var visibleTabs = APP_TABS.filter(function (tab) { return tab.id !== "superusers" || isHostCaller(); });
     visibleTabs.forEach(function (tab) {
       var active = tab.id === requestedTab;
       var link = el("a", { href: tabHref(app.id, tab.id) }, tab.label);
@@ -5252,29 +5243,16 @@
   var KEY_PERMISSION_LABELS = [
     ["upload_releases", "upload"],
     ["deploy", "deploy"],
-    ["read_records", "db read"],
-    ["edit_records", "db edit"],
-    ["manage_users", "users"],
-    ["administer_app", "administer"],
+    ["data_access", "data access"],
   ];
 
-  /* D69: the wizard's columns, one per switch. Administer App is the full grant for one app
-     and its label says so, including the native superuser accounts. Each column carries
-     `help`: the heading's tooltip and the checkbox's accessible description, so the wizard
-     needs no paragraph of explanation beneath the grid. */
   var KEY_PERMISSION_COLUMNS = [
-    { key: "upload_releases", name: "Upload Releases", head: "Upload Releases",
-      help: "Upload release bundles without running them; a release goes live only when someone with Deploy deploys it" },
-    { key: "deploy", name: "Deploy", head: "Deploy",
-      help: "Deploy and activate releases, start/stop/restart, variables and logs" },
-    { key: "read_records", name: "DB Read", head: "DB Read",
-      help: "Read the app's PocketBase records" },
-    { key: "edit_records", name: "DB Edit", head: "DB Edit",
-      help: "Create, change and delete the app's PocketBase records (includes DB Read)" },
-    { key: "manage_users", name: "Users", head: "Users",
-      help: "Create, change and delete the app's PocketBase user records" },
-    { key: "administer_app", name: "Administer App", head: "Administer App",
-      help: "Everything here: the other five, app settings, custom accounts and native PocketBase superusers" },
+    { key: "upload_releases", name: "Upload code", head: "Upload code",
+      help: "Stage release bundles without running them" },
+    { key: "deploy", name: "Deploy & manage", head: "Deploy & manage",
+      help: "Activate, roll back or delete releases, control app availability, change variables and secrets, read and clear logs and manage external domains" },
+    { key: "data_access", name: "Data access", head: "Data access",
+      help: "Read, create, update and delete records in current and future ordinary collections. Bypasses app rules. Excludes auth and system collections." },
   ];
 
   function permissionSummary(permissions) {
@@ -5662,7 +5640,7 @@
     function wizardTitle() {
       return editing ? "Edit key settings" : keyType === "host" ? "New Host Admin Key" : "New key";
     }
-    // D60: the explicit set. Each app is a row with the five app permissions beside it and
+    // D60: the explicit set. Each app is a row with the three app permissions beside it and
     // no separate include checkbox: an app is in the set exactly when at least one of its
     // switches is on, since inclusion and permission are then one decision. Nothing is
     // selected by default and no app is implied later, so the operator names exactly what
@@ -5676,39 +5654,9 @@
         permissions[col.key] = box;
         return el("label", { class: "perm-cell" }, box, el("span", { class: "perm-text" }, col.name));
       });
-      // Interface-only linking: Administer App selects the five ordinary grants, clearing any
-      // ordinary grant clears Administer App, DB Edit needs DB Read and clearing DB Read
-      // clears DB Edit. Selecting all five by hand never selects Administer App; the API
-      // stores exactly what is sent.
-      function link(changed) {
-        var p = permissions;
-        if (changed === "administer_app") {
-          if (p.administer_app.checked) {
-            ["upload_releases", "deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { p[k].checked = true; });
-          }
-          return;
-        }
-        if (changed === "edit_records" && p.edit_records.checked) p.read_records.checked = true;
-        if (changed === "read_records" && !p.read_records.checked) p.edit_records.checked = false;
-        // Clearing any ordinary grant means the row is no longer Administer App.
-        if (!p[changed].checked) p.administer_app.checked = false;
-      }
-      Object.keys(permissions).forEach(function (key) {
-        permissions[key].addEventListener("change", function () { link(key); });
-      });
-      // Load a stored grant set. Administer App holds every ordinary grant, so it shows them
-      // checked; saving then states the same effective grants.
       function setPermissions(perms) {
         perms = perms || {};
         Object.keys(permissions).forEach(function (key) { permissions[key].checked = !!perms[key]; });
-        if (perms.administer_app) {
-          ["upload_releases", "deploy", "read_records", "edit_records", "manage_users"].forEach(function (k) { permissions[k].checked = true; });
-        }
-      }
-      // Every app gets the full grant when an operator creates it from this wizard, so the
-      // new key can drive the app it just made; the operator can untick before Create.
-      function setAll() {
-        Object.keys(permissions).forEach(function (key) { permissions[key].checked = true; });
       }
       function included() {
         return Object.keys(permissions).some(function (key) { return permissions[key].checked; });
@@ -5716,7 +5664,7 @@
       var row = el("div", { class: "perm-row" },
         el("span", { class: "perm-app mono" }, opt.value),
         cells);
-      return { app: opt.value, permissions: permissions, row: row, setPermissions: setPermissions, setAll: setAll, included: included };
+      return { app: opt.value, permissions: permissions, row: row, setPermissions: setPermissions, included: included };
     }
     var appScopeRows = appOptions.map(function (opt) { return makeAppRow(opt); });
     var permHead = el("div", { class: "perm-row perm-head", "aria-hidden": "true" },
@@ -5751,6 +5699,7 @@
     var appsWrap = el("div", { class: "stack" },
       el("strong", null, "Which existing apps can it reach?"),
       appRowsStack,
+      el("small", { class: "muted" }, "Data access bypasses app rules and includes deletion in current and future ordinary collections. Deployed code can access its own database even when off."),
       el("div", { class: "row" }, newAppBtn));
     if (editing) {
       nameInput.value = editing.name || "";
@@ -5837,10 +5786,10 @@
         if (!dialog.isConnected) return;
         inlineCreated = true;
         appOptions.push({ value: app.id, label: app.id });
-        // A new app arrives with the full grant, so the key can drive the app it just made;
+        // A new app starts with upload and deploy, so the key can drive the app it just made;
         // the operator can untick anything before Create.
         var row = makeAppRow({ value: app.id, label: app.id });
-        row.setAll();
+        row.setPermissions({ upload_releases: true, deploy: true });
         appScopeRows.push(row);
         appRowsStack.appendChild(row.row);
         appsEmpty.hidden = true;

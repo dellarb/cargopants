@@ -262,7 +262,7 @@ async fn scoped_creating_keys_choose_a_runtime_but_never_upgrade_one() {
     let (s, e) = create(&h, key, json!({"id": "agent2", "pocketbase": "0.1.0"})).await;
     assert_eq!(e["error"]["code"], "unsupported_runtime", "{s} {e}");
 
-    // Upgrading is host-only: neither the creating key nor an Administer key reaches it.
+    // Upgrading is host-only: neither the creating key nor a key with all three grants reaches it.
     let (s, a) = h
         .send(
             "POST",
@@ -270,7 +270,7 @@ async fn scoped_creating_keys_choose_a_runtime_but_never_upgrade_one() {
             "/api/v1/keys",
             BOOTSTRAP,
             json!({"name": "admin", "scope": {"type": "apps",
-                   "apps": [{"app": "agent", "permissions": {"administer_app": true}}]}}),
+                   "apps": [{"app": "agent", "permissions": {"deploy":true,"upload_releases":true,"data_access":true}}]}}),
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{a}");

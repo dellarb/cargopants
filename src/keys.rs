@@ -87,10 +87,7 @@ pub enum AppPermission {
     /// D85: upload immutable release bundles; never runs them.
     UploadReleases = 64,
     Deploy = 1,
-    ReadRecords = 2,
-    EditRecords = 4,
-    ManageUsers = 8,
-    AdministerApp = 16,
+    DataAccess = 2,
 }
 
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
@@ -98,10 +95,7 @@ pub enum AppPermission {
 pub struct AppPermissions {
     upload_releases: bool,
     deploy: bool,
-    read_records: bool,
-    edit_records: bool,
-    manage_users: bool,
-    administer_app: bool,
+    data_access: bool,
 }
 
 impl AppPermissions {
@@ -115,27 +109,7 @@ impl AppPermissions {
     pub fn bits(self) -> u8 {
         u8::from(self.upload_releases) << 6
             | u8::from(self.deploy)
-            | u8::from(self.read_records) << 1
-            | u8::from(self.edit_records) << 2
-            | u8::from(self.manage_users) << 3
-            | u8::from(self.administer_app) << 4
-    }
-
-    /// D69: Administer this app is the full per-app grant. It holds every ordinary grant on
-    /// the app, so enforcement and discovery both read this expansion; the stored bits stay
-    /// exactly what the issuer chose, and the other four switches never imply Administer.
-    pub fn effective_bits(bits: u8) -> u8 {
-        const ALL: u8 = AppPermission::UploadReleases as u8
-            | AppPermission::Deploy as u8
-            | AppPermission::ReadRecords as u8
-            | AppPermission::EditRecords as u8
-            | AppPermission::ManageUsers as u8
-            | AppPermission::AdministerApp as u8;
-        if bits & AppPermission::AdministerApp as u8 != 0 {
-            bits | ALL
-        } else {
-            bits
-        }
+            | u8::from(self.data_access) << 1
     }
 
     pub fn from_bits(bits: u8) -> Self {
@@ -143,10 +117,7 @@ impl AppPermissions {
         Self {
             upload_releases: bits & UploadReleases as u8 != 0,
             deploy: bits & Deploy as u8 != 0,
-            read_records: bits & ReadRecords as u8 != 0,
-            edit_records: bits & EditRecords as u8 != 0,
-            manage_users: bits & ManageUsers as u8 != 0,
-            administer_app: bits & AdministerApp as u8 != 0,
+            data_access: bits & DataAccess as u8 != 0,
         }
     }
 }

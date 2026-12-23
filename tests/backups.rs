@@ -292,10 +292,10 @@ fn trusted_variable(c: &rusqlite::Connection, app: &str, name: &str) -> Option<S
     .flatten()
 }
 
-async fn admin_key(h: &Harness, apps: &[&str]) -> String {
+async fn all_grants_key(h: &Harness, apps: &[&str]) -> String {
     let scoped: Vec<Value> = apps
         .iter()
-        .map(|a| json!({"app": a, "permissions": {"administer_app": true}}))
+        .map(|a| json!({"app": a, "permissions": {"deploy":true,"upload_releases":true,"data_access":true}}))
         .collect();
     let (s, b) = h
         .send(
@@ -496,7 +496,7 @@ async fn policy_defaults_validation_and_host_only_configuration() {
 }
 
 #[tokio::test]
-async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
+async fn only_hosts_see_applicable_policies_and_manage_app_backups() {
     let h = Harness::new().await;
     deployed(&h, "alpha", "1", "a").await;
     deployed(&h, "beta", "1", "b").await;
@@ -515,8 +515,7 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
     .await;
     assert_eq!(s, StatusCode::OK);
 
-    // A key without Administer cannot even read; one with it reads the applicable policies
-    // (never another app's name) and cannot change any of them.
+    // Only the host can view applicable backup policies.
     let deploy_only = h.app_key("alpha").await;
     let (s, _) = h
         .get(
@@ -526,12 +525,12 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let key = admin_key(&h, &["alpha"]).await;
+    let key = all_grants_key(&h, &["alpha"]).await;
     let (s, v) = h
         .get(
             "/api/v1/apps/{id}/backups",
             "/api/v1/apps/alpha/backups",
-            Some(&key),
+            Some(BOOTSTRAP),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -554,11 +553,7 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
             Some(&key),
         )
         .await;
-    assert_eq!(
-        s,
-        StatusCode::NOT_FOUND,
-        "an app outside the key looks missing"
-    );
+    assert_eq!(s, StatusCode::FORBIDDEN, "backups are host only");
     for (method, template, path, body) in [
         (
             "GET",
@@ -650,7 +645,8 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
         2
     );
 
-    // Full Administer on the app: create with notes, edit the notes, download, delete.
+    let app_key = key;
+    let key = BOOTSTRAP.to_owned();
     let (s, made) = h
         .send(
             "POST",
@@ -731,17 +727,16 @@ async fn app_keys_see_only_applicable_policies_and_manage_their_own_backups() {
     assert_eq!((s, e["notes"].clone()), (StatusCode::OK, Value::Null));
     let (s, _, _) = bytes(&h, "GET", &format!("{one}/download"), &key, None).await;
     assert_eq!(s, StatusCode::OK);
-    // Another app's backups are not reachable with this key.
     let (s, _) = h
         .send(
             "POST",
             "/api/v1/apps/{id}/backups",
             "/api/v1/apps/beta/backups",
-            &key,
+            &app_key,
             json!({}),
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _, _) = bytes(&h, "DELETE", &one, &key, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert!(archives(&h, "alpha", "manual").is_empty());

@@ -312,8 +312,6 @@ class Runtimes(unittest.TestCase):
                     s, _, b = gw.host(host, path="/api/collections/notes/records")
                     collection = b["items"][0]["collectionId"]
                     prefix = f"/api/v1/apps/{app}/pocketbase"
-                    s, _, b = gw.api("PUT", prefix + "/policy", {"collections": {collection: ["title"]}})
-                    self.assertEqual(s, 204, (version, b))
                     s, _, b = gw.api("POST", prefix + "/identity/rotate", {})
                     self.assertEqual(s, 204, (version, b))
                     self.assertEqual(self.worker(gw, app)[1], str(runtime(version)))

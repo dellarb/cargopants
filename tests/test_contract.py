@@ -118,7 +118,7 @@ class RealFilesPass(unittest.TestCase):
                      ("GET", "/api/v1/backup-schedules/preview"),
                      ("GET", "/api/v1/backup-deploy"), ("PATCH", "/api/v1/backup-deploy"),
                      ("POST", "/api/v1/apps/{id}/superusers"),
-                     ("PUT", "/api/v1/apps/{id}/pocketbase/policy"), ("PATCH", "/api/v1/host/settings")]
+                     ("POST", "/api/v1/apps/{id}/pocketbase/identity/rotate"), ("PATCH", "/api/v1/host/settings")]
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in host_only:
             self.assertNotIn("app", ops[key]["x-scopes"], key)
@@ -134,8 +134,7 @@ class RealFilesPass(unittest.TestCase):
             self.assertNotIn("x-app-capability", ops[key], key)
         self.assertIn("D92", ops[("DELETE", "/api/v1/apps/{id}/hostnames/{hostname}")]["description"])
 
-    def test_an_apps_own_backups_need_administer_and_import_needs_the_create_duty(self):
-        # D83: no new permission; Administer (D69) covers every backup operation of the app.
+    def test_an_apps_own_backups_need_host_and_import_needs_the_create_duty(self):
         ops = {(m, p): op for m, p, op, _ in cc.operations(SPEC)}
         for key in [("GET", "/api/v1/apps/{id}/backups"), ("POST", "/api/v1/apps/{id}/backups"),
                     ("POST", "/api/v1/apps/{id}/backups/import"),
@@ -143,8 +142,8 @@ class RealFilesPass(unittest.TestCase):
                     ("GET", "/api/v1/apps/{id}/backups/{backup}/download"),
                     ("DELETE", "/api/v1/apps/{id}/backups/{backup}"),
                     ("POST", "/api/v1/apps/{id}/restores")]:
-            self.assertEqual(ops[key]["x-scopes"], ["host", "app"], key)
-            self.assertEqual(ops[key]["x-app-permission"], "administer_app", key)
+            self.assertEqual(ops[key]["x-scopes"], ["host"], key)
+            self.assertNotIn("x-app-permission", ops[key])
         self.assertNotIn(("PATCH", "/api/v1/apps/{id}/backups"), ops)
         imp = ops[("POST", "/api/v1/imports")]
         self.assertEqual((imp["x-scopes"], imp["x-app-capability"]), (["host", "app"], "create_apps"))

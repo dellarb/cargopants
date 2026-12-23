@@ -28,7 +28,7 @@ This is the one statement of what the platform assumes and promises. The
 | Configured management key | `MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
 | Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
 | App data | `apps/<id>/pb_data` |
-| App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key, or an app key with Administer on that app, can download or delete them |
+| App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key can download or delete them |
 | Release code | `apps/<id>/releases/<version>` (immutable) |
 
 ## Actors
@@ -37,7 +37,7 @@ This is the one statement of what the platform assumes and promises. The
 | --- | --- | --- |
 | Anonymous internet client | reach app hostnames; discovery on the management host | reach management operations, app inventory or config |
 | App end user | use the app via native PocketBase auth | reach `/_/` or the superuser APIs unless the app's policy allows their address (D29) |
-| App key holder (agent) | manage releases, activation, ordinary variables, logs of the apps its key names (one app, or an explicit set with per-app permissions, D60). A key with only Upload Releases (D85) can store a release but never run, activate, replace or delete one | touch an app outside its scope, `PLATFORM_*`, keys, hostnames, export; delete or create apps unless an app-set key was issued that duty (D64). With Administer this app (D69) it also manages that app's native superusers, which outlive the key (see D69) |
+| App key holder (agent) | Stage releases, deploy and manage availability, variables, logs and external names, or use Data access for ordinary records according to independent app grants. Data access bypasses app rules and includes future collections. Deployed code has database access (D127). | Manage accounts, settings, backups, host keys or other apps through management routes. Create and delete require separate app-set duties (D64). |
 | Host key holder (operator, admin agent) | everything through the API | read secret values or other keys' tokens |
 | App code (hooks, migrations) in a worker | its own `pb_data`, tmp, read its release | other apps' files, `platform.db`, the key file, management API, other workers' signals |
 | Someone with the whole `./data` mount | everything | — (out of scope, documented) |
@@ -107,7 +107,7 @@ than trusting archive directory entries.
 - **Only the platform user can read them.** Archives are created `0600` inside
   `0700` directories owned by the runtime user. Workers run as their own
   identity with no capabilities, so an app cannot read another app's archive,
-  its own archive, or the backup directory. Only host authority, or an app key holding Administer on that app (D69, D83), can download it.
+  its own archive, or the backup directory. Only host authority can download it.
 - **No new privileged component.** The ZIP is written by the gateway itself
   with the data access it already has; there is no backup daemon, tool
   running with extra capabilities, repository credential or remote backend.
@@ -282,8 +282,8 @@ opt-in duty of an app-set key, default off. Creation is capped by one atomic
 check that counts every app the key reaches, publishes the app and a
 Deploy-bundle grant (Deploy and Upload Releases, D85) in one transaction and re-checks the key (live, duty held,
 slot free) at that moment; deletion needs the duty, the app in scope and the
-usual exact confirmation. Hostnames, superuser provisioning, host settings, key
-issuance, backup policy and PocketBase delegation stay host-only (import needs the create duty; an app's own backups need Administer on it, D83).
+usual exact confirmation. Host-range names, superuser provisioning, host settings,
+key issuance and backups stay host-only. Import requires the create duty.
 - **Archive and migration paths held.** The hostile migration got the same
 permission and fork denials as hooks; a symlink/escape archive was refused
 `422 archive_invalid` and a compression-ratio bomb `413 payload_too_large`.

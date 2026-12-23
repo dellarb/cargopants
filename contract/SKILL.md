@@ -18,8 +18,7 @@ You have two things: a **management URL** and a **key** scoped to one app
 `Authorization: Bearer $KEY` on every request and never put it in a URL. Pick
 the path your key allows:
 
-- **Deploy to an existing app**: your key names the app and holds `deploy`
-  (or `administer_app`). Follow this path.
+- **Deploy to an existing app**: your key names the app and holds `deploy`. Follow this path.
 - **Create an app, then deploy**: your key holds the Create apps duty
   (`scope.app_management.create_apps` on an app-set key, D64). Start with this
   path: `POST /api/v1/apps` makes your own app (it gets the Deploy bundle) and
@@ -94,7 +93,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/gz
 
 A ZIP works the same way with `-H "Content-Type: application/zip" --data-binary
 @release.zip` (section 3). Uploading never touches the running app. The next
-step needs `deploy` (`administer_app` includes it); a key with only
+step needs `deploy`; a key with only
 `upload_releases` **stops here**: the release is stored as staged
 (`staged: true` in `GET /api/v1/apps/$APP/releases`) and someone with Deploy
 promotes it.
@@ -238,25 +237,20 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/info"
 set ordinary variables and secrets, and read/clear logs for the apps they
 name; with Deploy on an app they may also start, stop or restart it and manage
 that app's external custom hostnames (D92), never a name in the app base
-domain. They cannot issue keys, change `PLATFORM_*` settings, or change backup policy; import needs the create duty, and backups need Administer on the app.
+domain. They cannot issue keys, change `PLATFORM_*` settings, or change backup policy; import needs the create duty, and backups require a host.
 An app-set key issued with `scope.app_management` (D64) may also
 `POST /api/v1/apps` (`{"id": "..."}`, optionally `mode` and `pocketbase`, up to its `max_apps`, answering
 `409 app_limit_reached` when full) and `DELETE /api/v1/apps/{id}?confirm={id}`
 for an app in its set; read `caller.scope.app_management` before relying on it.
 The created app is yours with the Deploy bundle (Deploy and Upload Releases).
 
-An app key reports what it can do in `caller.effective_permissions` (D61): six
-booleans (`upload_releases`, `deploy`, `read_records`, `edit_records`, `manage_users`,
-`administer_app`); an app-set key gets the same per app in `caller.effective_apps`.
-In the dashboard `read_records` and `edit_records` are named DB Read and DB Edit.
+An app key reports what it can do in `caller.effective_permissions` (D127).
+App-set keys report each app in `caller.effective_apps`. Check `upload_releases`,
+`deploy` and `data_access` independently.
 `upload_releases` (D85) uploads release bundles and nothing else: it never runs one,
 and only `deploy` activates (promotes), replaces or deletes a release. Either of the
 two reads `GET /apps/{id}`, `/releases` and `/active`.
-`administer_app` (D69) is the full grant on that one app: it holds the other five,
-the settings and accounts routes, and the app's native superusers
-(`/pocketbase/superusers`: list, create, read, update, delete; `email` and
-write-only `password`; the managed identity is hidden). It never reaches the host,
-keys, or creating and deleting apps. Superusers you create outlive the key. A key issued without `scope.permissions` holds the **legacy
+A key issued without `scope.permissions` holds the **legacy
 Deploy bundle**, which is exactly `upload_releases: true` and `deploy: true` and
 the rest `false`: it can upload, deploy, set variables and read logs, and it cannot use any `/pocketbase/*`
 route (`403 forbidden_scope`). Read this before relying on a route; do not
@@ -269,13 +263,13 @@ records. So an app you ship that needs sign-in includes an auth collection
 with an open `createRule` and data rules such as `@request.auth.id != ''`.
 
 An app-set key (D60) is one token for several apps, each with its own subset
-of the five app permissions. Issue one with a host key:
+of the three app permissions. Issue one with a host key:
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"name":"release bot","scope":{"type":"apps","apps":[
         {"app":"notes","permissions":{"deploy":true}},
-        {"app":"blog","permissions":{"read_records":true}}]},"expires_at":null}' \
+        {"app":"blog","permissions":{"data_access":true}}]},"expires_at":null}' \
   "$API/api/v1/keys"
 ```
 
@@ -835,10 +829,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   type, schedule_id, notes, release, contents, size) plus the policies that apply to it,
   read-only. `PATCH /api/v1/apps/$APP/backups/$ID` with `{"notes": "…"}` edits the notes in
   the database only; the archive is never rewritten.
-- **Who.** Only host keys read or change schedules and the deploy policy. An app key with
-  Administer on an app (D69) manages that app's backups completely (create, download,
-  restore, edit notes, delete any type, read the applicable policies) and, with the create
-  duty (D64), imports as a new app. No other app key touches backups.
+- **Who.** Host keys manage backups and restores. Import as a new app requires Create apps.
 - **Restore.** `POST /api/v1/apps/$APP/restores` with the exact 64-hex `id`
   from the history and `"confirm": true`, optionally `"data"` and `"variables"` to
   choose which of the archive's parts are restored (default: all it holds). The archive
@@ -989,44 +980,15 @@ expose the plain-HTTP listener directly.
 
 ## Delegated PocketBase administration (D42)
 
-A host enrolls an enabled deployed app with
-`PUT /api/v1/apps/{id}/pocketbase/policy` and a JSON
-`{"collections":{"pbc_123":["title"]}}` body. Copy the exact native
-PocketBase base collection ID from its schema; the ID is not the collection
-name. Choose visible scalar fields. An empty collection map still permits the
-separate users and settings interfaces. Host-only
-`POST /api/v1/apps/{id}/pocketbase/identity/rotate` rotates the private
-identity. Neither route returns credentials.
-
-When issuing an app key, supply `scope.permissions` with the minimum
-required switches. The explicit object defaults every switch off.
-Omitting it preserves the legacy Deploy bundle. Use the `/pocketbase`
-management paths for records, ordinary users and app settings. Record list
-requests accept `page` only and record writes return 204.
-
-Example: configure one collection and issue a key with the two permissions
-needed for create, read and update. Set `COLLECTION_ID` to the exact native
-ID returned by PocketBase's collection schema API.
-
-```sh
-curl -sS -X PUT "$MGMT/api/v1/apps/$APP/pocketbase/policy" \
-  -H "Authorization: Bearer $HOST_KEY" -H 'Content-Type: application/json' \
-  -d '{"collections":{"'"$COLLECTION_ID"'":["title"]}}'
-RECORD_KEY=$(curl -sS -X POST "$MGMT/api/v1/keys" \
-  -H "Authorization: Bearer $HOST_KEY" -H 'Content-Type: application/json' \
-  -d '{"name":"record-smoke","scope":{"type":"app","app":"'"$APP"'","permissions":{"read_records":true,"edit_records":true}}}' | jq -r .token)
-RECORDS="$MGMT/api/v1/apps/$APP/pocketbase/records/$COLLECTION_ID"
-curl -sS -X POST "$RECORDS" -H "Authorization: Bearer $RECORD_KEY" \
-  -H 'Content-Type: application/json' -d '{"title":"delegated smoke"}' # 204
-RECORD_ID=$(curl -sS "$RECORDS" -H "Authorization: Bearer $RECORD_KEY" \
-  | jq -r '.items[] | select(.title == "delegated smoke") | .id' | head -1)
-curl -sS -X PATCH "$RECORDS/$RECORD_ID" -H "Authorization: Bearer $RECORD_KEY" \
-  -H 'Content-Type: application/json' -d '{"title":"delegated smoke updated"}' # 204
-```
-
-The read permission locates the record after create returns 204. Reads can be retried.
-If a write response is uncertain, read the record before retrying; writes are
-never retried by the gateway. Record reads and writes check the key and exact collection policy
+With managed access enabled, use a host or a trusted app key with `data_access: true`.
+GET `/api/v1/apps/{id}/pocketbase/collections` lists ordinary base collection IDs,
+names and supported visible scalar fields. Use an exact ID with
+`/api/v1/apps/{id}/pocketbase/records/{collection}` (GET with optional page or POST)
+or append `/{record}` (GET, PATCH or DELETE). Writes return 204. Deletion removes
+the whole record. Access bypasses app rules across current and future collections.
+Auth, system and view collections are excluded. Use host authority for accounts,
+settings and POST `/api/v1/apps/{id}/pocketbase/identity/rotate`.
+Record calls check the key
 before waking an idle on-demand app through the normal request path. The
 request lease keeps it active for the operation, then the normal idle timeout
 applies. Explicit Stop, disabled, undeployed and maintenance behavior is
@@ -1057,7 +1019,7 @@ existing encrypted data.
 
 ## Regular accounts (D104)
 
-Host or Administer this app can GET `/api/v1/apps/{id}/pocketbase/accounts`
+A host can GET `/api/v1/apps/{id}/pocketbase/accounts`
 for non-system auth collection IDs and editable fields. Append `/{collection}`
 to list or POST (email, password and required fields), then `/{record}`
 to GET, PATCH changed fields or DELETE permanently. A PATCH carrying

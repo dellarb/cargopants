@@ -458,6 +458,13 @@ const MIGRATIONS: &[&str] = &[
     WHEN OLD.app_uuid <> '' AND OLD.app_uuid <> NEW.app_uuid
     BEGIN SELECT RAISE(ABORT, 'immutable application UUID'); END;
     ",
+    // D127. Clear legacy data, user and admin bits before reusing bit 2.
+    // Preserve explicit upload/deploy and the single-app explicit-object marker.
+    "
+    UPDATE keys SET app_permissions = (app_permissions & 65) | 32
+      WHERE scope_type='app' AND (app_permissions & 30) != 0;
+    UPDATE key_app_scopes SET permissions = permissions & 65 WHERE (permissions & 30) != 0;
+    ",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -1058,7 +1065,7 @@ pub fn key_app_permission(
 }
 
 /// D85/D69: does this key, right now, hold `required` on this app, expanded the way route
-/// enforcement reads it (Administer App holds every ordinary grant) and from the addressed
+/// enforcement reads it and from the addressed
 /// app's own entry only (D60)? A key with no entry for the app is `Invalid` (indistinguishable
 /// from a missing app); an entry without the permission is `Forbidden`. Active-state is checked
 /// too, so in-flight operations recheck everything in one place.
@@ -1077,7 +1084,7 @@ pub fn check_key_app_permission(
     if let Err(e) = key.check_active() {
         return Ok(Err(e));
     }
-    if crate::keys::AppPermissions::effective_bits(bits) & required as u8 == 0 {
+    if bits & required as u8 == 0 {
         return Ok(Err(KeyError::Forbidden));
     }
     Ok(Ok(()))
@@ -4267,6 +4274,8 @@ mod tests {
             ("k_legacy0000000000", "app", Some("alpha"), 1),
             ("k_granular00000000", "app", Some("alpha"), 32 | 1 | 2),
             ("k_readonly00000000", "app", Some("alpha"), 32 | 2),
+            ("k_admin00000000000", "app", Some("alpha"), 32 | 16),
+            ("k_edit000000000000", "app", Some("alpha"), 32 | 4 | 8),
             ("k_apps000000000000", "apps", None, 0),
         ] {
             old.execute(
@@ -4291,10 +4300,12 @@ mod tests {
         let bits = |id: &str| key_by_id(&old, id).unwrap().unwrap().app_permissions;
         assert_eq!(bits("k_host000000000000"), 0);
         assert_eq!(bits("k_legacy0000000000"), 1 | 64);
-        assert_eq!(bits("k_granular00000000"), 32 | 1 | 2 | 64);
+        assert_eq!(bits("k_granular00000000"), 32 | 1 | 64);
+        assert_eq!(bits("k_admin00000000000"), 32);
+        assert_eq!(bits("k_edit000000000000"), 32);
         assert_eq!(
             bits("k_readonly00000000"),
-            32 | 2,
+            32,
             "a key without Deploy gains nothing"
         );
         let scopes = key_app_scopes(&old, "k_apps000000000000").unwrap();
@@ -4303,7 +4314,7 @@ mod tests {
                 .iter()
                 .map(|s| (s.app.as_str(), s.permissions))
                 .collect::<Vec<_>>(),
-            vec![("alpha", 1 | 64), ("bravo", 2 | 4)]
+            vec![("alpha", 1 | 64), ("bravo", 0)]
         );
         // The widened CHECKs accept the new bit and still refuse a bit that does not exist.
         old.execute(
@@ -4554,11 +4565,26 @@ mod tests {
             )
             .unwrap();
         }
+        migrate_step(&mut old, 11, MIGRATIONS[11]).unwrap();
+        assert_eq!(
+            old.query_row(
+                "SELECT app_permissions FROM keys WHERE id='k_single00000000a'",
+                [],
+                |row| row.get::<_, u8>(0),
+            )
+            .unwrap(),
+            32 | 1 | 8
+        );
+        assert_eq!(
+            key_app_scopes(&old, "k_apps000000000dd").unwrap()[0].permissions,
+            2
+        );
+        // D127 later removes every remaining data and user grant.
         migrate(&mut old).unwrap();
         let bits = |id: &str| key_by_id(&old, id).unwrap().unwrap().app_permissions;
         // D85: every Deploy grant gains Upload Releases (64); no other grant does.
-        assert_eq!(bits("k_single00000000a"), 32 | 1 | 8 | 64);
-        assert_eq!(bits("k_single00000000b"), 32 | 2 | 4);
+        assert_eq!(bits("k_single00000000a"), 32 | 1 | 64);
+        assert_eq!(bits("k_single00000000b"), 32);
         assert_eq!(bits("k_legacy00000000c"), 1 | 64);
         let scoped = |app: &str| -> u8 {
             old.query_row(
@@ -4568,7 +4594,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!((scoped("alpha"), scoped("bravo")), (2, 0));
+        assert_eq!((scoped("alpha"), scoped("bravo")), (0, 0));
     }
 
     #[test]

@@ -132,13 +132,12 @@ Known gaps:
   - **Host keys** provision and manage everything.
   - **App keys** are scoped to one app, or to one **explicit set of apps**
     with a separately chosen subset of the app permissions per app (D60). They
-    can manage releases, activation, app variables/secrets, status and logs on
-    the apps they name, and nothing else; an app outside the set is as
-    unreachable as a missing one, and no two apps' permissions combine. With
-    Deploy on an app they may also start, stop or restart that app (D64). They
-    can never change platform-admin settings, hostnames, backup policy or
-    PocketBase delegation; import needs the create duty, and an app's own
-    backups need Administer on it (D83). An app-set key issued with the optional
+    have three switches per app (D127). Upload code stages bundles. Deploy & manage
+    controls releases, availability, variables, logs and external custom hostnames.
+    Data access discovers ordinary collections and permits record CRUD across them,
+    bypassing app rules. Running code has database access independently.
+    Accounts, settings, backups and restores require a host. Import needs the create duty.
+    An app-set key issued with the optional
     app-management duties may create apps (capped, Deploy-bundle grant) or
     delete apps already in its set (D64); a single-app key never can.
   - Only host keys issue and revoke keys (D4).
@@ -197,7 +196,7 @@ GET    /api/v1/apps/{id}/logs
     admin signs in as the managed superuser (D119). The password never appears in argv, logs,
     responses or process metadata.
   - Native superusers can be managed later through the API: by host
-    callers, and by an app key holding Administer this app (D69), including
+    callers (D127), including
     a separate human login a host creates on its own authority (D71).
     The Users tab lists regular users below superusers (D104). It allows
     account creation, protects the managed account,

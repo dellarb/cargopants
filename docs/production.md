@@ -125,7 +125,13 @@ your own path if `PLATFORM_DATA_PATH` is not `./data`.
    From a checkout: `git pull`, `docker compose build`, `docker compose up -d --wait`.
 4. Check the dashboard and open each app.
 
-The first start updates the database; the current database schema is 26. An
+Before upgrading to schema 27, inventory keys using record, user or administrator permissions.
+The upgrade clears those grants on every app. Explicit upload, deploy and app-management
+duties remain. Regrant Data access only to trusted tools that may read and delete records
+across all ordinary collections, including future ones. Replace retired API flags with
+`data_access`. Use a host for accounts, settings and backups.
+
+The first start updates the database; the current database schema is 27. An
 older version refuses to start on it. Apps keep their PocketBase version. The
 new image must still include that version, or it stops before changing
 anything and names the apps.

@@ -79,11 +79,10 @@ impl Caller {
                 app: bound,
                 permissions,
                 ..
-            } if bound == app => Some(AppPermissions::effective_bits(*permissions)),
-            Caller::Apps { scopes, .. } => scopes
-                .iter()
-                .find(|s| s.app == app)
-                .map(|s| AppPermissions::effective_bits(s.permissions)),
+            } if bound == app => Some(*permissions),
+            Caller::Apps { scopes, .. } => {
+                scopes.iter().find(|s| s.app == app).map(|s| s.permissions)
+            }
             _ => None,
         }
     }
@@ -143,8 +142,8 @@ impl Routes {
         scopes: &'static [Scope],
         handler: MethodRouter,
     ) {
-        let permission =
-            (scopes.contains(&App) && path != INFO_PATH).then_some(AppPermission::Deploy);
+        let permission = (scopes.contains(&App) && path != INFO_PATH && path != "/api/v1/apps")
+            .then_some(AppPermission::Deploy);
         self.add_permission(
             method,
             path,
@@ -526,7 +525,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host, App],
         put(activate).with_state(p.clone()),
     );
-    // D83: backup policy is host-only; an app's own backups need Administer on that app.
+    // D127: all backup and restore operations require host authority.
     r.add(
         "GET",
         "/api/v1/backups",
@@ -642,15 +641,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
             post(crate::backup::restore).with_state(p.clone()),
         ),
     ] {
-        r.add_permission(
-            method,
-            path,
-            &[Host, App],
-            (Some(AppPermission::AdministerApp), None),
-            None,
-            false,
-            handler,
-        );
+        r.add(method, path, &[Host], handler);
     }
     r.add_capability(
         "POST",
@@ -685,185 +676,166 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     use crate::delegated;
     r.add(
-        "PUT",
-        "/api/v1/apps/{id}/pocketbase/policy",
-        &[Host],
-        put(delegated::configure).with_state(r.p.clone()),
-    );
-    r.add(
         "POST",
         "/api/v1/apps/{id}/pocketbase/identity/rotate",
         &[Host],
         post(delegated::rotate).with_state(r.p.clone()),
     );
-    for (method, path, permission, filter, target) in [
+    for (method, path, filter, target) in [
+        (
+            "GET",
+            "/api/v1/apps/{id}/pocketbase/collections",
+            axum::routing::MethodFilter::GET,
+            delegated::Target::Collections,
+        ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/records/{collection}",
-            AppPermission::ReadRecords,
             axum::routing::MethodFilter::GET,
             delegated::Target::Records,
         ),
         (
             "POST",
             "/api/v1/apps/{id}/pocketbase/records/{collection}",
-            AppPermission::EditRecords,
             axum::routing::MethodFilter::POST,
             delegated::Target::Records,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
-            AppPermission::ReadRecords,
             axum::routing::MethodFilter::GET,
             delegated::Target::Records,
         ),
         (
             "PATCH",
             "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
-            AppPermission::EditRecords,
             axum::routing::MethodFilter::PATCH,
             delegated::Target::Records,
         ),
         (
             "DELETE",
             "/api/v1/apps/{id}/pocketbase/records/{collection}/{record}",
-            AppPermission::EditRecords,
             axum::routing::MethodFilter::DELETE,
             delegated::Target::Records,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/users",
-            AppPermission::ManageUsers,
             axum::routing::MethodFilter::GET,
             delegated::Target::Users,
         ),
         (
             "POST",
             "/api/v1/apps/{id}/pocketbase/users",
-            AppPermission::ManageUsers,
             axum::routing::MethodFilter::POST,
             delegated::Target::Users,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/users/{record}",
-            AppPermission::ManageUsers,
             axum::routing::MethodFilter::GET,
             delegated::Target::Users,
         ),
         (
             "PATCH",
             "/api/v1/apps/{id}/pocketbase/users/{record}",
-            AppPermission::ManageUsers,
             axum::routing::MethodFilter::PATCH,
             delegated::Target::Users,
         ),
         (
             "DELETE",
             "/api/v1/apps/{id}/pocketbase/users/{record}",
-            AppPermission::ManageUsers,
             axum::routing::MethodFilter::DELETE,
             delegated::Target::Users,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/accounts",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::AccountCollections,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::Accounts,
         ),
         (
             "POST",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::POST,
             delegated::Target::Accounts,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::Accounts,
         ),
         (
             "PATCH",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::PATCH,
             delegated::Target::Accounts,
         ),
         (
             "DELETE",
             "/api/v1/apps/{id}/pocketbase/accounts/{collection}/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::DELETE,
             delegated::Target::Accounts,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/superusers",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::Superusers,
         ),
         (
             "POST",
             "/api/v1/apps/{id}/pocketbase/superusers",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::POST,
             delegated::Target::Superusers,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/superusers/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::Superusers,
         ),
         (
             "PATCH",
             "/api/v1/apps/{id}/pocketbase/superusers/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::PATCH,
             delegated::Target::Superusers,
         ),
         (
             "DELETE",
             "/api/v1/apps/{id}/pocketbase/superusers/{record}",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::DELETE,
             delegated::Target::Superusers,
         ),
         (
             "GET",
             "/api/v1/apps/{id}/pocketbase/settings",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::GET,
             delegated::Target::Settings,
         ),
         (
             "PATCH",
             "/api/v1/apps/{id}/pocketbase/settings",
-            AppPermission::AdministerApp,
             axum::routing::MethodFilter::PATCH,
             delegated::Target::Settings,
         ),
     ] {
+        let data = matches!(
+            target,
+            delegated::Target::Collections | delegated::Target::Records
+        );
         r.add_permission(
             method,
             path,
-            &[Host, App],
-            (Some(permission), None),
+            if data { &[Host, App] } else { &[Host] },
+            (data.then_some(AppPermission::DataAccess), None),
             None,
             false,
             axum::routing::on(filter, delegated::handle)
@@ -1273,9 +1245,8 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             v["caller"] = json!({"key_id": key_id, "scope": app_key_scope(&app, permissions), "expires_at": expires_at, "via": "bearer"});
             // D61: what this key may actually do, so a legacy key (which stores no
             // `scope.permissions`) can pre-flight without probing for 403s.
-            v["caller"]["effective_permissions"] = permissions_json(
-                AppPermissions::effective_bits(permissions) & !AppPermissions::GRANULAR,
-            );
+            v["caller"]["effective_permissions"] =
+                permissions_json(permissions & !AppPermissions::GRANULAR);
         }
         Caller::Apps {
             key_id,
@@ -1284,14 +1255,7 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
             expires_at,
         } => {
             v["caller"] = json!({"key_id": key_id, "scope": apps_key_scope(&scopes, &management), "expires_at": expires_at, "via": "bearer"});
-            // D69: each app's grants after Administer is expanded; `scope.apps` keeps the
-            // stored switches exactly as issued.
-            v["caller"]["effective_apps"] = json!(
-                scopes
-                    .iter()
-                    .map(|s| json!({"app": s.app, "permissions": permissions_json(AppPermissions::effective_bits(s.permissions))}))
-                    .collect::<Vec<_>>()
-            );
+            v["caller"]["effective_apps"] = v["caller"]["scope"]["apps"].clone();
         }
     }
     ok(v)

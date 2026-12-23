@@ -102,16 +102,16 @@ replaced later without recreating the key (D65, below). There are three
 scopes:
 
 - `{"type":"host"}` — everything. Keep the number of these small.
-- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle (`upload_releases` and `deploy` on, the other four switches off, D61, D85)
+- `{"type":"app","app":"notes"}` — one app, with the legacy deploy bundle (`upload_releases` and `deploy` on, data access off, D61, D85)
   unless `permissions` is given.
 - `{"type":"apps","apps":[...]}` — one explicit set of app IDs, each with its
-  own permissions object from the same six app permissions (Upload Releases, Deploy, DB Read, DB Edit, Manage Users, Administer App):
+  own permissions object from the same three app permissions (Upload code, Deploy & manage, Data access):
 
 ```json
 {"name":"release bot",
  "scope":{"type":"apps","apps":[
    {"app":"notes","permissions":{"deploy":true}},
-   {"app":"blog","permissions":{"read_records":true}},
+   {"app":"blog","permissions":{"data_access":true}},
    {"app":"shop","permissions":{}}]},
  "expires_at":null}
 ```
@@ -128,8 +128,7 @@ Rules an operator should know before handing one out:
   app cover another.
 - **No future apps, no wildcard and no host powers.** Apps created later are
   not included (unless the key itself creates them, below). It cannot change
-  host settings, export/import, read or change backups, change
-  the PocketBase delegation policy, use host superuser recovery, or issue or revoke
+  host settings, read or change backups, manage accounts, use host superuser recovery, or issue or revoke
   keys. It cannot open a dashboard session. With Deploy on an app it can
   start, stop or restart **that app** only (D64), and manage that app's
   external custom hostnames — never the generated name or any name in the
@@ -141,7 +140,7 @@ Rules an operator should know before handing one out:
   creating key may be issued with no apps at all. The cap counts every distinct
   app the key reaches, initial grants included, however it came to hold them;
   at the cap `POST /api/v1/apps` answers `409 app_limit_reached`. The app the
-  key creates is an ordinary host app and the key gets **Deploy only** on it:
+  key creates is an ordinary host app and the key gets **Upload code and Deploy & manage** on it:
   no PocketBase record, user or settings access is added. `delete_apps` lets
   the key delete any app in its own set, with the usual `?confirm=<id>`;
   without scope there is nothing to delete. Deleting an app frees its slot.
@@ -183,15 +182,17 @@ Step 1 sets Create apps (with a maximum or Unlimited) and Delete apps — both o
 by default — plus the key's name and expiry; step 2 picks existing apps with
 their per-app permissions. With Create apps and Delete apps off you must choose
 at least one app; with Create apps on you may finish with none. No app is
-preselected: a row is in the key's set exactly when at least one of its six
-switches is ticked, and the heading of each switch explains what it reaches on
-hover. **Upload Releases** uploads release bundles without running them; **Deploy**
-promotes and activates them (D85). The last switch, **Administer App**, is the whole
-app including its native PocketBase superusers; ticking it ticks the other five. Back keeps every choice
+preselected: a row is in the key's set exactly when at least one of its three
+switches is ticked. **Upload code** stages bundles. **Deploy & manage** controls
+releases, runtime availability, variables, secrets, logs and external domains.
+**Data access** bypasses app rules for record reads, creation, edits and deletion
+across all current and future ordinary base collections. Discover supported fields
+with GET `/api/v1/apps/{id}/pocketbase/collections`. Deployed code can access
+its database even with this switch off. Back keeps every choice
 already made, and the key is issued only when you press Finish.
 **New app** replaces the wizard window with a one-field pane (the dialog scrolls;
 the grid needs the room) and returns with the app in the list. An app created there
-is a real host app, arrives with the full grant, and **stays if you cancel the
+is a real host app, starts with upload and deploy, and **stays if you cancel the
 wizard**; it is never silently deleted. The key list shows the set, the duties
 and each app's permissions, and the usual Revoke and Rotate controls apply.
 Rotate asks for confirmation, states that the current token stops working at
@@ -349,9 +350,9 @@ grant but a PocketBase token can remain valid until expiry or revocation.
 See [D105](contract-decisions.md) and [D119](contract-decisions.md) for retention, reset and the managed sign-in.
 
 Open an app’s **Users** tab with a host session. A management client
-can also use a host key or an app key with `administer_app: true` for that app.
+uses a host key.
 The app must have a deployed, enabled release and a managed identity. For
-legacy apps missing one, enroll the app or use host recovery (D70).
+legacy apps missing one, use host recovery (D70).
 Opening the tab wakes a sleeping worker. Public admin access can stay off.
 
 Use `/api/v1/apps/{id}/pocketbase/superusers` with the usual management

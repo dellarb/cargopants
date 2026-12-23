@@ -1724,10 +1724,10 @@ async fn upload_only_key_stages_a_release_and_cannot_promote_or_reach_anything_e
     );
 }
 
-/// Deploy alone promotes a staged release but cannot upload; both together, and Administer,
+/// Deploy alone promotes a staged release but cannot upload; both together, with or without Data access,
 /// do both. A promotion that fails still leaves the release staged.
 #[tokio::test]
-async fn deploy_promotes_what_upload_staged_and_combined_and_admin_keys_do_both() {
+async fn deploy_promotes_what_upload_staged_and_combined_and_full_keys_do_both() {
     let h = Harness::new().await;
     app_with_base(&h, "alpha").await;
     let up = issue_key(&h, single("alpha", json!({"upload_releases": true}))).await;
@@ -1737,7 +1737,14 @@ async fn deploy_promotes_what_upload_staged_and_combined_and_admin_keys_do_both(
         single("alpha", json!({"upload_releases": true, "deploy": true})),
     )
     .await;
-    let admin = issue_key(&h, single("alpha", json!({"administer_app": true}))).await;
+    let admin = issue_key(
+        &h,
+        single(
+            "alpha",
+            json!({"deploy":true,"upload_releases":true,"data_access":true}),
+        ),
+    )
+    .await;
     let legacy = h.app_key("alpha").await;
 
     assert_eq!(
@@ -1800,7 +1807,7 @@ async fn deploy_promotes_what_upload_staged_and_combined_and_admin_keys_do_both(
             b["caller"]["effective_permissions"].clone()
         }
     };
-    let all = |upload, deploy, admin_on| json!({"upload_releases": upload, "deploy": deploy, "read_records": admin_on, "edit_records": admin_on, "manage_users": admin_on, "administer_app": admin_on});
+    let all = |upload, deploy, admin_on| json!({"upload_releases": upload, "deploy": deploy, "data_access": admin_on});
     assert_eq!(perms(up).await, all(true, false, false));
     assert_eq!(perms(deploy).await, all(false, true, false));
     assert_eq!(perms(both).await, all(true, true, false));
@@ -1877,7 +1884,7 @@ fn set_grant(h: &Harness, key_id: &str, app: &str, bits: u8) {
 const GRANULAR: u8 = 1 << 5;
 const UPLOAD: u8 = 64;
 const DEPLOY: u8 = 1;
-const ADMIN: u8 = 16;
+const DATA: u8 = 2;
 
 #[tokio::test]
 async fn upload_rechecks_upload_releases_at_publication() {
@@ -1927,8 +1934,8 @@ async fn upload_rechecks_upload_releases_at_publication() {
                 assert_eq!(e.code, "forbidden_scope", "bits {bits} others {others}");
             }
         }
-        // Administer App expands to Upload Releases without storing it.
-        set_grant(&h, id, "alpha", GRANULAR | ADMIN);
+        // Explicit upload still works alongside Data access.
+        set_grant(&h, id, "alpha", GRANULAR | DATA | UPLOAD);
         let (created, _) =
             h.p.upload_release(
                 app.clone(),
@@ -1938,7 +1945,7 @@ async fn upload_rechecks_upload_releases_at_publication() {
                 release::ArchiveFormat::Zip,
             )
             .await
-            .unwrap_or_else(|e| panic!("admin expansion uploads: {}", e.code));
+            .unwrap_or_else(|e| panic!("explicit upload: {}", e.code));
         assert!(created);
         h.p.db.with(|c| {
             c.execute("DELETE FROM releases WHERE version = '2'", [])
@@ -2004,11 +2011,11 @@ async fn activation_and_release_deletion_recheck_deploy_in_flight() {
     );
     assert!(releases_dir(&h, "alpha").join("2").exists());
 
-    // Administer App expands to Deploy: the recheck passes and the deletion goes through.
-    set_grant(&h, &id, "alpha", GRANULAR | ADMIN);
+    // Data plus Deploy: the recheck passes and the deletion goes through.
+    set_grant(&h, &id, "alpha", GRANULAR | DATA | DEPLOY);
     h.p.delete_release("alpha", "2", Some(id.clone()))
         .await
-        .expect("administer holds deploy");
+        .expect("explicit deploy");
     assert!(
         h.p.db
             .with(|c| db::get_release(c, "alpha", "2").unwrap().is_none())

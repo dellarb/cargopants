@@ -9,14 +9,14 @@ A record that changed keeps its ID and states today's rule. Where a record was r
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
 two records seem to disagree, the higher number wins; please report it.
 
-To add one, take the next free number (after D126), put it under its topic, and correct every
+To add one, take the next free number (after D127), put it under its topic, and correct every
 record it changes in the same commit.
 
 ## Topics
 
 - [Conventions and naming](#conventions-and-naming): [D22](#d22--error-shape-and-status-codes), [D23](#d23--timeouts), [D24](#d24--log-clearing), [D50](#d50--one-test-runner-layered-output-read-from-disk), [D62](#d62--discovery-names-the-bundled-pocketbase-and-where-to-read-about-it), [D115](#d115--product-name-extends-d4-d74-d75), [D116](#d116--bare-operator-environment-variable-names-supersedes-the-d115-prefix), [D117](#d117--brand-assets-in-the-dashboard-and-docs-extends-d10-d115)
 - [Hostnames and client addresses](#hostnames-and-client-addresses): [D1](#d1--app-ids-and-hostname-rules), [D2](#d2--app-base-changes), [D19](#d19--management-host-ports-and-unknown-hosts), [D28](#d28--reverse-proxies-and-the-client-address-i12), [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D51](#d51--generated-and-custom-hostnames-one-movable-primary), [D72](#d72--the-worker-is-told-its-primary-public-url), [D88](#d88--unknown-hosts-can-redirect-to-a-fixed-url-amends-d19-d21), [D92](#d92--deploy-keys-manage-an-apps-external-custom-hostnames-amends-d51-d64)
-- [Keys, permissions and sessions](#keys-permissions-and-sessions): [D3](#d3--first-key-and-the-lockout-rule), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement), [D10](#d10--dashboard-sessions-csrf-and-tls), [D45](#d45--a-configured-management-key-applied-on-every-start), [D60](#d60--one-credential-for-an-explicit-set-of-apps-each-with-its-own-permissions), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way), [D64](#d64--app-set-keys-may-be-issued-app-management-duties), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D69](#d69--administer-this-app-is-the-full-app-grant-with-native-superuser-management), [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53), [D85](#d85--upload-releases-is-its-own-app-permission-amends-d60-d61-d64-d69), [D122](#d122--one-first-key-one-compose-file-amends-d3-d45)
+- [Keys, permissions and sessions](#keys-permissions-and-sessions): [D127](#d127--trusted-app-keys), [D3](#d3--first-key-and-the-lockout-rule), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement), [D10](#d10--dashboard-sessions-csrf-and-tls), [D45](#d45--a-configured-management-key-applied-on-every-start), [D60](#d60--one-credential-for-an-explicit-set-of-apps-each-with-its-own-permissions), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way), [D64](#d64--app-set-keys-may-be-issued-app-management-duties), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D69](#d69--administer-this-app-is-the-full-app-grant-with-native-superuser-management), [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53), [D85](#d85--upload-releases-is-its-own-app-permission-amends-d60-d61-d64-d69), [D122](#d122--one-first-key-one-compose-file-amends-d3-d45)
 - [PocketBase administration and users](#pocketbase-administration-and-users): [D6](#d6--initial-superuser-mechanism-no-argvlog-exposure), [D29](#d29--native-dashboard-policy-platform_admin_ui-i13), [D42](#d42--delegated-pocketbase-administration), [D46](#d46--account-administration-with-a-schema-defined-user-model), [D70](#d70--every-app-has-its-own-managed-identity-by-default), [D71](#d71--host-human-account-creation-is-authorized-on-its-own), [D75](#d75--the-managed-identitys-email-names-the-platform), [D76](#d76--a-hosts-dashboard-session-opens-any-apps-native-admin-amends-d29-d19-i1-i13), [D78](#d78--a-blocked-native-admin-request-answers-a-generic-403-forbidden-amends-d29-d76), [D104](#d104--regular-users-in-the-app-users-tab-extends-d46), [D105](#d105--one-click-stock-admin-extends-d76-d72-d29), [D110](#d110--managed-pocketbase-access-per-app-extends-d42-d71-d76-d80-d105-d108-d109), [D111](#d111--resumable-managed-access-changes-extends-d110-d108-d13), [D114](#d114--one-managed-sign-in-per-burst-and-a-visible-rate-limit-extends-d42), [D119](#d119--one-click-admin-signs-in-as-the-managed-superuser-amends-d105)
 - [Releases and PocketBase versions](#releases-and-pocketbase-versions): [D126](#d126--partial-release-uploads), [D7](#d7--archive-layout-normalisation-path-safety-and-limits), [D8](#d8--deterministic-content-hash), [D9](#d9--manifest-and-compatibility-normalisation), [D20](#d20--upload-idempotence), [D26](#d26--release-storage-publication-and-recovery), [D58](#d58--release-notes-are-optional-write-once-plain-text-in-a-request-header), [D84](#d84--per-app-pocketbase-runtimes-amends-d9-d59-d80), [D86](#d86--count-only-pending-staged-releases-re-activating-an-older-release-is-rollback-amends-d85), [D87](#d87--release-upload-accepts-zip-targz-and-tar-amends-d7), [D123](#d123--a-runtime-upgrade-can-keep-the-active-release-amends-d84)
 - [Variables and settings](#variables-and-settings): [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D25](#d25--worker-environment-and-private-temp-directory), [D44](#d44--a-worker-is-told-its-own-directories), [D47](#d47--stock-directory-layout-as-seen-by-hooks), [D109](#d109--host-level-application-defaults)
@@ -622,6 +622,25 @@ gets `403 forbidden_scope`. App keys writing reserved `PLATFORM_*` variables
 get `403 reserved_variable`. A variable write authenticated with an app key
 revalidates the key's app binding, expiry and revocation in the same
 transaction as the write. See [permissions.md](permissions.md).
+
+### D127 — Trusted app keys
+
+Supersedes the grant and enrollment rules of D42, D46, D60, D61, D69, D83 and D85.
+Each app independently grants Upload code (`upload_releases`), Deploy & manage
+(`deploy`, including D92) and Data access (`data_access`). Explicit objects default
+off. Omission and D64 creation grant upload and deploy only. Discovery reports the
+three switches. Users, accounts, superusers, settings, backups and restores are host-only.
+
+Schema 27 strips legacy read, edit, users and administer bits from single and set
+entries. Only explicit code grants survive alongside existing app selection and duties.
+A host must explicitly opt in to broader data access. Retired request fields are rejected.
+
+Managed access enables collection discovery and record CRUD across all present and
+future non-system base collections, bypassing application rules. Use exact IDs and
+the supported visible scalar fields from discovery. Deletes remove whole records.
+D42 field safety, paging, validation and caller rechecks remain. Schema checks run
+on the worker, so authorized requests may wake it even for an invalid collection.
+The policy endpoint is retired. Historical policy metadata in archives grants nothing.
 
 ### D60 — One credential for an explicit set of apps, each with its own permissions
 
