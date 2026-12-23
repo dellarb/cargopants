@@ -19,8 +19,7 @@
 	import platform
 }
 
-# Every app hostname, separated by commas. A wildcard such as *.example.com works too, but its
-# certificate needs a Caddy build with your DNS provider's module.
+# Every app hostname, separated by commas. To cover every app at once, use Caddyfile.wildcard.
 {$APP_HOSTS} {
 	import platform
 }

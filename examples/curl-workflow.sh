@@ -93,10 +93,11 @@ api GET "/api/v1/apps/$APP_ID/logs?limit=20" | python3 -m json.tool
 cat <<EOF
 
 Done. The app hostname now serves the active release; try /api/hello on it.
-Portable backup (host key, passphrase 16-1024 UTF-8 bytes):
-  curl -X POST -H "Authorization: Bearer \$KEY" -H "Content-Type: application/json" \\
-    -d '{"passphrase":"<choose-a-long-passphrase>"}' \\
-    "\$API/api/v1/apps/$APP_ID/export" -o "$APP_ID-export.zip"
+Backup (host key): create one, then download it by the "id" in the answer. The ZIP is not encrypted.
+  curl -X POST -H "Authorization: Bearer \$KEY" -H "Content-Type: application/json" -d '{}' \\
+    "\$API/api/v1/apps/$APP_ID/backups"
+  curl -H "Authorization: Bearer \$KEY" -o "$APP_ID-backup.zip" \\
+    "\$API/api/v1/apps/$APP_ID/backups/<id>/download"
 Permanent deletion, only when intended (exact ID confirmation required):
   curl -X DELETE -H "Authorization: Bearer \$KEY" "\$API/api/v1/apps/$APP_ID?confirm=$APP_ID"
 EOF

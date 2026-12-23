@@ -2281,6 +2281,10 @@ pub fn set_health(c: &Connection, id: &str, health: &str) -> rusqlite::Result<()
 pub const PORT_RANGE: std::ops::RangeInclusive<u16> = 20000..=29999;
 
 const NEXT_UID: &str = "next_app_uid";
+/// D131: a new installation starts its app identities at a random one of the first this many. The
+/// kernel counts an identity's threads across the whole machine, so two installations that both
+/// started at the first identity would share each app's limit.
+const UID_START_SPREAD: u32 = 10_000;
 
 /// D49: reserve the next app identity. Monotonic and never reused (a deleted or failed
 /// app's id is not handed out again, so leftover files or processes can never meet a new
@@ -2288,8 +2292,10 @@ const NEXT_UID: &str = "next_app_uid";
 /// write transaction or under the gateway database mutex.
 pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
     use crate::isolation::{APP_ID_MIN, SCRATCH_ID};
+    let used: Option<u32> = c.query_row("SELECT MAX(uid) FROM apps", [], |r| r.get(0))?;
     let next = match meta_get(c, NEXT_UID)? {
-        None => APP_ID_MIN,
+        None if used.is_some() => APP_ID_MIN,
+        None => APP_ID_MIN + u32::from_ne_bytes(crate::crypto::random()) % UID_START_SPREAD,
         Some(bytes) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
@@ -2302,7 +2308,6 @@ pub fn reserve_app_uid(c: &Connection) -> rusqlite::Result<Option<u32>> {
                 )
             })?,
     };
-    let used: Option<u32> = c.query_row("SELECT MAX(uid) FROM apps", [], |r| r.get(0))?;
     let uid = next.max(used.map_or(APP_ID_MIN, |u| u + 1)).max(APP_ID_MIN);
     if uid >= SCRATCH_ID {
         return Ok(None);
@@ -3765,6 +3770,7 @@ mod tests {
     fn app_identities_are_unique_monotonic_and_never_reused() {
         use crate::isolation::{APP_ID_MAX, APP_ID_MIN};
         let mut c = mem();
+        meta_set(&c, NEXT_UID, APP_ID_MIN.to_string().as_bytes()).unwrap();
         let a = app(&mut c, "alpha");
         let b = app(&mut c, "beta");
         assert_eq!(a.uid, Some(APP_ID_MIN));
@@ -3795,9 +3801,26 @@ mod tests {
         assert_eq!(reserve_app_uid(&c).unwrap(), None);
     }
 
+    /// D131: two installations on one machine must not hand out the same identities.
+    #[test]
+    fn a_new_installation_starts_its_identities_at_a_random_point() {
+        use crate::isolation::APP_ID_MIN;
+        let starts: std::collections::HashSet<u32> = (0..20)
+            .map(|_| {
+                let c = mem();
+                let first = reserve_app_uid(&c).unwrap().unwrap();
+                assert!((APP_ID_MIN..APP_ID_MIN + UID_START_SPREAD).contains(&first));
+                assert_eq!(reserve_app_uid(&c).unwrap(), Some(first + 1));
+                first
+            })
+            .collect();
+        assert!(starts.len() > 10, "{starts:?}");
+    }
+
     #[test]
     fn upgrade_assigns_identities_in_creation_order_once() {
         let mut c = mem();
+        meta_set(&c, NEXT_UID, b"30000").unwrap();
         for (id, at) in [
             ("zed", "2026-01-01T00:00:00Z"),
             ("amy", "2026-02-01T00:00:00Z"),

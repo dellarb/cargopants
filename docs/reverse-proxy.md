@@ -155,16 +155,9 @@ only, point the HTTPS proxy at it, and set `TRUSTED_PROXIES=gateway`.
   generated name, and any of them can be the app's primary label. There is no
   wildcard switch in the platform: a generated name routes as soon as the app
   exists, and a name nobody pointed DNS at is simply unreachable.
-- DNS and certificates are yours. Either add one record and one certificate
-  per hostname, or use a **wildcard**: `*.example.com` DNS pointing at the
-  proxy and a wildcard certificate. Wildcard DNS/TLS is the easy option, not
-  the only one; a custom name needs its own record and certificate (or its own
-  wildcard). Wildcard certificates from Let's Encrypt need the DNS-01
-  challenge, so the proxy (or your ACME client) needs credentials for your DNS
-  provider. A wildcard covers one label level only: `*.example.com` serves
-  `scouts.example.com` but not `scouts.admin.example.com`. With no app base and
-  management host `admin.example.com`, apps are `<id>.admin.example.com` and
-  need `*.admin.example.com`.
+- DNS and certificates are yours. Either add one record and one certificate per hostname, or use
+  [one wildcard for every app](#one-wildcard-for-every-app). A custom name on another domain always
+  needs its own DNS record and certificate, added to the proxy by hand.
 - A custom name whose DNS is not ready does not affect the others: the
   generated URL keeps working, and so does a fresh PocketBase sign-in through
   it, because PocketBase is not told which name is primary.
@@ -236,13 +229,62 @@ MANAGEMENT_HOST=manage.example.com APP_HOSTS="notes.example.com, blog.example.co
 ```
 
 It gets a certificate for each name, so each must resolve to this host first.
-Add a name to `APP_HOSTS` for every new app, or use a wildcard: that needs the
-DNS-01 challenge, and so a Caddy build that includes your DNS provider's module.
+Add a name to `APP_HOSTS` for every new app, or use
+[one wildcard for every app](#one-wildcard-for-every-app).
 
 Tested here with stock Caddy 2 and internal test certificates: this file, the
 one-line `caddy reverse-proxy --from … --to http://127.0.0.1:8080`, and
 the latter with `TRUSTED_PROXIES` set, where two synthetic clients kept their own
-addresses in PocketBase (D43). A wildcard certificate is **not tested here**.
+addresses in PocketBase (D43).
+
+## One wildcard for every app
+
+Set this up once and every new app has an address at once: with the base domain `example.com`, the
+app with ID `shop` is `https://shop.example.com`. Nothing in DNS or the proxy changes per app.
+
+1. **DNS.** Point `*.example.com` at the server (an `A` record, and `AAAA` if it has IPv6). It
+   covers `manage.example.com` too, unless that name has a record of its own.
+2. **Base domain.** Set it under **Host Settings → Base domain**, or with
+   `PATCH /api/v1/host/settings {"base_domain":"example.com"}`. Without one, apps are
+   `<id>.<management hostname>`.
+3. **Certificate.** Choose one of the two below.
+
+A wildcard covers one level: `*.example.com` serves `shop.example.com` but not
+`shop.apps.example.com`, which needs `*.apps.example.com`.
+
+### Caddy with your DNS provider
+
+A wildcard certificate is proved by a DNS record, so Caddy needs a module for your DNS provider and
+an API token that can edit the zone.
+
+1. Get a Caddy that includes the module: choose the provider on
+   [caddyserver.com/download](https://caddyserver.com/download), or run
+   `xcaddy build --with github.com/caddy-dns/cloudflare`. Stock Caddy refuses the configuration.
+2. Create the token. For Cloudflare: permission **Zone → DNS → Edit**, limited to this one zone. It
+   can change your DNS, so keep it out of Git and shell history.
+3. Run the shipped [Caddyfile.wildcard](../examples/Caddyfile.wildcard):
+
+   ```sh
+   MANAGEMENT_HOST=manage.example.com APP_WILDCARD="*.example.com" CLOUDFLARE_API_TOKEN=… \
+     caddy run --config examples/Caddyfile.wildcard --adapter caddyfile
+   ```
+
+   For another provider, change the `acme_dns` line to the one its module documents.
+
+Tested here: this file with stock Caddy and its own test certificates in place of the DNS challenge
+(an app created later is served at once), and that a Caddy with the Cloudflare module accepts it. A
+real certificate from Let's Encrypt was **not tested here**.
+
+### A service in front that holds the certificate
+
+> **Not tested here.** Check it with the
+> [edge requirement](#the-edge-must-refuse-absolute-form-requests-and-connect) commands above.
+
+A service such as Cloudflare can hold the certificate for `*.example.com` and pass traffic to the
+server, for example through a tunnel that runs on the server and sends to `http://127.0.0.1:8080`
+with the original `Host`. No Caddy is needed then. Check two things: that your apps see each
+visitor's own address, not the service's, and that its limits on upload size and request time suit
+your apps and deploys (a deploy can take 65 seconds).
 
 ## Nginx Proxy Manager (NPM) on a shared Docker network
 

@@ -157,22 +157,27 @@ jobs:
             show_error "$RESPONSE" "identity check failed"
             exit 1
           fi
-          bundle="$(python3 - "$RESPONSE" "$app" <<'PY'
+          problem="$(python3 - "$RESPONSE" "$app" <<'PY'
           import json, sys
           body = json.load(open(sys.argv[1]))
           scope = (body.get("caller") or {}).get("scope") or {}
           kind, owner = scope.get("type"), scope.get("app")
           if kind != "app" or owner != sys.argv[2]:
               print(f"::error::key is {kind!r} scoped to {owner!r}, expected an app key for '{sys.argv[2]}'")
-              raise SystemExit(3)
-          print(body.get("pocketbase_version") or "")
           PY
           )"
-          if printf '%s' "$bundle" | grep -q '^::error::'; then
-            printf '%s\n' "$bundle"
+          if [ -n "$problem" ]; then
+            printf '%s\n' "$problem"
             exit 1
           fi
-          echo "Deploying to $api as app $app (platform PocketBase $bundle)"
+          # The app is pinned to its own PocketBase version, which can be older than the
+          # platform's newest.
+          if ! call GET "/api/v1/apps/$app"; then
+            show_error "$RESPONSE" "could not read the app"
+            exit 1
+          fi
+          app_rt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pocketbase"])' "$RESPONSE")"
+          echo "Deploying to $api as app $app (PocketBase $app_rt)"
 
           # 2. Newer main commit already queued? Nothing has been changed yet,
           #    so stop now instead of deploying a commit that is already
@@ -188,15 +193,15 @@ jobs:
             fi
           fi
 
-          # 3. The bundle's runtime must match the platform's.
+          # 3. The bundle's runtime must match the app's.
                     manifest_rt="$(python3 - "$zip_path" <<'PLATMANIFEST'
           import json, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               print(json.loads(z.read("manifest.json"))["pocketbase"].lstrip("v"))
           PLATMANIFEST
           )"
-          if [ "${bundle#v}" != "$manifest_rt" ]; then
-            echo "::error::manifest specifies PocketBase $manifest_rt but the platform bundles $bundle"
+          if [ "$app_rt" != "$manifest_rt" ]; then
+            echo "::error::manifest specifies PocketBase $manifest_rt but the app runs $app_rt"
             exit 1
           fi
 

@@ -596,8 +596,8 @@ keeps a typo from silently widening or breaking access.
 - **Compose.** `compose.yaml` is the only Compose file, with the limits, restart policy and
   health check the production file had. It runs unedited from a checkout or beside an env file
   that sets `PLATFORM_IMAGE`: Compose reads its `build:` section only when it has to build.
-- **Proxy.** `examples/Caddyfile` is the supported Caddy configuration and is what the
-  end-to-end test runs.
+- **Proxy.** `examples/Caddyfile` (a name per app) and `examples/Caddyfile.wildcard` (one wildcard
+  for all) are the supported Caddy configurations, and are what the end-to-end tests run.
 
 ### D4 — Keys: format, storage, expiry and management authority
 
@@ -2752,6 +2752,10 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
 - **Now:** the launcher sets `RLIMIT_NPROC` to 256 for every process it starts. The kernel counts
   threads by uid, and each app has its own (D49), so the count is the app's. The Compose
   `pids_limit` default is 2,048.
+- **Two installations on one machine.** The kernel counts a uid across all containers, so apps with
+  the same uid in two installations share one limit, and one can stop the other. A new installation
+  therefore starts its uids at a random point in the first 10,000 of the range. An installation from
+  before this keeps its uids, which start at 30000: run two of those on separate machines.
 - **The number:** an app serves at most 128 requests at once (D121). With all 128 blocked in a
   system call at the same moment, a stock worker uses about 140 threads.
 - **At the limit** Go cannot start a thread and stops the worker. That is an ordinary crash: the

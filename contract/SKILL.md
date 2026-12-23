@@ -44,8 +44,9 @@ Read `caller`:
 - `caller.scope.app_management.create_apps` (app-set keys, D64): `true` means
   you may `POST /api/v1/apps` (up to `max_apps` if one is set). This is the
   "Create an app, then deploy" path.
-- Also from `/info`: `pocketbase_version` is the runtime your app is pinned to
-  (your `manifest.json` must match it) and `pocketbase_versions` lists them all.
+- `pocketbase_version` is the newest PocketBase here, which a **new** app gets, and
+  `pocketbase_versions` lists them all. An existing app is pinned to its own version, which can be
+  older: read `pocketbase` from `GET /api/v1/apps/<id>`. Your `manifest.json` must match that one.
 
 ### Step 2 — Package a minimal valid release
 
@@ -58,7 +59,7 @@ files and retain other files except exact paths supplied. Omit the folder
 name to update individual files only. Deploy the resulting release separately.
 
 ```text
-manifest.json     {"version":"1.0.0","pocketbase":"<pocketbase_version from /info>"}
+manifest.json     {"version":"1.0.0","pocketbase":"<your app's version, from step 1>"}
 pb_hooks/         your *.pb.js hooks (may be empty)
 pb_migrations/    your *.js migrations (may be empty)
 pb_public/        static files or a built frontend (may be empty)
@@ -68,12 +69,17 @@ The smallest valid release is just `manifest.json` and one of the directories;
 an existing app with hooks and migrations needs no platform-specific change.
 
 ```sh
-tar -czf release.tgz -C my-app manifest.json pb_hooks pb_migrations pb_public
+# Packs whichever of the three directories you have.
+(cd my-app && tar -czf ../release.tgz manifest.json $(ls -d pb_hooks pb_migrations pb_public 2>/dev/null))
 ```
 
 ### Step 3 — Create the app (only if your key may create apps)
 
 Skip this when your key already names the app.
+
+**The app ID becomes the address.** With the base domain `example.com`, the ID `shop` is served at
+`https://shop.example.com`. So for "put this on shop.example.com", create the ID `shop`; no custom
+hostname is needed. The response's `hostname` is the full name. IDs cannot be changed later.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -212,7 +218,9 @@ already routes is `409 hostname_taken`, and `details.conflicts` names the
 owner. Changing the app base adds the new generated name and keeps the old one
 as `retained` until you remove it, or refuses with `409 hostname_conflict`
 and changes nothing. At 16 distinct names, remove an unused alias before
-adding another (`hostname_limit` on a base move). DNS and certificates for every name are yours to provide.
+adding another (`hostname_limit` on a base move). DNS and certificates are the operator's: usually one wildcard covers every
+generated name, while a custom name on another domain needs its own DNS record and an operator to add it
+to the HTTPS proxy before it works.
 An app key with Deploy on an app (D92) may add, make primary or remove that
 app's **external** custom names through the same three calls — the one that
 created the app holds Deploy on it, so it manages its names afterwards. It
@@ -400,6 +408,7 @@ first-time deployers a cycle:
 ## 3. Upload, then activate
 
 ```sh
+# List only the directories you have.
 cd my-app && zip -r ../release.zip manifest.json pb_hooks pb_migrations pb_public
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/zip" \
   --data-binary @../release.zip "$API/api/v1/apps/$APP/releases"
@@ -502,7 +511,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/start"
 curl -s -X POST -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/stop"
 ```
 
-Host keys only. These act on the **running worker only** and change no
+A host key, or an app key with Deploy on this app. These act on the **running worker only** and change no
 policy: `PLATFORM_MODE`, the active release and every other setting stay as
 they are. Start runs the same path as a first request (capacity, cooldown,
 readiness), so an `on-demand` app still sleeps after its idle timeout and an

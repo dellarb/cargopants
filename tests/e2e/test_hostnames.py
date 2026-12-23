@@ -420,6 +420,64 @@ class Hostnames(unittest.TestCase):
         reply = tls_raw(HOST, f"GET https://{HOST}:{port}/api/health HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")
         self.assertTrue(reply.startswith("HTTP/1.1 200"), reply[:120])
 
+    def test_wildcard_caddy_serves_an_app_created_later(self):
+        """examples/Caddyfile.wildcard: with a base domain set, the app ID becomes the address and a
+        new app is served over HTTPS without touching the proxy or its certificate."""
+        if not CADDY or not (os.path.exists(CADDY) or shutil.which(CADDY)):
+            note(self, "no Caddy (E2E_CADDY_BIN): the wildcard-HTTPS case did not run")
+            raise unittest.SkipTest("no Caddy binary (E2E_CADDY_BIN); the wildcard case did not run")
+        gw = self.procs.add(Gateway(self.root / "wild"))
+        gw.start()
+        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
+        port, http_port = free_port(), free_port()
+        # The shipped file, with one line replaced: the certificate comes from Caddy's own CA,
+        # not from a DNS challenge.
+        shipped = Path("/opt/tests/Caddyfile.wildcard").read_text()
+        dns = "\tacme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}\n"
+        self.assertEqual(shipped.count(dns), 1)
+        caddyfile = self.root / "Caddyfile.wildcard"
+        caddyfile.write_text(shipped.replace(dns, f"\tlocal_certs\n\thttp_port {http_port}\n"))
+        log = open(self.root / "caddy.log", "wb")
+        proxy = subprocess.Popen(
+            [CADDY, "run", "--config", str(caddyfile), "--adapter", "caddyfile"], stdout=log, stderr=log,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
+                 "XDG_CONFIG_HOME": str(self.root / "cfg"), "TMPDIR": str(self.root),
+                 "GATEWAY": f"127.0.0.1:{gw.port}", "MANAGEMENT_HOST": f"https://{MGMT_HOST}:{port}",
+                 "APP_WILDCARD": f"https://*.{BASE}:{port}"})
+        self.procs.add(_Proc(proxy))
+        ca = self.root / "xdg/caddy/pki/authorities/local/root.crt"
+
+        def get(sni, path="/api/health", host=None):
+            # Verified: the certificate must really cover the name.
+            context = ssl.create_default_context(cafile=str(ca))
+            with context.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=30),
+                                     server_hostname=sni) as sock:
+                sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host or sni}\r\nConnection: close\r\n\r\n".encode())
+                data = b""
+                while chunk := sock.recv(65536):
+                    data += chunk
+            return int(data.split(b" ", 2)[1]), data.decode(errors="replace")
+
+        def serving():
+            if proxy.poll() is not None:
+                note(self, (self.root / "caddy.log").read_text(errors="replace")[-1500:])
+                self.fail("Caddy exited before serving")
+            try:
+                return get(f"shop.{BASE}")[0] == 404
+            except OSError:  # no CA file or certificate yet
+                return False
+        wait_for(serving, 40, "Caddy serves the wildcard; no app has the name yet")
+
+        gw.create_app("shop")
+        self.assertEqual(gw.set_vars("shop", {"NOTES_GREETING": {"value": "wildcard hello"}})[0], 200)
+        self.assertEqual(gw.upload("shop", zip_release("notes-v1"))[0], 201)
+        s, _, b = gw.activate("shop", "1.0.0")
+        self.assertEqual(s, 200, b)
+        self.assertEqual(get(f"shop.{BASE}")[0], 200)
+        # The management API stays on its own name.
+        self.assertEqual(get(MGMT_HOST, "/api/v1/info")[0], 200)
+        self.assertEqual(get(f"shop.{BASE}", "/api/v1/info", host=MGMT_HOST)[0], 421)
+
 
 if __name__ == "__main__":
     unittest.main()

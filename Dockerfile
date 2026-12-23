@@ -149,7 +149,7 @@ RUN mkdir -p /opt/abi99/bin \
     && ln -s /usr/local/libexec /opt/abi99/libexec
 COPY tests/e2e /opt/tests/e2e
 COPY tests/fixtures /opt/tests/fixtures
-COPY examples/Caddyfile /opt/tests/Caddyfile
+COPY examples/Caddyfile examples/Caddyfile.wildcard /opt/tests/
 # The harness starts as root like the runtime entry point, so each gateway it starts
 # bootstraps and drops to 10001 with only the supervisor capabilities (D49).
 USER 0:0

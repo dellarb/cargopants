@@ -9,7 +9,8 @@ One container, one data directory, one env file. This page is what you do;
   built for both; the suites run on native AMD64 and ARM64 is untested there.
 - A hostname for managing the platform, such as `manage.example.com`, and a
   name for each app, such as `notes.example.com`, all pointing at the server.
-  A wildcard record (`*.example.com`) covers every app at once.
+  [One wildcard](reverse-proxy.md#one-wildcard-for-every-app) (`*.example.com`) covers every app
+  at once.
 - Ports 80 and 443 for an HTTPS reverse proxy. The platform's own port stays
   on `127.0.0.1` and speaks plain HTTP.
 
@@ -137,6 +138,18 @@ your own path if `PLATFORM_DATA_PATH` is not `./data`.
 
    From a checkout: `git pull`, `docker compose build`, `docker compose up -d --wait`.
 4. Check the dashboard and open each app.
+
+**Coming from a version before D131–D134**, also check these:
+
+- **Email alerts stop** until you set up **Host Settings → Email** and enter the recipients again
+  under **Notifications**. The dashboard shows a warning until then.
+- **Webhook and Telegram** keep their details and now receive every alert. A webhook that used a
+  template or the ntfy preset now receives standard JSON: press **Test**, and for ntfy add
+  [three headers](operations.md#alerts-d134).
+- **`TRUSTED_PROXIES`**: the new `compose.yaml` trusts a proxy on this machine. If you publish the port
+  beyond `127.0.0.1`, put `TRUSTED_PROXIES=` in `.env` before you start it.
+- **`PLATFORM_PIDS_LIMIT`**: remove it from `.env` if it is 512 or less.
+- **Disabled apps**: an app that an earlier failed deploy disabled stays disabled until you enable it.
 
 Before upgrading to schema 27, inventory keys using record, user or administrator permissions.
 The upgrade clears those grants on every app. Explicit upload, deploy and app-management

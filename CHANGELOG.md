@@ -9,6 +9,15 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D134)
 
+- **One wildcard for every app.** `examples/Caddyfile.wildcard` and a new
+  [guide](docs/reverse-proxy.md#one-wildcard-for-every-app) give each new app HTTPS at
+  `<app id>.<your domain>` with no change to DNS or the proxy.
+
+- **Corrections to the guides.** The agent guide now says where to read an app's own PocketBase
+  version, that a Deploy key may start and stop its app, and packs a release with any of the three
+  directories missing. **If you copied a GitHub Actions template:** copy it again. The old one refused
+  to deploy to an app on an older PocketBase version than the platform's newest.
+
 - **Simpler notifications (D134).** You now get one short, plain message for every real problem, on
   every channel you set up: a crash or failed start, a failed deployment, a limit reached, low disk
   space, a failed or skipped backup, or a missed scheduled job. There are no event lists, templates or
@@ -34,7 +43,8 @@ first release is tagged.
 
 - **One app can no longer use up every thread (D131).** Each app is held to 256 threads, and the
   container's default thread limit rises from 512 to 2,048. **When upgrading:** remove
-  `PLATFORM_PIDS_LIMIT` from `.env` if you set it to 512 or less.
+  `PLATFORM_PIDS_LIMIT` from `.env` if you set it to 512 or less. If two existing
+  installations share one machine, their apps can share this limit: move one, or reinstall it.
 
 - **Apps recover from an unfinished operation without a restart (D130).** An app whose deploy, backup
   or restore could not record its outcome leaves maintenance within seconds; an interrupted restore

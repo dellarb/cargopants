@@ -223,7 +223,7 @@ Both templates run these, in this order, with `set -euo pipefail`.
 | Step | Request | Notes |
 | --- | --- | --- |
 | Identity check | `GET $API/api/v1/info` | Prints only `caller.scope.type` and `caller.scope.app`. Must report `app` and the configured app ID, otherwise the job stops before touching anything — a host key or a key for another app never gets used. |
-| Version check | `GET /api/v1/info` → `pocketbase_version` | Compared to the ZIP's `manifest.json` `pocketbase`. A mismatch would be `422 incompatible_runtime` on upload; catching it here gives a clearer message. |
+| Version check | `GET /api/v1/apps/$APP` → `pocketbase` | Compared to the ZIP's `manifest.json` `pocketbase`. A mismatch would be `422 incompatible_runtime` on upload; catching it here gives a clearer message. |
 | Upload | `POST /api/v1/apps/$APP/releases`, `Content-Type: application/zip`, `--data-binary @release.zip` | `201` stored, `200` already present (idempotent), `409 version_conflict` different content under a used version. |
 | Upload (opt-in note) | same request plus `-H "X-Release-Notes: …"` | D58. Optional; without it the request is exactly the one above. |
 | Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. `200` with `outcome` `activated` (done), `unchanged` (already live), `reverted` (new release failed, previous code restarted), `revert_failed` (both failed, app not serving), `failed` or `interrupted`. |
@@ -438,11 +438,11 @@ runs them, so this repository's CI is unaffected by them.
 
   | Request | Operation | Payload / what it reads |
   | --- | --- | --- |
-  | `GET /api/v1/info` | `getInfo` | none; `caller.scope`, `pocketbase_version` |
+  | `GET /api/v1/info` | `getInfo` | none; `caller.scope` |
   | `POST /api/v1/apps/{id}/releases` | `uploadRelease` | raw ZIP, `Content-Type: application/zip` |
   | `PUT /api/v1/apps/{id}/active` | `activateRelease` | `{"version": "<version>"}` |
   | `GET /api/v1/apps/{id}/active` | `getActive` | none; `active_version`, `in_progress`, `intent`, `last` |
-  | `GET /api/v1/apps/{id}` | `getApp` | none; `state` |
+  | `GET /api/v1/apps/{id}` | `getApp` | none; `pocketbase`, `state` |
   | `GET /api/v1/apps/{id}/logs?limit=50` | `getLogs` | none; `entries` |
 
   All six accept an app key with Deploy, on its own app only (any other app
