@@ -77,7 +77,7 @@ unrelated process variables and retired prefixed names are ignored).
 | `MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
 | `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
 | `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
-| `TRUSTED_PROXIES` | empty | Comma-separated CIDRs whose forwarding headers are trusted. |
+| `TRUSTED_PROXIES` | empty; `compose.yaml` sets `gateway` | Comma-separated addresses or CIDRs whose `X-Forwarded-For` is believed. `gateway` means the container's default gateway: a proxy on the Docker host, through a port published on `127.0.0.1` (D132). |
 | `COOKIE_SECURE` | `false` | `true` behind an HTTPS reverse proxy: cookies become Secure and `__Host-` named (D10, D128). |
 
 Host-level settings that may change at runtime (base domain, worker cap,

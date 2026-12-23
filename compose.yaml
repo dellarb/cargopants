@@ -24,6 +24,11 @@ services:
     # reverse proxy the session cookie is Secure-only. Keep this line here.
     environment:
       COOKIE_SECURE: "true"
+      # Apps see each visitor's own address, as reported by the reverse proxy on this machine.
+      # SAFE ONLY WHILE THE PORT BELOW STAYS ON 127.0.0.1. If you publish it more widely, visitors
+      # could fake their address: put TRUSTED_PROXIES= (empty) in .env to switch this off, or
+      # your proxy's own address there if it is elsewhere (docs/reverse-proxy.md).
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-gateway}
     ports:
       - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
       # Optional dedicated management listener: set MANAGEMENT_LISTEN=0.0.0.0:8081
@@ -70,7 +75,8 @@ services:
     mem_limit: ${PLATFORM_MEM_LIMIT:-3g}
     memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
     cpus: ${PLATFORM_CPUS:-2}
-    pids_limit: ${PLATFORM_PIDS_LIMIT:-512}
+    # Each app is held to 256 threads, so one app cannot use these up (D131).
+    pids_limit: ${PLATFORM_PIDS_LIMIT:-2048}
     # Every open realtime stream costs the gateway two descriptors (D91). The gateway raises
     # its soft limit to this itself; the daemon default hard limit may be much lower.
     ulimits:

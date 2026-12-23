@@ -702,6 +702,7 @@ async fn host_status_and_app_resources_are_live_and_labelled() {
     assert_eq!(kinds["memory"], "reactive");
     assert_eq!(kinds["cpu"], "unsupported");
     assert_eq!(kinds["oom_preference"], "hard");
+    assert_eq!(kinds["threads"], "hard");
     assert_eq!(kinds["max_active_workers"], "unsupported");
     assert_eq!(
         kinds["storage_allowance"],

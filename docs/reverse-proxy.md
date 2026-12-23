@@ -3,8 +3,9 @@
 The gateway serves **plain HTTP** on its normal port (`8080` in the Compose
 file, published to loopback only). Put a TLS-terminating proxy in front of it.
 The proxy must forward the original `Host` header; that is the only
-requirement. No proxy-trust or forwarding setting is needed for the API, the
-dashboard or app traffic. Set `COOKIE_SECURE=true` (the repository's
+requirement. The API, the dashboard and app traffic need no proxy-trust or
+forwarding setting; [visitor addresses](#what-each-app-sees-as-its-client-d43)
+do, and `compose.yaml` sets it. Set `COOKIE_SECURE=true` (the repository's
 `compose.yaml` does): the dashboard session and native-admin grant cookies are
 plain HTTP by default (D128), and a `Secure` cookie is what an HTTPS browser
 needs.
@@ -106,11 +107,21 @@ every restart, revert or wake without any further action.
 | Setup | Client address your app's PocketBase sees |
 | --- | --- |
 | Plain HTTP, no proxy | the client itself |
-| A proxy in front, trusted-proxy list empty (the default) | the proxy's own address (the gateway's TCP peer) |
-| A proxy in front, `TRUSTED_PROXIES` = the proxy's address/network | each client's own address, from the proxy's `X-Forwarded-For` |
+| A proxy on the Docker host, with the shipped `compose.yaml` (`TRUSTED_PROXIES=gateway`) | each client's own address, from the proxy's `X-Forwarded-For` |
+| A proxy elsewhere, `TRUSTED_PROXIES` = the proxy's address/network | each client's own address, from the proxy's `X-Forwarded-For` |
+| A proxy in front, `TRUSTED_PROXIES` empty (the default without `compose.yaml`) | the proxy's own address (the gateway's TCP peer) |
 
-`TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty, never `/0`)
-is the one switch. It makes the gateway read `X-Forwarded-For` **only** from
+> **`gateway` is safe only while the port is published on `127.0.0.1`.**
+> Everything that arrives through a published port can come from the Docker
+> gateway's address. Publish the port on `0.0.0.0` and a visitor who connects to
+> it directly may be able to claim any address. Set `TRUSTED_PROXIES=` (empty) in
+> `.env` before you open the port.
+
+`TRUSTED_PROXIES` (comma-separated IPs/CIDRs, never `/0`, or the word
+`gateway`) is the one switch. `gateway` is looked up when the container starts:
+its default gateway, which is the address a proxy on the Docker host arrives
+from (D132). To change it, put `TRUSTED_PROXIES` in `.env`, or in the file you
+give to `docker compose --env-file`. The setting makes the gateway read `X-Forwarded-For` **only** from
 peers in that list, walking it from the right (D28); it also lets the per-app
 native-admin IP allow-list (`PLATFORM_ADMIN_UI` set to a CIDR list) see real
 clients instead of the proxy. Without it, both the allow-list and your app see
@@ -125,9 +136,8 @@ sends, and no app variable can set the channel it uses.
 Do not expose the plain-HTTP listener to other machines directly.
 
 The Compose file and quickstart
-([production.md](production.md)) use exactly these defaults: the
-container port is published on host loopback only, and the HTTPS proxy
-points at it — no trusted-proxy value is set out of the box.
+([production.md](production.md)) publish the container port on host loopback
+only, point the HTTPS proxy at it, and set `TRUSTED_PROXIES=gateway`.
 
 ## Hostnames and wildcard DNS
 
@@ -260,5 +270,6 @@ service name), forward port `8080`, a certificate for that name (a wildcard
 certificate needs NPM's DNS challenge), "Websockets Support" **on** (apps use
 SSE/realtime), and no custom `Host` override. If you want the native-admin IP
 allow-list -- and your apps' own PocketBase -- to see real client addresses,
-also set `TRUSTED_PROXIES` to the NPM container's address on that network
-(a `/32`, never `/0`).
+set `TRUSTED_PROXIES` in `.env` to the NPM container's address on that network
+(a `/32`, never `/0`): NPM is not the Docker gateway, so the default does not
+cover it.

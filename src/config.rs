@@ -145,8 +145,10 @@ impl Config {
         };
         let trusted_proxies = match get("TRUSTED_PROXIES") {
             None => Vec::new(),
-            Some(v) => parse_cidrs(&v)
-                .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("TRUSTED_PROXIES")))?,
+            Some(v) => trusted_proxies(&v, || {
+                std::fs::read_to_string("/proc/net/route").unwrap_or_default()
+            })
+            .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("TRUSTED_PROXIES")))?,
         };
         ensure!(
             trusted_proxies.iter().all(|c| c.prefix > 0),
@@ -182,6 +184,42 @@ impl Config {
             isolation,
         })
     }
+}
+
+/// D132: `TRUSTED_PROXIES`, where the word `gateway` stands for the container's default gateway:
+/// the peer address of everything that arrives through a port Docker publishes on loopback.
+/// Without a default route it stands for nothing, so nothing extra is trusted.
+fn trusted_proxies(list: &str, routes: impl FnOnce() -> String) -> Result<Vec<Cidr>> {
+    let (words, addresses): (Vec<&str>, Vec<&str>) =
+        list.split(',').partition(|s| s.trim() == "gateway");
+    let mut out = parse_cidrs(&addresses.join(","))?;
+    if !words.is_empty() {
+        match default_gateway(&routes()) {
+            Some(addr) => out.push(Cidr { addr, prefix: 32 }),
+            None => eprintln!(
+                "{}: no default gateway found, so `gateway` trusts nothing",
+                var_name("TRUSTED_PROXIES")
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// The IPv4 default gateway in a `/proc/net/route` table, whose addresses are hexadecimal in
+/// the machine's own byte order.
+fn default_gateway(table: &str) -> Option<IpAddr> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let hex = |i: usize| u32::from_str_radix(f.get(i)?, 16).ok();
+            let (dest, gateway, mask) = (hex(1)?, hex(2)?, hex(7)?);
+            let metric: u32 = f.get(6)?.parse().ok()?;
+            (dest == 0 && mask == 0 && gateway != 0).then_some((metric, gateway))
+        })
+        .min()
+        .map(|(_, gateway)| IpAddr::from(gateway.to_ne_bytes()))
 }
 
 pub fn parse_cidrs(list: &str) -> Result<Vec<Cidr>> {
@@ -403,6 +441,45 @@ mod tests {
         let c = with(RETIRED_KEY_VAR, "short").unwrap();
         assert!(c.retired_key_name && c.management_key.is_none());
         assert!(!with(RETIRED_KEY_VAR, "").unwrap().retired_key_name);
+    }
+
+    #[test]
+    fn the_word_gateway_trusts_the_default_gateway_only() {
+        let hex = |a: [u8; 4]| format!("{:08X}", u32::from_ne_bytes(a));
+        let head =
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n";
+        let row = |dest: [u8; 4], gw: [u8; 4], metric: u32, mask: [u8; 4]| {
+            format!(
+                "eth0\t{}\t{}\t0003\t0\t0\t{metric}\t{}\t0\t0\t0\n",
+                hex(dest),
+                hex(gw),
+                hex(mask)
+            )
+        };
+        let table = format!(
+            "{head}{}{}{}",
+            row([172, 18, 0, 0], [0; 4], 0, [255, 255, 0, 0]),
+            row([0; 4], [10, 9, 9, 1], 100, [0; 4]),
+            row([0; 4], [172, 18, 0, 1], 0, [0; 4]),
+        );
+        let one = |a: &str, prefix| Cidr {
+            addr: a.parse().unwrap(),
+            prefix,
+        };
+        assert_eq!(
+            trusted_proxies("gateway", || table.clone()).unwrap(),
+            [one("172.18.0.1", 32)],
+            "the lowest metric wins; the network itself is not trusted"
+        );
+        assert_eq!(
+            trusted_proxies("10.0.0.0/8, gateway", || table.clone()).unwrap(),
+            [one("10.0.0.0", 8), one("172.18.0.1", 32)]
+        );
+        // No default route, and an empty setting: nothing is trusted, and startup continues.
+        assert_eq!(trusted_proxies("gateway", || head.into()).unwrap(), []);
+        assert_eq!(trusted_proxies("gateway", String::new).unwrap(), []);
+        assert_eq!(trusted_proxies("", || table.clone()).unwrap(), []);
+        assert!(trusted_proxies("gateways", || table.clone()).is_err());
     }
 
     #[test]

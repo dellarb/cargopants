@@ -249,6 +249,9 @@ class ComposeNativeBootstrap(unittest.TestCase):
         # install section points at it and at the HTTPS proxy.
         platform = self.platform["platform"]
         self.assertEqual(platform["environment"]["COOKIE_SECURE"], "true")
+        # D132: an empty value in .env switches the trust off, so `-`, not `:-`. It is safe only
+        # with the loopback port that test_early_bootstrap_privileges_are_exact_and_narrow pins.
+        self.assertEqual(platform["environment"]["TRUSTED_PROXIES"], "${TRUSTED_PROXIES-gateway}")
         readme = (cc.ROOT / "README.md").read_text()
         self.assertIn("## Hardened install", readme)
         self.assertIn("compose.yaml", readme.split("## Hardened install", 1)[1])

@@ -45,3 +45,8 @@ routerAdd("GET", "/api/test/alloc", (e) => {
     sleep(hold);
     return e.json(200, { held: keep.length });
 });
+
+// Block one OS thread until something writes to the FIFO `gate` in pb_data.
+routerAdd("GET", "/api/test/block", (e) => {
+    return e.json(200, { read: $os.readFile($app.dataDir() + "/gate").length });
+});

@@ -317,10 +317,11 @@ static void harden(const char *tmp, const char *cwd, size_t env_len, unsigned ke
     /* Per-process limits only: not a disk quota or RSS cap. D33/D121: the single-file cap is
      * 64 GiB, a backstop against one runaway file; a lower cap kills a healthy app when data.db
      * reaches it. The per-app storage allowance is the budget. Descriptors cover 128 requests,
-     * 128 realtime streams and PocketBase's own SQLite pool. */
-    struct rlimit nofile = {1024, 1024}, fsize = {64ULL * 1024 * 1024 * 1024, 64ULL * 1024 * 1024 * 1024}, core = {0, 0};
+     * 128 realtime streams and PocketBase's own SQLite pool. D131: threads are counted per app
+     * uid, so one app cannot use up the container's pids limit. */
+    struct rlimit nofile = {1024, 1024}, nproc = {256, 256}, fsize = {64ULL * 1024 * 1024 * 1024, 64ULL * 1024 * 1024 * 1024}, core = {0, 0};
     if (setrlimit(RLIMIT_NOFILE, &nofile) < 0 || setrlimit(RLIMIT_FSIZE, &fsize) < 0 ||
-        setrlimit(RLIMIT_CORE, &core) < 0) die("resource limits");
+        setrlimit(RLIMIT_CORE, &core) < 0 || setrlimit(RLIMIT_NPROC, &nproc) < 0) die("resource limits");
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) die("no_new_privs");
 }
 static int landlock_begin(int egress) {

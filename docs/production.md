@@ -70,8 +70,9 @@ Put these in `.env` next to `compose.yaml`, then run `docker compose up -d`.
 | `PLATFORM_HTTP_PORT` | `8080` | Port on `127.0.0.1` for the reverse proxy. |
 | `PLATFORM_MEM_LIMIT` | `3g` | Memory for the platform and all apps: 512 MiB plus about 256 MiB per app awake. |
 | `PLATFORM_CPUS` | `2` | CPUs for the platform and all apps. |
-| `PLATFORM_PIDS_LIMIT` | `512` | Threads: allow 128 plus 32 per app awake. |
+| `PLATFORM_PIDS_LIMIT` | `2048` | Threads for the platform and all apps: allow 128 plus 32 per app awake. One app can use at most 256. |
 | `COOKIE_SECURE` | `compose.yaml` sets `true` | `true` behind an HTTPS proxy: dashboard cookies are Secure and `__Host-` named. `false` (gateway default) is for plain-HTTP trials. |
+| `TRUSTED_PROXIES` | `compose.yaml` sets `gateway` | Whose word to take for a visitor's address. `gateway` is an HTTPS proxy on this machine. **Safe only while the port is published on `127.0.0.1`.** Set it empty to switch it off, or to your proxy's address if it is elsewhere. [More](reverse-proxy.md#what-each-app-sees-as-its-client-d43). |
 
 The remaining variables are in the [naming table](naming.md). By default any
 number of apps may be awake. **Host → Max apps running** sets a cap, and shows
@@ -88,6 +89,7 @@ how many fit this host's memory.
 | Pause in the middle of a download | The same setting. The whole download may take as long as it needs | The connection is cut |
 | A client that stops reading a download | 120 s | The connection is cut |
 | Release upload | 64 MiB ZIP, 512 MiB unpacked, 128 MiB per file | `422` or `413` |
+| Threads of one app | 256 | The app stops and restarts after a cooldown; other apps are unaffected |
 | One file an app writes | 64 GiB | The write fails and PocketBase may stop |
 | Backup of one app | 3 GiB in total, **1 GiB per file** | The backup fails |
 

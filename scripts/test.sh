@@ -37,7 +37,7 @@
 # Filters require --suite so a filter is never reinterpreted for the wrong
 # engine. Bounds: each suite (fmt/clippy/rust lane, contract, and each e2e
 # group) is wrapped in timeout(1); e2e additionally inherits e2e.sh's
-# container limits (--memory 2g --pids-limit 512 --read-only --cap-drop ALL
+# container limits (--memory 2g --pids-limit 2048 --read-only --cap-drop ALL
 # --network none).
 #
 # Parallelism (full runs and --suite e2e): a full run overlaps three lanes.

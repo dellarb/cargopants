@@ -7,7 +7,16 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D130)
+## V1 candidate (decisions D1–D132)
+
+- **Apps behind the HTTPS proxy see each visitor's own address (D132).** `compose.yaml` now sets
+  `TRUSTED_PROXIES=gateway`, which trusts a reverse proxy on the same machine. Before, PocketBase's
+  rate limits counted all visitors as one. **When upgrading:** if you publish the port beyond
+  `127.0.0.1`, put `TRUSTED_PROXIES=` in `.env` first. A value you already have there is kept.
+
+- **One app can no longer use up every thread (D131).** Each app is held to 256 threads, and the
+  container's default thread limit rises from 512 to 2,048. **When upgrading:** remove
+  `PLATFORM_PIDS_LIMIT` from `.env` if you set it to 512 or less.
 
 - **Apps recover from an unfinished operation without a restart (D130).** An app whose deploy, backup
   or restore could not record its outcome leaves maintenance within seconds; an interrupted restore

@@ -56,7 +56,7 @@ if [ -n "${E2E_ISOLATION:-}" ]; then extra+=(-e "E2E_ISOLATION=$E2E_ISOLATION");
 docker run --rm "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID \
   --cap-add SETPCAP --cap-add SETUID \
-  --security-opt no-new-privileges:true --memory 2g --pids-limit 512 \
+  --security-opt no-new-privileges:true --memory 2g --pids-limit 2048 \
   --tmpfs /data:uid=0,gid=0,mode=0711,size=1g \
   -v "$PWD/tests/e2e/resolv.conf:/etc/resolv.conf:ro" \
   "${extra[@]}" \

@@ -961,6 +961,75 @@ class MemoryLimit(unittest.TestCase):
             self.assertIn(b"out of memory", err, err[:2000])
 
 
+    def test_one_app_cannot_use_up_the_containers_threads(self):
+        # D131: 128 blocked requests, the most the gateway admits, fit the per-app limit; an app
+        # that keeps going hits it alone, and the other app and the gateway keep serving.
+        with Workdir() as root:
+            gw = new_gateway(root)
+            gates = []
+            try:
+                deploy(gw, "greedy")
+                deploy(gw, "calm")
+                self.assertEqual(gw.host(host_of("greedy"), path="/api/health")[0], 200)
+                self.assertEqual(gw.host(host_of("calm"), path="/api/health")[0], 200)
+                port = gw.app_port("greedy")
+                pid, calm = worker_pid(port), worker_pid(gw.app_port("calm"))
+                limits = Path(f"/proc/{pid}/limits").read_text()
+                self.assertRegex(limits, r"Max processes +256 +256 ")
+                gate = root / "data" / "apps" / "greedy" / "pb_data" / "gate"
+                os.mkfifo(gate, 0o600)
+                uid = app_identity(gw, "greedy")
+                os.chown(gate, uid, uid)
+
+                def threads():
+                    try:
+                        return len(os.listdir(f"/proc/{pid}/task"))
+                    except FileNotFoundError:
+                        return 0
+
+                answers = []
+
+                def block(through):
+                    try:
+                        if through == "gateway":
+                            answers.append(gw.host(host_of("greedy"), path="/api/test/block", timeout=60)[0])
+                        else:
+                            http(port, "GET", "/api/test/block", "greedy.test", timeout=60)
+                    except (OSError, httpc.HTTPException):
+                        pass
+
+                first = [threading.Thread(target=block, args=("gateway",), daemon=True) for _ in range(128)]
+                for t in first:
+                    t.start()
+                wait_for(lambda: threads() >= 128, 30, "128 blocked threads")
+                note(self, f"threads_with_128_blocked_requests={threads()}")
+                self.assertLess(threads(), 200)
+                # Writers release the readers one open at a time until every request is answered.
+                gates.append(os.open(gate, os.O_RDWR))
+                os.close(gates.pop())
+                deadline = time.monotonic() + 30
+                while any(t.is_alive() for t in first) and time.monotonic() < deadline:
+                    try:
+                        os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+                    except OSError as e:
+                        if e.errno != errno.ENXIO:
+                            raise
+                    time.sleep(0.01)
+                self.assertEqual(answers, [200] * 128)
+                self.assertEqual(worker_pid(port), pid, "the full request load never hit the limit")
+
+                # Past the gateway's request limit, straight at the worker: the kernel refuses.
+                for _ in range(400):
+                    threading.Thread(target=block, args=("worker",), daemon=True).start()
+                wait_for(lambda: threads() == 0, 40, "the greedy worker stops at its limit")
+                self.assertEqual(gw.host(host_of("calm"), path="/api/health")[0], 200)
+                self.assertEqual(worker_pid(gw.app_port("calm")), calm, "the other worker never stopped")
+                self.assertIsNone(gw.proc.poll(), "the gateway survived")
+                gate.unlink()
+                wait_for(lambda: gw.host(host_of("greedy"), path="/api/health")[0] == 200, 30, "wake after cooldown")
+            finally:
+                gw.stop()
+
     def test_reactive_and_backstop_terminations_cool_down_and_spare_the_rest(self):
         with Workdir() as root:
             gw = new_gateway(root)

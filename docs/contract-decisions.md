@@ -9,19 +9,19 @@ A record that changed keeps its ID and states today's rule. Where a record was r
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
 two records seem to disagree, the higher number wins; please report it.
 
-To add one, take the next free number (after D130), put it under its topic, and correct every
+To add one, take the next free number (after D132), put it under its topic, and correct every
 record it changes in the same commit.
 
 ## Topics
 
 - [Conventions and naming](#conventions-and-naming): [D22](#d22--error-shape-and-status-codes), [D23](#d23--timeouts), [D24](#d24--log-clearing), [D50](#d50--one-test-runner-layered-output-read-from-disk), [D62](#d62--discovery-names-the-bundled-pocketbase-and-where-to-read-about-it), [D115](#d115--product-name-extends-d4-d74-d75), [D116](#d116--bare-operator-environment-variable-names-supersedes-the-d115-prefix), [D117](#d117--brand-assets-in-the-dashboard-and-docs-extends-d10-d115)
-- [Hostnames and client addresses](#hostnames-and-client-addresses): [D1](#d1--app-ids-and-hostname-rules), [D2](#d2--app-base-changes), [D19](#d19--management-host-ports-and-unknown-hosts), [D28](#d28--reverse-proxies-and-the-client-address-i12), [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D51](#d51--generated-and-custom-hostnames-one-movable-primary), [D72](#d72--the-worker-is-told-its-primary-public-url), [D88](#d88--unknown-hosts-can-redirect-to-a-fixed-url-amends-d19-d21), [D92](#d92--deploy-keys-manage-an-apps-external-custom-hostnames-amends-d51-d64)
+- [Hostnames and client addresses](#hostnames-and-client-addresses): [D1](#d1--app-ids-and-hostname-rules), [D2](#d2--app-base-changes), [D19](#d19--management-host-ports-and-unknown-hosts), [D28](#d28--reverse-proxies-and-the-client-address-i12), [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D51](#d51--generated-and-custom-hostnames-one-movable-primary), [D72](#d72--the-worker-is-told-its-primary-public-url), [D88](#d88--unknown-hosts-can-redirect-to-a-fixed-url-amends-d19-d21), [D92](#d92--deploy-keys-manage-an-apps-external-custom-hostnames-amends-d51-d64), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 - [Keys, permissions and sessions](#keys-permissions-and-sessions): [D127](#d127--trusted-app-keys), [D3](#d3--first-key-and-the-lockout-rule), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement), [D10](#d10--dashboard-sessions-csrf-and-tls), [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D45](#d45--a-configured-management-key-applied-on-every-start), [D60](#d60--one-credential-for-an-explicit-set-of-apps-each-with-its-own-permissions), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way), [D64](#d64--app-set-keys-may-be-issued-app-management-duties), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D69](#d69--administer-this-app-is-the-full-app-grant-with-native-superuser-management), [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53), [D85](#d85--upload-releases-is-its-own-app-permission-amends-d60-d61-d64-d69), [D122](#d122--one-first-key-one-compose-file-amends-d3-d45)
 - [PocketBase administration and users](#pocketbase-administration-and-users): [D6](#d6--initial-superuser-mechanism-no-argvlog-exposure), [D29](#d29--native-dashboard-policy-platform_admin_ui-i13), [D42](#d42--delegated-pocketbase-administration), [D46](#d46--account-administration-with-a-schema-defined-user-model), [D70](#d70--every-app-has-its-own-managed-identity-by-default), [D71](#d71--host-human-account-creation-is-authorized-on-its-own), [D75](#d75--the-managed-identitys-email-names-the-platform), [D76](#d76--a-hosts-dashboard-session-opens-any-apps-native-admin-amends-d29-d19-i1-i13), [D78](#d78--a-blocked-native-admin-request-answers-a-generic-403-forbidden-amends-d29-d76), [D104](#d104--regular-users-in-the-app-users-tab-extends-d46), [D105](#d105--one-click-stock-admin-extends-d76-d72-d29), [D110](#d110--managed-pocketbase-access-per-app-extends-d42-d71-d76-d80-d105-d108-d109), [D111](#d111--resumable-managed-access-changes-extends-d110-d108-d13), [D114](#d114--one-managed-sign-in-per-burst-and-a-visible-rate-limit-extends-d42), [D119](#d119--one-click-admin-signs-in-as-the-managed-superuser-amends-d105)
 - [Releases and PocketBase versions](#releases-and-pocketbase-versions): [D126](#d126--partial-release-uploads), [D7](#d7--archive-layout-normalisation-path-safety-and-limits), [D8](#d8--deterministic-content-hash), [D9](#d9--manifest-and-compatibility-normalisation), [D20](#d20--upload-idempotence), [D26](#d26--release-storage-publication-and-recovery), [D58](#d58--release-notes-are-optional-write-once-plain-text-in-a-request-header), [D84](#d84--per-app-pocketbase-runtimes-amends-d9-d59-d80), [D86](#d86--count-only-pending-staged-releases-re-activating-an-older-release-is-rollback-amends-d85), [D87](#d87--release-upload-accepts-zip-targz-and-tar-amends-d7), [D123](#d123--a-runtime-upgrade-can-keep-the-active-release-amends-d84)
 - [Variables and settings](#variables-and-settings): [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D25](#d25--worker-environment-and-private-temp-directory), [D44](#d44--a-worker-is-told-its-own-directories), [D47](#d47--stock-directory-layout-as-seen-by-hooks), [D109](#d109--host-level-application-defaults)
 - [Activation and lifecycle](#activation-and-lifecycle): [D13](#d13--activation-budget-serialisation-idempotence-and-disconnects), [D14](#d14--failure-outcomes), [D15](#d15--first-activation-of-a-disabled-or-empty-app), [D16](#d16--deletion), [D129](#d129--a-failed-deploy-never-disables-the-app-amends-d13-d14-d15), [D130](#d130--unfinished-operations-recover-in-place-and-one-app-never-blocks-startup-extends-d13-d16-d49-d59-d91), [D27](#d27--activation-details), [D30](#d30--lifecycle-durability-mode-changes-restart-eviction-cooldown), [D53](#d53--route-level-start-and-stop-are-transient-runtime-actions), [D54](#d54--no-worker-cap-unless-the-operator-configures-one), [D55](#d55--lifecycle-reasons-name-the-initiator-of-the-transition), [D118](#d118--worker-startup-time-in-the-lifecycle-log-extends-d55), [D124](#d124--a-suggested-worker-cap-amends-d54)
-- [Traffic, storage and resource limits](#traffic-storage-and-resource-limits): [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89), [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91)
+- [Traffic, storage and resource limits](#traffic-storage-and-resource-limits): [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89), [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91), [D131](#d131--each-app-is-held-to-256-threads-extends-d33)
 - [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only)
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
@@ -415,7 +415,7 @@ routing) depends on it.
 - The *peer* is the TCP peer address of the connection. By default it is
   the client address, whatever headers say. Forwarding headers are stripped
   from every request before it reaches the worker (unchanged).
-- `TRUSTED_PROXIES` (comma-separated IPs/CIDRs, default empty) is the
+- `TRUSTED_PROXIES` (comma-separated IPs/CIDRs or `gateway`, default empty; D132) is the
   only trust setting. It is optional, and only needed when an IP-restricted
   `PLATFORM_ADMIN_UI` must see the real client behind a proxy. Entries with
   prefix length 0 (`0.0.0.0/0`, `::/0`) are refused at startup: "trust every
@@ -508,6 +508,19 @@ skips the gateway. Nginx Proxy Manager is documented as untested
 (`docs/reverse-proxy.md`); nothing in this decision depends on a particular
 proxy, only on the gateway's own resolution. No exploit was reproduced and no
 live service was touched.
+
+### D132 — Compose trusts the proxy on its own host (amends D28)
+
+- **Before:** nothing set `TRUSTED_PROXIES`, so behind the documented HTTPS proxy every visitor had
+  one address, the Docker gateway's. PocketBase's per-visitor rate limits then hit everyone at once.
+- **Now:** `TRUSTED_PROXIES` accepts the word `gateway`: the container's IPv4 default gateway, read
+  from `/proc/net/route` at start, as a `/32`. A proxy on the Docker host reaches a port published
+  on `127.0.0.1` from that address. With no default route the word trusts nothing.
+- **On in `compose.yaml` only** (`${TRUSTED_PROXIES-gateway}`), where the port is on loopback. An
+  empty value in `.env` switches it off; an address replaces it. The gateway's own default is still
+  to trust nobody, so the README quick start, which publishes the port widely, is unaffected.
+- **Condition:** it is safe only while that port stays on loopback. Compose, the production guide
+  and the proxy guide say so beside the setting.
 
 ## Keys, permissions and sessions
 
@@ -2642,6 +2655,7 @@ On start, the platform resumes any `deleting` row and removes leftover
 | per-app 128 / global 1,024 concurrent requests (D121) | hard (admission) | waits up to 5 s, then `503 capacity` |
 | `PLATFORM_EXEC_TIMEOUT` | hard at the gateway | until the answer starts, then between chunks (D121); does not stop app code |
 | open files 1,024 (D121) | hard (kernel `RLIMIT_NOFILE`) | per process |
+| threads 256 (D131) | hard (kernel `RLIMIT_NPROC`) | per app uid |
 | single file 64 GiB (D121) | hard (kernel `RLIMIT_FSIZE`) | backstop, not a quota |
 | storage allowance | hard for uploads; **reactive** for app writes | D32 |
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
@@ -2731,6 +2745,18 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
 - **Cookies (amends D29).** App responses lose the `Domain` attribute of every `Set-Cookie`:
   all app hostnames share one base domain, so a `Domain` cookie would reach sibling apps. Apps
   that need a cookie shared across hostnames must not rely on it.
+
+### D131 — Each app is held to 256 threads (extends D33)
+
+- **Before:** the container's `pids_limit` (512) was the only bound on threads. One app that kept
+  opening blocking threads could use them all, and then no other app, nor the gateway, could start one.
+- **Now:** the launcher sets `RLIMIT_NPROC` to 256 for every process it starts. The kernel counts
+  threads by uid, and each app has its own (D49), so the count is the app's. The Compose
+  `pids_limit` default is 2,048.
+- **The number:** an app serves at most 128 requests at once (D121). With all 128 blocked in a
+  system call at the same moment, a stock worker uses about 140 threads.
+- **At the limit** Go cannot start a thread and stops the worker. That is an ordinary crash: the
+  D30 cooldown applies and other apps keep serving.
 
 ## Scheduled jobs
 

@@ -710,7 +710,8 @@ operation on the same app is running: wait and re-read state.
   the managed superuser through PocketBase's own sign-in (D119). The PocketBase token can outlive the grant.
   Behind a TLS proxy
   the platform sees the proxy's address unless the operator lists the proxy
-  in `TRUSTED_PROXIES`; an IP allow-list without that cannot tell
+  in `TRUSTED_PROXIES` (the shipped Compose file does, for a proxy on the same
+  machine); an IP allow-list without that cannot tell
   clients apart. Your app's own PocketBase (`e.realIP()`, rate limits,
   `superuserIPs`, its request log) is given the address the platform
   resolved in every case, so behind a trusted proxy it sees each client

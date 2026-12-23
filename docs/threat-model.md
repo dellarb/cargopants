@@ -215,7 +215,10 @@ prevents two gateways on one data directory.
   I12): with no trusted proxies configured that is the proxy's own address
   for every client, so PocketBase's per-IP rate limiting and logs cannot
   tell clients behind the proxy apart; with `TRUSTED_PROXIES` set to
-  the proxy, each client's own address is passed instead.
+  the proxy, each client's own address is passed instead. The shipped Compose
+  file trusts the Docker gateway (D132). Everything on the Docker host that can
+  reach the loopback port can then state any client address, and so can a remote
+  visitor if the operator publishes that port beyond loopback.
 - Landlock ABI 6 (the minimum) is verified natively on AMD64 kernel 6.12; ABI 8 was tested in the spike; ABI 7 is untested.
 - The no-Landlock configuration is verified only for amd64/x86_64 on kernel
   7.0.14 (LXC, shared PVE host kernel) against PocketBase 0.43.1; other
