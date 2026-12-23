@@ -10,6 +10,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod cron;
 pub mod crypto;
+mod custom;
 pub mod dashboard;
 pub mod db;
 pub mod delegated;

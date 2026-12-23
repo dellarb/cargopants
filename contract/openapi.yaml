@@ -1191,7 +1191,7 @@ paths:
         (`application/x-tar`), ≤ 64 MiB on the wire, read within 120 s; the bytes
         must parse as the declared format. Both wire formats carry the same tree
         (manifest.json at the root after any `./` names are stripped, plus the
-        native directories) and hash identically (D8).
+        native directories and optional D135 executable) and hash identically (D8).
         Four uploads can buffer and process archives across the host.
         Additional uploads get `503 capacity` before body buffering.
         Incomplete measurement of a configured allowance returns `500 internal`.
@@ -3310,6 +3310,8 @@ components:
       additionalProperties: false
       required: [id, hostname, hostnames, created_at, pocketbase, managed_access, managed_access_pending, state, staged_releases]
       properties:
+        app_uuid: {type: string, format: uuid}
+        custom_runtime_allowed: {type: boolean, description: "Both host settings permit native release execution for this app (D135)."}
         staged_releases: {type: integer, minimum: 0, description: "Never-activated releases uploaded after the active release, or all never-activated releases when none is active; older uploads remain rollback candidates but are not pending (D86). Counted at read time."}
         id: {$ref: "#/components/schemas/AppId"}
         pocketbase: {type: string, description: "D84: the exact PocketBase version this app runs. Changed only by an explicit runtime upgrade or a restore of data captured with another version."}
@@ -3420,6 +3422,15 @@ components:
       required: [version, pocketbase]
       properties:
         version: {$ref: "#/components/schemas/Version"}
+        runtime:
+          type: object
+          description: "D135. Include pb_runtime/pocketbase in this release. Omit for stock."
+          additionalProperties: false
+          required: [kind, architecture, sha256]
+          properties:
+            kind: {const: custom}
+            architecture: {enum: [amd64, arm64]}
+            sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
         pocketbase: {type: string, description: Exact bundled version, optional leading `v` (D9).}
         required_variables:
           type: array

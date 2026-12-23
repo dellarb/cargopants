@@ -294,3 +294,10 @@ provisioning step. Key permissions and the managed
 identity are outside the release generation and survive activations.
 
 D49 requires broker readiness for every worker before routing. With egress off, a later broker exit leaves existing inbound service running and new binds fail closed.
+
+### Custom releases (D135)
+
+Host policy is fixed for the gateway lifetime. Restarting without permission
+stops custom workers and blocks every subsequent custom launch, including
+recovery. The stored release and data remain. A stock activation is explicit.
+A failed disposable validation follows activation failure recovery.

@@ -761,6 +761,8 @@ impl Platform {
             })).collect::<Vec<_>>(),
             "created_at": row.created_at,
             "pocketbase": row.pocketbase,
+            "app_uuid": row.app_uuid,
+            "custom_runtime_allowed": self.custom_allowed(&row.app_uuid),
             // D110: whether the platform holds a managed PocketBase account for the app.
             "managed_access": settings
                 .and_then(|m| m.get(crate::db::MANAGED_ACCESS_VAR))

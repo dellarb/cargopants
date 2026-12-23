@@ -1010,3 +1010,8 @@ to GET, PATCH changed fields or DELETE permanently. A PATCH carrying
 rotates the token key). PATCH only `{"@revokeTokens":true}` to revoke
 sessions without changing the password. These routes wake the app
 independently of the record policy. Files and relations use native admin.
+
+For an app with `custom_runtime_allowed`, an ordinary release may include
+`pb_runtime/pocketbase` and the manifest's `runtime` declaration (D135).
+Upload stages the binary. Deploy runs it. See the production guide for
+host opt-in, artifact requirements and recovery.

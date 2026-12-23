@@ -1,10 +1,10 @@
-//! D84: the PocketBase runtime catalogue and the one place a runtime binary is resolved.
+//! D84: the PocketBase runtime catalogue and stock binary resolution.
 //!
 //! The catalogue is `pocketbase.lock`, compiled in: every supported stock release, each
 //! checksum-verified when the image is built and bundled read-only at
 //! `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version. Each app
 //! is pinned to one exact version (`apps.pocketbase`); nothing upgrades a pin implicitly, and
-//! no other binary, path or download is ever used.
+//! D135 resolves custom release binaries separately under the same version pin.
 
 use anyhow::{Context, Result, ensure};
 use std::{

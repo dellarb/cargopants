@@ -18,7 +18,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use zip::{CompressionMethod, ZipArchive};
 
-/// The three native directories; anything else at the top level except the manifest is refused.
+/// Standard PocketBase directories, present even when empty.
 pub const NATIVE_DIRS: [&str; 3] = ["pb_hooks", "pb_migrations", "pb_public"];
 
 /// D7 default limits (host settings).
@@ -76,6 +76,8 @@ pub(crate) fn invalid(message: impl Into<String>, path: Option<&str>) -> Archive
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<crate::custom::Artifact>,
     pub version: String,
     pub pocketbase: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -218,9 +220,9 @@ pub(crate) fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
     } else {
         NATIVE_DIRS.contains(&top)
     };
-    if !allowed {
+    if !(allowed || body == "pb_runtime" && is_dir || body == crate::custom::FILE && !is_dir) {
         return Err(invalid(
-            "only manifest.json, pb_hooks/, pb_migrations/ and pb_public/ may be at the top level",
+            "expected manifest.json, pb_hooks/, pb_migrations/, pb_public/ or pb_runtime/pocketbase",
             Some(&body),
         ));
     }
@@ -1044,7 +1046,7 @@ fn write_staged(
         }
         if first {
             first = false;
-            if is_binary(&buf[..n]) {
+            if entry.path != crate::custom::FILE && is_binary(&buf[..n]) {
                 return Err(invalid("native executables are not allowed", shown));
             }
         }
@@ -1068,8 +1070,14 @@ fn write_staged(
             shown,
         ));
     }
-    out.set_permissions(fs::Permissions::from_mode(0o444))
-        .map_err(io)?;
+    out.set_permissions(fs::Permissions::from_mode(
+        if entry.path == crate::custom::FILE {
+            0o400
+        } else {
+            0o444
+        },
+    ))
+    .map_err(io)?;
     out.sync_all().map_err(io)?;
     lines.insert(
         entry.path.as_bytes().to_vec(),
@@ -1192,6 +1200,8 @@ pub fn extract(
             limits, deadline,
         )?;
     }
+    crate::custom::validate_tree(staging, &plan.manifest)
+        .map_err(|err| ArchiveError::Manifest(err.to_string()))?;
     // Deepest first, so a parent is sealed after its children. The root stays writable
     // until `seal_root`: moving a directory to a new parent needs write access to it.
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));

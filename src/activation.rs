@@ -324,11 +324,15 @@ impl Platform {
         let releases: Vec<Value> = rows
             .iter()
             .map(|r| {
-                release_json(
+                let mut view = release_json(
                     r,
                     app.active_version.as_deref() == Some(r.version.as_str()),
                     &app.pocketbase,
-                )
+                );
+                if !view["manifest"]["runtime"].is_null() && !self.custom_allowed(&app.app_uuid) {
+                    view["runnable"] = Value::Bool(false);
+                }
+                view
             })
             .collect();
         Ok(json!({ "releases": releases }))
@@ -412,6 +416,11 @@ impl Platform {
         .await
         .map_err(|e| ApiError::internal("archive inspection", e))?
         .map_err(archive_error)?;
+        if plan.manifest.runtime.is_some() && !self.custom_allowed(&app.app_uuid) {
+            return Err(ApiError::validation(
+                "custom runtimes disabled for this app",
+            ));
+        }
         let _publishing = match guard {
             Some(guard) => guard,
             None => rt.releases.lock().await,
@@ -692,6 +701,11 @@ impl Platform {
         };
         let manifest: release::Manifest = serde_json::from_str(&release_row.manifest)
             .map_err(|e| ApiError::internal("stored manifest", e))?;
+        if manifest.runtime.is_some() && !self.custom_allowed(&app.app_uuid) {
+            return Err(ApiError::validation(
+                "custom runtimes disabled for this app",
+            ));
+        }
         // The same D9 policy the upload and every start use: a stored release whose manifest
         // no longer matches the bundled runtime is reported before any state change.
         if let crate::lifecycle::Compatibility::Incompatible { required } =
@@ -736,8 +750,16 @@ impl Platform {
             .details(json!({ "missing": missing, "version": version })));
         }
         self.check_space(0)?;
+        let mut mandatory = manifest.runtime.is_some();
         if let Some(prev) = app.active_version.as_deref() {
-            self.check_deploy_backup(id, prev, version).await?;
+            let (aid, old) = (id.to_owned(), prev.to_owned());
+            mandatory |= self
+                .db
+                .run(move |c| db::get_release(c, &aid, &old))
+                .await?
+                .is_some_and(|r| crate::custom::declared(&r.manifest));
+            self.check_deploy_backup(id, prev, version, mandatory)
+                .await?;
         }
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
@@ -796,7 +818,10 @@ impl Platform {
         // before the target release runs, and the code-only revert below puts the previous
         // release back with its data untouched.
         let backup_failure = match previous.as_deref() {
-            Some(prev) => self.pre_activation_backup(id, prev, version).await.err(),
+            Some(prev) => self
+                .pre_activation_backup(id, prev, version, mandatory)
+                .await
+                .err(),
             None => None,
         };
         let started = match backup_failure {

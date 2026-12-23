@@ -95,6 +95,84 @@ class Runtimes(unittest.TestCase):
         self.assertEqual(s, 200, b)
         return b
 
+    def test_custom_release(self):
+        import hashlib
+        import platform
+        binary = POCKETBASE.read_bytes()
+        manifest = {"version": "native", "pocketbase": LATEST,
+                    "runtime": {"kind": "custom", "architecture": {"aarch64": "arm64", "x86_64": "amd64"}[platform.machine()],
+                                "sha256": hashlib.sha256(binary).hexdigest()}}
+        def package(blob):
+            return release(LATEST, "native", extra={"manifest.json": json.dumps(manifest), "pb_runtime/pocketbase": blob})
+
+        with tempfile.TemporaryDirectory(dir="/native-test") as work:
+            root = Path(work)
+            root.chmod(0o711)
+            gw = self.gateway(root)
+            self.deploy(gw, "alpha", LATEST)
+            self.deploy(gw, "beta", LATEST)
+            uuid = self.app(gw, "alpha")["app_uuid"]
+            self.assertEqual(gw.upload("alpha", package(binary))[0], 422)
+            gw.stop()
+            gw.extra_env.update(CUSTOM_RUNTIME="on", CUSTOM_RUNTIME_APPS=uuid)
+            gw.start()
+            self.assertFalse(self.app(gw, "beta")["custom_runtime_allowed"])
+            self.assertEqual(gw.upload("beta", package(binary))[0], 422)
+            self.assertEqual(gw.upload("alpha", package(b"bad"))[0], 422)
+            def key(name, **permissions):
+                s, _, b = gw.api("POST", "/api/v1/keys", {"name": name, "scope": {
+                    "type": "apps", "apps": [{"app": "alpha", "permissions": permissions}]}})
+                self.assertEqual(s, 201, b)
+                return b["token"]
+
+            uploader = key("uploader", upload_releases=True)
+            deployer = key("deployer", deploy=True)
+            self.assertEqual(gw.upload("alpha", package(b"bad"), key=deployer)[0], 403)
+            s, _, b = gw.upload("alpha", package(binary), key=uploader)
+            self.assertEqual(s, 201, b)
+            self.assertEqual(gw.activate("alpha", "native", key=uploader)[0], 403)
+            artifact = gw.data / "apps/alpha/releases/native/pb_runtime/pocketbase"
+            self.assertEqual(artifact.stat().st_mode & 0o777, 0o400)
+            s, _, b = gw.activate("alpha", "native", key=deployer)
+            self.assertEqual(s, 200, (b, gw.log.read_text()[-1600:]))
+            self.note(gw, "alpha", "custom")
+            s, _, made = gw.api("POST", "/api/v1/apps/alpha/backups", {})
+            self.assertEqual(s, 201, made)
+            s, _, blob = http(gw.port, "GET", f"/api/v1/apps/alpha/backups/{made['id']}/download",
+                              MGMT_HOST, None, BOOTSTRAP, raw=True)
+            self.assertEqual(s, 200)
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                self.assertEqual(hashlib.sha256(z.read("release/pb_runtime/pocketbase")).hexdigest(), manifest["runtime"]["sha256"])
+            self.assertEqual(gw.activate("alpha", "1")[0], 200)
+            self.assertEqual(gw.api("DELETE", "/api/v1/apps/alpha/releases/native")[0], 204)
+            s, _, restored = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": made["id"], "confirm": True})
+            self.assertEqual((s, restored.get("release_recovered")), (200, True), restored)
+            self.assertEqual(self.titles(gw, "alpha"), ["custom"])
+            gw.stop()
+            gw.extra_env["CUSTOM_RUNTIME"] = "off"
+            gw.start()
+            self.assertFalse(self.app(gw, "alpha")["custom_runtime_allowed"])
+            self.assertEqual(gw.activate("alpha", "native")[0], 422)
+            self.assertEqual(gw.activate("alpha", "1")[0], 200)
+            self.assertEqual(self.titles(gw, "alpha"), ["custom"])
+            gw.stop()
+            dest = self.gateway(root, "dest")
+            body, media = import_body(blob, id="copy")
+            s, _, b = http(dest.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,
+                           {"Content-Type": media}, timeout=60)
+            self.assertEqual(s, 201, b)
+            self.assertEqual(dest.activate("copy", "native")[0], 422)
+            dest.stop()
+            dest.extra_env.update(CUSTOM_RUNTIME="on", CUSTOM_RUNTIME_APPS=b["app_uuid"])
+            dest.start()
+            s, _, b = dest.activate("copy", "native")
+            self.assertEqual(s, 200, b)
+            self.assertEqual(self.titles(dest, "copy"), ["custom"])
+            dest.stop()
+            (dest.data / "apps/copy/releases/native/pb_runtime/pocketbase").write_bytes(b"damaged")
+            dest.start()
+            self.assertNotEqual(dest.host(f"copy.{BASE}", path="/api/health")[0], 200)
+
     def test_two_apps_run_different_runtimes_with_independent_lifecycles(self):
         self.assertGreaterEqual(len(RUNTIMES), 2, RUNTIMES)
         with Workdir() as root:

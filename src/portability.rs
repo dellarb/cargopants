@@ -589,6 +589,11 @@ async fn import_app(
         data,
         pocketbase,
     } = imported;
+    if crate::custom::declared(&release.manifest) && (creator.is_some() || !data) {
+        return Err(ApiError::validation(
+            "custom imports require host authority and archived data",
+        ));
+    }
     check_allowance(app.path(), storage_allowance)?;
     p.check_space(64 * 1024)?;
     if let Some(su) = &options.superuser {

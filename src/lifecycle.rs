@@ -546,10 +546,10 @@ impl Platform {
     // ------------------------------------------------------------ workers
 
     /// D9/D84 runtime compatibility of one stored release against the app's pinned runtime,
-    /// and that runtime's bundled binary. Every start path (activation, wake, restart, revert,
+    /// and its bundled or release-bound binary (D135). Every start path (activation, wake, restart, revert,
     /// restore, runtime upgrade) asks this one question, so the answer can never differ
     /// between them, and no PocketBase runs from anywhere else.
-    pub async fn check_runtime(&self, id: &str, version: &str) -> Result<PathBuf> {
+    async fn check_runtime(&self, id: &str, version: &str) -> Result<crate::custom::Binary> {
         let (idc, v) = (id.to_string(), version.to_string());
         let (row, app) = self
             .db
@@ -557,7 +557,8 @@ impl Platform {
                 Ok::<_, rusqlite::Error>((db::get_release(c, &idc, &v)?, db::get_app(c, &idc)?))
             })
             .await?;
-        let pinned = app.context("the app no longer exists")?.pocketbase;
+        let app = app.context("the app no longer exists")?;
+        let pinned = app.pocketbase;
         let stored = row
             .as_ref()
             .context("the release is no longer stored")?
@@ -565,12 +566,29 @@ impl Platform {
             .as_str();
         // Read the declaration without the upload-time normalisation, so a mismatched
         // runtime is reported as a compatibility refusal and not as a broken manifest.
-        let declared = serde_json::from_str::<serde_json::Value>(stored)
-            .ok()
-            .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
-            .context("the release manifest is unreadable")?;
-        match runtime_compatibility(&declared, &pinned) {
-            Compatibility::Supported => self.runtime_binary(&pinned),
+        let manifest: crate::release::Manifest =
+            serde_json::from_str(stored).context("the release manifest is unreadable")?;
+        match runtime_compatibility(&manifest.pocketbase, &pinned) {
+            Compatibility::Supported => {
+                if manifest.runtime.is_none() {
+                    return self
+                        .runtime_binary(&pinned)
+                        .map(|p| crate::custom::Binary(p, false));
+                }
+                ensure!(
+                    self.custom_allowed(&app.app_uuid),
+                    "custom runtimes disabled for this app"
+                );
+                let root = self.release_path(id, version)?;
+                let tmp = self.app_dir(id).join("tmp");
+                let _space = self
+                    .reserve_space(crate::release::LIMITS.file_bytes)
+                    .map_err(|_| anyhow::anyhow!("insufficient runtime staging space"))?;
+                tokio::task::spawn_blocking(move || {
+                    crate::custom::materialize(&root, &tmp, &manifest)
+                })
+                .await?
+            }
             Compatibility::Incompatible { required } => {
                 anyhow::bail!(
                     "the release requires PocketBase {required} but this app runs PocketBase {pinned} (D9, D84); activate a release built for {pinned}, or upgrade the app's runtime"
@@ -899,6 +917,10 @@ impl Platform {
             // cannot be dropped, renamed or forged through the variables API.
             let env = worker_address_env(env);
             let opts = self.worker_options(id, &app_dir, &release, version).await?;
+            if binary.1 && matches!(reason, StartReason::Activation | StartReason::DataRestore) {
+                self.probe_custom(rt, id, uid, &binary.0, &app_dir, opts.memory_limit)
+                    .await?;
+            }
             crate::cron::reset(&tmp);
             Ok::<_, anyhow::Error>((binary, uid, app_dir, release, tmp, env, secrets, opts))
         }
@@ -950,7 +972,7 @@ impl Platform {
         }
         match self
             .spawn_and_wait(
-                rt, id, &binary, uid, &app_dir, &release, &tmp, env, &secrets, &opts,
+                rt, id, &binary.0, uid, &app_dir, &release, &tmp, env, &secrets, &opts,
             )
             .await
         {
@@ -1016,6 +1038,84 @@ impl Platform {
                 Err((e, capacity))
             }
         }
+    }
+
+    // The app is drained and holds its normal worker slot. Probe disposable
+    // data under the same UID, with no app variables, hooks or outbound access.
+    async fn probe_custom(
+        &self,
+        rt: &AppRuntime,
+        id: &str,
+        uid: u32,
+        binary: &Path,
+        app: &Path,
+        memory_limit: Option<u64>,
+    ) -> Result<()> {
+        let dir = app
+            .join("tmp")
+            .join(format!("staging-{}", crate::crypto::random_hex::<12>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let result = async {
+            std::fs::create_dir(dir.join("pb_data"))?;
+            let password = crate::crypto::random_hex::<24>();
+            let email = "probe@example.test";
+            run_provision(
+                self,
+                id,
+                uid,
+                "",
+                &dir,
+                json!({"email":email,"password":password,"importing":false}),
+                false,
+                Some(binary),
+                Some(&password),
+                None,
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("custom PocketBase migration or superuser probe failed")
+            })?;
+            let root = dir.join("empty");
+            for name in crate::release::NATIVE_DIRS {
+                std::fs::create_dir_all(root.join(name))?;
+            }
+            let opts = WorkerOptions {
+                hooks: root.join("pb_hooks"),
+                egress: false,
+                lan: false,
+                memory_limit,
+                public_url: String::new(),
+                discovery: false,
+                mail: false,
+            };
+            let (mut child, _output, _broker) = self
+                .spawn_and_wait(
+                    rt,
+                    id,
+                    binary,
+                    uid,
+                    &dir,
+                    &root,
+                    &dir.join("tmp/worker"),
+                    Vec::new(),
+                    std::slice::from_ref(&password),
+                    &opts,
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("custom PocketBase readiness probe failed"))?;
+            let check = timeout(
+                Duration::from_secs(8),
+                crate::custom::round_trip(self, rt.port, email, &password),
+            )
+            .await;
+            let _ = child.kill().await;
+            child.wait().await?;
+            check??;
+            Ok(())
+        }
+        .await;
+        crate::release::remove_tree(&dir)?;
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2450,6 +2550,7 @@ pub(crate) async fn provision_superuser(
         app_dir,
         payload,
         importing,
+        None,
         credentials.map(|(_, password)| password),
         None,
     )
@@ -2475,6 +2576,7 @@ pub(crate) async fn provision_additional_superuser(
         app_dir,
         json!({"email": email, "password": password, "importing": true}),
         true,
+        None,
         Some(password),
         settings_key,
     )
@@ -2499,6 +2601,7 @@ pub(crate) async fn provision_managed(
         payload,
         true,
         None,
+        None,
         settings_key,
     )
     .await
@@ -2513,13 +2616,29 @@ async fn run_provision(
     app_dir: &Path,
     request: serde_json::Value,
     importing: bool,
+    probe: Option<&Path>,
     password: Option<&str>,
     settings_key: Option<&str>,
 ) -> Result<(), ProvisionError> {
     use std::io::Write;
     let fail = |m: &str| ProvisionError::Failed(m.to_string());
     // D84: provisioning runs the same pinned runtime the app's worker will run.
-    let binary = p.runtime_binary(pocketbase).map_err(|e| {
+    let active = if probe.is_none() && app_dir == p.app_dir(id) {
+        p.route_for_app(id)
+            .await
+            .and_then(|route| route.active_version.clone())
+    } else {
+        None
+    };
+    let selected = if let Some(path) = probe {
+        Ok(crate::custom::Binary(path.to_owned(), false))
+    } else if let Some(version) = active {
+        p.check_runtime(id, &version).await
+    } else {
+        p.runtime_binary(pocketbase)
+            .map(|path| crate::custom::Binary(path, false))
+    };
+    let binary = selected.map_err(|e| {
         eprintln!("provisioning {id}: {e:#}");
         fail("the app's PocketBase runtime is not available")
     })?;
@@ -2590,7 +2709,7 @@ async fn run_provision(
     }
     let mut child = match command
         .arg("provision")
-        .arg(&binary)
+        .arg(&binary.0)
         .arg(&data)
         .arg(&tmp)
         .arg(&p.paths.provision_hooks)
@@ -2697,10 +2816,25 @@ async fn run_provision(
             result = &mut drain => (run.await, result.is_ok()),
         }
     };
-    let result = std::fs::read(&result_file)
-        .ok()
-        .and_then(|b| (b.len() <= 4096).then_some(b))
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let result = {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&result_file)
+            .ok()
+            .and_then(|file| {
+                if !file.metadata().ok()?.is_file() {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                file.take(4097).read_to_end(&mut bytes).ok()?;
+                Some(bytes)
+            })
+    }
+    .and_then(|b| (b.len() <= 4096).then_some(b))
+    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     cleanup();
     let outcome = if let Some(e) = space_error {
         Err(ProvisionError::Storage(e))

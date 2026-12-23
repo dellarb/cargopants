@@ -71,6 +71,8 @@ unrelated process variables and retired prefixed names are ignored).
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
+| `CUSTOM_RUNTIME` | `off` | Set to `on` to permit explicitly enabled apps to use custom releases (D135). |
+| `CUSTOM_RUNTIME_APPS` | empty | Comma-separated immutable app UUIDs enabled for custom releases. |
 | `DATA_DIR` | `/data` | The single bind mount. |
 | `LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |

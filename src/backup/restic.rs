@@ -612,7 +612,7 @@ async fn materialize(
                     len,
                     deadline,
                     false,
-                    name.starts_with("release/"),
+                    name.starts_with("release/") && name != crate::custom::ARCHIVED,
                 )?;
             } else {
                 return Err(unavailable());

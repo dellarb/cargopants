@@ -581,6 +581,11 @@ pub(crate) fn open(archive: &Path, deadline: Instant, bounds: &Bounds) -> Result
     let manifest_bytes = read_small(&mut zip, entry(&manifest_name)?, 64 * 1024)?;
     let manifest = release::parse_manifest(&manifest_bytes, &[metadata.pocketbase.as_str()])
         .map_err(archive_error)?;
+    if metadata.files.get(crate::custom::ARCHIVED) != manifest.runtime.as_ref().map(|a| &a.sha256) {
+        return Err(invalid(
+            "runtime digest differs from the release declaration",
+        ));
+    }
     if manifest.version != metadata.release {
         return Err(super::integrity_failed());
     }
@@ -683,7 +688,8 @@ pub(crate) fn copy_entries(
             .zip
             .by_index(file.index)
             .map_err(|_| invalid("unreadable ZIP entry"))?;
-        let release_file = file.path.starts_with("release/");
+        let release_file =
+            file.path.starts_with("release/") && file.path != crate::custom::ARCHIVED;
         let digest = match dest(&file.path) {
             Some(target) => {
                 make_dirs(p, target.parent().expect("staged parent"), root, dirs)?;
@@ -793,13 +799,17 @@ pub(super) fn unpack(
         deadline,
         destination,
         |name| {
-            if name.starts_with("release/") {
+            if name == crate::custom::ARCHIVED {
+                0o400
+            } else if name.starts_with("release/") {
                 0o444
             } else {
                 0o600
             }
         },
     )?;
+    crate::custom::validate_tree(&release_root, &opened.manifest)
+        .map_err(|_| invalid("invalid custom runtime"))?;
     for dir in dirs.iter().rev() {
         if dir.starts_with(&release_root) {
             io(release::seal_root(dir))?;

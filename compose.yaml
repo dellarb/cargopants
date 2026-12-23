@@ -23,6 +23,8 @@ services:
     # plain HTTP for a laptop trial; behind this loopback port with an HTTPS
     # reverse proxy the session cookie is Secure-only. Keep this line here.
     environment:
+      CUSTOM_RUNTIME: ${CUSTOM_RUNTIME:-off}
+      CUSTOM_RUNTIME_APPS: ${CUSTOM_RUNTIME_APPS:-}
       COOKIE_SECURE: "true"
       # Apps see each visitor's own address, as reported by the reverse proxy on this machine.
       # SAFE ONLY WHILE THE PORT BELOW STAYS ON 127.0.0.1. If you publish it more widely, visitors

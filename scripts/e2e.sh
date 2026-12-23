@@ -50,6 +50,10 @@ if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
 fi
 [ "${E2E_BUILD_ONLY:-0}" = 1 ] && exit 0
 extra=()
+# Only custom release fixtures use an executable data mount. Keep /data noexec.
+if [[ $# == 0 || " $* " == *" runtimes "* ]]; then
+  extra+=(--tmpfs /native-test:exec,nosuid,nodev,uid=0,gid=0,mode=0711,size=1g)
+fi
 if [ -n "${E2E_CADDY_BIN:-}" ]; then extra+=(-v "$E2E_CADDY_BIN:/usr/local/bin/e2e-caddy:ro" -e E2E_CADDY_BIN=/usr/local/bin/e2e-caddy); fi
 if [ -n "${E2E_EXTRA:-}" ]; then read -r -a more <<<"$E2E_EXTRA"; extra+=("${more[@]}"); fi
 if [ "${E2E_NO_LANDLOCK:-0}" = 1 ]; then extra+=(--security-opt "seccomp=$PWD/scripts/seccomp-no-landlock.json" -e E2E_NO_LANDLOCK=1); fi

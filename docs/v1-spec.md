@@ -58,11 +58,12 @@ Known gaps:
   strict and disabled in standard. Required setup failures refuse startup.
   No Docker socket, required sidecar, external database, nested runtime
   or build service.
-- A curated catalogue of pinned, unmodified, checksum-verified PocketBase
+- Stock apps use a curated catalogue of pinned, unmodified, checksum-verified PocketBase
   executables bundled read-only in the image, each shared by every app on that
   version; every app is pinned to one exact version (D84). One worker process
   per active app. Keep the Rust gateway and tested launcher design unless a
   measured issue justifies an explicitly approved change.
+- D135 allows the host to delegate custom native execution per app, with the same version pin, launcher and containment.
 - An external reverse proxy terminates TLS. The platform does no certificate
   or DNS automation.
 - Security controls fail closed. Never silently fall back to an unrestricted

@@ -222,3 +222,35 @@ docker compose ps       # running (healthy)
 docker compose logs platform
 curl -fsS -H 'Host: manage.example.com' http://127.0.0.1:8080/api/v1/info
 ```
+
+## Custom PocketBase releases
+
+1. Create a stock app. Read its immutable `app_uuid` from `GET /api/v1/apps/{id}`.
+2. Review its keys. Upload Releases can supply arbitrary native code and Deploy
+   can run it. Default keys can hold both. The executable can access the app's
+   data, settings keys, secrets and managed login requests. Use trusted builds.
+3. Set `CUSTOM_RUNTIME=on` and `CUSTOM_RUNTIME_APPS` to a comma-separated
+   list of those UUIDs in the host environment. Recreate the container with
+   the same data mount. It must permit execution. Check `custom_runtime_allowed`.
+4. Build externally for Linux amd64 or arm64 with the exact supported upstream
+   PocketBase Go module version. Use a static, non-PIE executable with inline
+   Go build information and no PocketBase module replacement. Keep the normal
+   serve and migration flags, JavaScript support and compatible admin UI.
+5. Include `pb_runtime/pocketbase` alongside the usual release files. Add
+   `"runtime":{"kind":"custom","architecture":"amd64","sha256":"<64 lowercase hex digits>"}`
+   to the manifest, using the target architecture and SHA-256 of the raw binary.
+   Upload and activate normally. Omit the file and field for stock.
+
+Go metadata and disposable migration, login and record checks test compatibility.
+A malicious build can imitate them. The regular app sandbox applies, including
+the [documented limits](threat-model.md) without Landlock. The executable
+can expose its own data through public endpoints. Keep secrets out of it.
+
+Remove an app UUID or turn off the master switch and recreate the container
+to block custom execution. Revoking a key leaves deployed releases intact.
+Deployments involving a custom runtime require a full checkpoint of the previous deployed release even with optional deploy backups off.
+Activate a compatible stock release explicitly to return to stock. Code rollback
+keeps data changes. Restore a full backup for the original data and executable.
+On a fresh host of the same architecture, import the backup with its data using
+host authority, enable its new UUID, then activate. Runtime upgrades from a
+custom release require an explicit target release.

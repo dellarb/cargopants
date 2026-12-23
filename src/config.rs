@@ -36,6 +36,8 @@ pub struct Config {
     pub cookie_secure: bool,
     /// D49: `ISOLATION` (`auto`, the default; `standard`; `strict`).
     pub isolation: crate::isolation::Mode,
+    /// D135: effective UUID grants for this gateway lifetime.
+    pub custom_apps: Vec<String>,
 }
 
 /// D122: the first-start key's old variable. Its value is never read.
@@ -50,6 +52,8 @@ pub const OPERATOR_VARS: &[&str] = &[
     "MANAGEMENT_KEY",
     RETIRED_KEY_VAR,
     "ISOLATION",
+    "CUSTOM_RUNTIME",
+    "CUSTOM_RUNTIME_APPS",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -171,7 +175,25 @@ impl Config {
                 )
             })?,
         };
+        let custom_apps = match get("CUSTOM_RUNTIME").as_deref() {
+            Some("on") => get("CUSTOM_RUNTIME_APPS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
+            None | Some("off") => Vec::new(),
+            _ => anyhow::bail!("CUSTOM_RUNTIME must be on or off"),
+        };
+        ensure!(
+            custom_apps
+                .iter()
+                .all(|s| crate::portability::archive::valid_uuid(s)),
+            "CUSTOM_RUNTIME_APPS requires comma-separated app UUIDs"
+        );
         Ok(Config {
+            custom_apps,
             data_dir,
             listen,
             management_listen,

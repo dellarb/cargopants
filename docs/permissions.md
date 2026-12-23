@@ -151,3 +151,9 @@ required key switch. App-key discovery is independent of switches.
 | Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `MANAGEMENT_KEY` and a restart |
 | Choose which apps a key reaches and which permissions it holds on each | host (D60); existing host, bootstrap/management and single-app keys keep their scope |
 | Rotate the managed identity (D42) | host |
+
+### Custom releases (D135)
+
+Only the operator sets both startup switches. For an enabled UUID, Upload
+Releases can stage a native binary and Deploy can execute it. A host key
+can import a custom backup with data. The destination needs its own opt-in.

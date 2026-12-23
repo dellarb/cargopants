@@ -1285,7 +1285,8 @@ fn write_entries(
             Some(size) => {
                 let reader = archive::read_file(&entry.source)
                     .map_err(|e| Failure::new(format!("backup filesystem: {}", e.message)))?;
-                let release_file = entry.name.starts_with("release/");
+                let release_file =
+                    entry.name.starts_with("release/") && entry.name != crate::custom::ARCHIVED;
                 let digest = sink.file(&entry.name, size, |out| {
                     archive::transfer(p, reader, out, size, deadline, false, release_file)
                         .map_err(|e| Failure::new(format!("writing {}: {}", entry.name, e.message)))
@@ -1585,9 +1586,10 @@ impl Platform {
         id: &str,
         previous: &str,
         target: &str,
+        mandatory: bool,
     ) -> Result<(), ApiError> {
         let policy = self.db.run(|c| db::deploy_policy(c)).await?;
-        if !policy.enabled || !policy.selector.selects(id) {
+        if !mandatory && (!policy.enabled || !policy.selector.selects(id)) {
             return Ok(());
         }
         let Err(f) = self.check_backup_fits(id, previous, FULL).await else {
@@ -1904,6 +1906,14 @@ impl Platform {
         let Some(release) = &u.release else {
             let idc = app.id.clone();
             let stored = self.db.run(move |c| db::list_releases(c, &idc)).await?;
+            if stored
+                .iter()
+                .any(|r| r.version == current && crate::custom::declared(&r.manifest))
+            {
+                return Err(ApiError::validation(
+                    "a custom runtime upgrade requires an explicit target release",
+                ));
+            }
             let taken = |v: &str| stored.iter().any(|r| r.version == v);
             return derived_version(current, &app.pocketbase, &u.pocketbase, taken)
                 .ok_or_else(|| ApiError::internal("runtime upgrade", "no free release version"));
@@ -1916,6 +1926,11 @@ impl Platform {
             .run(move |c| db::get_release(c, &idc, &v))
             .await?
             .ok_or_else(|| crate::activation::release_not_found(release))?;
+        if crate::custom::declared(&row.manifest) && !self.custom_allowed(&app.app_uuid) {
+            return Err(ApiError::validation(
+                "custom runtimes disabled for this app",
+            ));
+        }
         let declared = serde_json::from_str::<Value>(&row.manifest)
             .ok()
             .and_then(|m| m["pocketbase"].as_str().map(str::to_string))
@@ -2409,6 +2424,7 @@ impl Platform {
         id: &str,
         previous: &str,
         target: &str,
+        mandatory: bool,
     ) -> Result<(), crate::lifecycle::StartError> {
         let origin = Origin {
             schedule_id: None,
@@ -2420,7 +2436,7 @@ impl Platform {
                 .run(|c| db::deploy_policy(c))
                 .await
                 .map_err(|_| Failure::new("cannot read deploy backup policy"))?;
-            if !policy.enabled || !policy.selector.selects(id) {
+            if !mandatory && (!policy.enabled || !policy.selector.selects(id)) {
                 return Ok(());
             }
             let prepared = self
@@ -3111,6 +3127,11 @@ impl Platform {
             move || -> Result<Staged, ApiError> {
                 let deadline = Instant::now() + BACKUP_TIMEOUT;
                 let mut opened = archive::open(&archive, deadline, &archive::OWN)?;
+                if opened.manifest.runtime.is_some()
+                    && !recorded.app_uuid.as_deref().is_some_and(|uuid| p.custom_allowed(uuid))
+                {
+                    return Err(ApiError::validation("custom runtimes disabled for this app"));
+                }
                 if opened.metadata.app_id != app || opened.metadata.app_uuid != recorded.app_uuid {
                     return Err(ApiError::validation(
                         "the archive belongs to another app; refusing a cross-app restore",
@@ -3154,7 +3175,9 @@ impl Platform {
                         staged.then(|| stage.join(name))
                     },
                     |name| {
-                        if name.starts_with("release/") {
+                        if name == crate::custom::ARCHIVED {
+                            0o400
+                        } else if name.starts_with("release/") {
                             0o444
                         } else {
                             0o600
@@ -3184,6 +3207,10 @@ impl Platform {
                     return Err(ApiError::validation(
                         "the archive's release tree does not match the stored release; refusing to restore a mismatched pair",
                     ));
+                }
+                if recover {
+                    crate::custom::validate_tree(&release_stage, &opened.manifest)
+                        .map_err(|_| ApiError::validation("invalid custom runtime"))?;
                 }
                 let recovered = if recover {
                     // The rebuilt tree gets the same layout as a published release; it is

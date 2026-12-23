@@ -4007,3 +4007,19 @@ The original record is in the [archive](decision-archive.md#d103--remove-the-bun
 Superseded. A required deploy backup always finishes before activation (D112); there is no
 `fast_deploy`.
 The original record is in the [archive](decision-archive.md#d107--fast-deploy-with-zip-fallback-superseded-by-d112).
+
+### D135 — Optional release-bound PocketBase binaries (extends D7, D9, D84, D85)
+
+The operator selects app UUIDs in host configuration. This delegates native
+execution to existing and future upload and deploy key holders together.
+The release contains a fixed-path executable with a digest in its manifest.
+The release hash covers both. The executable stays private and non-executable
+at rest. Every launch checks policy, architecture, static ELF structure,
+digest and Go module metadata before writing a temporary launch copy under
+the app's private gateway-managed directory. Activation and restore first
+exercise the launcher, provisioning and API against disposable data.
+
+The version pin still selects supported PocketBase semantics. A custom
+upgrade needs an explicit release. Stock releases remain available to
+enabled apps. Host imports with data stage the exact artifact under a new
+UUID without granting execution. See [production](production.md#custom-pocketbase-releases).
