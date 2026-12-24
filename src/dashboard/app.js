@@ -2131,7 +2131,8 @@
     var input = switchInput(!!app.custom_runtime);
     input.disabled = !app.custom_runtime_available || !isHostCaller();
     var label = el("label", { class: "switch-line" }, input, el("span", null, "Allow custom runtimes"));
-    var status = !app.custom_runtime_available ? "Off: custom runtimes are off in Host settings."
+    var status = !settings.custom_runtimes_available
+      ? "Set APPS_CUSTOM_RUNTIME=true and recreate the host to enable it."
       : app.custom_runtime_allowed ? "On: this app's releases can run their own PocketBase binary."
       : "Off: this app runs the bundled PocketBase only.";
     input.addEventListener("change", async function () {
@@ -4963,7 +4964,7 @@
       "On lets an app with scheduled jobs sleep between runs."));
     settingsTable.appendChild(hostRow("Allow custom runtimes", customInput, null,
       "Lets apps you switch on run their own PocketBase binary.",
-      settings.custom_runtimes_available ? null : "Off on this server."));
+      settings.custom_runtimes_available ? null : "Set APPS_CUSTOM_RUNTIME=true to enable."));
     settingsTable.appendChild(hostRow("Unknown app redirect", unknownAppInput, null,
       "Where an unused name under the base domain goes; blank shows a 404."));
     settingsTable.appendChild(hostRow("Unknown host redirect", unknownHostInput, null,

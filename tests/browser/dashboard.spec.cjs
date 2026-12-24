@@ -376,7 +376,7 @@ async function main() {
     await page.getByRole("heading", { name: "Hostnames" }).waitFor();
     const custom = page.getByRole("switch", { name: "Allow custom runtimes" });
     assert.equal(await custom.isDisabled(), true, "globally off: the app switch is shown but locked");
-    await page.getByText("Off: custom runtimes are off in Host settings.").waitFor();
+    await page.getByText("Set APPS_CUSTOM_RUNTIME=true and recreate the host to enable it.").waitFor();
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");
