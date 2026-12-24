@@ -572,7 +572,8 @@ impl Platform {
             Compatibility::Supported => {
                 if manifest.runtime.is_none() {
                     return self
-                        .runtime_binary(&pinned)
+                        .ensure_runtime(&pinned)
+                        .await
                         .map(|p| crate::custom::Binary(p, false));
                 }
                 ensure!(
@@ -597,9 +598,83 @@ impl Platform {
         }
     }
 
-    /// D84: the bundled binary of one supported runtime (fails closed).
-    pub fn runtime_binary(&self, version: &str) -> Result<PathBuf> {
-        crate::runtime::binary(&self.paths.runtimes, version)
+    /// D137: the cached binary of one supported runtime, downloaded and verified first when
+    /// it is missing (fails closed).
+    pub async fn ensure_runtime(&self, version: &str) -> Result<PathBuf> {
+        if let Ok(path) = crate::runtime::binary(&self.paths.runtimes, version) {
+            return Ok(path);
+        }
+        // Holds the host's free-space floor while the download and extraction run.
+        let _space = self.reserve_space(128 << 20).map_err(|e| {
+            anyhow::anyhow!("PocketBase {version} was not downloaded: {}", e.message)
+        })?;
+        crate::runtime::ensure_cached(&self.paths.runtimes, &self.paths.runtime_url, version).await
+    }
+
+    /// D137: ask for the stock runtime before an operation stops or changes anything, so a
+    /// failed download leaves the app as it was. A release with its own binary needs none.
+    pub(crate) async fn preflight_runtime(
+        &self,
+        id: &str,
+        pocketbase: &str,
+        release: Option<&str>,
+    ) -> Result<(), ApiError> {
+        if let Some(version) = release {
+            let (idc, v) = (id.to_string(), version.to_string());
+            let row = self.db.run(move |c| db::get_release(c, &idc, &v)).await?;
+            if row.is_some_and(|r| crate::custom::declared(&r.manifest)) {
+                return Ok(());
+            }
+        }
+        self.ensure_runtime(pocketbase).await.map(drop).map_err(|e| {
+            eprintln!("app {id}: {e:#}");
+            ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+                format!(
+                    "PocketBase {pocketbase} is not cached and could not be downloaded; nothing was changed. Check the server's network access and try again (the server log has the cause)"
+                ),
+            )
+            .details(serde_json::json!({"pocketbase": pocketbase}))
+        })
+    }
+
+    /// D137: at startup, download the runtimes deployed apps need and the cache lacks. A
+    /// failure is logged on each affected app; its next start tries again.
+    pub(crate) async fn reconcile_runtimes(self: &Arc<Self>) {
+        let mut apps = match self.db.run(|c| db::list_apps(c)).await {
+            Ok(apps) => apps,
+            Err(e) => return eprintln!("runtime reconciliation: {e}"),
+        };
+        apps.retain(|app| {
+            app.active_version.is_some()
+                && crate::runtime::binary(&self.paths.runtimes, &app.pocketbase).is_err()
+        });
+        // Nothing missing, nothing spawned: the task would only hold the platform alive.
+        if apps.is_empty() {
+            return;
+        }
+        let p = self.clone();
+        tokio::spawn(async move { p.download_missing(apps).await });
+    }
+
+    async fn download_missing(&self, apps: Vec<db::AppRow>) {
+        for app in apps {
+            let Some(version) = app.active_version.as_deref() else {
+                continue;
+            };
+            if let Err(e) = self
+                .preflight_runtime(&app.id, &app.pocketbase, Some(version))
+                .await
+            {
+                self.logs.lifecycle(
+                    &app.id,
+                    Level::Error,
+                    e.message,
+                    serde_json::json!({"operation": "runtime_download", "pocketbase": app.pocketbase}),
+                );
+            }
+        }
     }
 
     /// The immutable directory of one release, checked to be a real directory tree.
@@ -2636,7 +2711,8 @@ async fn run_provision(
     } else if let Some(version) = active {
         p.check_runtime(id, &version).await
     } else {
-        p.runtime_binary(pocketbase)
+        p.ensure_runtime(pocketbase)
+            .await
             .map(|path| crate::custom::Binary(path, false))
     };
     let binary = selected.map_err(|e| {

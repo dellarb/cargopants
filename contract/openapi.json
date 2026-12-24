@@ -5957,7 +5957,7 @@
         }
       },
       "Unavailable": {
-        "description": "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42; `details.reason` distinguishes explicit Stop, worker unavailability, managed identity failure, PocketBase connection/request failure, `rate_limited` (D114: PocketBase refused the request with 429; nothing was applied; `Retry-After` is set) and uncertain write outcome).",
+        "description": "`mail_upstream_failed` (D108: the upstream mail server is unreachable or deferred), `mail_relay_unavailable` (D108), `capacity` (all upload slots are busy or no worker slot is available after eviction checks), `runtime_unavailable` (D137: the app's PocketBase is not cached and could not be downloaded; nothing was changed; `details.pocketbase` names the version), `app_unavailable` (the platform is stopping), `not_bootstrapped`, `pocketbase_unavailable` (D42; `details.reason` distinguishes explicit Stop, worker unavailability, managed identity failure, PocketBase connection/request failure, `rate_limited` (D114: PocketBase refused the request with 429; nothing was applied; `Retry-After` is set) and uncertain write outcome).",
         "content": {
           "application/json": {
             "schema": {

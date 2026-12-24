@@ -14,6 +14,20 @@ One container, one data directory, one env file. This page is what you do;
 - Ports 80 and 443 for an HTTPS reverse proxy. The platform's own port stays
   on `127.0.0.1` and speaks plain HTTP.
 
+## PocketBase downloads
+
+The image ships no PocketBase binaries. Each supported version is downloaded from
+`ganigeorgiev.com` when an app first needs it (provisioning, deploy, upgrade, restore
+or import; at startup for deployed apps that lack it), checked against the SHA-256 pinned
+in the image, and cached under `data/runtimes`. Every app on a version shares that copy.
+
+- Allow outbound HTTPS to that site, or `HTTPS_PROXY` to a proxy that can reach it.
+- The data mount must permit execution (no `noexec`).
+- If the download fails, the operation answers `runtime_unavailable` and running apps
+  are left alone. Try again once the network is back.
+- Keep `data/runtimes` with the rest of `data`. Nothing is removed from it. A data
+  directory moved to a server without it, or without network, cannot start apps.
+
 ## Install
 
 From a checkout, this builds the image, writes a private `.env` with a new
@@ -161,8 +175,9 @@ Sign in to the dashboard again after each gateway restart.
 
 The first start updates the database; the current database schema is 29. An
 older version refuses to start on it. Apps keep their PocketBase version. The
-new image must still include that version, or it stops before changing
-anything and names the apps.
+new image must still support that version, or it stops before changing
+anything and names the apps. An image that no longer bundles PocketBase downloads
+each deployed app's version on its first start, so that start needs network access.
 
 If you set `BOOTSTRAP_KEY` before, rename it to `MANAGEMENT_KEY` and keep its
 value. A key registered with it keeps working either way.

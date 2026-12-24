@@ -5,7 +5,7 @@ respective upstream licences and copyright notices.
 
 | Component | Licence | Source |
 | --- | --- | --- |
-| PocketBase (the pinned stock runtimes shipped in the image, see [`pocketbase.lock`](pocketbase.lock)) | MIT | [PocketBase](https://github.com/pocketbase/pocketbase), [official downloads](https://ganigeorgiev.com/pocketbase/pocketbase) |
+| PocketBase (the pinned stock runtimes the gateway downloads; not shipped in the image, see [`pocketbase.lock`](pocketbase.lock)) | MIT | [PocketBase](https://github.com/pocketbase/pocketbase), [official downloads](https://ganigeorgiev.com/pocketbase/pocketbase) |
 | Go runtime and standard library, and the libraries built into each PocketBase binary (including SQLite, the admin UI's vendored TinyMCE, Prism and icon assets) | BSD-3-Clause, MIT and others, with their own third-party notices embedded in the binary | [Go](https://github.com/golang/go), the [PocketBase](https://github.com/pocketbase/pocketbase) repository |
 | Rust crates linked into the gateway binary (280 packages in `Cargo.lock`, including axum, hyper, tokio, reqwest, rustls and aws-lc-rs, lettre, mailin, rusqlite with bundled SQLite, zip, tar, flate2/zlib-rs, chacha20poly1305, sha2, unicode-normalization, icu_casemap, time and tower) | Predominantly MIT or Apache-2.0; also Apache-2.0-only, ISC, BSD-2-Clause and BSD-3-Clause, Zlib, Unicode-3.0, CDLA-Permissive-2.0, CC0-1.0, `Unlicense OR MIT`, and the composite `ISC AND (Apache-2.0 OR ISC) AND …` of `aws-lc-sys` | [crates.io](https://crates.io/), each crate's repository (the crate metadata records the SPDX expression) |
 | `libseccomp` (linked into the `launcher` binary) | LGPL-2.1-only | [libseccomp](https://github.com/seccomp/libseccomp) |
@@ -13,8 +13,8 @@ respective upstream licences and copyright notices.
 
 The PocketBase binaries are the unmodified upstream release executables from
 `ganigeorgiev.com/meta/pocketbase/pocketbase/download/v{version}/pocketbase_{version}_linux_{arch}.zip`,
-pulled by the image build (or by `scripts/fetch-pocketbase.sh` for an offline
-build) and SHA-256 verified against `pocketbase.lock`. No extension worker,
+downloaded by the running gateway when first needed (D137) and SHA-256 verified
+against `pocketbase.lock`. Only the test image carries copies, for its offline suite. No extension worker,
 shared library or Python package is shipped; the bundled extension runtime
 was removed (D103).
 
@@ -29,7 +29,7 @@ under [AGPL-3.0-only](LICENSE). Upstream components keep their own licences.
 ## Notices and source in the container
 
 Not shipped yet: the runtime image currently contains only the binaries, the
-CA certificate bundle and the PocketBase runtimes. The intended layout is `/usr/share/doc/<binary>/` (the gateway's
+CA certificate bundle. The intended layout is `/usr/share/doc/<binary>/` (the gateway's
 `BINARY_NAME`, see `docs/naming.md`) holding this
 document, the project's `LICENSE`, PocketBase's `LICENSE.md` and the licence
 texts of the crates linked into the gateway; the Debian base packages already
@@ -43,7 +43,7 @@ crates.io and `ganigeorgiev.com`.
 Known gaps to close before a public release:
 
 - **No third-party licence or notice files are copied into the runtime image.**
-  The `Dockerfile` copies binaries, the CA bundle and the runtimes only; it
+  The `Dockerfile` copies binaries and the CA bundle only; it
   does not fetch PocketBase's `LICENSE.md`, collect the Rust crates' licence
   texts or install `/usr/share/doc/<binary>/`.
 - **The build and runtime base images are pinned by digest only**

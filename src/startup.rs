@@ -37,7 +37,9 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
     let paths = Paths {
         data: data.to_path_buf(),
         apps: data.join("apps"),
-        runtimes: libexec.join("pocketbase"),
+        // Set below the canonical data directory by `build`.
+        runtimes: data.join(crate::runtime::CACHE_DIR),
+        runtime_url: crate::runtime::url_template().into(),
         launcher: bin.join(naming::LAUNCHER_NAME),
         provision_hooks: libexec.join("provision/pb_hooks"),
         provision_migrations: libexec.join("provision/empty_migrations"),
@@ -48,8 +50,6 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
         "launcher not found at {}",
         paths.launcher.display()
     );
-    // D84: every catalogue runtime is bundled, intact and not writable by an app.
-    crate::runtime::verify_all(&paths.runtimes)?;
     for (what, p) in [
         ("provisioning hooks", &paths.provision_hooks),
         ("provisioning migrations dir", &paths.provision_migrations),
@@ -70,6 +70,9 @@ pub async fn build(
     let data = cfg.data_dir.canonicalize()?;
     paths.data = data.clone();
     paths.apps = data.join("apps");
+    paths.runtimes = data
+        .join(crate::runtime::CACHE_DIR)
+        .join(crate::runtime::arch());
     let lock = take_lock(&data)?;
     ensure!(
         !data.join("gateway.json").exists(),
@@ -368,6 +371,8 @@ pub async fn build(
             rt.cron.lock().expect("cron").discovery = Some(d);
         }
     }
+    // D137: fetch what deployed apps need and the cache lacks, without delaying startup.
+    p.reconcile_runtimes().await;
     Ok(p)
 }
 

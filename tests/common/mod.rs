@@ -125,11 +125,28 @@ pub fn paths(dir: &Path) -> Paths {
     Paths {
         data: dir.to_path_buf(),
         apps: dir.join("apps"),
-        runtimes: PathBuf::from("/nonexistent/runtimes"),
+        runtimes: dir.join("runtimes"),
+        // Never the network: a test that empties the cache sees a failed download.
+        runtime_url: "http://127.0.0.1:1/{version}/{arch}".into(),
         launcher: PathBuf::from("/nonexistent/launcher"),
         provision_hooks: PathBuf::from("/nonexistent/hooks"),
         provision_migrations: PathBuf::from("/nonexistent/migrations"),
         cron_hooks: PathBuf::from("/nonexistent/cron"),
+    }
+}
+
+/// D137: stand-in cached runtimes; no test here runs PocketBase.
+pub fn seed_runtimes(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for version in platform_gateway::runtime::supported() {
+        let dir = dir
+            .join("runtimes")
+            .join(platform_gateway::runtime::arch())
+            .join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("pocketbase");
+        std::fs::write(&binary, b"#!/bin/false\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
@@ -151,6 +168,7 @@ pub async fn start(
     prov: Arc<dyn Provision>,
 ) -> anyhow::Result<Arc<Platform>> {
     let cfg = Config::from_pairs(&env(dir, extra))?;
+    seed_runtimes(dir);
     startup::build(cfg, paths(dir), prov).await
 }
 

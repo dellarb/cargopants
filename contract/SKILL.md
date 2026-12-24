@@ -44,6 +44,8 @@ Read `caller`:
 - `caller.scope.app_management.create_apps` (app-set keys, D64): `true` means
   you may `POST /api/v1/apps` (up to `max_apps` if one is set). This is the
   "Create an app, then deploy" path.
+- A version the server has not used yet is downloaded on first use. `503 runtime_unavailable`
+  means that failed and nothing changed: retry later, or tell the operator.
 - `pocketbase_version` is the newest PocketBase here, which a **new** app gets, and
   `pocketbase_versions` lists them all. An existing app is pinned to its own version, which can be
   older: read `pocketbase` from `GET /api/v1/apps/<id>`. Your `manifest.json` must match that one.

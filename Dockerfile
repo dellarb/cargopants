@@ -1,18 +1,17 @@
 # syntax=docker/dockerfile:1
-# Runtime image: gateway + launcher + the PocketBase runtime catalogue + provisioning hook.
+# Runtime image: gateway + launcher + provisioning hook. It ships no PocketBase (D137): the
+# gateway downloads each pinned version when first needed and caches it under /data.
 # D103: no bundled extension workers, runtime libraries or their licences are in the image
 # (the bundled extension runtime was removed). Root entry for the
 # bootstrap only; the gateway then keeps five Docker-default capabilities to run each app as its
-# own uid (D49) and every worker has none; default seccomp; Landlock optional. The runtimes
-# stage below supplies every version in pocketbase.lock (D84): a runtime already present at
-# build/<arch>/runtimes/<version>/pocketbase with the lock's SHA-256 (scripts/fetch-pocketbase.sh)
-# is reused with no network, and only a missing or mismatched one is downloaded and verified.
+# own uid (D49) and every worker has none; default seccomp; Landlock optional.
 # All pinned base images are multi-arch indexes containing linux/arm64, and TARGETARCH
 # (provided by BuildKit) selects the matching PocketBase, so the same Dockerfile builds
 # natively on AMD64 and ARM64 hosts; cross-building an ARM64 image from an AMD64 host needs
 # `docker buildx build --platform linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
 
-# D84: the PocketBase runtime catalogue, built from pocketbase.lock alone. A runtime already
+# TEST IMAGE ONLY (the runtime target never builds this stage): every catalogue runtime, so the
+# offline e2e suite can seed a gateway's cache. Built from pocketbase.lock alone. A runtime already
 # fetched into the build context (build/<arch>/runtimes/<version>/pocketbase) and matching the
 # lock's SHA-256 is reused without touching the network; anything missing or mismatched is
 # downloaded, SHA-256 checked against the same lock, and fails the build on any mismatch.
@@ -123,9 +122,6 @@ COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
 # Public CA roots for workers with egress on (D35): the single bundle file only.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# D84: every catalogue runtime, root-owned and read-only to every app identity; the gateway
-# refuses to start if one is missing or writable by anyone but root.
-COPY --from=runtimes --chmod=0755 /out/ /usr/local/libexec/pocketbase/
 # The entry point starts as root ONLY for the gateway's early bootstrap
 # (src/bootstrap.rs): it initializes a fresh empty /data, drops to
 # 10001:10001 keeping only the supervisor capabilities (CHOWN, DAC_OVERRIDE,
@@ -142,6 +138,7 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 restic-rest-server \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/test/ /usr/local/bin/
+COPY --from=runtimes --chmod=0755 /out/ /opt/seed/runtimes/${TARGETARCH}/
 # Give the gateway an alternate sibling launcher for the provisioning failure regression.
 RUN mkdir -p /opt/abi99/bin \
     && ln /usr/local/bin/gateway /opt/abi99/bin/gateway \

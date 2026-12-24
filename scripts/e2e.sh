@@ -50,7 +50,7 @@ if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
 fi
 [ "${E2E_BUILD_ONLY:-0}" = 1 ] && exit 0
 extra=()
-# Only custom release fixtures use an executable data mount. Keep /data noexec.
+# /data is executable (D137: cached runtimes run from it). /native-test holds custom release fixtures.
 if [[ $# == 0 || " $* " == *" runtimes "* ]]; then
   extra+=(--tmpfs /native-test:exec,nosuid,nodev,uid=0,gid=0,mode=0711,size=1g)
 fi
@@ -62,7 +62,7 @@ docker run --rm "${platform[@]}" --init --read-only --network none --user 0:0 --
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID \
   --cap-add SETPCAP --cap-add SETUID \
   --security-opt no-new-privileges:true --memory 2g --pids-limit 2048 \
-  --tmpfs /data:uid=0,gid=0,mode=0711,size=1g \
+  --tmpfs /data:exec,uid=0,gid=0,mode=0711,size=1g \
   -v "$PWD/tests/e2e/resolv.conf:/etc/resolv.conf:ro" \
   "${extra[@]}" \
   -e E2E_REPORT=/data/report.json "$tag" "$@"

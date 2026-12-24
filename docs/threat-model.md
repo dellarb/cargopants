@@ -85,10 +85,13 @@ admin-route, authentication, identity and sandbox regressions on each one.
 
 ## PocketBase runtimes (D84)
 
-Runtime binaries come only from the image: each catalogue version is
-checksum-verified against `pocketbase.lock` at build time and installed
-root-owned and not writable by any app identity. The gateway resolves a binary
-only from that catalogue and refuses (fails closed) an unsupported version, a
+Stock runtime binaries are downloaded over HTTPS only for catalogue versions
+(D137), checksum-verified against the `pocketbase.lock` compiled into the gateway
+before extraction, and installed atomically under `<data>/runtimes`, owned by the
+gateway identity and not writable by any app identity. The checksum is of the release
+zip and is checked at download; a later use checks only owner and mode, so whoever
+can write the data directory as root or the gateway can replace a binary. The gateway
+resolves a binary only from that catalogue and refuses (fails closed) an unsupported version, a
 missing file, a symlink or a writable binary. Nothing an app controls (its
 release, variables, data or archive) can name a path or supply a binary; an
 archive or manifest can only name a version, which must be in the catalogue.

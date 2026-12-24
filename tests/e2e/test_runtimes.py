@@ -122,6 +122,32 @@ class Runtimes(unittest.TestCase):
         self.assertNotEqual(gw.host(f"{app}.{BASE}", path="/api/health")[0], 200)
         self.assertIsNone(app_pid(gw.app_port(app)))
 
+    def test_an_empty_cache_offline_fails_visibly_and_a_cached_runtime_needs_no_network(self):
+        """D137: this container has no network, so a runtime is here only if it is cached."""
+        with Workdir() as root:
+            gw = self.gateway(root, seed=False)
+            s, _, b = gw.api("POST", "/api/v1/apps", {"id": "alpha", "superuser": {
+                "email": "admin@example.test", "password": SUPERUSER_PASSWORD}})
+            self.assertEqual((s, code(b)), (503, "runtime_unavailable"), b)
+            self.assertEqual(gw.api("GET", "/api/v1/apps/alpha")[0], 404)
+            s, _, b = gw.api("POST", "/api/v1/apps", {"id": "alpha", "managed_access": False})
+            self.assertEqual(s, 201, b)
+            self.assertEqual(gw.api("PATCH", "/api/v1/apps/alpha/variables",
+                                    {"variables": {"NOTES_GREETING": {"value": "hi"}}})[0], 200)
+            self.assertEqual(gw.upload("alpha", release(LATEST, "1"))[0], 201)
+            s, _, b = gw.activate("alpha", "1")
+            self.assertEqual((s, code(b)), (503, "runtime_unavailable"), b)
+            self.assertIsNone(self.app(gw, "alpha")["state"]["active_version"])
+            self.assertFalse(gw.runtime(LATEST).exists())
+            self.assertEqual(list(gw.runtime(LATEST).parents[1].glob(".*.part")), [])
+            gw.seed_runtimes()
+            s, _, b = gw.activate("alpha", "1")
+            self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+            gw.stop()
+            gw.start()
+            self.note(gw, "alpha", "offline")
+            self.assertEqual(self.worker(gw, "alpha")[1], str(gw.runtime(LATEST)))
+
     def test_custom_release(self):
         import hashlib
         import platform
@@ -206,7 +232,7 @@ class Runtimes(unittest.TestCase):
             self.assertFalse(racer.is_alive())
             pid = app_pid(gw.app_port("alpha"))
             if pid is not None:
-                self.assertEqual(binary_of(pid), str(runtime(LATEST)))
+                self.assertEqual(binary_of(pid), str(gw.runtime(LATEST)))
             self.switch(gw, "alpha", True)
             self.settled(gw, "alpha")
             self.assertEqual(gw.activate("alpha", "native")[0], 200)
@@ -263,7 +289,7 @@ class Runtimes(unittest.TestCase):
             self.deploy(gw, "new", LATEST)
             old_pid, old_bin = self.worker(gw, "old")
             new_pid, new_bin = self.worker(gw, "new")
-            self.assertEqual((old_bin, new_bin), (str(runtime(OLDEST)), str(runtime(LATEST))))
+            self.assertEqual((old_bin, new_bin), (str(gw.runtime(OLDEST)), str(gw.runtime(LATEST))))
             self.note(gw, "old", "on-old")
             self.note(gw, "new", "on-new")
 
@@ -273,19 +299,19 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(worker_pid(gw.app_port("new")), new_pid)
             # Wake it: the same pinned runtime, never the newest.
             _, again = self.worker(gw, "old")
-            self.assertEqual(again, str(runtime(OLDEST)))
+            self.assertEqual(again, str(gw.runtime(OLDEST)))
             # Restart the other: its own runtime, the first untouched.
             old_pid = worker_pid(gw.app_port("old"))
             s, _, b = gw.api("POST", "/api/v1/apps/new/restart")
             self.assertEqual(s, 200, b)
-            self.assertEqual(self.worker(gw, "new")[1], str(runtime(LATEST)))
+            self.assertEqual(self.worker(gw, "new")[1], str(gw.runtime(LATEST)))
             self.assertEqual(worker_pid(gw.app_port("old")), old_pid)
             # Deploy a new release on the old runtime; the newer app is not involved.
             new_pid = worker_pid(gw.app_port("new"))
             self.assertEqual(gw.upload("old", release(OLDEST, "2"))[0], 201)
             s, _, b = gw.activate("old", "2")
             self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
-            self.assertEqual(self.worker(gw, "old")[1], str(runtime(OLDEST)))
+            self.assertEqual(self.worker(gw, "old")[1], str(gw.runtime(OLDEST)))
             self.assertEqual(worker_pid(gw.app_port("new")), new_pid)
             self.assertEqual((self.titles(gw, "old"), self.titles(gw, "new")), (["on-old"], ["on-new"]))
             # A release for the newer runtime is stored but never started on the old pin.
@@ -301,7 +327,7 @@ class Runtimes(unittest.TestCase):
             gw.start()
             self.assertEqual((self.app(gw, "old")["pocketbase"], self.app(gw, "new")["pocketbase"]), (OLDEST, LATEST))
             self.assertEqual((self.worker(gw, "old")[1], self.worker(gw, "new")[1]),
-                             (str(runtime(OLDEST)), str(runtime(LATEST))))
+                             (str(gw.runtime(OLDEST)), str(gw.runtime(LATEST))))
             self.assertEqual((self.titles(gw, "old"), self.titles(gw, "new")), (["on-old"], ["on-new"]))
 
     def test_upgrade_succeeds_and_a_failed_upgrade_puts_everything_back(self):
@@ -338,7 +364,7 @@ class Runtimes(unittest.TestCase):
                              (OLDEST, "1", "deployed"), app)
             self.assertNotIn("v3_marker", collections(pb_data), "the attempt's migration is gone with its copy")
             self.assertFalse((gw.data / "apps" / "alpha" / ".restore-old").exists())
-            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(OLDEST)))
+            self.assertEqual(self.worker(gw, "alpha")[1], str(gw.runtime(OLDEST)))
             self.assertEqual(self.titles(gw, "alpha"), ["kept"])
             s, _, hist = gw.api("GET", "/api/v1/apps/alpha/backups")
             checkpoints = [x for x in hist["backups"] if "checkpoint" in (x["notes"] or "")]
@@ -352,7 +378,7 @@ class Runtimes(unittest.TestCase):
             self.assertEqual((s, b.get("outcome"), b.get("pocketbase"), b.get("previous_pocketbase"), b.get("release")),
                              (200, "upgraded", LATEST, OLDEST, "2"), b)
             checkpoint = b["id"]
-            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(LATEST)))
+            self.assertEqual(self.worker(gw, "alpha")[1], str(gw.runtime(LATEST)))
             self.assertEqual(self.titles(gw, "alpha"), ["kept"])
             self.note(gw, "alpha", "after-upgrade")
             # No in-place downgrade.
@@ -366,7 +392,7 @@ class Runtimes(unittest.TestCase):
             self.assertEqual((s, code(b)), (409, "incompatible_runtime"), b)
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True})
             self.assertEqual((s, b.get("outcome"), b.get("pocketbase")), (200, "restored", OLDEST), b)
-            self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(OLDEST)))
+            self.assertEqual(self.worker(gw, "alpha")[1], str(gw.runtime(OLDEST)))
             self.assertEqual(self.titles(gw, "alpha"), ["kept"])
 
     def test_an_upgrade_can_keep_the_active_release(self):
@@ -387,7 +413,7 @@ class Runtimes(unittest.TestCase):
                                  {"pocketbase": LATEST, "confirm": True})
                 self.assertEqual((s, b.get("outcome"), b.get("release"), b.get("release_recovered")),
                                  (200, "upgraded", expected, False), b)
-                self.assertEqual(self.worker(gw, "alpha")[1], str(runtime(LATEST)))
+                self.assertEqual(self.worker(gw, "alpha")[1], str(gw.runtime(LATEST)))
                 self.assertEqual(self.titles(gw, "alpha"), ["kept"])
                 self.assertEqual(files(expected), files("1"), "only the manifest differs")
                 stored = gw.api("GET", "/api/v1/apps/alpha/releases")[2]["releases"]
@@ -418,7 +444,7 @@ class Runtimes(unittest.TestCase):
             self.assertEqual((s, b.get("pocketbase")), (201, OLDEST), b)
             s, _, b = dest.activate("copy", "1")
             self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
-            self.assertEqual(self.worker(dest, "copy")[1], str(runtime(OLDEST)), "never moved to the newest")
+            self.assertEqual(self.worker(dest, "copy")[1], str(dest.runtime(OLDEST)), "never moved to the newest")
             self.assertEqual(self.titles(dest, "copy"), ["travels"])
 
             # An archive of a runtime this image does not bundle fails clearly and creates nothing.
@@ -448,10 +474,11 @@ class Runtimes(unittest.TestCase):
                     host = f"{app}.{BASE}"
                     self.deploy(gw, app, version)
                     pid, binary = self.worker(gw, app)
-                    self.assertEqual(binary, str(runtime(version)))
-                    # The binary is image-owned and not writable by the app identity.
-                    st = runtime(version).stat()
-                    self.assertEqual((st.st_uid, st.st_mode & 0o022), (0, 0))
+                    self.assertEqual(binary, str(gw.runtime(version)))
+                    # The cached binary is gateway-owned and not writable by the app identity.
+                    st = gw.runtime(version).stat()
+                    self.assertNotEqual(st.st_uid, int(status_fields(pid)["Uid"].split()[0]))
+                    self.assertEqual(st.st_mode & 0o022, 0)
                     # Native administration stays closed on app hosts (D29), before and after
                     # PocketBase's own authentication.
                     for path in ("/_/", "/api/settings", "/api/collections", "/api/backups", "/api/crons"):
@@ -487,7 +514,7 @@ class Runtimes(unittest.TestCase):
                     prefix = f"/api/v1/apps/{app}/pocketbase"
                     s, _, b = gw.api("POST", prefix + "/identity/rotate", {})
                     self.assertEqual(s, 204, (version, b))
-                    self.assertEqual(self.worker(gw, app)[1], str(runtime(version)))
+                    self.assertEqual(self.worker(gw, app)[1], str(gw.runtime(version)))
                     s, _, b = gw.api("GET", f"{prefix}/records/{collection}")
                     self.assertEqual((s, [r["title"] for r in b.get("items", [])]), (200, ["delegated"]), (version, b))
                     # Saved settings are encrypted with the app's own key on every runtime (D80)

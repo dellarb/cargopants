@@ -596,6 +596,10 @@ async fn import_app(
     }
     check_allowance(app.path(), storage_allowance)?;
     p.check_space(64 * 1024)?;
+    // D137: an import whose runtime cannot be had publishes nothing.
+    if !crate::custom::declared(&release.manifest) {
+        p.preflight_runtime(&id, &pocketbase, None).await?;
+    }
     if let Some(su) = &options.superuser {
         if data {
             return Err(ApiError::validation(

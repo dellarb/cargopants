@@ -665,6 +665,8 @@ async fn change_identity(p: &Platform, id: &str) -> Result<(), ApiError> {
     if rotate && current.identity.next.is_none() {
         current.identity.next = Some(crypto::random_hex::<24>());
     }
+    p.preflight_runtime(id, &app.pocketbase, app.active_version.as_deref())
+        .await?;
     // Store both candidate credentials before modifying native data. A retry can
     // finish a rotation interrupted on either side of the native commit.
     store(p, id, &current).await?;
@@ -971,6 +973,8 @@ async fn converge(p: &Arc<Platform>, id: &str, caller: &Caller) -> Result<(), Fa
         };
         existing
     };
+    p.preflight_runtime(id, &app.pocketbase, app.active_version.as_deref())
+        .await?;
     p.drain(&rt).await;
     if let Some(w) = worker.take() {
         drop(p.stop_worker(&rt, w, "pocketbase_identity").await);

@@ -1,17 +1,29 @@
 //! D84: the PocketBase runtime catalogue and stock binary resolution.
 //!
-//! The catalogue is `pocketbase.lock`, compiled in: every supported stock release, each
-//! checksum-verified when the image is built and bundled read-only at
-//! `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version. Each app
-//! is pinned to one exact version (`apps.pocketbase`); nothing upgrades a pin implicitly, and
-//! D135 resolves custom release binaries separately under the same version pin.
+//! The catalogue is `pocketbase.lock`, compiled in: every supported stock release and the
+//! upstream SHA-256 of its zip. No binary ships in the image (D137): each is downloaded when
+//! first needed into the gateway-owned cache `<data>/runtimes/<arch>/<version>/pocketbase`,
+//! verified against the lock before extraction, and shared by every app on that version.
+//! Nothing is ever removed from the cache. Each app is pinned to one exact version
+//! (`apps.pocketbase`); nothing upgrades a pin implicitly, and D135 resolves custom release
+//! binaries separately under the same version pin.
 
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
+    io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
+
+/// The cache directory below the data directory (kept traversable for app identities).
+pub const CACHE_DIR: &str = "runtimes";
+/// Upper bounds on a release zip and the binary inside it (today about 15 and 45 MiB).
+const ZIP_MAX: u64 = 256 << 20;
+pub const BINARY_MAX: u64 = 512 << 20;
 
 const LOCK: &str = include_str!("../pocketbase.lock");
 
@@ -22,9 +34,11 @@ pub const DOCS: &str = "https://pocketbase.io/docs/";
 /// The pin migration gives them exactly this, never the newest.
 pub const LEGACY: &str = "0.43.1";
 
+static PINNED: LazyLock<serde_json::Value> =
+    LazyLock::new(|| serde_json::from_str(LOCK).expect("pocketbase.lock is JSON"));
+
 static SUPPORTED: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let lock: serde_json::Value = serde_json::from_str(LOCK).expect("pocketbase.lock is JSON");
-    let mut versions: Vec<String> = lock["versions"]
+    let mut versions: Vec<String> = PINNED["versions"]
         .as_object()
         .expect("pocketbase.lock lists versions")
         .keys()
@@ -67,7 +81,21 @@ pub fn is_upgrade(from: &str, to: &str) -> bool {
     matches!((order(from), order(to)), (Some(a), Some(b)) if b > a)
 }
 
-/// The bundled binary of one supported version, checked before every use. Fails closed: an
+/// This server's architecture as the lock and upstream name it.
+pub fn arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    }
+}
+
+/// The official download location, with `{version}` and `{arch}` to fill in.
+pub fn url_template() -> &'static str {
+    PINNED["url"].as_str().expect("pocketbase.lock has a url")
+}
+
+/// The cached binary of one supported version, checked before every use. Fails closed: an
 /// unsupported version, a missing file, a symlink, or a binary another identity could
 /// rewrite is never executed.
 pub fn binary(dir: &Path, version: &str) -> Result<PathBuf> {
@@ -77,7 +105,7 @@ pub fn binary(dir: &Path, version: &str) -> Result<PathBuf> {
     );
     let path = dir.join(version).join("pocketbase");
     let meta = std::fs::symlink_metadata(&path)
-        .with_context(|| format!("PocketBase {version} is not bundled at {}", path.display()))?;
+        .with_context(|| format!("PocketBase {version} is not cached at {}", path.display()))?;
     let mode = meta.permissions().mode();
     let owner = meta.uid();
     ensure!(
@@ -93,12 +121,127 @@ pub fn binary(dir: &Path, version: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Startup: the image must bundle every catalogue version intact.
-pub fn verify_all(dir: &Path) -> Result<()> {
-    for v in supported() {
-        binary(dir, v)?;
+/// The cached binary, downloaded first when it is missing (D137). Concurrent callers share one
+/// download, and it runs on its own task so a dropped request does not abandon it.
+pub async fn ensure_cached(dir: &Path, url: &str, version: &str) -> Result<PathBuf> {
+    ensure!(
+        is_supported(version),
+        "PocketBase {version} is not a supported runtime of this image (D84)"
+    );
+    if let Ok(path) = binary(dir, version) {
+        return Ok(path);
     }
+    let digest = PINNED["versions"][version][arch()]
+        .as_str()
+        .with_context(|| format!("no pinned checksum for PocketBase {version} on {}", arch()))?;
+    let url = url.replace("{version}", version).replace("{arch}", arch());
+    fetch(dir.to_owned(), url, version.to_owned(), digest.to_owned()).await
+}
+
+async fn fetch(dir: PathBuf, url: String, version: String, digest: String) -> Result<PathBuf> {
+    /// Per cache entry: the lock of its one download, holding when and why the last one failed.
+    type Attempt = Arc<tokio::sync::Mutex<Option<(Instant, String)>>>;
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Attempt>>> = LazyLock::new(Default::default);
+    let asked = Instant::now();
+    let lock = LOCKS
+        .lock()
+        .expect("download locks")
+        .entry(dir.join(&version))
+        .or_default()
+        .clone();
+    tokio::spawn(async move {
+        let mut failed = lock.lock_owned().await;
+        if let Ok(path) = binary(&dir, &version) {
+            return Ok(path);
+        }
+        // A download that failed while this caller waited for it is this caller's answer:
+        // queued requests never repeat it against upstream.
+        if let Some((at, why)) = failed.as_ref()
+            && *at >= asked
+        {
+            anyhow::bail!("{why}");
+        }
+        eprintln!("PocketBase {version}: downloading {url}");
+        let zip = dir.join(format!(".{version}.zip.part"));
+        let part = dir.join(format!(".{version}.bin.part"));
+        let result = install(&dir, &url, &version, &digest, &zip, &part).await;
+        let _ = std::fs::remove_file(&zip);
+        let _ = std::fs::remove_file(&part);
+        match &result {
+            Ok(_) => eprintln!("PocketBase {version}: checksum verified and cached"),
+            Err(e) => eprintln!("PocketBase {version}: download failed: {e:#}"),
+        }
+        let result =
+            result.with_context(|| format!("PocketBase {version} could not be downloaded"));
+        *failed = result
+            .as_ref()
+            .err()
+            .map(|e| (Instant::now(), format!("{e:#}")));
+        result
+    })
+    .await
+    .context("PocketBase download task")?
+}
+
+/// A directory app identities may pass through but not write.
+fn open_dir(path: &Path, mode: u32) -> Result<()> {
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     Ok(())
+}
+
+async fn install(
+    dir: &Path,
+    url: &str,
+    version: &str,
+    digest: &str,
+    zip: &Path,
+    part: &Path,
+) -> Result<PathBuf> {
+    open_dir(dir.parent().context("cache directory")?, 0o711)?;
+    open_dir(dir, 0o711)?;
+    let mut response = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .build()?
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut file = std::fs::File::create(zip)?;
+    let (mut hash, mut size) = (Sha256::new(), 0u64);
+    while let Some(chunk) = response.chunk().await? {
+        size += chunk.len() as u64;
+        ensure!(size <= ZIP_MAX, "the download is larger than any release");
+        hash.update(&chunk);
+        file.write_all(&chunk)?;
+    }
+    drop(file);
+    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(
+        actual == digest,
+        "SHA-256 mismatch for {url}: got {actual}, pinned {digest}"
+    );
+    let (zip, part, target) = (zip.to_owned(), part.to_owned(), dir.join(version));
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip)?)?;
+        let mut entry = archive.by_name("pocketbase")?;
+        let mut out = std::fs::File::create(&part)?;
+        let written = std::io::copy(
+            &mut std::io::Read::take(&mut entry, BINARY_MAX + 1),
+            &mut out,
+        )?;
+        ensure!(written <= BINARY_MAX, "the binary in the zip is too large");
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        out.sync_all()?;
+        drop(out);
+        open_dir(&target, 0o755)?;
+        std::fs::rename(&part, target.join("pocketbase"))?;
+        std::fs::File::open(&target)?.sync_all()?;
+        Ok(())
+    })
+    .await??;
+    binary(dir, version)
 }
 
 /// D62 references for one version.
@@ -147,6 +290,94 @@ mod tests {
         assert!(!is_upgrade("0.43.1", "0.42.3"));
         assert!(is_upgrade("0.42.3", "0.43.1"));
         assert!(is_upgrade("0.9.0", "0.10.0"));
+    }
+
+    /// A loopback server answering every request with `status` and `body`, counting them.
+    async fn serve(status: u16, body: Vec<u8>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/pb.zip", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.read(&mut [0; 4096]).await;
+                let head = format!(
+                    "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            }
+        });
+        (url, hits)
+    }
+
+    fn release_zip() -> (Vec<u8>, String) {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        w.start_file("pocketbase", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"#!/bin/true\n").unwrap();
+        let zip = w.finish().unwrap().into_inner();
+        let digest = Sha256::digest(&zip)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        (zip, digest)
+    }
+
+    fn entries(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_download_once_and_the_cache_is_reused_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("runtimes").join(arch());
+        let (zip, digest) = release_zip();
+        let (url, hits) = serve(200, zip).await;
+        let v = latest().to_string();
+        let get = |url: &str| fetch(dir.clone(), url.into(), v.clone(), digest.clone());
+        let (a, b, c) = tokio::join!(get(&url), get(&url), get(&url));
+        let path = a.unwrap();
+        assert_eq!((b.unwrap(), c.unwrap()), (path.clone(), path.clone()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"#!/bin/true\n");
+        assert_eq!(entries(&dir), 1, "no temporary file stays");
+        // Nothing listens here: a cached runtime needs no network.
+        let offline = ensure_cached(&dir, "http://127.0.0.1:1/x", &v).await;
+        assert_eq!(offline.unwrap(), path);
+    }
+
+    #[tokio::test]
+    async fn a_bad_checksum_or_failed_download_installs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("runtimes").join(arch());
+        let v = latest();
+        let (zip, _) = release_zip();
+        // The real pinned digest against other bytes.
+        let (url, _) = serve(200, zip.clone()).await;
+        let e = ensure_cached(&dir, &url, v).await.unwrap_err();
+        assert!(format!("{e:#}").contains("SHA-256 mismatch"), "{e:#}");
+        let (url, hits) = serve(404, Vec::new()).await;
+        let (a, b, c) = tokio::join!(
+            ensure_cached(&dir, &url, v),
+            ensure_cached(&dir, &url, v),
+            ensure_cached(&dir, &url, v)
+        );
+        assert!(a.is_err() && b.is_err() && c.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A later request tries again.
+        assert!(ensure_cached(&dir, &url, v).await.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            ensure_cached(&dir, "http://127.0.0.1:1/x", v)
+                .await
+                .is_err()
+        );
+        assert!(binary(&dir, v).is_err());
+        assert_eq!(entries(&dir), 0);
     }
 
     #[test]

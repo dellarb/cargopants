@@ -57,6 +57,10 @@ newest release).
 Keep `./data` and your `compose.yaml` across restarts: the data directory holds
 every app and the encryption key.
 
+The image contains no PocketBase. The first deploy of a version downloads it from
+PocketBase's official site, checks its pinned SHA-256 and keeps it in `./data`, so
+the server needs outbound HTTPS once per version. After that it runs offline.
+
 ## Hardened install
 
 For a server, copy the repository's [hardened Compose file](compose.yaml)

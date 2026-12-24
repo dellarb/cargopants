@@ -2563,6 +2563,16 @@ impl Platform {
                     return Err(runtime_mismatch(captured, &app.pocketbase));
                 }
                 let release = row.release.clone();
+                // D137: before anything stops. Rows older than pins name no runtime; their
+                // start downloads it, and a failure puts the current pair back.
+                let target = if want_data {
+                    row.pocketbase.clone()
+                } else {
+                    Some(app.pocketbase.clone())
+                };
+                if let Some(target) = target.filter(|t| crate::runtime::is_supported(t)) {
+                    self.preflight_runtime(id, &target, Some(&release)).await?;
+                }
                 (
                     Some((row, archive_path, stored, tmp)),
                     want_data,
@@ -2573,6 +2583,11 @@ impl Platform {
             // D84: the checkpoint holds everything, and all of it is restored.
             Some(u) => {
                 let release = self.check_upgrade(&app, &current, u).await?;
+                // D137: the target, and the current one the rollback would need.
+                self.preflight_runtime(id, &u.pocketbase, Some(&release))
+                    .await?;
+                self.preflight_runtime(id, &app.pocketbase, Some(&current))
+                    .await?;
                 // D133: the mandatory checkpoint has to fit, asked while the app still runs.
                 self.check_backup_fits(id, &current, FULL).await.map_err(|f| {
                     let mut e = failure_error(f);

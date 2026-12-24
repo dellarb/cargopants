@@ -9,6 +9,10 @@ Before adding a version, review the upstream release notes and run
 `scripts/add-pocketbase.sh <version>`, then keep its record current (D84). Never ship a
 version with a known upstream regression.
 
+No image carries these binaries (D137). The script's `fetch-pocketbase.sh` step downloads both
+architectures from the same URL and checksum the gateway uses, and its e2e run covers them from
+the test image's copies.
+
 | Version | Status | Record |
 | --- | --- | --- |
 | 0.43.3 | Supported, newest default (amd64 validated) | [0.43.3](0.43.3.md) |

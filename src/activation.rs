@@ -753,6 +753,8 @@ impl Platform {
             )
             .details(json!({ "missing": missing, "version": version })));
         }
+        self.preflight_runtime(id, &app.pocketbase, Some(version))
+            .await?;
         self.check_space(0)?;
         let mut mandatory = manifest.runtime.is_some();
         if let Some(prev) = app.active_version.as_deref() {
@@ -1108,6 +1110,8 @@ impl Platform {
             .await?
             .and_then(|v| Mode::parse(&v))
             .unwrap_or(Mode::OnDemand);
+        self.preflight_runtime(id, &app.pocketbase, Some(&version))
+            .await?;
         let mut slot = rt.worker.lock().await;
         let running = match slot.as_mut() {
             Some(w) => matches!(w.child.try_wait(), Ok(None)),

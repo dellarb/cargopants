@@ -31,14 +31,16 @@ from pathlib import Path
 
 BIN = Path("/usr/local/bin")
 GATEWAY = BIN / "gateway"
-# D84: the image's runtime catalogue, `<version>/pocketbase`, oldest first. POCKETBASE is the
-# default (newest) runtime; POCKETBASE_ANY matches a worker of any runtime in an argv.
-RUNTIME_DIR = Path("/usr/local/libexec/pocketbase")
+# D137: the test image carries every catalogue runtime, `<version>/pocketbase`, to seed each
+# gateway's cache (no network here). POCKETBASE is the default (newest) runtime;
+# POCKETBASE_ANY matches a worker of any runtime, cached or seed, in an argv.
+ARCH = {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine]
+RUNTIME_DIR = Path("/opt/seed/runtimes") / ARCH
 RUNTIMES = sorted((p.name for p in RUNTIME_DIR.iterdir() if (p / "pocketbase").is_file()),
                   key=lambda v: tuple(int(x) for x in v.split(".")))
 LATEST = RUNTIMES[-1]
 POCKETBASE = RUNTIME_DIR / LATEST / "pocketbase"
-POCKETBASE_ANY = f"{RUNTIME_DIR}/".encode()
+POCKETBASE_ANY = f"/runtimes/{ARCH}/".encode()
 
 
 def runtime(version):
@@ -221,8 +223,10 @@ class Gateway:
 
     binary = GATEWAY
 
-    def __init__(self, data, port=None, mgmt_port=None, env=None, bootstrap=BOOTSTRAP, mgmt_host=MGMT_HOST, log=None):
+    def __init__(self, data, port=None, mgmt_port=None, env=None, bootstrap=BOOTSTRAP, mgmt_host=MGMT_HOST, log=None,
+                 seed=True):
         self.data = Path(data)
+        self.seed = seed
         self.port = port or free_port()
         self.mgmt_port = mgmt_port
         self.mgmt_host = mgmt_host
@@ -250,6 +254,8 @@ class Gateway:
     def start(self, expect_failure=False):
         self.data.mkdir(parents=True, exist_ok=True)
         hand_to_gateway(self.data)
+        if self.seed:
+            self.seed_runtimes()
         logf = open(self.log, "ab")
         self.proc = subprocess.Popen([str(self.binary)], env=self.environ(), stdout=logf, stderr=logf, stdin=subprocess.DEVNULL)
         logf.close()
@@ -273,6 +279,32 @@ class Gateway:
             self.stop()
             raise
         return self
+
+    def runtime(self, version):
+        """Where this gateway caches one runtime (D137)."""
+        return self.data.resolve() / "runtimes" / ARCH / version / "pocketbase"
+
+    def seed_runtimes(self):
+        """Put every catalogue runtime in the cache: one copy per filesystem, hard-linked."""
+        for version in RUNTIMES:
+            target = self.runtime(version)
+            if target.exists():
+                continue
+            shared = TMP_ROOT / ".runtime-seed" / version
+            if not shared.exists():
+                shared.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
+                shared.parent.chmod(0o711)
+                shutil.copyfile(runtime(version), shared)
+                shared.chmod(0o755)
+            for parent in (target.parents[2], target.parents[1], target.parent):
+                parent.mkdir(exist_ok=True)
+                parent.chmod(0o755)
+            try:
+                os.link(shared, target)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                shutil.copy(shared, target)
 
     def log_tail(self, n=6000):
         try:

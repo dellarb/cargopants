@@ -697,3 +697,60 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
         .unwrap();
     assert_eq!(pinned, "0.40.6", "never moved to another runtime");
 }
+
+/// D137: a runtime that is neither cached nor downloadable stops the operation before
+/// anything changes; work that needs no runtime, or a cached one, carries on.
+#[tokio::test]
+async fn a_failed_runtime_download_changes_nothing() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    deployed(&h, "alpha", oldest(), "before").await;
+    std::fs::remove_dir_all(h.p.paths.runtimes.join(runtime::latest())).unwrap();
+
+    let (s, e) = create(
+        &h,
+        BOOTSTRAP,
+        json!({"id": "beta", "superuser": {"email": "admin@example.test", "password": "correct-horse-battery"}}),
+    )
+    .await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("runtime_unavailable")),
+        "{e}"
+    );
+    assert!(row(&h, "beta").await.is_none());
+    assert!(!h.p.app_dir("beta").exists());
+
+    let (s, e) = h
+        .send(
+            "POST",
+            "/api/v1/apps/{id}/runtime-upgrade",
+            "/api/v1/apps/alpha/runtime-upgrade",
+            BOOTSTRAP,
+            json!({"pocketbase": runtime::latest(), "confirm": true}),
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("runtime_unavailable")),
+        "{e}"
+    );
+    let app = row(&h, "alpha").await.unwrap();
+    assert_eq!(
+        (app.pocketbase.as_str(), app.active_version.as_deref()),
+        (oldest(), Some("1"))
+    );
+    assert_eq!(app.lifecycle, "deployed");
+    assert!(backups(&h, "alpha").await.is_empty());
+    assert_eq!(stored_releases(&h, "alpha").await.len(), 1);
+    assert_eq!(read_marker(&h.p.app_dir("alpha").join("pb_data")), "before");
+
+    // No superuser and managed access off: nothing to run yet, so nothing is downloaded.
+    let (s, b) = create(
+        &h,
+        BOOTSTRAP,
+        json!({"id": "gamma", "managed_access": false}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}

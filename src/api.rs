@@ -3240,7 +3240,6 @@ async fn create_app_inner(
     creator: Option<String>,
     managed_access: Option<bool>,
 ) -> Result<Response, ApiError> {
-    let _serial = p.create_lock.lock().await;
     // D110: the explicit choice, else the host default, decided once and snapshotted.
     let managed_access = match managed_access {
         Some(choice) => choice,
@@ -3251,6 +3250,11 @@ async fn create_app_inner(
             .await?
         }
     };
+    // D137: only provisioning needs the runtime now; it is fetched outside the creation lock.
+    if su.is_some() || managed_access {
+        p.preflight_runtime(&id, &pocketbase, None).await?;
+    }
+    let _serial = p.create_lock.lock().await;
     // D64: refuse a full or revoked key before any provisioning work is spent; the same
     // check runs again in the publishing transaction.
     if let Some(key) = creator.clone() {
@@ -3555,6 +3559,8 @@ async fn create_superuser(
         if app.lifecycle == "maintenance" {
             return Err(p.busy(&id).await);
         }
+        p.preflight_runtime(&id, &app.pocketbase, app.active_version.as_deref())
+            .await?;
         let mut worker = rt.worker.lock().await;
         p.drain(&rt).await;
         if let Some(w) = worker.take() {

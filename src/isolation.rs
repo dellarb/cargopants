@@ -586,9 +586,17 @@ pub fn secure_data_root(data: &Path, apps: &Path) -> io::Result<()> {
     let g = me();
     set_dir_path(data, g, g, 0o711)?;
     set_dir_path(apps, g, g, 0o711)?;
+    // D137: app identities execute the cached runtimes, so the cache stays traversable.
+    let runtimes = data.join(crate::runtime::CACHE_DIR);
+    if std::fs::symlink_metadata(&runtimes).is_ok_and(|m| m.is_dir()) {
+        set_dir_path(&runtimes, g, g, 0o711)?;
+    }
     let fd = open_dir(data)?;
     for (name, st) in entries(fd.as_raw_fd())? {
-        if name.as_bytes() == b"apps" || st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+        if name.as_bytes() == b"apps"
+            || name.as_bytes() == crate::runtime::CACHE_DIR.as_bytes()
+            || st.st_mode & libc::S_IFMT == libc::S_IFLNK
+        {
             continue;
         }
         let mode = st.st_mode & 0o7777;
