@@ -41,8 +41,9 @@ info:
     checksum-verified at build time); every app is pinned to exactly one of them
     (`App.pocketbase`), chosen at creation (default: the newest,
     `pocketbase_version`) or carried by an imported archive. A pin never
-    changes implicitly: only the host-only `POST /apps/{id}/runtime-upgrade`
-    moves it, to a newer version, behind a mandatory verified checkpoint. A
+    changes implicitly: only an explicit `POST /apps/{id}/runtime-upgrade` (host,
+    or an app key with Deploy on that app, D136) moves it, to a newer version,
+    behind a mandatory verified checkpoint. A
     release's `manifest.json` `pocketbase` field must equal the app's pin after
     normalisation (trim whitespace, strip one leading `v`) to start; there are
     no ranges. Upload also accepts a release for a newer supported version, so
@@ -2245,13 +2246,17 @@ paths:
     post:
       tags: [backups]
       operationId: upgradeAppRuntime
-      summary: Move a deployed app to a newer PocketBase runtime (D84). Host only.
+      summary: Move a deployed app to a newer PocketBase runtime (D84; host, or an app key with Deploy on this app, D136).
       description: |
         Requires an exact supported `pocketbase` newer than the app's and
         `confirm: true`. Without `release` the app keeps the files of its active
         release: they are stored as a new release for that version, named
         `<version>-pb<pocketbase>` (D123). To move to different code, name a
-        stored `release` whose manifest declares exactly that version. Under the app's exclusive operation and `maintenance`
+        stored `release` whose manifest declares exactly that version; its
+        `required_variables` must be set (`422 missing_variables`). An app key
+        needs Deploy on this app (D136); Upload Releases and Data access do not
+        allow it, and the checkpoint and restores stay host-only. The upgrade
+        finishes even if the client disconnects. Under the app's exclusive operation and `maintenance`
         lifecycle, ordinary requests drain, the worker stops and a mandatory
         **checkpoint** is taken: a verified manual archive (never pruned) of the
         current runtime, release, data and variables. That checkpoint is then
@@ -2268,7 +2273,8 @@ paths:
         checkpoint, data included (`POST /apps/{id}/restores`).
       x-status: implemented
       x-phase: 11
-      x-scopes: [host]
+      x-scopes: [host, app]
+      x-app-permission: deploy
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:

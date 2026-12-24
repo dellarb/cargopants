@@ -302,7 +302,11 @@ impl Platform {
     /// app (whose ID was reused), a multi-app key whose scope for this app is gone, a key
     /// revoked meanwhile, or one downgraded below the Deploy this operation needs cannot
     /// drive it (D5, D60, D85).
-    async fn recheck_app_key(&self, id: &str, app_key: Option<&str>) -> Result<(), ApiError> {
+    pub(crate) async fn recheck_app_key(
+        &self,
+        id: &str,
+        app_key: Option<&str>,
+    ) -> Result<(), ApiError> {
         let Some(key_id) = app_key.map(str::to_string) else {
             return Ok(());
         };

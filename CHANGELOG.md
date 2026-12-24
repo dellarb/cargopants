@@ -9,6 +9,9 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D134)
 
+- **Deploy keys can upgrade their app's PocketBase (D136).** `POST /apps/{id}/runtime-upgrade`
+  no longer needs a host key. Restoring the checkpoint still does.
+
 - **PocketBase 0.43.3 (D84).** The newest supported runtime, and the default for new apps, is
   0.43.3; it includes the upstream files-handling security fix from 0.43.2. 0.42.3 and 0.43.1
   stay supported and existing apps keep their pins; 0.43.2 is not shipped (an upstream

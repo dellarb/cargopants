@@ -1,6 +1,6 @@
 //! D84 per-app PocketBase runtimes: the catalogue, pins at creation (host and scoped
 //! creating keys), release acceptance against the pin, archives carrying their runtime, and
-//! the host-only runtime upgrade with its checkpoint and rollback. The launcher and the
+//! the runtime upgrade (host or Deploy) with its checkpoint and rollback. The launcher and the
 //! runtime binaries do not exist in this harness, so an upgrade can checkpoint, swap and fail
 //! readiness but never start; the container e2e `runtimes` group covers successful upgrades
 //! and two apps on different runtimes with real PocketBase.
@@ -238,7 +238,7 @@ async fn the_catalogue_is_published_and_a_new_app_defaults_to_the_newest() {
 }
 
 #[tokio::test]
-async fn scoped_creating_keys_choose_a_runtime_but_never_upgrade_one() {
+async fn scoped_creating_keys_choose_a_runtime() {
     let h = Harness::new().await;
     h.set_base_domain("example.test").await;
     let (s, k) = h
@@ -261,34 +261,108 @@ async fn scoped_creating_keys_choose_a_runtime_but_never_upgrade_one() {
     );
     let (s, e) = create(&h, key, json!({"id": "agent2", "pocketbase": "0.1.0"})).await;
     assert_eq!(e["error"]["code"], "unsupported_runtime", "{s} {e}");
+}
 
-    // Upgrading is host-only: neither the creating key nor a key with all three grants reaches it.
-    let (s, a) = h
+/// An app key holding exactly `permissions` on `app`; returns its token.
+async fn app_key(h: &Harness, name: &str, app: &str, permissions: Value) -> String {
+    let (s, k) = h
         .send(
             "POST",
             "/api/v1/keys",
             "/api/v1/keys",
             BOOTSTRAP,
-            json!({"name": "admin", "scope": {"type": "apps",
-                   "apps": [{"app": "agent", "permissions": {"deploy":true,"upload_releases":true,"data_access":true}}]}}),
+            json!({"name": name, "scope": {"type": "apps",
+                   "apps": [{"app": app, "permissions": permissions}]}}),
         )
         .await;
-    assert_eq!(s, StatusCode::CREATED, "{a}");
-    for k in [key, a["token"].as_str().unwrap()] {
-        let (s, e) = upgrade(
-            &h,
-            "agent",
-            k,
-            json!({"pocketbase": runtime::latest(), "release": "1", "confirm": true}),
-        )
-        .await;
+    assert_eq!(s, StatusCode::CREATED, "{k}");
+    k["token"].as_str().unwrap().to_string()
+}
+
+/// D136: Deploy on the addressed app upgrades it; nothing else an app key holds does.
+#[tokio::test]
+async fn only_deploy_on_the_app_itself_upgrades_its_runtime() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    deployed(&h, "alpha", oldest(), "before").await;
+    deployed(&h, "beta", oldest(), "other").await;
+    let body = json!({"pocketbase": runtime::latest(), "release": "2", "confirm": true});
+    let release = release_zip_for(
+        zip::CompressionMethod::Deflated,
+        runtime::latest(),
+        "2",
+        r#","required_variables":["NEW_SETTING"]"#,
+        &[("pb_public/index.html", b"hello")],
+    );
+    let (s, b) = h.upload("alpha", BOOTSTRAP, release).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+
+    let code_only = app_key(&h, "code", "alpha", json!({"upload_releases": true})).await;
+    let data_only = app_key(&h, "data", "alpha", json!({"data_access": true})).await;
+    let both = app_key(
+        &h,
+        "both",
+        "alpha",
+        json!({"upload_releases": true, "data_access": true}),
+    )
+    .await;
+    for key in [&code_only, &data_only, &both] {
+        let (s, e) = upgrade(&h, "alpha", key, body.clone()).await;
         assert_eq!(
             (s, e["error"]["code"].as_str()),
             (StatusCode::FORBIDDEN, Some("forbidden_scope")),
             "{e}"
         );
     }
-    assert_eq!(pin(&h, "agent").await, oldest());
+
+    let deploy = app_key(&h, "deploy", "alpha", json!({"deploy": true})).await;
+    let (s, e) = upgrade(&h, "beta", &deploy, body.clone()).await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("app_not_found")),
+        "{e}"
+    );
+    // Its own app: the request is validated like a host's, required variables included.
+    let (s, e) = upgrade(&h, "alpha", &deploy, body.clone()).await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("missing_variables")),
+        "{e}"
+    );
+    assert!(backups(&h, "alpha").await.is_empty());
+    // With them set it reaches the pipeline; no runtime exists here, so it rolls back.
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/apps/{id}/variables",
+            "/api/v1/apps/alpha/variables",
+            &deploy,
+            json!({"variables": {"NEW_SETTING": {"value": "set"}}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, e) = upgrade(&h, "alpha", &deploy, body).await;
+    assert_eq!(
+        (s, e["error"]["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("runtime_upgrade_failed")
+        ),
+        "{e}"
+    );
+    for app in ["alpha", "beta"] {
+        assert_eq!(pin(&h, app).await, oldest());
+    }
+    assert_eq!(read_marker(&h.p.app_dir("alpha").join("pb_data")), "before");
+    // The checkpoint it left stays under host control.
+    let (s, e) = h
+        .get(
+            "/api/v1/apps/{id}/backups",
+            "/api/v1/apps/alpha/backups",
+            Some(&deploy),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
 }
 
 #[tokio::test]

@@ -72,7 +72,7 @@ the same cooldown rules apply; an explicit restart answers `422 restart_failed`
 and an activation answers `422 incompatible_runtime` before any state change.
 The platform never upgrades a pin, a release or its data on its own.
 
-A **runtime upgrade** (D84, host only) is a restore of its own checkpoint: it
+A **runtime upgrade** (D84; host or Deploy, D136) is a restore of its own checkpoint: it
 takes the same exclusive operation and `maintenance` lifecycle (intent kind
 `runtime_upgrade`), drains, stops the worker, writes a verified manual archive,
 then swaps a copy of that data in with the new pin and release and waits for

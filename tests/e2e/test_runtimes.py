@@ -311,13 +311,26 @@ class Runtimes(unittest.TestCase):
             self.note(gw, "alpha", "kept")
             pb_data = gw.data / "apps" / "alpha" / "pb_data"
 
+            # D136: every upgrade below is asked for by a scoped app key.
+            def key(*grants):
+                s, _, k = gw.api("POST", "/api/v1/keys", {"name": "-".join(grants), "scope": {
+                    "type": "apps", "apps": [{"app": "alpha", "permissions": dict.fromkeys(grants, True)}]}})
+                self.assertEqual(s, 201, k)
+                return k["token"]
+
+            deploy, upload = key("deploy"), key("upload_releases")
+            for refused in (upload, key("data_access")):
+                s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
+                                 {"pocketbase": LATEST, "confirm": True}, key=refused)
+                self.assertEqual((s, code(b)), (403, "forbidden_scope"), b)
+
             # Failure after the newer runtime committed a migration: the copy it migrated is
             # discarded and the pre-upgrade database, runtime and release come back.
             broken = zip_release("notes-migrated-then-fails", {"manifest.json": json.dumps(
                 {"version": "bad", "pocketbase": LATEST})})
-            self.assertEqual(gw.upload("alpha", broken)[0], 201)
+            self.assertEqual(gw.upload("alpha", broken, key=upload)[0], 201)
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
-                             {"pocketbase": LATEST, "release": "bad", "confirm": True})
+                             {"pocketbase": LATEST, "release": "bad", "confirm": True}, key=deploy)
             self.assertEqual((s, code(b)), (422, "runtime_upgrade_failed"), b)
             self.assertIn("not undone", b["error"]["message"])
             app = self.app(gw, "alpha")
@@ -333,9 +346,9 @@ class Runtimes(unittest.TestCase):
                              [(OLDEST, "1", True, True)], hist)
 
             # Success: a verified checkpoint, the newer runtime, the release built for it, data kept.
-            self.assertEqual(gw.upload("alpha", release(LATEST, "2"))[0], 201)
+            self.assertEqual(gw.upload("alpha", release(LATEST, "2"), key=upload)[0], 201)
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
-                             {"pocketbase": LATEST, "release": "2", "confirm": True})
+                             {"pocketbase": LATEST, "release": "2", "confirm": True}, key=deploy)
             self.assertEqual((s, b.get("outcome"), b.get("pocketbase"), b.get("previous_pocketbase"), b.get("release")),
                              (200, "upgraded", LATEST, OLDEST, "2"), b)
             checkpoint = b["id"]
@@ -344,9 +357,11 @@ class Runtimes(unittest.TestCase):
             self.note(gw, "alpha", "after-upgrade")
             # No in-place downgrade.
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/runtime-upgrade",
-                             {"pocketbase": OLDEST, "release": "1", "confirm": True})
+                             {"pocketbase": OLDEST, "release": "1", "confirm": True}, key=deploy)
             self.assertEqual((s, code(b)), (409, "runtime_not_newer"), b)
-            # The way back is the checkpoint with its data: the old runtime and release return.
+            # The way back is the checkpoint with its data, and it stays with the host.
+            s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True}, key=deploy)
+            self.assertEqual((s, code(b)), (403, "forbidden_scope"), b)
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True, "data": False})
             self.assertEqual((s, code(b)), (409, "incompatible_runtime"), b)
             s, _, b = gw.api("POST", "/api/v1/apps/alpha/restores", {"id": checkpoint, "confirm": True})

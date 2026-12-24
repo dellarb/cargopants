@@ -346,13 +346,15 @@ pb_public/       # built static frontend
   `pocketbase_versions` lists every supported one; pass `"pocketbase"` to
   `POST /api/v1/apps` to choose). An app never changes version on its own
   (D84). Upload also accepts a release for a newer supported version
-  (`runnable: false`) so a host can run `POST /api/v1/apps/$APP/runtime-upgrade`
-  `{"pocketbase": "<newer>", "confirm": true}`. Without `"release"` the app keeps
+  (`runnable: false`). A key with `deploy` on the app (or a host) then runs
+  `POST /api/v1/apps/$APP/runtime-upgrade`
+  `{"pocketbase": "<newer>", "release": "<version>", "confirm": true}`, which
+  moves the runtime and activates that release together. Without `"release"` the app keeps
   its active release's files, stored as `<version>-pb<newer>` (D123); name an
   uploaded release to change code in the same step. A
   verified checkpoint is taken first, and a failed start puts the previous
   version, release, data and variables back. There is no downgrade except
-  restoring that checkpoint with its data. App keys cannot upgrade.
+  restoring that checkpoint with its data, which only a host can do (D136).
 - Missing directories are fine. No symlinks, no `node_modules`, no native
   binaries, nothing outside those four entries. Paths that differ only by
   case or Unicode normalisation are refused as duplicates.

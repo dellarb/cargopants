@@ -275,7 +275,8 @@ GET    /api/v1/apps/{id}/logs
   - No platform defaults or operational settings.
   - Releases run only on the app's pinned PocketBase version (exact match, no
     ranges); upload also accepts a newer supported version to prepare an
-    explicit, checkpointed runtime upgrade (D84). Anything else is rejected.
+    explicit, checkpointed runtime upgrade (D84), which a host or an app key
+    with Deploy on that app may run (D136). Anything else is rejected.
   - Missing required variables block activation, not upload.
   - No runtime downloads.
 - **Activation** (`PUT /apps/{id}/active`):

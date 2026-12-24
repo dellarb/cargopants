@@ -24,7 +24,7 @@ Callers:
 
 **Upload code** (`upload_releases`) stages complete or partial bundles.
 **Deploy & manage** (`deploy`) activates, rolls back and deletes inactive releases,
-controls app availability, variables, logs and external names. Either reads release views.
+controls app availability, variables, logs, external names and PocketBase runtime upgrades. Either reads release views.
 Deployed code has database access independently of these API grants.
 **Data access** (`data_access`, D127) discovers ordinary base collections and reads,
 creates, updates and deletes records across them, bypassing application rules.
@@ -58,7 +58,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | |
 | POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
-| POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | – | 11 | checkpointed move to a newer PocketBase runtime (D84) | |
+| POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | ✓ | 11 | checkpointed move to a newer PocketBase runtime (D84); an app key with Deploy on this app only (D136) | deploy |
 | POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an app with healthy managed access the same click also signs in as the managed superuser (D119) | |
 | PUT | /api/v1/apps/{id}/managed-access | – | ✓ | – | 11 | create or remove the platform-managed PocketBase account of one app (D110); while off, `409 managed_access_disabled` on the managed-account features (users, data, settings, superusers, host mail, one-click admin); an interrupted change resumes automatically (D111) | |

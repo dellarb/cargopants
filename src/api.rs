@@ -649,11 +649,11 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         AppCapability::CreateApps,
         post(crate::portability::import).with_state(p),
     );
-    // D84: a runtime upgrade is host-only; no app-set key or permission reaches it.
+    // D136: Deploy on the addressed app also upgrades its runtime.
     r.add(
         "POST",
         "/api/v1/apps/{id}/runtime-upgrade",
-        &[Host],
+        &[Host, App],
         post(crate::backup::runtime_upgrade).with_state(r.p.clone()),
     );
     r.add(
@@ -4480,7 +4480,7 @@ async fn patch_error(p: &Platform, id: &str, e: db::PatchError) -> ApiError {
 
 // ---------------------------------------------------------------- releases and activation
 
-fn app_key_of(caller: &Caller) -> Option<String> {
+pub(crate) fn app_key_of(caller: &Caller) -> Option<String> {
     match caller {
         Caller::App { key_id, .. } | Caller::Apps { key_id, .. } => Some(key_id.clone()),
         _ => None,

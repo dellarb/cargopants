@@ -32,7 +32,7 @@ use crate::{
     platform::Platform, release,
 };
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{Path as AppPath, State},
     http::{StatusCode, header},
@@ -906,6 +906,8 @@ pub(crate) struct Upgrade {
     pub pocketbase: String,
     /// `None`: the active release's own files, republished for the new version (D123).
     pub release: Option<String>,
+    /// D136: the app key asking, if not a host; revalidated under the operation lock.
+    app_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -921,11 +923,12 @@ pub struct UpgradeRequest {
     confirm: bool,
 }
 
-/// `POST /apps/{id}/runtime-upgrade` (D84, host only): checkpoint, then restore that
-/// checkpoint onto the newer runtime and its release; a failed start puts everything back.
+/// `POST /apps/{id}/runtime-upgrade` (D84; host or Deploy, D136): checkpoint, then restore
+/// that checkpoint onto the newer runtime and its release; a failed start puts everything back.
 pub async fn runtime_upgrade(
     State(p): State<Arc<Platform>>,
     AppPath(id): AppPath<String>,
+    Extension(caller): Extension<crate::api::Caller>,
     JsonBody(body): JsonBody<UpgradeRequest>,
 ) -> Result<Response, ApiError> {
     let req = RestoreRequest {
@@ -938,8 +941,13 @@ pub async fn runtime_upgrade(
     let upgrade = Upgrade {
         pocketbase: body.pocketbase.clone(),
         release: body.release.clone(),
+        app_key: crate::api::app_key_of(&caller),
     };
-    match p.restore_backup(&id, &req, Some(&upgrade)).await {
+    // Detached, like activation: a dropped client must not cancel an upgrade half way.
+    let result = tokio::spawn(async move { p.restore_backup(&id, &req, Some(&upgrade)).await })
+        .await
+        .map_err(|e| ApiError::internal("runtime upgrade task", e))?;
+    match result {
         Ok(v) => Ok(Json(v).into_response()),
         // A refusal after the checkpoint (staging, configuration, publication) changed
         // nothing but the checkpoint itself.
@@ -1948,6 +1956,24 @@ impl Platform {
             )
             .details(json!({"required": declared, "available": u.pocketbase})));
         }
+        // As at activation: a named release needs its variables set before anything moves.
+        let manifest: crate::release::Manifest = serde_json::from_str(&row.manifest)
+            .map_err(|e| ApiError::internal("stored manifest", e))?;
+        let idc = app.id.clone();
+        let vars = self.db.run(move |c| db::list_variables(c, &idc)).await?;
+        let missing: Vec<&String> = manifest
+            .required_variables
+            .iter()
+            .filter(|n| !vars.iter().any(|v| v.name == **n))
+            .collect();
+        if !missing.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "missing_variables",
+                "set every required variable before activating this release",
+            )
+            .details(json!({"missing": missing, "version": release})));
+        }
         Ok(release.clone())
     }
 
@@ -2499,6 +2525,9 @@ impl Platform {
         let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
             return Err(self.busy(id).await);
         };
+        if let Some(u) = upgrade {
+            self.recheck_app_key(id, u.app_key.as_deref()).await?;
+        }
         let app = self.app_row(id).await?;
         let Some(current) = app
             .active_version
