@@ -2341,7 +2341,7 @@
   /* The shared history table. `opts`: showApp, reload(), restored() (default reload), empty. */
   function backupTable(rows, opts) {
     var heads = (opts.showApp ? ["App"] : []).concat(["Created", "Type", "Location", "Contents", "Size", "Notes", ""]);
-    var table = el("table", { class: "table backup-table" });
+    var table = el("table", { class: "table backup-table" + (opts.showApp ? "" : " no-app") });
     table.appendChild(el("thead", null, el("tr", null, heads.map(function (h) {
       return el("th", { class: h ? null : "sort-blank" }, h);
     }))));
