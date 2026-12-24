@@ -374,9 +374,6 @@ async function main() {
   await step("hostnames: add an alias, move primary twice and remove the alias", async () => {
     await page.locator('.tabs a[href*="tab=settings"]').click();
     await page.getByRole("heading", { name: "Hostnames" }).waitFor();
-    const custom = page.getByRole("switch", { name: "Allow custom runtimes" });
-    assert.equal(await custom.isDisabled(), true, "globally off: the app switch is shown but locked");
-    await page.getByText("Set APPS_CUSTOM_RUNTIME=true and recreate the host to enable it.").waitFor();
     const alias = page.getByRole("row").filter({ hasText: "extra.example.test" });
     const original = page.getByRole("row").filter({ hasText: "notes.manage.example.test" });
     const dialog = page.getByRole("dialog");
@@ -409,13 +406,19 @@ async function main() {
     const platformTable = page.locator(".host-settings-table").last();
     await platformTable.getByRole("columnheader", { name: "Details" }).waitFor();
     const platformDetails = await platformTable.locator(".host-details").allInnerTexts();
-    assert.equal(platformDetails.length, 9, "one detail line per platform setting, no public URL row");
+    assert.equal(platformDetails.length, 10, "nine platform settings plus Allow custom runtimes, no public URL row");
     const lanWarning = "Allows this application to connect to private network services. Enable only for trusted applications.";
     assert.equal(await platformTable.locator("tr").filter({ hasText: "Allow LAN egress" }).locator(".host-details").innerText(), lanWarning);
-    for (const d of platformDetails.filter(text => text !== lanWarning)) {
+    assert.equal(await platformTable.locator("button", { hasText: "Reset" }).count(), 0, "no Reset buttons");
+    for (const d of platformDetails.filter(text => text !== lanWarning && text !== "Set APPS_CUSTOM_RUNTIME=true to enable.")) {
       assert.ok(!/[.!]\s+\S/.test(d.trim().replace(/\d\.\d/g, "")), "one sentence per setting: " + d);
     }
-    assert.equal(await platformTable.locator("button", { hasText: "Reset" }).count(), 0, "no Reset buttons");
+    // D135: the app's custom-runtime switch lives in the platform settings table,
+    // saved by the same Save platform settings button instead of its own card.
+    const custom = page.getByRole("switch", { name: "Allow custom runtimes" });
+    assert.equal(await custom.isDisabled(), true, "globally off: the app switch is shown but locked");
+    assert.equal(await platformTable.getByText("Set APPS_CUSTOM_RUNTIME=true to enable.").count(), 1,
+      "the locked switch says how to enable it");
     assert.equal(await platformTable.getByText("PLATFORM_NOTIFY", { exact: true }).count(), 0,
       "the variable name is not a second visible label");
     await page.locator('.tabs a[href*="tab=variables"]').click();

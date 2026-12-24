@@ -501,8 +501,8 @@
   // One row of a settings table: name | value | details. Each control carries the
   // row's name as its aria-label, since the name cell is not a <label>. The host
   // settings page and an app's platform settings share this so they cannot drift.
-  function settingRow(name, control, unit, details, note) {
-    (control.labelTarget || control).setAttribute("aria-label", name);
+  function settingRow(name, control, unit, details, note, ariaName) {
+    (control.labelTarget || control).setAttribute("aria-label", ariaName || name);
     var value = el("div", { class: "host-value" }, control);
     if (unit) value.appendChild(el("span", { class: "host-unit" }, unit));
     if (note) value.appendChild(el("span", { class: "host-note" }, note));
@@ -2069,8 +2069,12 @@
     wrap.appendChild(loading);
     slot.appendChild(wrap);
     var data;
+    var hostSettings;
     try {
-      data = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables");
+      [data, hostSettings] = await Promise.all([
+        transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables"),
+        transport.request("/api/v1/host/settings").catch(function () { return {}; }),
+      ]);
     } catch (err) {
       wrap.replaceChildren(errorAlert(err));
       return;
@@ -2079,9 +2083,8 @@
     wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "settings"); }));
     var settingsCard = el("div", { class: "card" });
     wrap.appendChild(settingsCard);
-    renderPlatformSettings(app, settingsCard, data, alertSlot);
+    renderPlatformSettings(app, settingsCard, data, alertSlot, hostSettings || {});
     wrap.appendChild(buildManagedAccessCard(app, alertSlot));
-    wrap.appendChild(buildCustomRuntimeCard(app, alertSlot));
     renderAppMailCard(app, wrap, alertSlot);
     wrap.appendChild(buildDangerZone(app));
   }
@@ -2124,29 +2127,6 @@
       });
     });
     return card;
-  }
-
-  /* D135: the app's custom-runtime switch; shown but locked while the host has it off. */
-  function buildCustomRuntimeCard(app, alertSlot) {
-    var input = switchInput(!!app.custom_runtime);
-    input.disabled = !app.custom_runtime_available || !isHostCaller();
-    var label = el("label", { class: "switch-line" }, input, el("span", null, "Allow custom runtimes"));
-    var status = !settings.custom_runtimes_available
-      ? "Set APPS_CUSTOM_RUNTIME=true and recreate the host to enable it."
-      : app.custom_runtime_allowed ? "On: this app's releases can run their own PocketBase binary."
-      : "Off: this app runs the bundled PocketBase only.";
-    input.addEventListener("change", async function () {
-      input.disabled = true;
-      try {
-        await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/custom-runtime", { method: "PUT", body: { enabled: input.checked } });
-        toast("success", "Custom runtimes " + (input.checked ? "allowed." : "turned off."));
-      } catch (err) {
-        alertSlot.appendChild(errorAlert(err));
-      }
-      renderApp(app.id, "settings");
-    });
-    return el("div", { class: "card stack custom-runtime-card", "aria-label": "Custom runtimes" },
-      el("h2", null, "Custom runtimes"), label, el("p", { class: "muted small" }, status));
   }
 
   /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
@@ -3986,7 +3966,7 @@
   /* Platform settings (host only; the dashboard is host-only): the reserved
    * PLATFORM_* fields in one table, one atomic patch. `data` is the app's
    * variables response, which carries both the ordinary and the reserved rows. */
-  function renderPlatformSettings(app, card, data, alertSlot) {
+  function renderPlatformSettings(app, card, data, alertSlot, hostSettings) {
     var all = (data && data.variables) || [];
     var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
     /* D72's read-only public URL is still listed by the API but not shown here: it is
@@ -4026,6 +4006,13 @@
       platformTable.appendChild(rowBlock);
       editors[variable.name] = { spec: spec, control: control, initial: current || spec.reset, variable: variable, rowBlock: rowBlock, details: rowBlock.lastChild };
     });
+    /* D135: Allow custom runtimes, saved with the platform settings below it. */
+    var customInput = switchInput(!!app.custom_runtime);
+    customInput.disabled = !app.custom_runtime_available || !isHostCaller();
+    var customDetails = hostSettings.custom_runtimes_available
+      ? "Lets this app's releases run their own PocketBase binary."
+      : "Set APPS_CUSTOM_RUNTIME=true to enable.";
+    platformTable.appendChild(settingRow("Allow custom runtimes", customInput, null, customDetails));
     card.appendChild(el("div", { class: "table-wrap" }, platformTable));
     // D66: a dependent setting is disabled and says why, so LAN egress cannot even be staged
     // while ordinary egress is off. Clearing the parent leaves the stored value alone.
@@ -4080,15 +4067,24 @@
         toast("error", invalid);
         return;
       }
-      if (Object.keys(patch).length === 0) {
+      var customChanged = !customInput.disabled && customInput.checked !== !!app.custom_runtime;
+      if (Object.keys(patch).length === 0 && !customChanged) {
         toast("error", "No platform settings changed.");
         return;
       }
       setBusy(platformSave, true, "Saving…");
       try {
-        var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables", { method: "PATCH", body: { variables: patch } });
-        var outcome2 = result && result.restart ? result.restart.outcome : "";
-        toast("success", "Platform settings saved" + (outcome2 ? " (restart: " + outcome2 + ")" : "") + ".");
+        var saved = [];
+        if (Object.keys(patch).length) {
+          var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables", { method: "PATCH", body: { variables: patch } });
+          var outcome2 = result && result.restart ? result.restart.outcome : "";
+          saved.push("Platform settings saved" + (outcome2 ? " (restart: " + outcome2 + ")" : ""));
+        }
+        if (customChanged) {
+          await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/custom-runtime", { method: "PUT", body: { enabled: customInput.checked } });
+          saved.push("Custom runtimes " + (customInput.checked ? "allowed" : "turned off"));
+        }
+        toast("success", saved.join("; ") + ".");
         renderApp(app.id, "settings");
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));
