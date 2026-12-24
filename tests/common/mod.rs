@@ -127,7 +127,7 @@ pub fn paths(dir: &Path) -> Paths {
         apps: dir.join("apps"),
         runtimes: dir.join("runtimes"),
         // Never the network: a test that empties the cache sees a failed download.
-        runtime_url: "http://127.0.0.1:1/{version}/{arch}".into(),
+        runtime_urls: vec!["http://127.0.0.1:1/{version}/{arch}".into()],
         launcher: PathBuf::from("/nonexistent/launcher"),
         provision_hooks: PathBuf::from("/nonexistent/hooks"),
         provision_migrations: PathBuf::from("/nonexistent/migrations"),

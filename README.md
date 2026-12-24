@@ -58,7 +58,8 @@ Keep `./data` and your `compose.yaml` across restarts: the data directory holds
 every app and the encryption key.
 
 The image contains no PocketBase. The first deploy of a version downloads it from
-PocketBase's official site, checks its pinned SHA-256 and keeps it in `./data`, so
+PocketBase's official site (or, if that fails, this project's
+[mirror](https://github.com/dellarb/cargopants-runtimes)), checks its pinned SHA-256 and keeps it in `./data`, so
 the server needs outbound HTTPS once per version. After that it runs offline.
 
 ## Hardened install

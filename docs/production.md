@@ -20,8 +20,11 @@ The image ships no PocketBase binaries. Each supported version is downloaded fro
 `ganigeorgiev.com` when an app first needs it (provisioning, deploy, upgrade, restore
 or import; at startup for deployed apps that lack it), checked against the SHA-256 pinned
 in the image, and cached under `data/runtimes`. Every app on a version shares that copy.
+If that download fails, the same file is fetched from the project's
+[mirror](https://github.com/dellarb/cargopants-runtimes/releases) and held to the same checksum.
 
-- Allow outbound HTTPS to that site, or `HTTPS_PROXY` to a proxy that can reach it.
+- Allow outbound HTTPS to `ganigeorgiev.com`, and for the mirror to `github.com` and
+  `*.githubusercontent.com`, or set `HTTPS_PROXY` to a proxy that can reach them.
 - The data mount must permit execution (no `noexec`).
 - If the download fails, the operation answers `runtime_unavailable` and running apps
   are left alone. Try again once the network is back.

@@ -13,6 +13,20 @@ No image carries these binaries (D137). The script's `fetch-pocketbase.sh` step 
 architectures from the same URL and checksum the gateway uses, and its e2e run covers them from
 the test image's copies.
 
+## Publish to the mirror (D138)
+
+After the version is approved and committed, an operator with write access to the mirror
+repository named by `pocketbase.lock` runs, with their own `gh` login:
+
+```sh
+scripts/publish-runtimes.sh            # zips that fetch-pocketbase.sh kept in build/zips
+scripts/publish-runtimes.sh --verify   # check every public download against the lock
+```
+
+It publishes only zips that match the lock, one release per version with both architectures,
+and leaves existing releases alone. Turn on release immutability in that repository so GitHub
+enforces this too.
+
 | Version | Status | Record |
 | --- | --- | --- |
 | 0.43.3 | Supported, newest default (amd64 validated) | [0.43.3](0.43.3.md) |

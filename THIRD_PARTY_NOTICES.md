@@ -14,7 +14,8 @@ respective upstream licences and copyright notices.
 The PocketBase binaries are the unmodified upstream release executables from
 `ganigeorgiev.com/meta/pocketbase/pocketbase/download/v{version}/pocketbase_{version}_linux_{arch}.zip`,
 downloaded by the running gateway when first needed (D137) and SHA-256 verified
-against `pocketbase.lock`. Only the test image carries copies, for its offline suite. No extension worker,
+against `pocketbase.lock`. A public mirror of the same unmodified archives, the second source
+(D138), carries PocketBase's licence and notices. Only the test image carries copies, for its offline suite. No extension worker,
 shared library or Python package is shipped; the bundled extension runtime
 was removed (D103).
 
@@ -53,7 +54,7 @@ Known gaps to close before a public release:
 - **PocketBase's own third-party notices** (the admin UI's vendored assets
   and the Go modules in the binary) travel only inside the binary; their
   licences are not listed here individually.
-- **PocketBase is fetched only from `ganigeorgiev.com`**; the SHA-256 digests
+- **PocketBase comes from `ganigeorgiev.com` or the project's mirror of it**; the SHA-256 digests
   in `pocketbase.lock` are the only integrity record.
 
 Thank you to the maintainers and contributors of these projects.

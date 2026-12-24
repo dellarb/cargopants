@@ -432,8 +432,8 @@ pub struct Paths {
     /// D137: this architecture's runtime cache, `<version>/pocketbase`; resolved only through
     /// `Platform::ensure_runtime`.
     pub runtimes: PathBuf,
-    /// Where a missing runtime is downloaded from (the lock's URL; tests point it elsewhere).
-    pub runtime_url: String,
+    /// Where a missing runtime is downloaded from, in order (the lock's; tests point elsewhere).
+    pub runtime_urls: Vec<String>,
     pub launcher: PathBuf,
     pub provision_hooks: PathBuf,
     pub provision_migrations: PathBuf,

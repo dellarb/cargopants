@@ -103,4 +103,7 @@ cat > "docs/pocketbase-versions/$version.md" <<EOF
 - Gaps: $other runtime not executed on this host.
 EOF
 echo "pocketbase $version: $result (docs/pocketbase-versions/$version.md)"
+if [ "$result" = pass ]; then
+  echo "once approved, publish the verified zips to the mirror: scripts/publish-runtimes.sh"
+fi
 [ "$result" = pass ]

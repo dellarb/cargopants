@@ -39,7 +39,7 @@ pub fn default_paths(data: &Path) -> Result<Paths> {
         apps: data.join("apps"),
         // Set below the canonical data directory by `build`.
         runtimes: data.join(crate::runtime::CACHE_DIR),
-        runtime_url: crate::runtime::url_template().into(),
+        runtime_urls: crate::runtime::sources(),
         launcher: bin.join(naming::LAUNCHER_NAME),
         provision_hooks: libexec.join("provision/pb_hooks"),
         provision_migrations: libexec.join("provision/empty_migrations"),

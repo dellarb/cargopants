@@ -608,7 +608,7 @@ impl Platform {
         let _space = self.reserve_space(128 << 20).map_err(|e| {
             anyhow::anyhow!("PocketBase {version} was not downloaded: {}", e.message)
         })?;
-        crate::runtime::ensure_cached(&self.paths.runtimes, &self.paths.runtime_url, version).await
+        crate::runtime::ensure_cached(&self.paths.runtimes, &self.paths.runtime_urls, version).await
     }
 
     /// D137: ask for the stock runtime before an operation stops or changes anything, so a

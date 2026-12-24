@@ -56,19 +56,22 @@ for version, digests in lock["versions"].items():
                 dst.write(chunk)
         print(f"pocketbase {version} ({arch}): local build context, SHA-256 verified")
         continue
-    url = lock["url"].replace("{version}", version).replace("{arch}", arch)
+    urls = [lock[k].replace("{version}", version).replace("{arch}", arch) for k in ("url", "mirror")]
     dirs = [d for d in ("/pb-cache", tempfile.gettempdir()) if os.path.isdir(d) and os.access(d, os.W_OK)]
     if not dirs:
         sys.exit("no writable directory for the PocketBase download")
-    name = url.rsplit("/", 1)[-1]
+    name = urls[0].rsplit("/", 1)[-1]
     zip_path = next((os.path.join(d, name) for d in dirs
                      if os.path.isfile(os.path.join(d, name)) and sha_file(os.path.join(d, name)) == digest), None)
     if zip_path is None:
         partial = os.path.join(dirs[0], name + ".part")
-        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", url, "-o", partial], check=True)
-        actual = sha_file(partial)
-        if actual != digest:
-            sys.exit(f"pocketbase {version} ({arch}): SHA-256 mismatch for {url} ({actual} != {digest})")
+        for url in urls:
+            got = subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", url, "-o", partial])
+            if got.returncode == 0 and sha_file(partial) == digest:
+                break
+            print(f"pocketbase {version} ({arch}): no verified download from {url}", file=sys.stderr)
+        else:
+            sys.exit(f"pocketbase {version} ({arch}): SHA-256 verified download failed from every location")
         zip_path = os.path.join(dirs[0], name)
         os.replace(partial, zip_path)
     with zipfile.ZipFile(zip_path) as z, z.open("pocketbase") as src, open(out, "wb") as dst:

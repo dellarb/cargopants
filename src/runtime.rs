@@ -90,9 +90,18 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// The official download location, with `{version}` and `{arch}` to fill in.
-pub fn url_template() -> &'static str {
-    PINNED["url"].as_str().expect("pocketbase.lock has a url")
+/// Where a release zip is downloaded from, in order: the official location, then the project's
+/// mirror of the same files (D138). `{version}` and `{arch}` are to be filled in.
+pub fn sources() -> Vec<String> {
+    ["url", "mirror"]
+        .iter()
+        .map(|k| {
+            PINNED[*k]
+                .as_str()
+                .expect("pocketbase.lock has its download locations")
+                .to_string()
+        })
+        .collect()
 }
 
 /// The cached binary of one supported version, checked before every use. Fails closed: an
@@ -123,7 +132,7 @@ pub fn binary(dir: &Path, version: &str) -> Result<PathBuf> {
 
 /// The cached binary, downloaded first when it is missing (D137). Concurrent callers share one
 /// download, and it runs on its own task so a dropped request does not abandon it.
-pub async fn ensure_cached(dir: &Path, url: &str, version: &str) -> Result<PathBuf> {
+pub async fn ensure_cached(dir: &Path, urls: &[String], version: &str) -> Result<PathBuf> {
     ensure!(
         is_supported(version),
         "PocketBase {version} is not a supported runtime of this image (D84)"
@@ -134,11 +143,19 @@ pub async fn ensure_cached(dir: &Path, url: &str, version: &str) -> Result<PathB
     let digest = PINNED["versions"][version][arch()]
         .as_str()
         .with_context(|| format!("no pinned checksum for PocketBase {version} on {}", arch()))?;
-    let url = url.replace("{version}", version).replace("{arch}", arch());
-    fetch(dir.to_owned(), url, version.to_owned(), digest.to_owned()).await
+    let urls = urls
+        .iter()
+        .map(|u| u.replace("{version}", version).replace("{arch}", arch()))
+        .collect();
+    fetch(dir.to_owned(), urls, version.to_owned(), digest.to_owned()).await
 }
 
-async fn fetch(dir: PathBuf, url: String, version: String, digest: String) -> Result<PathBuf> {
+async fn fetch(
+    dir: PathBuf,
+    urls: Vec<String>,
+    version: String,
+    digest: String,
+) -> Result<PathBuf> {
     /// Per cache entry: the lock of its one download, holding when and why the last one failed.
     type Attempt = Arc<tokio::sync::Mutex<Option<(Instant, String)>>>;
     static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Attempt>>> = LazyLock::new(Default::default);
@@ -161,18 +178,35 @@ async fn fetch(dir: PathBuf, url: String, version: String, digest: String) -> Re
         {
             anyhow::bail!("{why}");
         }
-        eprintln!("PocketBase {version}: downloading {url}");
         let zip = dir.join(format!(".{version}.zip.part"));
         let part = dir.join(format!(".{version}.bin.part"));
-        let result = install(&dir, &url, &version, &digest, &zip, &part).await;
-        let _ = std::fs::remove_file(&zip);
-        let _ = std::fs::remove_file(&part);
-        match &result {
-            Ok(_) => eprintln!("PocketBase {version}: checksum verified and cached"),
-            Err(e) => eprintln!("PocketBase {version}: download failed: {e:#}"),
+        // Each location is held to the same pinned checksum; the next is tried only when one
+        // fails.
+        let mut why = Vec::new();
+        let mut installed = None;
+        for url in &urls {
+            eprintln!("PocketBase {version}: downloading {url}");
+            let result = install(&dir, url, &version, &digest, &zip, &part).await;
+            let _ = std::fs::remove_file(&zip);
+            let _ = std::fs::remove_file(&part);
+            match result {
+                Ok(path) => {
+                    eprintln!("PocketBase {version}: checksum verified and cached");
+                    installed = Some(path);
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("PocketBase {version}: download failed: {e:#}");
+                    why.push(format!("{e:#}"));
+                }
+            }
         }
-        let result =
-            result.with_context(|| format!("PocketBase {version} could not be downloaded"));
+        let result = installed.with_context(|| {
+            format!(
+                "PocketBase {version} could not be downloaded: {}",
+                why.join("; ")
+            )
+        });
         *failed = result
             .as_ref()
             .err()
@@ -202,6 +236,8 @@ async fn install(
     open_dir(dir, 0o711)?;
     let mut response = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        // A stalled location must not keep the next one waiting for the whole limit.
+        .read_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))
         .build()?
         .get(url)
@@ -338,7 +374,7 @@ mod tests {
         let (zip, digest) = release_zip();
         let (url, hits) = serve(200, zip).await;
         let v = latest().to_string();
-        let get = |url: &str| fetch(dir.clone(), url.into(), v.clone(), digest.clone());
+        let get = |url: &str| fetch(dir.clone(), vec![url.into()], v.clone(), digest.clone());
         let (a, b, c) = tokio::join!(get(&url), get(&url), get(&url));
         let path = a.unwrap();
         assert_eq!((b.unwrap(), c.unwrap()), (path.clone(), path.clone()));
@@ -346,7 +382,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"#!/bin/true\n");
         assert_eq!(entries(&dir), 1, "no temporary file stays");
         // Nothing listens here: a cached runtime needs no network.
-        let offline = ensure_cached(&dir, "http://127.0.0.1:1/x", &v).await;
+        let offline = ensure_cached(&dir, &["http://127.0.0.1:1/x".into()], &v).await;
         assert_eq!(offline.unwrap(), path);
     }
 
@@ -358,26 +394,61 @@ mod tests {
         let (zip, _) = release_zip();
         // The real pinned digest against other bytes.
         let (url, _) = serve(200, zip.clone()).await;
-        let e = ensure_cached(&dir, &url, v).await.unwrap_err();
+        let e = ensure_cached(&dir, std::slice::from_ref(&url), v)
+            .await
+            .unwrap_err();
         assert!(format!("{e:#}").contains("SHA-256 mismatch"), "{e:#}");
         let (url, hits) = serve(404, Vec::new()).await;
+        let urls = [url];
         let (a, b, c) = tokio::join!(
-            ensure_cached(&dir, &url, v),
-            ensure_cached(&dir, &url, v),
-            ensure_cached(&dir, &url, v)
+            ensure_cached(&dir, &urls, v),
+            ensure_cached(&dir, &urls, v),
+            ensure_cached(&dir, &urls, v)
         );
         assert!(a.is_err() && b.is_err() && c.is_err());
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         // A later request tries again.
-        assert!(ensure_cached(&dir, &url, v).await.is_err());
+        assert!(ensure_cached(&dir, &urls, v).await.is_err());
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(
-            ensure_cached(&dir, "http://127.0.0.1:1/x", v)
+            ensure_cached(&dir, &["http://127.0.0.1:1/x".into()], v)
                 .await
                 .is_err()
         );
         assert!(binary(&dir, v).is_err());
         assert_eq!(entries(&dir), 0);
+    }
+
+    #[tokio::test]
+    async fn the_mirror_is_used_only_when_upstream_fails_and_is_held_to_the_same_checksum() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (zip, digest) = release_zip();
+        let mut altered = zip.clone();
+        altered.push(0);
+        let v = latest().to_string();
+        // (upstream status, upstream body, mirror body, installs, mirror requests)
+        for (status, upstream, mirror, ok, asked) in [
+            (200, zip.clone(), zip.clone(), true, 0),
+            (404, Vec::new(), zip.clone(), true, 1),
+            (200, altered.clone(), zip.clone(), true, 1),
+            (404, Vec::new(), altered.clone(), false, 1),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("runtimes").join(arch());
+            let (first, _) = serve(status, upstream).await;
+            let (second, hits) = serve(200, mirror).await;
+            let got = fetch(dir.clone(), vec![first, second], v.clone(), digest.clone()).await;
+            assert_eq!((got.is_ok(), hits.load(SeqCst)), (ok, asked), "{got:?}");
+            assert_eq!(entries(&dir), usize::from(ok), "nothing unverified stays");
+        }
+    }
+
+    #[test]
+    fn the_lock_names_upstream_first_and_the_mirror_second() {
+        let s = sources();
+        assert_eq!(s.len(), 2);
+        assert!(s[0].starts_with("https://ganigeorgiev.com/"), "{s:?}");
+        assert!(s[1].starts_with("https://github.com/"), "{s:?}");
     }
 
     #[test]

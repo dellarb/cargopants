@@ -86,7 +86,7 @@ admin-route, authentication, identity and sandbox regressions on each one.
 ## PocketBase runtimes (D84)
 
 Stock runtime binaries are downloaded over HTTPS only for catalogue versions
-(D137), checksum-verified against the `pocketbase.lock` compiled into the gateway
+(D137), from the official site or else the mirror (D138, trusted no further than the pin), checksum-verified against the `pocketbase.lock` compiled into the gateway
 before extraction, and installed atomically under `<data>/runtimes`, owned by the
 gateway identity and not writable by any app identity. The checksum is of the release
 zip and is checked at download; a later use checks only owner and mode, so whoever
