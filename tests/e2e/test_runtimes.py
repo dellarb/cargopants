@@ -88,6 +88,12 @@ class Runtimes(unittest.TestCase):
                  10, f"{app} worker running")
         return pid, binary_of(pid)
 
+    def settled(self, gw, app):
+        """Wait until no start/activation operation can hold the app's operation lock."""
+        wait_for(lambda: (lambda st: st["lifecycle"] != "maintenance"
+                          and st["runtime"] not in ("starting", "stopping"))(self.app(gw, app)["state"]),
+                 10, f"{app} settled")
+
     def note(self, gw, app, title):
         s, _, b = gw.host(f"{app}.{BASE}", "POST", "/api/collections/notes/records", body={"title": title})
         self.assertEqual(s, 200, b)
@@ -188,6 +194,7 @@ class Runtimes(unittest.TestCase):
             self.allow(gw, True)
             self.assertEqual(self.titles(gw, "alpha"), ["custom"])
             # A disable racing an activation: whichever wins, no custom worker survives it.
+            self.settled(gw, "alpha")
             self.assertEqual(gw.activate("alpha", "1")[0], 200)
             done = []
             racer = threading.Thread(target=lambda: done.append(gw.activate("alpha", "native")))
@@ -201,6 +208,7 @@ class Runtimes(unittest.TestCase):
             if pid is not None:
                 self.assertEqual(binary_of(pid), str(runtime(LATEST)))
             self.switch(gw, "alpha", True)
+            self.settled(gw, "alpha")
             self.assertEqual(gw.activate("alpha", "native")[0], 200)
             s, _, made = gw.api("POST", "/api/v1/apps/alpha/backups", {})
             self.assertEqual(s, 201, made)
@@ -211,6 +219,7 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(s, 200)
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 self.assertEqual(hashlib.sha256(z.read("release/pb_runtime/pocketbase")).hexdigest(), manifest["runtime"]["sha256"])
+            self.settled(gw, "alpha")
             s, _, b = gw.activate("alpha", "1")
             self.assertEqual(s, 200, b)
             self.assertEqual(gw.api("DELETE", "/api/v1/apps/alpha/releases/native")[0], 204)

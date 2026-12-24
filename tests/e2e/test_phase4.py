@@ -113,7 +113,7 @@ def deploy(gw, app, version="1", **variables):
     if variables:
         set_ok(gw, app, **variables)
     release = zip_release("phase4", {"pb_migrations/.keep": None,
-                                     "manifest.json": json.dumps({"version": version, "pocketbase": "0.43.1"})})
+                                     "manifest.json": json.dumps({"version": version, "pocketbase": LATEST})})
     s, _, b = gw.upload(app, release)
     assert s == 201, (s, b)
     s, _, b = gw.activate(app, version)
@@ -158,7 +158,7 @@ def deploy_plain(gw, app, **variables):
     gw.create_app(app)
     if variables:
         set_ok(gw, app, **variables)
-    release = zip_release("basic", {"manifest.json": json.dumps({"version": "1", "pocketbase": "0.43.1"})})
+    release = zip_release("basic", {"manifest.json": json.dumps({"version": "1", "pocketbase": LATEST})})
     s, _, b = gw.upload(app, release)
     assert s == 201, (s, b)
     s, _, b = gw.activate(app, "1")

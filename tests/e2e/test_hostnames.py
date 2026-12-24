@@ -296,6 +296,11 @@ class Hostnames(unittest.TestCase):
             c.execute("DROP TABLE IF EXISTS host_mail")
             c.execute("PRAGMA user_version = 7")
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('notes','PLATFORM_HOSTNAME',?,0,'t')", (CUSTOM,))
+            # Pre-pin apps ran 0.43.1, the one bundled version before pins (D84).
+            for v, m in c.execute("SELECT version, manifest FROM releases WHERE app_id='notes'").fetchall():
+                d = json.loads(m)
+                d["pocketbase"] = "0.43.1"
+                c.execute("UPDATE releases SET manifest=? WHERE app_id='notes' AND version=?", (json.dumps(d), v))
         gw.start()
         s, _, app = gw.api("GET", "/api/v1/apps/notes")
         self.assertEqual((app["hostname"], [(h["hostname"], h["kind"]) for h in app["hostnames"]]),

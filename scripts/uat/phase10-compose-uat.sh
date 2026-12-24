@@ -130,7 +130,8 @@ echo "PASS backup/import: portable ZIP downloaded, imported as a second app that
 #    valid; only starting it fails), the activation answers 422 activation_failed
 #    with outcome "reverted", and the previous release stays active and serving.
 mkdir -p "$T/bad/pb_hooks"
-printf '{"version":"2.0.0","pocketbase":"0.43.1"}\n' > "$T/bad/manifest.json"
+pb=$(curl -s -H "Host: $MH" "$API/api/v1/info" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["pocketbase_version"])')
+printf '{"version":"2.0.0","pocketbase":"%s"}\n' "$pb" > "$T/bad/manifest.json"
 printf 'this is not javascript(\n' > "$T/bad/pb_hooks/broken.pb.js"
 (cd "$T/bad" && python3 -c '
 import zipfile, pathlib

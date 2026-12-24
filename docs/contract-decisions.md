@@ -1595,7 +1595,7 @@ dashboard is stock and untouched; its normal login stays available.
   gateway memory: bound to the app and to that grant cookie's hash, valid 30 seconds, consumed
   by its first use. It sends the browser to `/_/handoff/start`, which sits inside the reserved
   `/_` (the D29 gate and the D76 grant apply). The gateway then consumes the ticket, checks the
-  app's PocketBase version is one the handoff was tested against (`TESTED_VERSIONS`; 0.43.1),
+  app's PocketBase version is one the handoff was tested against (`TESTED_VERSIONS`; 0.43.1 and 0.43.3),
   opens the managed credential and posts it to the worker's own
   `/api/collections/_superusers/auth-with-password` over the worker loopback. The answer is
   PocketBase's ordinary one: its password and **MFA** policy decide, and it issues its ordinary
@@ -1915,7 +1915,7 @@ Upgrading the platform image no longer upgrades every app's PocketBase. The imag
 curated catalogue and each app is pinned to one exact version of it.
 
 - **Catalogue.** `pocketbase.lock` lists every supported stock release (0.42.0 onwards,
-  each line validated before it is added; today 0.42.3 and 0.43.1) with the upstream
+  each line validated before it is added; today 0.42.3, 0.43.1 and 0.43.3) with the upstream
   SHA-256 per architecture. The image build installs them root-owned and read-only at
   `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version: it
   reuses a verified copy already under the build context's `build/<arch>/runtimes/` (which
@@ -1962,8 +1962,13 @@ curated catalogue and each app is pinned to one exact version of it.
   administration and managed identities (provisioning, rotation, drift), admin-route
   protection and authentication (D29, the 0.42 `Authorization` middleware), JS hooks and
   migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
-  backup, restore and import, and the sandbox and outbound broker (D35, D49). The e2e
-  `runtimes` group runs the security regressions against every catalogue version.
+  backup, restore and import, the sandbox and outbound broker (D35, D49), and review the
+  upstream release notes. Record the result in `docs/pocketbase-versions/<version>.md`
+  (date, source, checksums, commands/results, architecture, pass/fail and gaps) using
+  `scripts/add-pocketbase.sh <version>`; that record is the canonical status history and is
+  updated with every catalogue change. A version with a known upstream regression is not
+  shipped. The e2e `runtimes` group runs the security regressions against every catalogue
+  version.
 
 ### D123 — A runtime upgrade can keep the active release (amends D84)
 

@@ -37,7 +37,7 @@ pub const TICKET_SECONDS: i64 = 30;
 /// PocketBase versions whose stock dashboard bundle this handoff was verified against (the
 /// bundle's auth-store key and record shape are the one integration point). Any other
 /// runtime falls back to the stock sign-in.
-pub const TESTED_VERSIONS: &[&str] = &["0.43.1"];
+pub const TESTED_VERSIONS: &[&str] = &["0.43.1", "0.43.3"];
 
 /// The stock dashboard's own auth-store key for the `_superusers` store at `/_` (0.43.1).
 const STORE_KEY: &str = "__pb_superusers__/_";

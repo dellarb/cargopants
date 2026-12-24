@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "pocketbase": "0.43.1",
+  "pocketbase": "0.43.3",
   "required_variables": ["EXAMPLE_GREETING"],
   "name": "Example app",
   "description": "Minimal stock PocketBase app for the curl workflow: one hook, one static page."

@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "pocketbase": "0.43.1",
+  "pocketbase": "0.43.3",
   "required_variables": ["STAFF_EMAIL", "STAFF_PASSWORD"],
   "name": "Stock SPA",
   "description": "D47 fixture: a stock PocketBase bundle shaped like GateMate (SPA shell served from the hooks-relative pb_public, password sign-in, a daily job)"

@@ -8,6 +8,10 @@
     "0.43.1": {
       "amd64": "1e36956cd0bffa047fc62974cb42d190964eb33658952c9dbf9bd3aa3d5b3d2f",
       "arm64": "40ca5775a17bd2d8d92e5caac839e8e3a7e560043648dcb00f00bf6dc3ae80a0"
+    },
+    "0.43.3": {
+      "amd64": "9e34bd66faa6fbb972d17964f980a47947c1f1e8175edaecc9ad02845f07f607",
+      "arm64": "003b7f6a7046bd6643df71cb9f467e452b64c0a57294ba84f71966e409a7e366"
     }
   }
 }

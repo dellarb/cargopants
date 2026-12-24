@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "pocketbase": "0.43.1",
+  "pocketbase": "0.43.3",
   "required_variables": ["NOTES_GREETING"],
   "name": "Notes",
   "description": "Phase 2 fixture: migration, hook, static frontend, records and files"

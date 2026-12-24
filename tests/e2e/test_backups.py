@@ -59,7 +59,7 @@ class LocalBackups(unittest.TestCase):
 
     def release(self, version, fixture="notes-v2"):
         """A notes fixture re-versioned through its manifest (the fixture sets the version)."""
-        manifest = json.dumps({"version": version, "pocketbase": "0.43.1",
+        manifest = json.dumps({"version": version, "pocketbase": LATEST,
                                "required_variables": ["NOTES_GREETING"],
                                "name": "Notes", "description": "backup fixture"})
         return zip_release(fixture, {"manifest.json": manifest})

@@ -64,7 +64,7 @@ class GatewayLifecycle(unittest.TestCase):
                 def deploy(name, hook):
                     g.create_app(name, f"{name}.{BASE}")
                     archive = zip_release("basic", {
-                        "manifest.json": json.dumps({"version": "1", "pocketbase": "0.43.1"}),
+                        "manifest.json": json.dumps({"version": "1", "pocketbase": LATEST}),
                         "pb_hooks/check.pb.js": hook,
                     })
                     self.assertEqual(g.upload(name, archive)[0], 201)

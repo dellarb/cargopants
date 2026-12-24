@@ -9,6 +9,12 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D134)
 
+- **PocketBase 0.43.3 (D84).** The newest supported runtime, and the default for new apps, is
+  0.43.3; it includes the upstream files-handling security fix from 0.43.2. 0.42.3 and 0.43.1
+  stay supported and existing apps keep their pins; 0.43.2 is not shipped (an upstream
+  regression fixed in 0.43.3). Add a future runtime with `scripts/add-pocketbase.sh <version>`
+  and its record in [docs/pocketbase-versions](docs/pocketbase-versions/README.md).
+
 - **One wildcard for every app.** `examples/Caddyfile.wildcard` and a new
   [guide](docs/reverse-proxy.md#one-wildcard-for-every-app) give each new app HTTPS at
   `<app id>.<your domain>` with no change to DNS or the proxy.

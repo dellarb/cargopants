@@ -17,7 +17,7 @@ import unittest
 from email import message_from_string
 from pathlib import Path
 
-from harness import BOOTSTRAP, SUPERUSER_PASSWORD, Gateway, Workdir, wait_for, zip_release
+from harness import BOOTSTRAP, LATEST, SUPERUSER_PASSWORD, Gateway, Workdir, wait_for, zip_release
 
 FIX = Path("/opt/tests/fixtures/mail")
 BASE = "apps.example.test"
@@ -183,7 +183,7 @@ class ManagedMail(unittest.TestCase):
         gw.create_app(app)
         self.assertEqual(gw.set_vars(app, {"PLATFORM_ADMIN_UI": {"value": "on"}})[0], 200)
         release = zip_release("phase4", {"pb_migrations/.keep": None, "pb_hooks/mailprobe.pb.js": PROBE,
-                                         "manifest.json": json.dumps({"version": "1", "pocketbase": "0.43.1"})})
+                                         "manifest.json": json.dumps({"version": "1", "pocketbase": LATEST})})
         s, _, b = gw.upload(app, release)
         self.assertEqual(s, 201, b)
         s, _, b = gw.activate(app, "1")

@@ -39,7 +39,7 @@ class PlatformFlows(unittest.TestCase):
         with Workdir() as root:
             gw = self.new_gateway(root)
             s, _, info = gw.api("GET", "/api/v1/info", key=None)
-            self.assertEqual((s, info["product"], info["pocketbase_version"], "caller" in info), (200, NAMES["PRODUCT_NAME"], "0.43.1", False))
+            self.assertEqual((s, info["product"], info["pocketbase_version"], "caller" in info), (200, NAMES["PRODUCT_NAME"], LATEST, False))
             self.assertEqual(gw.api("GET", "/api/v1/apps", key=None)[0], 401)
             s, _, spec = gw.api("GET", "/openapi.json", key=None)
             self.assertEqual((s, spec["openapi"]), (200, "3.1.0"))

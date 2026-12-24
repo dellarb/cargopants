@@ -73,6 +73,8 @@ After editing the test runner or report parser, run `tests/runner/harness.sh` to
 - Stock PocketBase compatibility comes first: a normal PocketBase app deploys without platform-specific code. Isolation must fail closed; normal operation must not require Landlock.
 - The single-container model is fixed: no second service, no Docker socket, no broader container privileges than the shipped Compose files.
 - The product is called Cargo Pants. Docs may say so; code takes every derived name from `src/naming.rs` (`gateway names`) and never spells it.
+- Adding a PocketBase runtime: review the upstream release notes, run
+  `scripts/add-pocketbase.sh <version>`, and keep `docs/pocketbase-versions/` current (D84).
 - Keep secrets out of Git and out of tests: use synthetic data only.
 - Add or update tests for behaviour you change, especially anything about isolation, permissions, hostnames, backups or the contract.
 

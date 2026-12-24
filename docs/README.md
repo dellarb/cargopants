@@ -15,6 +15,7 @@ Start with the [local Compose quick start](../README.md#quick-start), then
 | [Threat model](threat-model.md) | What separates apps and what they share |
 | [Configuration names](naming.md) | Environment variables and naming defaults |
 | [Brand assets](brand/README.md) | Logos, icons, favicons and theme tokens |
+| [PocketBase versions](pocketbase-versions/README.md) | Supported runtimes, test evidence and checksum history |
 
 ## Deploy and automate
 

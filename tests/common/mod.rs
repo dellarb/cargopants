@@ -583,7 +583,13 @@ pub fn release_zip_with(
     extra_manifest: &str,
     files: &[(&str, &[u8])],
 ) -> Vec<u8> {
-    release_zip_for(method, "0.43.1", version, extra_manifest, files)
+    release_zip_for(
+        method,
+        platform_gateway::runtime::latest(),
+        version,
+        extra_manifest,
+        files,
+    )
 }
 
 /// D84: as `release_zip_with`, for an explicit PocketBase runtime.
@@ -617,7 +623,10 @@ pub fn release_tar(
     gzipped: bool,
 ) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
-    let manifest = format!(r#"{{"version":"{version}","pocketbase":"0.43.1"{extra_manifest}}}"#);
+    let manifest = format!(
+        r#"{{"version":"{version}","pocketbase":"{}"{extra_manifest}}}"#,
+        platform_gateway::runtime::latest()
+    );
     let mut add = |name: &str, data: &[u8]| {
         let mut h = tar::Header::new_gnu();
         h.set_size(data.len() as u64);

@@ -362,7 +362,7 @@ def zip_release(fixture, overrides=None, compression=zipfile.ZIP_DEFLATED):
 
 
 def _seed_row(c, app_id, version, root):
-    manifest = json.dumps({"version": version, "pocketbase": "0.43.1"})
+    manifest = json.dumps({"version": version, "pocketbase": LATEST})
     size = sum(p.stat().st_size for p in Path(root).rglob("*") if p.is_file())
     c.execute(
         "INSERT OR REPLACE INTO releases(app_id,version,content_hash,size_bytes,manifest,uploaded_at) VALUES(?,?,?,?,?,'2026-01-01T00:00:00Z')",
@@ -396,8 +396,8 @@ def seed_dormant_app(data, app_id, host, port, version="1"):
     c = sqlite3.connect(Path(data) / NAMES["PLATFORM_DB_FILE"], timeout=10)
     with c:
         c.execute(
-            "INSERT INTO apps(id,hostname,port,lifecycle,health,active_version,created_at) VALUES(?,?,?,'deployed','unknown',?,'2026-01-01T00:00:00Z')",
-            (app_id, host, port, version),
+            "INSERT INTO apps(id,hostname,port,lifecycle,health,active_version,created_at,pocketbase) VALUES(?,?,?,'deployed','unknown',?,'2026-01-01T00:00:00Z',?)",
+            (app_id, host, port, version, LATEST),
         )
         for name, value in (("PLATFORM_MODE", "on-demand"),):
             c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES(?,?,?,0,'2026-01-01T00:00:00Z')", (app_id, name, value))

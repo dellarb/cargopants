@@ -5,7 +5,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{api, keys::AppPermission, naming};
+use platform_gateway::{api, keys::AppPermission, naming, runtime};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -97,7 +97,7 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     let (s, b) = h.get("/api/v1/info", "/api/v1/info", None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(b["product"], naming::PRODUCT_NAME);
-    assert_eq!(b["pocketbase_version"], "0.43.1");
+    assert_eq!(b["pocketbase_version"], runtime::latest());
     // D62: the references are derived from the pin and name the canonical upstream.
     let r = &b["pocketbase_reference"];
     assert_eq!(
@@ -106,7 +106,10 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     );
     assert_eq!(
         r["release"],
-        "https://ganigeorgiev.com/pocketbase/pocketbase/releases/tag/v0.43.1"
+        format!(
+            "https://ganigeorgiev.com/pocketbase/pocketbase/releases/tag/v{}",
+            runtime::latest()
+        )
     );
     assert_eq!(
         (r["docs"].as_str(), r["docs_scope"].as_str()),

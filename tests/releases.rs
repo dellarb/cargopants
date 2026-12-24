@@ -7,7 +7,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{db, lifecycle::StartReason, release};
+use platform_gateway::{db, lifecycle::StartReason, release, runtime};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::atomic::Ordering};
 
@@ -118,7 +118,10 @@ async fn upload_is_idempotent_conflicts_by_hash_and_publishes_a_sealed_tree() {
     assert_eq!(s, StatusCode::OK, "{list}");
     assert_eq!(list["apps"][0]["staged_releases"], 1, "{list}");
     // D8: the hash is over the normalised tree, recomputable independently.
-    let manifest = r#"{"version":"1.0.0","pocketbase":"0.43.1","name":"Notes"}"#;
+    let manifest = format!(
+        r#"{{"version":"1.0.0","pocketbase":"{}","name":"Notes"}}"#,
+        runtime::latest()
+    );
     let mut tree: Vec<(&str, &[u8])> = files.to_vec();
     tree.push(("manifest.json", manifest.as_bytes()));
     assert_eq!(r["content_hash"], release::content_hash(&tree));
@@ -218,7 +221,10 @@ async fn tar_uploads_hash_like_zips_and_the_format_must_match() {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     let hash = b["release"]["content_hash"].as_str().unwrap().to_string();
-    let manifest = r#"{"version":"1.0.0","pocketbase":"0.43.1"}"#;
+    let manifest = format!(
+        r#"{{"version":"1.0.0","pocketbase":"{}"}}"#,
+        runtime::latest()
+    );
     let mut tree: Vec<(&str, &[u8])> = files.to_vec();
     tree.push(("manifest.json", manifest.as_bytes()));
     assert_eq!(hash, release::content_hash(&tree));
@@ -361,7 +367,8 @@ async fn bad_uploads_leave_nothing_behind() {
     );
     let wrong = {
         let mut z = release_zip_with(zip::CompressionMethod::Stored, "1", "", &[]);
-        let i = z.windows(6).position(|w| w == b"0.43.1").unwrap();
+        let latest = runtime::latest().as_bytes();
+        let i = z.windows(latest.len()).position(|w| w == latest).unwrap();
         z[i..i + 6].copy_from_slice(b"0.39.0");
         z
     };
@@ -1167,7 +1174,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
             b["error"]["details"]["required"].as_str(),
             b["error"]["details"]["available"].as_str()
         ),
-        (Some("0.39.0"), Some("0.43.1"))
+        (Some("0.39.0"), Some(runtime::latest()))
     );
     let v = h.p.active_view("notes").await.unwrap();
     assert_eq!(
@@ -1206,7 +1213,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
         "the refusal names the release and the start stage: {errors:?}"
     );
     assert!(
-        message.contains("0.39.0") && message.contains("0.43.1"),
+        message.contains("0.39.0") && message.contains(runtime::latest()),
         "the refusal names both runtimes: {message}"
     );
     let v = h.p.active_view("notes").await.unwrap();
@@ -1279,7 +1286,7 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
     let text = log.to_string();
     assert!(
         text.contains("requires PocketBase 0.39.0")
-            && text.contains("this app runs PocketBase 0.43.1"),
+            && text.contains(&format!("this app runs PocketBase {}", runtime::latest())),
         "the failed wake logged the compatibility refusal: {text}"
     );
     // A start also refuses when the stored manifest itself is unreadable.
@@ -1308,7 +1315,10 @@ async fn an_incompatible_stored_release_is_refused_at_activation_restart_and_sta
     h.p.db.with(|c| {
         c.execute(
             "UPDATE releases SET manifest=?2 WHERE app_id=?1 AND version='1'",
-            rusqlite::params!["notes", r#"{"version":"1","pocketbase":"v0.43.1"}"#],
+            rusqlite::params![
+                "notes",
+                format!(r#"{{"version":"1","pocketbase":"v{}"}}"#, runtime::latest())
+            ],
         )
         .unwrap()
     });
