@@ -56,7 +56,7 @@ for version, digests in lock["versions"].items():
                 dst.write(chunk)
         print(f"pocketbase {version} ({arch}): local build context, SHA-256 verified")
         continue
-    urls = [lock[k].replace("{version}", version).replace("{arch}", arch) for k in ("url", "mirror")]
+    urls = [lock[k].replace("{version}", version).replace("{arch}", arch) for k in ("mirror", "url")]
     dirs = [d for d in ("/pb-cache", tempfile.gettempdir()) if os.path.isdir(d) and os.access(d, os.W_OK)]
     if not dirs:
         sys.exit("no writable directory for the PocketBase download")

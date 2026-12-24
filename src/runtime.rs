@@ -90,10 +90,10 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// Where a release zip is downloaded from, in order: the official location, then the project's
-/// mirror of the same files (D138). `{version}` and `{arch}` are to be filled in.
+/// Where a release zip is downloaded from, in order: the project's mirror, then the official
+/// location of the same files (D138). `{version}` and `{arch}` are to be filled in.
 pub fn sources() -> Vec<String> {
-    ["url", "mirror"]
+    ["mirror", "url"]
         .iter()
         .map(|k| {
             PINNED[*k]
@@ -420,14 +420,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_mirror_is_used_only_when_upstream_fails_and_is_held_to_the_same_checksum() {
+    async fn upstream_is_used_only_when_the_mirror_fails_and_is_held_to_the_same_checksum() {
         use std::sync::atomic::Ordering::SeqCst;
         let (zip, digest) = release_zip();
         let mut altered = zip.clone();
         altered.push(0);
         let v = latest().to_string();
-        // (upstream status, upstream body, mirror body, installs, mirror requests)
-        for (status, upstream, mirror, ok, asked) in [
+        // (mirror status, mirror body, upstream body, installs, upstream requests)
+        for (status, mirror, upstream, ok, asked) in [
             (200, zip.clone(), zip.clone(), true, 0),
             (404, Vec::new(), zip.clone(), true, 1),
             (200, altered.clone(), zip.clone(), true, 1),
@@ -435,8 +435,8 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("runtimes").join(arch());
-            let (first, _) = serve(status, upstream).await;
-            let (second, hits) = serve(200, mirror).await;
+            let (first, _) = serve(status, mirror).await;
+            let (second, hits) = serve(200, upstream).await;
             let got = fetch(dir.clone(), vec![first, second], v.clone(), digest.clone()).await;
             assert_eq!((got.is_ok(), hits.load(SeqCst)), (ok, asked), "{got:?}");
             assert_eq!(entries(&dir), usize::from(ok), "nothing unverified stays");
@@ -444,11 +444,11 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_names_upstream_first_and_the_mirror_second() {
+    fn the_mirror_is_tried_first_and_upstream_second() {
         let s = sources();
         assert_eq!(s.len(), 2);
-        assert!(s[0].starts_with("https://ganigeorgiev.com/"), "{s:?}");
-        assert!(s[1].starts_with("https://github.com/"), "{s:?}");
+        assert!(s[0].starts_with("https://github.com/"), "{s:?}");
+        assert!(s[1].starts_with("https://ganigeorgiev.com/"), "{s:?}");
     }
 
     #[test]

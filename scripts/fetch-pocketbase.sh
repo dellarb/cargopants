@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Download every PocketBase runtime in the catalogue (pocketbase.lock) for this architecture
 # into build/<arch>/runtimes/<version>/pocketbase, verifying each SHA-256 from the lock.
-# Fails on any mismatch. Nothing else is ever fetched: the lock is the whole catalogue (D84).
+# The project's mirror is tried first, the official location as fallback (D138); fails when
+# neither gives a matching zip. Nothing else is ever fetched: the lock is the whole catalogue (D84).
 # For catalogue validation and the test image only (D137): the runtime image ships no
 # PocketBase. The `test` build reuses a verified copy from build/<arch>/runtimes/.
 # Usage: scripts/fetch-pocketbase.sh [amd64|arm64]   (default: host arch)
@@ -34,7 +35,7 @@ for version in $(lock versions); do
   zip="build/zips/pocketbase_${version}_linux_${arch}.zip"
   if ! echo "$digest  $zip" | sha256sum -c --status 2>/dev/null; then
     got=
-    for source in url mirror; do
+    for source in mirror url; do
       url=$(lock "$source" | sed "s/{version}/$version/g; s/{arch}/$arch/g")
       if curl --fail --silent --show-error --location --retry 3 "$url" -o "$zip.part" \
         && echo "$digest  $zip.part" | sha256sum -c --status; then

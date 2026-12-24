@@ -4,6 +4,8 @@
 # Downloads the release's official checksums.txt, records the amd64/arm64 zip SHA-256 in
 # pocketbase.lock, verifies both architectures with scripts/fetch-pocketbase.sh, runs the
 # runtimes e2e group and the full suite, and writes docs/pocketbase-versions/<version>.md.
+# The checksums always come from the official upstream (`url` in the lock). The mirror has no
+# zip of a new version yet, so the fetch step falls back to upstream for it (D138).
 # Review the upstream release notes first; a version with a known upstream regression is not
 # shipped. When the new version is the newest, fixture manifest examples move to it.
 # Env: POCKETBASE_CHECKSUMS=<path>  use a saved upstream checksums.txt instead of downloading it

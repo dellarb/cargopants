@@ -10,10 +10,10 @@ first release is tagged.
 ## V1 candidate (decisions D1–D134)
 
 - **The image no longer contains PocketBase (D137).** Each supported version is downloaded
-  from the official site when first needed, verified against its pinned SHA-256 and cached in
+  from the project's public mirror when first needed, verified against its pinned SHA-256 and cached in
   the data directory. The server needs outbound HTTPS once per version, and the data mount must
-  permit execution. A failed download answers `503 runtime_unavailable` and changes nothing. If the official
-  site fails, the same file comes from the project's public mirror, checked the same way (D138).
+  permit execution. A failed download answers `503 runtime_unavailable` and changes nothing. If the mirror
+  fails, the same file comes from the official site, checked the same way (D138).
 
 - **Deploy keys can upgrade their app's PocketBase (D136).** `POST /apps/{id}/runtime-upgrade`
   no longer needs a host key. Restoring the checkpoint still does.

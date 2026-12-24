@@ -10,8 +10,12 @@ Before adding a version, review the upstream release notes and run
 version with a known upstream regression.
 
 No image carries these binaries (D137). The script's `fetch-pocketbase.sh` step downloads both
-architectures from the same URL and checksum the gateway uses, and its e2e run covers them from
-the test image's copies.
+architectures from the same locations and checksum the gateway uses, and its e2e run covers them
+from the test image's copies.
+
+A new release is acquired and validated from the official upstream: its checksums come from
+upstream, and since the mirror does not have it yet, so does the zip. After publication the
+gateway downloads it from the mirror first, with the official location as fallback (D138).
 
 ## Publish to the mirror (D138)
 
