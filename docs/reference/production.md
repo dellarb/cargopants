@@ -1,7 +1,7 @@
-# Production guide
+# Production reference
 
-One container, one data directory, one env file. This page is what you do;
-[operations.md](operations.md) explains why and covers unusual hosts.
+Limits, host backup, upgrades and PocketBase versions in full. Start with the
+[install guide](../install.md); [operations.md](operations.md) covers unusual hosts.
 
 ## Prerequisites
 
@@ -31,70 +31,15 @@ file is fetched from the official `ganigeorgiev.com` and held to the same checks
 - Keep `data/runtimes` with the rest of `data`. Nothing is removed from it. A data
   directory moved to a server without it, or without network, cannot start apps.
 
-## Install
+## Install and settings
 
-From a checkout, this builds the image, writes a private `.env` with a new
-management key, starts the container and waits until it answers:
+See the [install guide](../install.md). From a checkout, this builds the image,
+writes a private `.env` with a new management key, starts the container and
+waits until it answers:
 
 ```sh
 MANAGEMENT_HOST=manage.example.com scripts/quickstart-production.sh
 ```
-
-From a published image, `compose.yaml` and `.env` are all you need:
-
-```sh
-mkdir -p /srv/platform && cd /srv/platform
-cp /path/to/checkout/compose.yaml .
-(umask 077
- echo "PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:latest" > .env
- echo "MANAGEMENT_HOST=manage.example.com" >> .env
- echo "MANAGEMENT_KEY=$(openssl rand -hex 32)" >> .env)
-docker compose pull
-docker compose up -d --wait
-```
-
-`latest` is the newest release for Linux AMD64 and ARM64. For an install you
-upgrade by hand, pin the version tag or digest of that release instead.
-
-`compose.yaml` is the hardened install (D128): its loopback-only port, resource
-limits and `COOKIE_SECURE=true` put a Secure-only dashboard cookie behind the
-HTTPS proxy of step 1. A laptop trial without a proxy uses the
-[README quick start](../README.md#quick-start) instead, where plain HTTP is the
-default.
-
-Then:
-
-1. Put HTTPS in front with the tested [Caddyfile](../examples/Caddyfile), or
-   follow the [proxy guide](reverse-proxy.md) for another proxy. It
-   must refuse requests that [name another host](reverse-proxy.md#the-edge-must-refuse-absolute-form-requests-and-connect).
-2. Open `https://manage.example.com` and sign in with the `MANAGEMENT_KEY`
-   value from `.env`.
-3. Save `.env` and `data/platform.key` in your password manager, apart from
-   any data backup. Without `platform.key`, a backup cannot be started.
-4. Create an app and [deploy the sample](../examples/README.md#deploy-from-the-dashboard).
-
-If it does not start, `docker compose logs platform` says why.
-
-## Settings
-
-Put these in `.env` next to `compose.yaml`, then run `docker compose up -d`.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `MANAGEMENT_HOST` | required | Hostname of the dashboard and API. |
-| `MANAGEMENT_KEY` | none | Your sign-in key. Changing it [replaces the old one](credentials.md#replacing-the-management-key). |
-| `PLATFORM_IMAGE` | `cargopants:runtime` | Image to run. The default is built from the checkout. |
-| `PLATFORM_DATA_PATH` | `./data` | Everything the platform stores. |
-| `PLATFORM_HTTP_PORT` | `8080` | Port on `127.0.0.1` for the reverse proxy. |
-| `PLATFORM_MEM_LIMIT` | `3g` | Memory for the platform and all apps: 512 MiB plus about 256 MiB per app awake. |
-| `PLATFORM_CPUS` | `2` | CPUs for the platform and all apps. |
-| `PLATFORM_PIDS_LIMIT` | `2048` | Threads for the platform and all apps: allow 128 plus 32 per app awake. One app can use at most 256. |
-| `COOKIE_SECURE` | `compose.yaml` sets `true` | `true` behind an HTTPS proxy: dashboard cookies are Secure and `__Host-` named. `false` (gateway default) is for plain-HTTP trials. |
-| `TRUSTED_PROXIES` | `compose.yaml` sets `gateway` | Whose word to take for a visitor's address. `gateway` is an HTTPS proxy on this machine. **Safe only while the port is published on `127.0.0.1`.** Set it empty to switch it off, or to your proxy's address if it is elsewhere. [More](reverse-proxy.md#what-each-app-sees-as-its-client-d43). |
-
-The remaining variables are in the [naming table](naming.md). By default any
-number of apps may be awake. **Host → Max apps running** sets a cap, and shows
-how many fit this host's memory.
 
 ## Limits
 
@@ -143,7 +88,7 @@ your own path if `PLATFORM_DATA_PATH` is not `./data`.
 ## Upgrade
 
 1. [Back up the host](#back-up-the-host). There is no way back without it.
-2. Read the [changelog](../CHANGELOG.md), and replace `compose.yaml` with the
+2. Read the [changelog](../../CHANGELOG.md), and replace `compose.yaml` with the
    new version's file. The two belong together.
 3. Start the new version. From a published image, set `PLATFORM_IMAGE` in
    `.env` first:
@@ -266,7 +211,7 @@ curl -fsS -H 'Host: manage.example.com' http://127.0.0.1:8080/api/v1/info
 
 Go metadata and disposable migration, login and record checks test compatibility.
 A malicious build can imitate them. The regular app sandbox applies, including
-the [documented limits](threat-model.md) without Landlock. The executable
+the [documented limits](../internals/threat-model.md) without Landlock. The executable
 can expose its own data through public endpoints. Keep secrets out of it.
 
 Turning off the app switch or the host switch stops the affected custom

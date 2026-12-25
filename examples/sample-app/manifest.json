@@ -1,0 +1,6 @@
+{
+  "version": "1.0.0",
+  "pocketbase": "0.43.3",
+  "name": "Pocket Rummage",
+  "description": "Rummage through a very deep pocket. A page, a hook and a table, in three small files."
+}

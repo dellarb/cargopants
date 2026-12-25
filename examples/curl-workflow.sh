@@ -10,21 +10,20 @@
 #   APP_ID              app to create            (default: example)
 #   SUPERUSER_EMAIL     that superuser's email    (default: admin@example.com)
 #   BASE_DOMAIN         optional app base for <id>.<base> hostnames (skipped if unset)
-#   EXAMPLE_GREETING    ordinary variable the example hook reads (default: hello)
-#   EXAMPLE_SECRET      secret variable value (only sent if set)
 #   RELEASE_ZIP         release archive to upload (.zip, .tar.gz/.tgz or .tar;
 #                       default: examples/release.zip)
 #   RELEASE_NOTES       optional plain-text note shown beside the version (D58)
 # Prerequisites: curl, python3 (for packaging and JSON summaries).
 #
 # The same result is available in the browser: open $API and sign in with
-# the host key — see the Dashboard section of the repo README.
+# the host key. See docs/deploy.md.
 set -euo pipefail
 
 : "${API:?set API to the management base URL}"
 : "${KEY:?set KEY to a host key}"
 APP_ID="${APP_ID:-example}"
 RELEASE_ZIP="${RELEASE_ZIP:-examples/release.zip}"
+[ -f "$RELEASE_ZIP" ] || examples/package-release.sh "$RELEASE_ZIP"
 case "$RELEASE_ZIP" in
   *.tar.gz|*.tgz) RELEASE_CT="application/gzip" ;;
   *.tar) RELEASE_CT="application/x-tar" ;;
@@ -59,15 +58,6 @@ print(json.dumps({
     "superuser": {"email": os.environ["SUPERUSER_EMAIL"], "password": os.environ["SUPERUSER_PASSWORD"]},
 }))')" | python3 -m json.tool
 
-echo "== variables (one atomic patch; the secret is write-only) =="
-VARS=$(EXAMPLE_GREETING="${EXAMPLE_GREETING:-hello}" EXAMPLE_SECRET="${EXAMPLE_SECRET:-}" python3 -c '
-import json, os
-variables = {"EXAMPLE_GREETING": {"value": os.environ["EXAMPLE_GREETING"]}}
-if os.environ.get("EXAMPLE_SECRET"):
-    variables["EXAMPLE_SECRET"] = {"value": os.environ["EXAMPLE_SECRET"], "secret": True}
-print(json.dumps({"variables": variables}))')
-api PATCH "/api/v1/apps/$APP_ID/variables" "$VARS" | python3 -m json.tool
-
 echo "== upload the release archive (stored, not activated) =="
 # Optional release note (D58): plain text, 1-1000 characters, shown beside the
 # version. Omit the header for no note; it is never editable afterwards.
@@ -83,7 +73,7 @@ fi
 
 echo "== activate version 1.0.0 (can take up to ~58 s) =="
 # On a 504 activation_timeout, poll GET /api/v1/apps/$APP_ID/active and match
-# details.attempt_id instead of retrying blindly (contract/SKILL.md section 3).
+# details.attempt_id instead of retrying blindly (contract/SKILL-reference.md section 3).
 api PUT "/api/v1/apps/$APP_ID/active" '{"version":"1.0.0"}' | python3 -m json.tool
 
 echo "== status and recent logs =="
@@ -92,7 +82,7 @@ api GET "/api/v1/apps/$APP_ID/logs?limit=20" | python3 -m json.tool
 
 cat <<EOF
 
-Done. The app hostname now serves the active release; try /api/hello on it.
+Done. The app hostname now serves the active release; open it in a browser.
 Backup (host key): create one, then download it by the "id" in the answer. The ZIP is not encrypted.
   curl -X POST -H "Authorization: Bearer \$KEY" -H "Content-Type: application/json" -d '{}' \\
     "\$API/api/v1/apps/$APP_ID/backups"

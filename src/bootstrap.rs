@@ -2,7 +2,7 @@
 //!
 //! The image entry point starts as container root so a daemon-created,
 //! root-owned empty `./data` bind mount can be initialized without a second
-//! service, a shell snippet, or any manual `mkdir`/`chown` (docs/production.md).
+//! service, a shell snippet, or any manual `mkdir`/`chown` (docs/reference/production.md).
 //! This runs *before* listeners bind or any worker launches, and it is the
 //! only root code in the gateway:
 //!
@@ -36,7 +36,7 @@ use std::path::Path;
 
 use crate::naming::CONTAINER_UID;
 
-/// The runtime uid/gid pair (the same number for both; docs/naming.md).
+/// The runtime uid/gid pair (the same number for both; docs/reference/naming.md).
 const TARGET_UID: u32 = CONTAINER_UID;
 const TARGET_GID: u32 = CONTAINER_UID;
 /// D49: app workers (their own uids) must be able to traverse `./data` to
@@ -136,7 +136,7 @@ fn recovery_guidance() -> String {
          directory `sudo install -d -m 0711 -o {TARGET_UID} -g {TARGET_GID} <data-dir>`; \
          for your own restored backup `sudo chown {TARGET_UID}:{TARGET_GID} <data-dir>` \
          (the top-level directory only). Never make the directory world-writable. \
-         See docs/production.md."
+         See docs/reference/production.md."
     )
 }
 
@@ -156,7 +156,7 @@ pub fn prepare_for_serve(data_dir: &Path) -> Result<()> {
              hold the capabilities it needs to run each app as its own user (D49: {}). Start \
              with the image default user (root entry, `user: \"0:0\"`) and the Compose \
              capability set; the gateway drops to {TARGET_UID}:{TARGET_GID} before serving. \
-             See docs/production.md. Refusing to serve.",
+             See docs/reference/production.md. Refusing to serve.",
             supervisor_names()
         ),
         StartMode::Root => {

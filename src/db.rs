@@ -798,6 +798,8 @@ pub fn any_key(c: &Connection) -> rusqlite::Result<bool> {
 pub const MANAGEMENT_KEY_NAME: &str = "management";
 /// D122: the name D3 gave a key registered once under the retired first-start variable.
 const RETIRED_KEY_NAME: &str = "bootstrap";
+/// D139: the name of the host key generated on a first start without a management key.
+pub const FIRST_RUN_KEY_NAME: &str = "first-run";
 /// Meta row holding the id of that key, so a start knows which row it owns.
 const MANAGEMENT_KEY_META: &str = "management_key";
 
@@ -853,7 +855,8 @@ pub fn apply_management_key(
         // D122: the key registered under the retired first-start variable, or left behind when
         // this variable was unset, is the same operator-held credential: take it over.
         let adopt = owned.is_none()
-            && [MANAGEMENT_KEY_NAME, RETIRED_KEY_NAME].contains(&other.name.as_str())
+            && [MANAGEMENT_KEY_NAME, RETIRED_KEY_NAME, FIRST_RUN_KEY_NAME]
+                .contains(&other.name.as_str())
             && other.scope_type == "host"
             && other.revoked_at.is_none()
             && other.enabled;
@@ -916,6 +919,26 @@ pub fn apply_management_key(
             })
         }
     }
+}
+
+/// D139: register a generated host key when no key was ever registered; false otherwise.
+/// It is an ordinary host key: listed, revocable, and never registered again after that.
+pub fn register_first_run_key(
+    c: &mut Connection,
+    token_hash: &str,
+    id: &str,
+) -> rusqlite::Result<bool> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if bootstrap_done(&tx)? || any_key(&tx)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO keys(id,name,token_hash,scope_type,created_at) VALUES(?1,?2,?3,'host',?4)",
+        params![id, FIRST_RUN_KEY_NAME, token_hash, now_string()],
+    )?;
+    meta_set(&tx, "bootstrap_done", b"1")?;
+    tx.commit()?;
+    Ok(true)
 }
 
 fn insert_management_key(tx: &Transaction, id: &str, token_hash: &str) -> rusqlite::Result<()> {
@@ -4067,9 +4090,12 @@ mod tests {
 
     #[test]
     fn the_production_guide_states_the_current_schema() {
-        let guide = include_str!("../docs/production.md");
+        let guide = include_str!("../docs/reference/production.md");
         let current = format!("current database schema is {}.", MIGRATIONS.len());
-        assert!(guide.contains(&current), "docs/production.md: {current}");
+        assert!(
+            guide.contains(&current),
+            "docs/reference/production.md: {current}"
+        );
     }
 
     /// D122: an install whose first key was registered under the retired variable.
@@ -4098,6 +4124,28 @@ mod tests {
             apply_management_key(&mut c, "hash1", "k_bbbbbbbbbbbbbbbb").unwrap(),
             ManagementKeyOutcome::Adopted { id: key.id }
         );
+    }
+
+    #[test]
+    fn a_first_run_key_is_registered_once_and_can_become_the_management_key() {
+        let mut c = mem();
+        assert!(register_first_run_key(&mut c, "h1", "k_aaaaaaaaaaaaaaaa").unwrap());
+        assert!(!register_first_run_key(&mut c, "h2", "k_bbbbbbbbbbbbbbbb").unwrap());
+        let row = key_by_hash(&c, "h1").unwrap().unwrap();
+        assert_eq!(
+            (row.name.as_str(), row.scope_type.as_str()),
+            (FIRST_RUN_KEY_NAME, "host")
+        );
+        assert!(!is_supplied_key(&c, &row.id).unwrap());
+        // Copying the generated key into the variable adopts the row instead of colliding.
+        assert_eq!(
+            apply_management_key(&mut c, "h1", "k_cccccccccccccccc").unwrap(),
+            ManagementKeyOutcome::Adopted { id: row.id }
+        );
+        // An install that already has a key never gets a generated one.
+        let mut c = mem();
+        insert_key(&mut c, &host_key("k_dddddddddddddddd", "h4", None)).unwrap();
+        assert!(!register_first_run_key(&mut c, "h5", "k_eeeeeeeeeeeeeeee").unwrap());
     }
 
     #[test]

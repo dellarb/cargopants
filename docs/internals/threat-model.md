@@ -3,7 +3,7 @@
 ## Trust model
 
 This is the one statement of what the platform assumes and promises. The
-[specification](v1-spec.md) and the [security policy](../SECURITY.md) refer to it.
+[specification](v1-spec.md) and the [security policy](../../SECURITY.md) refer to it.
 
 - **For one operator.** The host is run by one operator, who chooses every app on it. It is
   **not** a service for hosting strangers' code.
@@ -71,7 +71,7 @@ Each must be backed by a test.
 
 ## Reserved management routes
 
-The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md` and the
+The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md`, `/SKILL-reference.md` and the
 dashboard at `/`. Nothing on it falls through to an app. On app hosts
 the platform reserves **no** paths; the only interceptions are the native
 dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes, and the
@@ -158,7 +158,7 @@ prevents two gateways on one data directory.
   can be listed. App IDs are the public host labels, so existence is not a
   secret. The deployment trust model is: apps are isolated from each other, not
   invisible to each other; instances that must not learn of each other should be
-  separate ([production](operations.md#what-workers-can-still-see-without-landlock-trust-model)).
+  separate ([production](../reference/operations.md#what-workers-can-still-see-without-landlock-trust-model)).
 - Without Landlock, a worker can see other workers' `/proc` metadata:
   cmdline (data paths, ports, UIDs and the `--encryptionEnv` *name*, no
   secret values — the launcher never passes a key in argv), status

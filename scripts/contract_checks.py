@@ -20,6 +20,13 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract" / "openapi.yaml"
 CONTRACT_JSON = ROOT / "contract" / "openapi.json"
 DOCS = ROOT / "docs"
+
+
+def load_docs():
+    """Every guide by file name: the user pages, `reference/` and `internals/`."""
+    return {p.name: p.read_text() for p in sorted(DOCS.rglob("*.md")) if p.name != "README.md"}
+
+
 METHODS = ("get", "put", "post", "patch", "delete")
 SCOPES = {"anonymous", "host", "app"}
 
@@ -31,11 +38,11 @@ SPEC_CORE = [
     ("PUT", "/api/v1/apps/{id}/active"), ("DELETE", "/api/v1/apps/{id}/releases/{version}"),
     ("PATCH", "/api/v1/apps/{id}/variables"), ("POST", "/api/v1/apps/{id}/restart"),
     ("GET", "/api/v1/apps/{id}/logs"), ("GET", "/api/v1/info"), ("GET", "/openapi.json"),
-    ("GET", "/SKILL.md"),
+    ("GET", "/SKILL.md"), ("GET", "/SKILL-reference.md"),
 ]
 
-# The product's earlier name is allowed only here, as a key prefix (docs/naming.md).
-NAMING_ALLOWED_FILES = {"docs/naming.md", "src/naming.rs"}
+# The product's earlier name is allowed only here, as a key prefix (docs/reference/naming.md).
+NAMING_ALLOWED_FILES = {"docs/reference/naming.md", "src/naming.rs"}
 LITERAL = re.compile("e" "sky", re.I)  # split so this file passes its own check
 
 
@@ -278,7 +285,7 @@ def all_checks():
     spec = load_contract()
     spec_text = CONTRACT.read_text()
     files = tracked_files()
-    docs = {p.name: p.read_text() for p in DOCS.glob("*.md")}
+    docs = load_docs()
     docs_text = "\n".join(docs.values())
     return (check_openapi_valid(spec) + check_operations(spec) + check_spec_core_paths(spec)
             + check_permission_matrix(spec, docs["permissions.md"])

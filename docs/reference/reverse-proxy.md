@@ -208,7 +208,7 @@ Expected: the control prints `401`, and the other two reply `HTTP/1.1 400` or
 `421` (or the connection is closed). Anything else, in particular a `200` or
 `401` from the absolute-form request, means the edge must be fixed.
 
-For Caddy, use the shipped [Caddyfile](../examples/Caddyfile). Its
+For Caddy, use the shipped [Caddyfile](../../examples/Caddyfile). Its
 `servers { strict_sni_host on }` answers a `Host` that differs from the TLS
 server name with `421`, and `CONNECT` too. The end-to-end case in
 `tests/e2e/test_hostnames.py` runs that file and asserts those answers.
@@ -221,7 +221,7 @@ behaviour is **not tested here** for those proxies.
 ## Plain stock Caddy
 
 Caddy sets `Host` and `X-Forwarded-*` itself. On the platform's own host, run the
-shipped [Caddyfile](../examples/Caddyfile):
+shipped [Caddyfile](../../examples/Caddyfile):
 
 ```sh
 MANAGEMENT_HOST=manage.example.com APP_HOSTS="notes.example.com, blog.example.com" \
@@ -262,7 +262,7 @@ an API token that can edit the zone.
    `xcaddy build --with github.com/caddy-dns/cloudflare`. Stock Caddy refuses the configuration.
 2. Create the token. For Cloudflare: permission **Zone → DNS → Edit**, limited to this one zone. It
    can change your DNS, so keep it out of Git and shell history.
-3. Run the shipped [Caddyfile.wildcard](../examples/Caddyfile.wildcard):
+3. Run the shipped [Caddyfile.wildcard](../../examples/Caddyfile.wildcard):
 
    ```sh
    MANAGEMENT_HOST=manage.example.com APP_WILDCARD="*.example.com" CLOUDFLARE_API_TOKEN=… \

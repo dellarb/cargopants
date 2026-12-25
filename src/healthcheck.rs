@@ -53,7 +53,7 @@ pub fn target(
     };
     let host = management_host
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| format!("{} is not set", var_name("MANAGEMENT_HOST")))?;
+        .unwrap_or(crate::config::DEFAULT_MANAGEMENT_HOST);
     let host = validate::normalise_fqdn(host)
         .map_err(|e| format!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
     Ok((addr, host))
@@ -153,9 +153,11 @@ mod tests {
     }
 
     #[test]
-    fn target_requires_a_usable_management_host() {
-        assert!(target(None, None, None).is_err());
-        assert!(target(None, None, Some("")).is_err());
+    fn target_defaults_the_management_host_and_refuses_an_unusable_one() {
+        for unset in [None, Some("")] {
+            let (_, host) = target(None, None, unset).unwrap();
+            assert_eq!(host, crate::config::DEFAULT_MANAGEMENT_HOST);
+        }
         assert!(target(None, None, Some("localhost")).is_err());
         assert!(target(Some("nope"), None, Some("manage.example.test")).is_err());
     }

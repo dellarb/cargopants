@@ -3117,7 +3117,7 @@ mod tests {
     /// D34 event names — every value is documented and none repeats.
     #[test]
     fn start_reasons_are_stable_and_documented() {
-        let decisions = include_str!("../docs/contract-decisions.md");
+        let decisions = include_str!("../docs/internals/contract-decisions.md");
         let mut seen = std::collections::HashSet::new();
         for r in StartReason::ALL {
             assert!(seen.insert(r.as_str()), "duplicate {}", r.as_str());

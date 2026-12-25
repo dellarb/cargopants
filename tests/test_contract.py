@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import contract_checks as cc  # noqa: E402
 
 SPEC = cc.load_contract()
-DOCS = {p.name: p.read_text() for p in cc.DOCS.glob("*.md")}
+DOCS = cc.load_docs()
 
 
 class RealFilesPass(unittest.TestCase):
@@ -58,7 +58,7 @@ class RealFilesPass(unittest.TestCase):
 
     def test_single_copy_of_governing_docs(self):
         root = cc.ROOT
-        self.assertTrue((root / "docs" / "v1-spec.md").exists())
+        self.assertTrue((root / "docs" / "internals" / "v1-spec.md").exists())
         self.assertFalse((root / "docs" / "v1-phases.md").exists())
         outer = root.parent / "docs"
         if outer.is_dir():  # only present in the local project layout
@@ -83,7 +83,7 @@ class RealFilesPass(unittest.TestCase):
     def test_example_release_matches_the_bundled_pocketbase(self):
         import json as _json
         lock = _json.loads((cc.ROOT / "pocketbase.lock").read_text())
-        manifest = _json.loads((cc.ROOT / "examples/example-app/manifest.json").read_text())
+        manifest = _json.loads((cc.ROOT / "examples/sample-app/manifest.json").read_text())
         # D84: the example targets the default runtime, the newest in the catalogue.
         newest = max(lock["versions"], key=lambda v: tuple(int(p) for p in v.split(".")))
         self.assertEqual(manifest["pocketbase"], newest)
@@ -93,8 +93,8 @@ class RealFilesPass(unittest.TestCase):
             for digest in digests.values():
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")
         self.assertRegex(manifest["version"], r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
-        for required in manifest["required_variables"]:
-            self.assertRegex(required, r"^[A-Z_][A-Z0-9_]*$")
+        # D139: the sample deploys in one click, so there is nothing to fill in first.
+        self.assertNotIn("required_variables", manifest)
         self.assertTrue((cc.ROOT / "examples/curl-workflow.sh").is_file())
         self.assertTrue((cc.ROOT / "examples/package-release.sh").is_file())
 
@@ -162,7 +162,7 @@ class RealFilesPass(unittest.TestCase):
 class ComposeNativeBootstrap(unittest.TestCase):
     """Both Compose files are a single platform service whose gateway binary
     initializes a missing/empty /data natively in its early bootstrap and
-    drops to the runtime user before serving (see docs/production.md)."""
+    drops to the runtime user before serving (see docs/reference/production.md)."""
 
     # D49 supervisor capabilities plus bootstrap-only FOWNER and SETPCAP.
     BOOTSTRAP_CAPS = {"CHOWN", "DAC_OVERRIDE", "KILL", "FOWNER", "SETPCAP", "SETGID", "SETUID"}
@@ -172,7 +172,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
         import yaml
         root = cc.ROOT
         cls.platform = yaml.safe_load((root / "compose.yaml").read_text())["services"]
-        cls.docs = (root / "docs" / "production.md").read_text()
+        cls.docs = DOCS["install.md"] + DOCS["production.md"]
 
     def _both(self):
         return (self.platform,)
@@ -232,12 +232,13 @@ class ComposeNativeBootstrap(unittest.TestCase):
         """The README snippet is the whole file a newcomer writes: image on
         `latest`, port on every interface, ./data, and nothing else. Plain HTTP
         is the gateway default (D128); the hardening flags and COOKIE_SECURE
-        live in compose.yaml and the README's Hardened install section."""
+        live in compose.yaml and docs/install.md."""
         import re
         import yaml
         readme = (cc.ROOT / "README.md").read_text()
         block = re.search(r"```yaml\n(.*?)```", readme, re.S).group(1)
-        service = yaml.safe_load(block)["services"]["platform"]
+        service = yaml.safe_load(block)["services"]["cargopants"]
+        self.assertNotIn("environment", service, "D139: nothing to configure")
         self.assertEqual(service["image"], "ghcr.io/dellarb/cargopants:latest")
         self.assertEqual(service["ports"], ["8080:8080"])
         self.assertEqual(service["volumes"], ["./data:/data"])
@@ -245,17 +246,16 @@ class ComposeNativeBootstrap(unittest.TestCase):
             self.assertNotIn(line, block)
 
     def test_hardened_compose_is_the_secure_install(self):
-        # D128: compose.yaml sets the Secure cookie and the README's Hardened
-        # install section points at it and at the HTTPS proxy.
+        # D128: compose.yaml sets the Secure cookie, and docs/install.md points at it
+        # and at the HTTPS proxy.
         platform = self.platform["platform"]
         self.assertEqual(platform["environment"]["COOKIE_SECURE"], "true")
         # D132: an empty value in .env switches the trust off, so `-`, not `:-`. It is safe only
         # with the loopback port that test_early_bootstrap_privileges_are_exact_and_narrow pins.
         self.assertEqual(platform["environment"]["TRUSTED_PROXIES"], "${TRUSTED_PROXIES-gateway}")
-        readme = (cc.ROOT / "README.md").read_text()
-        self.assertIn("## Hardened install", readme)
-        self.assertIn("compose.yaml", readme.split("## Hardened install", 1)[1])
-        self.assertIn("COOKIE_SECURE", readme.split("## Hardened install", 1)[1])
+        install = DOCS["install.md"]
+        for needed in ("compose.yaml", "HTTPS", "reverse_proxy 127.0.0.1:8080", "MANAGEMENT_HOST="):
+            self.assertIn(needed, install)
 
     def test_docs_cover_registry_and_userns_caveat(self):
         for required in ("PLATFORM_IMAGE", "docker compose pull", "docker compose up -d", "untested"):

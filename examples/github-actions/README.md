@@ -89,7 +89,7 @@ Nothing below is done by the workflow.
 4. **Certificates and DNS** for the app hostname: `<app>.<app base>`, e.g.
    `notes.apps.example.com`. The platform routes it immediately; the TLS
    certificate and the DNS record in front of it are yours to provide (see
-   [`../../docs/reverse-proxy.md`](../../docs/reverse-proxy.md)).
+   [`docs/reference/reverse-proxy.md`](../../docs/reference/reverse-proxy.md)).
 
 ### GitHub secrets and repository setup
 

@@ -320,29 +320,41 @@ pub fn resolved_client(
 /// browser (`Accept` names `text/html`) gets a plain page; every other client gets the usual
 /// JSON error.
 fn disabled_response(headers: &HeaderMap) -> Response {
+    visitor_page(
+        headers,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "app_disabled",
+        "this app is disabled",
+        "Application disabled",
+        "This application is disabled and cannot be reached. \
+         Enable it through the API or the dashboard to access it again.",
+    )
+}
+
+/// D139: an answer the platform gives in place of an app. A browser (`Accept` names
+/// `text/html`) gets a small page and every other client the usual JSON error. The page names
+/// neither the product nor the management host: visitors of an app are not its operator.
+fn visitor_page(
+    headers: &HeaderMap,
+    status: StatusCode,
+    code: &'static str,
+    msg: &'static str,
+    title: &'static str,
+    text: &'static str,
+) -> Response {
     let wants_html = headers
         .get_all(header::ACCEPT)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .any(|v| v.to_ascii_lowercase().contains("text/html"));
     if !wants_html {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "app_disabled",
-            "this app is disabled",
-        );
+        return err(status, code, msg);
     }
-    const PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<meta name=\"robots\" content=\"noindex\"><title>Application disabled</title>\
-<style>body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f6f6f7;color:#222}\
-main{max-width:30rem;padding:2rem}h1{font-size:1.4rem;margin:0 0 .5rem}\
-.pill{display:inline-block;padding:.1rem .7rem;border-radius:999px;background:#c62828;color:#fff;font-size:.85rem;margin-bottom:1rem}\
-p{margin:0}</style></head><body><main><span class=\"pill\">disabled</span>\
-<h1>Application disabled</h1><p>This application is disabled and cannot be reached. \
-Enable it through the API or the dashboard to access it again.</p></main></body></html>";
-    let mut r = Response::new(Body::from(PAGE));
-    *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    let page = include_str!("visitor.html")
+        .replace("{{title}}", title)
+        .replace("{{text}}", text);
+    let mut r = Response::new(Body::from(page));
+    *r.status_mut() = status;
     r.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -488,7 +500,7 @@ async fn redeem_grant(p: &Platform, route: &AppRoute, code: Option<String>) -> O
 
 /// D88: the answer for a host no app serves: a fixed `302` when the host setting for its
 /// kind (under the app base, or anything else) names a URL, otherwise the generic 404.
-fn unknown_host(p: &Platform, host: &str) -> Response {
+fn unknown_host(p: &Platform, host: &str, headers: &HeaderMap) -> Response {
     let policy = p.unknown_hosts.read().expect("unknown hosts").clone();
     if let Some(url) = policy.redirect_for(host)
         && let Ok(location) = HeaderValue::from_str(url)
@@ -500,10 +512,13 @@ fn unknown_host(p: &Platform, host: &str) -> Response {
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return r;
     }
-    err(
+    visitor_page(
+        headers,
         StatusCode::NOT_FOUND,
         "unknown_host",
         "no application is served on this host",
+        "No pocket by that name",
+        "Nothing is served at this address. Check the spelling, or ask whoever sent you here.",
     )
 }
 
@@ -521,7 +536,7 @@ pub async fn proxy(
         );
     }
     let Some(route) = p.route_snapshot().get(&host).cloned() else {
-        return unknown_host(&p, &host);
+        return unknown_host(&p, &host, req.headers());
     };
     let code = (req.method() == Method::GET)
         .then(|| {
@@ -539,17 +554,20 @@ pub async fn proxy(
     if admin_blocked(&p, &route, gate).await {
         return err(StatusCode::FORBIDDEN, "forbidden", "forbidden");
     }
-    // State-dependent answers (docs/state-machine.md). None of these wakes a worker.
+    // State-dependent answers (docs/internals/state-machine.md). None of these wakes a worker.
     match route.lifecycle.as_str() {
         "undeployed" => {
-            return err(
+            return visitor_page(
+                req.headers(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "app_undeployed",
                 "this app has no active release yet",
+                "Nothing in this pocket yet",
+                "This app has been set up, but nobody has put anything in it. Check back soon.",
             );
         }
         "maintenance" => return maintenance(),
-        "deleting" => return unknown_host(&p, &host),
+        "deleting" => return unknown_host(&p, &host, req.headers()),
         _ => {}
     }
     if route.mode == Mode::Disabled {

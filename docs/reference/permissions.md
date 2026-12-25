@@ -2,7 +2,7 @@
 
 Authoritative caller × operation table. `scripts/contract_checks.py` checks
 it row-for-row against `x-scopes` and `x-phase` in
-[`../contract/openapi.yaml`](../contract/openapi.yaml): every operation
+[`../contract/openapi.yaml`](../../contract/openapi.yaml): every operation
 appears exactly once and the columns match.
 
 Upload capacity, disk reservations and log-clear error reporting apply to
@@ -38,6 +38,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/info | ✓ | ✓ | ✓ | 1 | anon gets no config/inventory; authenticated adds `caller` | |
 | GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored | |
 | GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored | |
+| GET | /SKILL-reference.md | ✓ | – | – | 1 | static guide; credentials ignored | |
 | POST | /api/v1/sessions | ✓ | – | – | 7 | host key required, session ends on gateway restart (D10) | |
 | DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |

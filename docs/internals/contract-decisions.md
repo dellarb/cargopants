@@ -2,8 +2,8 @@
 
 The current rules, by topic. Each one settles something the [specification](v1-spec.md) left open:
 the **choice**, then the *rationale*. IDs (`D1`…) are permanent; the specification, the
-[OpenAPI contract](../contract/openapi.yaml), the [state machine](state-machine.md), the
-[permission matrix](permissions.md) and the code refer to them.
+[OpenAPI contract](../../contract/openapi.yaml), the [state machine](state-machine.md), the
+[permission matrix](../reference/permissions.md) and the code refer to them.
 
 A record that changed keeps its ID and states today's rule. Where a record was replaced or
 rewritten as a whole, its original text is in the [decision archive](decision-archive.md). When
@@ -121,7 +121,7 @@ time) that cannot itself be cleared by the same call.
 ### D115 — Product name (extends D4, D74, D75)
 
 The product is called **Cargo Pants**, and that name is final. Names derived from it are listed in
-[naming](naming.md); every name fixed by the spec stays (`PLATFORM_*`, `platform.db`,
+[naming](../reference/naming.md); every name fixed by the spec stays (`PLATFORM_*`, `platform.db`,
 `platform.key`, the app and backup layout, `/api/v1`). The executable keeps the neutral name
 `gateway`; the process title is `cargopants`.
 
@@ -135,7 +135,7 @@ The original record is in the [archive](decision-archive.md#d115--product-rename
 Operator configuration uses bare, unprefixed variable names: `DATA_DIR`,
 `LISTEN`, `MANAGEMENT_LISTEN`, `MANAGEMENT_HOST`,
 `MANAGEMENT_KEY`, `ISOLATION`, `ENCRYPTION_KEY`, `TRUSTED_PROXIES`,
-`COOKIE_SECURE` (`src/config.rs::OPERATOR_VARS`, docs/naming.md). The
+`COOKIE_SECURE` (`src/config.rs::OPERATOR_VARS`, docs/reference/naming.md). The
 `ENV_PREFIX` constant, the `gateway names` `ENV_PREFIX` row and the
 `<ENV>_` doc placeholder are gone, so a future rename never changes the
 operator environment. The app-facing `PUBLIC_URL_PRIMARY` (D72) is bare and
@@ -251,7 +251,7 @@ an atomic swap avoids a half-moved host.
   as soon as the app exists. DNS and certificates belong to the operator;
   wildcard DNS and a wildcard certificate are the easy option, a record and
   certificate per name is equally valid (see
-  [reverse-proxy.md](reverse-proxy.md)).
+  [reverse-proxy.md](../reference/reverse-proxy.md)).
 - **Custom names**: optional FQDNs (`hostnames` at create and import,
   `POST /apps/{id}/hostnames` later), at most 16 names per app. The generated
   and custom names route simultaneously. If a custom name equals the app's own
@@ -295,7 +295,7 @@ an atomic swap avoids a half-moved host.
   variable rows. An older binary refuses a newer database. For rollback,
   preserve post-upgrade writes separately and restore the complete stopped
   pre-upgrade snapshot with matching credentials, image and Compose file
-  ([upgrade instructions](operations.md#isolation)). Restoring
+  ([upgrade instructions](../reference/operations.md#isolation)). Restoring
   only `platform.db` can leave app data and ownership out of sync. Archives
   keep their legacy hostname fields, now carrying the primary name (D18).
 - *Rationale*: the app ID is already unique, immutable and a valid label, so
@@ -505,7 +505,7 @@ clients with separate source addresses keeping their own resolved addresses
 through that proxy, PocketBase's own health report and per-client rate
 limiting under the channel, a gateway restart, and an ordinary request that
 skips the gateway. Nginx Proxy Manager is documented as untested
-(`docs/reverse-proxy.md`); nothing in this decision depends on a particular
+(`docs/reference/reverse-proxy.md`); nothing in this decision depends on a particular
 proxy, only on the gateway's own resolution. No exploit was reproduced and no
 live service was touched.
 
@@ -571,7 +571,7 @@ and makes lockout through the API impossible.
 - No new endpoint and no new CLI command; `409 supplied_key` is the only new
   error code. There is no rotation machinery, no live key access and no
   recovery endpoint: the operator-held credentials are the recovery path (see
-  [credentials.md](credentials.md)).
+  [credentials.md](../reference/credentials.md)).
 
 *Rationale:* Compose already manages the environment on every start, so a
 credential that is re-applied from it is the smallest mechanism that makes
@@ -635,7 +635,7 @@ handler runs. An app key addressing another app's ID gets
 gets `403 forbidden_scope`. App keys writing reserved `PLATFORM_*` variables
 get `403 reserved_variable`. A variable write authenticated with an app key
 revalidates the key's app binding, expiry and revocation in the same
-transaction as the write. See [permissions.md](permissions.md).
+transaction as the write. See [permissions.md](../reference/permissions.md).
 
 ### D127 — Trusted app keys
 
@@ -673,14 +673,42 @@ The policy endpoint is retired. Historical policy metadata in archives grants no
 - **Where the secure flag lives.** `compose.yaml` sets `COOKIE_SECURE: "true"`
   beside its loopback-only port and resource limits: copying the repository's
   Compose file is the supported hardened install. The README quick start sets
-  nothing (plain HTTP on `8080:8080`), and its **Hardened install** section
-  copies `compose.yaml` and puts the HTTPS proxy in front. `docs/production.md`
-  and `docs/reverse-proxy.md` say the same.
+  nothing (plain HTTP on `8080:8080`), and the [install guide](../install.md)
+  copies `compose.yaml` and puts the HTTPS proxy in front. `docs/reference/production.md`
+  and `docs/reference/reverse-proxy.md` say the same.
 - **No other change.** Cookie names, lifetimes, CSRF derivation and the grant
   flow (D76) are unchanged; the grant cookie follows the same setting.
 - **Tests.** The default-plain and opt-in-secure cases are both asserted in
   `tests/sessions.rs`, `tests/admin_grants.rs`, the dashboard/grant e2e groups
   and the browser `http` (defaults) and `https` (`COOKIE_SECURE=true`) lanes.
+
+### D139 — A first run with nothing to configure (amends D3, D45, D128)
+
+- **Hostname.** `MANAGEMENT_HOST` defaults to `manage.localhost`. Browsers resolve every
+  `.localhost` name to the machine they run on, so the dashboard and each `<id>.manage.localhost`
+  work with no DNS and no hosts file. A server sets its own name.
+- **Key.** When no key was ever registered and `MANAGEMENT_KEY` is unset, the gateway registers a
+  random host key named `first-run` and prints it once, after its listeners are bound. It is an
+  ordinary host key: only its hash is stored, it can be revoked or rotated, and none is generated
+  again. Setting `MANAGEMENT_KEY` to the same value adopts the row. `503 not_bootstrapped` remains in
+  the contract for the moment before that key exists.
+- **The log holds a credential.** That is the one exception to "keys never appear in logs". The
+  container log is readable by whoever controls Docker on the host, who already controls `./data`.
+  Setting `MANAGEMENT_KEY` before the first start avoids it.
+- **Sample.** The gateway embeds `examples/sample-app` and serves it as a release ZIP at
+  `/assets/sample-app.zip` on the management host. It needs no variables, and nobody can write text
+  of their own to it, so a forgotten public copy cannot be abused as a message board. The dashboard
+  deploys it through the ordinary release API.
+- **New app wizard.** Creating asks for the ID alone; everything else is under Advanced. The app
+  exists after the first step, so every later step can be abandoned. The agent step issues an app-set
+  key with Upload and Deploy on that one app. Its prompt includes the key, unlike **Copy agent
+  instructions** under Keys, because the operator asked for exactly that hand-over.
+- **First upload.** With no live release the upload form offers **Deploy it straight away**, on by
+  default. Later uploads default to staging, as before.
+- **Visitor pages.** A browser that reaches an undeployed app or an unknown hostname gets a small
+  page; other clients keep the JSON error. Statuses are unchanged. The page names neither the product
+  nor the management host.
+- **Agent guide.** `/SKILL.md` is the normal deploy only. The rest moved to `/SKILL-reference.md`.
 
 ### D60 — One credential for an explicit set of apps, each with its own permissions
 
@@ -1301,7 +1329,7 @@ name (`BINARY_NAME`).
 
 - **Derived, never spelled.** The local-part prefix is `PROCESS_TITLE` and the domain is
   the fixed-spec constant `MANAGED_IDENTITY_DOMAIN`, both in the naming module
-  (`docs/naming.md`), so a rename of the product carries the prefix and no file but
+  (`docs/reference/naming.md`), so a rename of the product carries the prefix and no file but
   the naming table spells the title.
 - **Generated identities only.** The format is decided when an identity is created:
   a new app, an import without Data (D80), the lazy first identity for an app that predates default
@@ -1547,7 +1575,7 @@ apps and falls back to normal login; since D119 that sign-in uses the managed su
   else (another method, a malformed, spent, expired or wrong-app code, a dead session) is not
   answered specially: the request continues through the ordinary policy, so a stranger gets
   the same `403 forbidden` as for any other `/_/` path and learns nothing.
-- **Grant cookie.** `ADMIN_GRANT_COOKIE_*` (`docs/naming.md`): `HttpOnly`, no `Domain` (one
+- **Grant cookie.** `ADMIN_GRANT_COOKIE_*` (`docs/reference/naming.md`): `HttpOnly`, no `Domain` (one
   hostname), `Path=/`, `Secure` and the `__Host-` prefix exactly when the session cookie has
   them, **`SameSite=Lax`** (not `Strict`: the exchange is a top-level navigation that starts
   on the management host and ends on the app host through a redirect, and browsers withhold
@@ -1964,7 +1992,7 @@ the catalogue's binaries are downloaded when needed.)
   protection and authentication (D29, the 0.42 `Authorization` middleware), JS hooks and
   migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
   backup, restore and import, the sandbox and outbound broker (D35, D49), and review the
-  upstream release notes. Record the result in `docs/pocketbase-versions/<version>.md`
+  upstream release notes. Record the result in `docs/reference/pocketbase-versions/<version>.md`
   (date, source, checksums, commands/results, architecture, pass/fail and gaps) using
   `scripts/add-pocketbase.sh <version>`; that record is the canonical status history and is
   updated with every catalogue change. A version with a known upstream regression is not
@@ -2091,7 +2119,7 @@ never rewrites anything. The key is never regenerated or overwritten while any
 encrypted value exists, and a different key is not a rotation: nothing in the
 platform rotates key material. A local key protects against leaking
 `platform.db` alone, not against theft of the whole mount. Operator handling,
-backup and restore are in [credentials.md](credentials.md).
+backup and restore are in [credentials.md](../reference/credentials.md).
 
 ### D21 — Host settings, not free-form host variables
 
@@ -2966,7 +2994,7 @@ including after failure or deletion. Exhaustion or a malformed stored counter
 stops new allocations. Creation and import check for known ID and hostname
 conflicts before reserving an identity and check again at publication.
 Back up the entire stopped data tree before upgrading. See
-[production](operations.md#isolation) for recovery.
+[production](../reference/operations.md#isolation) for recovery.
 
 The gateway starts as root and switches to 10001 before creating runtime
 threads. CHOWN transfers data, DAC_OVERRIDE permits backup and removal,
@@ -2997,7 +3025,7 @@ the exposure is documented instead of paid for with that capability (D52
 records why the cheaper alternative of rewriting the mode from the bootstrap
 was rejected).
 See [I7 and residual exposure](threat-model.md) and the mode matrix in
-[production](operations.md#isolation). Those layers were
+[production](../reference/operations.md#isolation). Those layers were
 inspected directly on a host without Landlock, where they carried isolation
 alone and no cross-app breach was found; the exposure that remains there is
 unchanged. See [deep inspection without
@@ -3029,7 +3057,7 @@ and the D49 Compose capabilities.
   the container, mounted by the runtime as a root-owned tmpfs at mode `1777`,
   and every app identity can create and read entries in it. The exposure is
   documented as a residual risk ([threat model](threat-model.md#residual-exposure),
-  [production](operations.md#devshm-isolation)) and app code must keep
+  [production](../reference/operations.md#devshm-isolation)) and app code must keep
   secrets and inter-app signals out of it. Landlock, when active, already
   denies workers `/dev/shm` by omission.
 - **Rejected alternative**: rewriting it to `0700` from the root bootstrap
@@ -3911,7 +3939,7 @@ schedule and repository. Repository maintenance remains separate.
 
 Host-only discovery reads tagged snapshots directly. Recovery as a new app
 requires no original history, host key or platform database. A downloaded
-ZIP is a sensitive plaintext copy. See [production](production.md).
+ZIP is a sensitive plaintext copy. See [production](../reference/production.md).
 
 ### D112 — Portable snapshot identity and blocking deploy backups (supersedes D107, extends D80, D93 and D106)
 
@@ -4077,4 +4105,4 @@ exercise the launcher, provisioning and API against disposable data.
 The version pin still selects supported PocketBase semantics. A custom
 upgrade needs an explicit release. Stock releases remain available to
 enabled apps. Host imports with data stage the exact artifact under a new
-UUID without granting execution. See [production](production.md#custom-pocketbase-releases).
+UUID without granting execution. See [production](../reference/production.md#custom-pocketbase-releases).

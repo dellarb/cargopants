@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Package examples/example-app as a release archive (manifest.json at the root,
-# no pb_data). Usage: examples/package-release.sh [output.zip|output.tar.gz|output.tar]
+# Package a project folder as a release archive (manifest.json at the root,
+# no pb_data). Usage: examples/package-release.sh [output.zip|output.tar.gz|output.tar] [folder]
+# The folder defaults to examples/sample-app.
 # Requires python3 (standard library only). The same tree always produces
 # the same content hash, in any of the three formats, so re-packaging is
 # idempotent on the platform.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:-examples/release.zip}"
-python3 - "$out" <<'PY'
+src="${2:-examples/sample-app}"
+python3 - "$out" "$src" <<'PY'
 import io
 import sys
 from pathlib import Path
 
-root = Path("examples/example-app")
+root = Path(sys.argv[2])
 out = Path(sys.argv[1])
 files = sorted(p for p in root.rglob("*") if p.is_file())
 name = out.name.lower()

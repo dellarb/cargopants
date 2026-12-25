@@ -25,7 +25,7 @@
 # The image is built from this tree and tagged from the binary's own
 # IMAGE_NAME constant unless COMPOSE_FIRST_BOOT_IMAGE names an existing
 # tag. The bootstrap lives in the binary, so the image must contain
-# it: Compose and image move together (see docs/production.md).
+# it: Compose and image move together (see docs/reference/production.md).
 #
 # Writes .scratch/evidence/compose-first-boot-uat-<sha>[-dirty].txt
 # (override: EVIDENCE_OUT). The management key stays in temp files.

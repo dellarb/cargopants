@@ -95,7 +95,12 @@ async fn serve(cfg: Config) -> Result<()> {
         }
         None => None,
     };
+    // D139: after both listeners are bound, so the address in the banner already answers.
+    let first_run_key = startup::first_run_key(&p)?;
     println!("gateway_ready={}", main_listener.local_addr()?);
+    if let Some(token) = first_run_key {
+        eprintln!("{}", startup::first_run_banner(&p.cfg, &token));
+    }
     if let Some((l, _)) = &management {
         println!("management_ready={}", l.local_addr()?);
     }

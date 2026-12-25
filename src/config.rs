@@ -1,4 +1,4 @@
-//! Operator configuration: the environment variables of docs/naming.md, read once
+//! Operator configuration: the environment variables of docs/reference/naming.md, read once
 //! at start (D116: bare, unprefixed names). Nothing else in the process environment
 //! is read.
 
@@ -44,7 +44,10 @@ pub struct Config {
 /// D122: the first-start key's old variable. Its value is never read.
 pub const RETIRED_KEY_VAR: &str = "BOOTSTRAP_KEY";
 
-/// The operator environment variables, in the order of docs/naming.md.
+/// D139: the management hostname when none is set; apps answer on `<id>.` in front of it.
+pub const DEFAULT_MANAGEMENT_HOST: &str = "manage.localhost";
+
+/// The operator environment variables, in the order of docs/reference/naming.md.
 pub const OPERATOR_VARS: &[&str] = &[
     "DATA_DIR",
     "LISTEN",
@@ -122,9 +125,11 @@ impl Config {
                 Some(a)
             }
         };
-        let Some(management_host) = get("MANAGEMENT_HOST") else {
-            bail!("{} is required", var_name("MANAGEMENT_HOST"));
-        };
+        // D139: browsers resolve every `.localhost` name to this machine, apps included, so
+        // a trial needs no DNS and no hosts file.
+        let management_host = get("MANAGEMENT_HOST")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_MANAGEMENT_HOST.into());
         let management_host = validate::normalise_fqdn(&management_host)
             .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
         // D122: the name this key had before `MANAGEMENT_KEY` replaced it. Only its presence
@@ -359,8 +364,13 @@ mod tests {
     }
 
     #[test]
-    fn management_host_is_required_and_normalised() {
-        assert!(Config::from_pairs(&[]).is_err());
+    fn management_host_defaults_to_this_machine_and_is_normalised() {
+        for none in [vec![], env(&[("MANAGEMENT_HOST", "")])] {
+            assert_eq!(
+                Config::from_pairs(&none).unwrap().management_host,
+                DEFAULT_MANAGEMENT_HOST
+            );
+        }
         let mut v = env(&[("MANAGEMENT_HOST", "Manage.Example.Test.")]);
         assert_eq!(
             Config::from_pairs(&v).unwrap().management_host,

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -43,8 +44,9 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(gw.api("GET", "/api/v1/apps", key=None)[0], 401)
             s, _, spec = gw.api("GET", "/openapi.json", key=None)
             self.assertEqual((s, spec["openapi"]), (200, "3.1.0"))
-            s, hd, skill = gw.api("GET", "/SKILL.md", key=None)
-            self.assertTrue(hd["content-type"].startswith("text/markdown") and "MANAGEMENT_KEY" in skill)
+            for path, needle in (("/SKILL.md", "/SKILL-reference.md"), ("/SKILL-reference.md", "MANAGEMENT_KEY")):
+                s, hd, skill = gw.api("GET", path, key=None)
+                self.assertTrue(hd["content-type"].startswith("text/markdown") and needle in skill, path)
             self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
             app = gw.create_app("notes")
             self.assertEqual((app["hostname"], app["state"]["lifecycle"], app["state"]["runtime"], app["superuser"]["created"]), (f"notes.{BASE}", "undeployed", "stopped", True))
@@ -343,15 +345,33 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(gw.host(f"broken.{BASE}", path="/api/health")[0], 200)
             self.assertNotEqual(shared.stat().st_uid, GATEWAY_UID)
 
-    def test_a_first_key_is_required_and_a_revoked_one_stays_revoked(self):
+    def test_a_first_start_generates_one_key_and_shows_it_once(self):
+        """D139: no MANAGEMENT_KEY on a new install; the log names the address and the key."""
         with Workdir() as root:
             gw = Gateway(root / "data", bootstrap=None)
             gw.start()
             self.addCleanup(gw.stop)
-            s, _, b = gw.api("GET", "/api/v1/apps", key=None)
-            self.assertEqual((s, code(b)), (503, "not_bootstrapped"))
-            self.assertEqual(gw.api("GET", "/api/v1/info", key=None)[0], 200)
+            log = gw.log.read_text()
+            (token,) = re.findall(r"Sign in: (\S+)", log)
+            self.assertIn(f"http://{MGMT_HOST}:{gw.port}/", log)
+            self.assertEqual(gw.api("GET", "/api/v1/apps", key=None)[0], 401)
+            s, _, b = gw.api("GET", "/api/v1/keys", key=token)
+            self.assertEqual((s, [(k["name"], k["scope"]["type"]) for k in b["keys"]]), (200, [("first-run", "host")]))
+            # A restart neither prints it again nor makes another; the variable can take it over.
             gw.stop()
+            gw.start()
+            self.assertEqual(gw.log.read_text().count("Sign in: "), 1)
+            self.assertEqual(len(gw.api("GET", "/api/v1/keys", key=token)[2]["keys"]), 1)
+            gw.stop()
+            gw.bootstrap = token
+            gw.start()
+            (k,) = gw.api("GET", "/api/v1/keys", key=token)[2]["keys"]
+            self.assertEqual((k["name"], k["supplied"]), ("management", True))
+
+    def test_a_revoked_first_key_stays_revoked(self):
+        with Workdir() as root:
+            gw = Gateway(root / "data", bootstrap=None)
+            self.addCleanup(gw.stop)
             # D122: the retired variable name is refused on a new install, naming the new one.
             gw.bootstrap, gw.extra_env = None, {"BOOTSTRAP_KEY": BOOTSTRAP}
             rc, log = gw.start(expect_failure=True)

@@ -65,7 +65,7 @@ DEPLOY=$(curl -fsS -H "Authorization: Bearer $BOOT" -H "Host: $MH" -H "Content-T
   -d '{"name":"uat deploy","scope":{"type":"app","app":"uat","permissions":{"upload_releases":true,"deploy":true}}}' \
   "$API/api/v1/keys" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 [ "$(BOOT="$DEPLOY" api PATCH /api/v1/apps/uat/variables '{"variables":{"EXAMPLE_GREETING":{"value":"uat-hello"},"UAT_SECRET":{"value":"uat-secret-marker-xyz","secret":true}}}')" = 200 ] || die "variables"
-examples/package-release.sh "$T/release.zip" >/dev/null
+examples/package-release.sh "$T/release.zip" tests/fixtures/apps/greeting >/dev/null
 up=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEPLOY" -H "Host: $MH" \
   -H "Content-Type: application/zip" --data-binary "@$T/release.zip" "$API/api/v1/apps/uat/releases")
 [ "$up" = 201 ] || die "upload release ($up)"
