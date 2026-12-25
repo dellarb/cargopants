@@ -90,7 +90,7 @@ pub async fn build(
             "{} does not match this platform DB (wrong key), which holds encrypted values; \
              refusing to start. Restore the key that encrypted this data or start the image \
              that produced it. Setting a different key is not a rotation and nothing was \
-             changed; see docs/credentials.md.",
+             changed; see docs/reference/credentials.md.",
             source.describe(&key_file)
         );
         Some(crypto)
@@ -193,11 +193,6 @@ pub async fn build(
             "warning: {} is ignored; keys registered with it keep working. Remove it from the \
              environment, or rename it to {} to keep managing that key from there.",
             crate::config::RETIRED_KEY_VAR,
-            crate::config::var_name("MANAGEMENT_KEY")
-        );
-    } else if !bootstrapped {
-        eprintln!(
-            "warning: no key exists and {} is not set: the management API answers 503 not_bootstrapped",
             crate::config::var_name("MANAGEMENT_KEY")
         );
     }
@@ -309,6 +304,7 @@ pub async fn build(
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
         skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
+        skill_reference: docs::render(docs::SKILL_REFERENCE_MD, cfg.cookie_secure),
         handoff: crate::admin_handoff::Handoff::default(),
         cfg,
         db,
@@ -321,7 +317,7 @@ pub async fn build(
         provisioner,
         client,
         stopping: AtomicBool::new(false),
-        bootstrapped,
+        bootstrapped: AtomicBool::new(bootstrapped),
         capacity: Arc::new(Capacity {
             active: AtomicUsize::new(0),
             max: AtomicUsize::new(crate::platform::capacity_limit(host.max_active_workers)),
@@ -374,6 +370,41 @@ pub async fn build(
     // D137: fetch what deployed apps need and the cache lacks, without delaying startup.
     p.reconcile_runtimes().await;
     Ok(p)
+}
+
+/// D139: a new install without a management key gets a generated one. Returns the token of
+/// the key registered now, to be shown once; `None` when a key was ever registered.
+pub fn first_run_key(p: &Platform) -> Result<Option<String>> {
+    if p.bootstrapped.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(None);
+    }
+    let token = keys::new_token();
+    let new =
+        p.db.with(|c| db::register_first_run_key(c, &keys::hash(&token), &keys::new_key_id()))?;
+    p.bootstrapped
+        .store(true, std::sync::atomic::Ordering::Release);
+    Ok(new.then_some(token))
+}
+
+/// D139: what a first start prints. The key goes to the container log and nowhere else.
+pub fn first_run_banner(cfg: &Config, token: &str) -> String {
+    format!(
+        "\n  Welcome to {product}. Your pockets are empty, but not for long.\n\n    \
+         Open:    {url}\n    Sign in: {token}\n\n  \
+         This key is shown once. Keep it somewhere safer than your pocket.\n",
+        product = naming::PRODUCT_NAME,
+        url = management_url(cfg),
+    )
+}
+
+/// Where the operator opens the dashboard, as far as the gateway can know: an HTTPS proxy
+/// answers on the standard port, a plain-HTTP trial on the listener's own.
+fn management_url(cfg: &Config) -> String {
+    if cfg.cookie_secure {
+        return format!("https://{}/", cfg.management_host);
+    }
+    let port = cfg.management_listen.unwrap_or(cfg.listen).port();
+    format!("http://{}:{port}/", cfg.management_host)
 }
 
 pub fn production_provisioner() -> Arc<dyn Provision> {

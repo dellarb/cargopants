@@ -507,7 +507,7 @@ pub struct Platform {
     pub client: reqwest::Client,
     pub stopping: AtomicBool,
     /// True once the bootstrap key has been registered (D3); otherwise the API answers 503.
-    pub bootstrapped: bool,
+    pub bootstrapped: AtomicBool,
     pub capacity: Arc<Capacity>,
     pub requests: Arc<Semaphore>,
     /// D91: open realtime streams across the gateway.
@@ -545,6 +545,7 @@ pub struct Platform {
     pub net: Arc<crate::egress::Net>,
     pub openapi: String,
     pub skill: String,
+    pub skill_reference: String,
     /// D105: single-use handoff tickets.
     pub handoff: crate::admin_handoff::Handoff,
     pub _lock: File,

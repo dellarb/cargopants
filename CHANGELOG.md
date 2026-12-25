@@ -7,7 +7,18 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D134)
+## V1 candidate (decisions D1–D139)
+
+- **A first run with nothing to configure (D139).** `docker compose up` works with no hostname and no
+  key: the dashboard is at `http://manage.localhost:8080` and a generated sign-in key is printed once
+  in the log. Existing installs keep their hostname and keys.
+- **A friendlier start (D139).** An empty dashboard offers a one-click sample, your own app or an
+  agent key. **New app** asks for a name, then what goes in it. The first upload can deploy straight
+  away. Browsers see a proper page for an empty app or an unknown address.
+- **App links keep the port** on a plain-HTTP install. They pointed at port 80 before.
+- **Shorter docs and agent guide (D139).** The guides are now Install, Deploy, Back up and upgrade, and
+  Troubleshooting; the rest is under `docs/reference` and `docs/internals`. `/SKILL.md` covers a normal
+  deploy, and `/SKILL-reference.md` has the detail.
 
 - **The image no longer contains PocketBase (D137).** Each supported version is downloaded
   from the project's public mirror when first needed, verified against its pinned SHA-256 and cached in
@@ -22,10 +33,10 @@ first release is tagged.
   0.43.3; it includes the upstream files-handling security fix from 0.43.2. 0.42.3 and 0.43.1
   stay supported and existing apps keep their pins; 0.43.2 is not shipped (an upstream
   regression fixed in 0.43.3). Add a future runtime with `scripts/add-pocketbase.sh <version>`
-  and its record in [docs/pocketbase-versions](docs/pocketbase-versions/README.md).
+  and its record in [docs/reference/pocketbase-versions](docs/reference/pocketbase-versions/README.md).
 
 - **One wildcard for every app.** `examples/Caddyfile.wildcard` and a new
-  [guide](docs/reverse-proxy.md#one-wildcard-for-every-app) give each new app HTTPS at
+  [guide](docs/reference/reverse-proxy.md#one-wildcard-for-every-app) give each new app HTTPS at
   `<app id>.<your domain>` with no change to DNS or the proxy.
 
 - **Corrections to the guides.** The agent guide now says where to read an app's own PocketBase
@@ -42,7 +53,7 @@ first release is tagged.
     **Notifications**. The old alert mail server settings are not used.
   - Webhook and Telegram details are kept, and now receive every alert, also ones you had not selected.
   - A webhook with a body template or the ntfy preset now receives standard JSON. For ntfy, add the
-    three headers shown in [operations](docs/operations.md#alerts-d134).
+    three headers shown in [operations](docs/reference/operations.md#alerts-d134).
   - A custom Telegram API address is no longer supported. The API fields `events`, `smtp`, `preset`,
     `body_template` and `api_base` are refused as unknown.
 
@@ -574,7 +585,7 @@ first release is tagged.
   container through the supported runtime contract, and the rewrite would
   either weaken a shared mount or refuse to start on ordinary Docker. Nothing
   mounted at `/dev/shm` blocks startup; keep secrets and inter-app signals out
-  of it. See `docs/operations.md#devshm-isolation`.
+  of it. See `docs/reference/operations.md#devshm-isolation`.
 
 - Scheduled-job sleep is a host setting (D36/D21): `scheduled_jobs_may_sleep`
   on `GET/PATCH /api/v1/host/settings` and the dashboard Host page replaces
@@ -662,7 +673,7 @@ first release is tagged.
   storage and serves as 10001 with five supervisor capabilities.
   **Upgrade image and Compose together.** Schema 7 and data ownership
   changes require an offline backup for rollback. See the
-  [upgrade guide](docs/operations.md#isolation).
+  [upgrade guide](docs/reference/operations.md#isolation).
 - Operator credentials (D45): a standalone management key
   (`MANAGEMENT_KEY`) configured from the environment and re-applied on
   every start replaces only the key row it owns. Encryption-key handling keeps
@@ -670,7 +681,7 @@ first release is tagged.
   as authoritative, an empty one as absent, publishes a generated key
   atomically and refuses missing or wrong keys over existing encrypted data
   without regenerating or rewriting anything. No recovery command or endpoint;
-  operator handling, backup and replacement are in `docs/credentials.md`.
+  operator handling, backup and replacement are in `docs/reference/credentials.md`.
 - Pen-test follow-up (2026-12-12). Log redaction matches a secret value
   ignoring ASCII case, so an echo in capitals is masked (D31 now states
   exactly what literal matching cannot cover: partial, split, re-encoded and

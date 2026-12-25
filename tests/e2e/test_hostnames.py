@@ -396,7 +396,7 @@ class Hostnames(unittest.TestCase):
             self.assertEqual(s, 200, (sni, b))
         s, auth2 = tls_get(CUSTOM, "POST", AUTH, CREDENTIALS)
         self.assertEqual(s, 200, auth2)
-        # 3. The edge requirement of docs/reverse-proxy.md: a request whose target names another
+        # 3. The edge requirement of docs/reference/reverse-proxy.md: a request whose target names another
         # host than the TLS server name, and CONNECT, are refused by the proxy (stock Caddy would
         # otherwise route an absolute-form target by its authority and the gateway would never see
         # the absolute form), while a matching authority is just an ordinary request.

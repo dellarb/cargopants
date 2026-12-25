@@ -1,4 +1,4 @@
-//! The single home of every name derived from the product name (docs/naming.md).
+//! The single home of every name derived from the product name (docs/reference/naming.md).
 //! Code takes the name from here and never spells it.
 
 pub const PRODUCT_NAME: &str = "Cargo Pants";
@@ -46,6 +46,8 @@ pub const API_BASE: &str = "/api/v1";
 pub const INFO_PATH: &str = "/api/v1/info";
 pub const OPENAPI_PATH: &str = "/openapi.json";
 pub const SKILL_PATH: &str = "/SKILL.md";
+/// D139: the long half of the agent guide, looked up by section.
+pub const SKILL_REFERENCE_PATH: &str = "/SKILL-reference.md";
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
 /// Optional plain-text release note on `POST /apps/{id}/releases` (D58).
 pub const NOTES_HEADER: &str = "X-Release-Notes";
@@ -59,6 +61,8 @@ pub const DASHBOARD_STYLE_PATH: &str = "/assets/app.css";
 pub const DASHBOARD_BRAND_PREFIX: &str = "/assets/brand/";
 /// D117: browsers ask for `/favicon.ico` unprompted; it serves the same icon.
 pub const DASHBOARD_FAVICON_PATH: &str = "/favicon.ico";
+/// D139: the embedded sample app as a release ZIP, a dashboard document like the assets.
+pub const DASHBOARD_SAMPLE_PATH: &str = "/assets/sample-app.zip";
 pub const CONTAINER_UID: u32 = 10001;
 
 /// D72/D116: the worker environment variable that publishes the app's primary public

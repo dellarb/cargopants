@@ -53,7 +53,7 @@ platform*, so agents need no product name.
 | `BACKUP_METADATA_FILE` | `backup.json` | Metadata entry inside every archive (D59, D80) | D80 |
 | `LOCK_FILE` | `.platform.lock` | Singleton advisory lock under the data dir | Contract set |
 | `API_BASE` | `/api/v1` | Management API base path | Spec (fixed) |
-| `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md` | Discovery on the management host | Spec (fixed) |
+| `DISCOVERY_PATHS` | `/api/v1/info`, `/openapi.json`, `/SKILL.md`, `/SKILL-reference.md` | Discovery on the management host | Spec (fixed) |
 | `CSRF_HEADER` | `X-CSRF-Token` | Session CSRF header (neutral) | D10 |
 | `NOTES_HEADER` | `X-Release-Notes` | Optional plain-text release note on release upload (D58) | D58 |
 | `PUBLIC_URL_PRIMARY` | — | Worker env var told the app's primary public URL at each start (D72, D116: unprefixed) | D72 |
@@ -61,6 +61,7 @@ platform*, so agents need no product name.
 | `DASHBOARD_PATH` | `/` | Management dashboard document (management host only) | D10 |
 | `DASHBOARD_CONFIG_SCRIPT_PATH` / `DASHBOARD_SCRIPT_PATH` / `DASHBOARD_API_SCRIPT_PATH` / `DASHBOARD_STYLE_PATH` | `/assets/config.js`, `/assets/app.js`, `/assets/api.js`, `/assets/app.css` | Dashboard static assets | D10 |
 | `DASHBOARD_BRAND_PREFIX` / `DASHBOARD_FAVICON_PATH` | `/assets/brand/`, `/favicon.ico` | Brand images, favicons and the generated web manifest (its name is `PRODUCT_NAME`) | D117 |
+| `DASHBOARD_SAMPLE_PATH` | `/assets/sample-app.zip` | The embedded sample app as a release ZIP | D139 |
 
 ## Operator environment variables
 
@@ -75,8 +76,8 @@ unrelated process variables and retired prefixed names are ignored).
 | `DATA_DIR` | `/data` | The single bind mount. |
 | `LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
 | `MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
-| `MANAGEMENT_HOST` | **required** | Dedicated management hostname (FQDN). |
-| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
+| `MANAGEMENT_HOST` | `manage.localhost` | Dedicated management hostname (FQDN). The default works only from the machine itself (D139). |
+| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Unset on a new install, one is generated and printed once in the log (D139). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
 | `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
 | `TRUSTED_PROXIES` | empty; `compose.yaml` sets `gateway` | Comma-separated addresses or CIDRs whose `X-Forwarded-For` is believed. `gateway` means the container's default gateway: a proxy on the Docker host, through a port published on `127.0.0.1` (D132). |
 | `COOKIE_SECURE` | `false` | `true` behind an HTTPS reverse proxy: cookies become Secure and `__Host-` named (D10, D128). |

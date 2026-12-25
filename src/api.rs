@@ -8,7 +8,7 @@ use crate::{
     keys::{self, AppPermission, AppPermissions},
     naming::{
         CSRF_HEADER, INFO_PATH, NOTES_HEADER, OPENAPI_PATH, PRODUCT_NAME, RESERVED_VAR_PREFIX,
-        SKILL_PATH,
+        SKILL_PATH, SKILL_REFERENCE_PATH,
     },
     platform::*,
     sessions, validate,
@@ -267,6 +267,12 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         SKILL_PATH,
         &[Anonymous],
         get(skill).with_state(p.clone()),
+    );
+    r.add(
+        "GET",
+        SKILL_REFERENCE_PATH,
+        &[Anonymous],
+        get(skill_reference).with_state(p.clone()),
     );
     r.add(
         "POST",
@@ -925,7 +931,7 @@ async fn authorize(
         },
     };
     if matches!(caller, Caller::Anonymous) && !allows(Anonymous) {
-        if !p.bootstrapped {
+        if !p.bootstrapped.load(std::sync::atomic::Ordering::Acquire) {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_bootstrapped",
@@ -1276,6 +1282,14 @@ async fn skill(State(p): State<Arc<Platform>>) -> Response {
     (
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
         p.skill.clone(),
+    )
+        .into_response()
+}
+
+async fn skill_reference(State(p): State<Arc<Platform>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        p.skill_reference.clone(),
     )
         .into_response()
 }

@@ -2,13 +2,13 @@
 
 **Product name:** Cargo Pants. This spec uses neutral terms
 (*platform*, *platform DB*, *release manifest*, *reserved variable prefix*);
-see [`naming.md`](naming.md). Fixed neutral defaults: platform DB
+see [`naming.md`](../reference/naming.md). Fixed neutral defaults: platform DB
 `platform.db`, release manifest `manifest.json`, reserved variable prefix
 `PLATFORM_`. Each is a single constant in code.
 
 Open edges are resolved in
 [`contract-decisions.md`](contract-decisions.md) (`D…` IDs below); the API is
-[`../contract/openapi.yaml`](../contract/openapi.yaml).
+[`../contract/openapi.yaml`](../../contract/openapi.yaml).
 
 **Goal:** deliver the complete self-hosted, agent-first PocketBase hosting
 platform. Not an abbreviated public MVP.
@@ -44,7 +44,7 @@ Known gaps:
   mount blocks startup. The shipped Compose files mount their own
   root-owned `0700` tmpfs there, which closes it for workers on hosts
   without Landlock (D68). See
-  [production](operations.md#devshm-isolation).
+  [production](../reference/operations.md#devshm-isolation).
 - There is no hard per-app RAM or disk quota.
 
 ## 1. Architecture and persistence
@@ -157,7 +157,7 @@ Known gaps:
   detail (D19, `GET /api/v1/info`); never expose operator config, secrets or app inventory
   anonymously.
 - Core paths (the full set is finalised in the contract and
-  [`permissions.md`](permissions.md)):
+  [`permissions.md`](../reference/permissions.md)):
 
 ```http
 POST   /api/v1/apps
@@ -500,7 +500,7 @@ GET    /api/v1/apps/{id}/logs
   Retention counts are independent per repository and local storage.
   A host operator can discover snapshots on a fresh host and import an app
   with the saved recovery credentials. Snapshot discovery matches only immutable
-  application UUIDs. Import always creates a new identity with empty history. See [production](production.md).
+  application UUIDs. Import always creates a new identity with empty history. See [production](../reference/production.md).
 - **Local publication.** The archive is written to a private temporary file,
   flushed, reopened and verified, then published by rename. An incomplete
   write is removed, records a failure and changes nothing; the last complete

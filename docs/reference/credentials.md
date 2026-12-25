@@ -11,7 +11,7 @@ They do different jobs and neither one implies the other:
 
 Neither is a one-time secret: both are read at every start. This guide is
 about operator handling only — the [naming table](naming.md) lists the
-variables, [contract-decisions.md](contract-decisions.md) (D12, D45) records
+variables, [contract-decisions.md](../internals/contract-decisions.md) (D12, D45) records
 the rules, and [production.md](production.md) covers the rest of the
 deployment.
 
@@ -54,6 +54,20 @@ rotation path: a value that does not match the data it is starting with is a
 configuration error. Startup reads the existing key check before migrations
 and refuses a mismatch without changing the database. Keep the key for as long as the data
 exists.
+
+## The generated first key
+
+A new install without `MANAGEMENT_KEY` generates a host key named `first-run`
+and prints it once in the container log (D139). It is an ordinary host key:
+only its hash is stored, and you can revoke or rotate it under **Keys**.
+
+- **The log keeps it** until the container is recreated or the log rotates.
+  Anyone who can read the container's log can use the key. Rotate it, or set
+  `MANAGEMENT_KEY`, if that is more people than you.
+- **Lost it?** Set `MANAGEMENT_KEY` to a new value, restart, sign in with that
+  and revoke `first-run`.
+- **To keep it in the env file instead,** set `MANAGEMENT_KEY` to the same value.
+  The platform takes the key over.
 
 ## The management API key: applied on every start
 
@@ -347,7 +361,7 @@ email and password encrypted in the platform DB. **Open PocketBase Admin**
 signs in as the app's managed superuser instead (D119), so no named superuser
 is needed. Signing out of the platform ends the
 grant but a PocketBase token can remain valid until expiry or revocation.
-See [D105](contract-decisions.md) and [D119](contract-decisions.md) for retention, reset and the managed sign-in.
+See [D105](../internals/contract-decisions.md) and [D119](../internals/contract-decisions.md) for retention, reset and the managed sign-in.
 
 Open an app’s **Users** tab with a host session. A management client
 uses a host key.

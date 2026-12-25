@@ -229,7 +229,7 @@ mod tests {
     /// The names are a published contract: D120 lists exactly these.
     #[test]
     fn host_event_names_are_unique_and_documented() {
-        let decisions = include_str!("../docs/contract-decisions.md");
+        let decisions = include_str!("../docs/internals/contract-decisions.md");
         let mut seen = std::collections::HashSet::new();
         for name in EVENTS {
             assert!(seen.insert(name), "duplicate {name}");

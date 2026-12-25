@@ -402,7 +402,7 @@ setting. The SMTP connection and message encoding are D125's.
   credential or bespoke engine: the archive is a file under `<data>/backups`,
   the single bind mount the deployment already has. Archives are **full
   copies without deduplication**; storage is bounded by count rotation, not by
-  content addressing, and is disclosed as such in `docs/production.md`.
+  content addressing, and is disclosed as such in `docs/reference/production.md`.
 - **Location and identity.** `<data>/backups/<app id>/<trigger>/<backup id>.zip`
   with the trigger `scheduled` or `pre_activation` and a 64-character
   lowercase-hex random ID. The path embeds the app's immutable ID and the
@@ -495,7 +495,7 @@ setting. The SMTP connection and message encoding are D125's.
   and cannot read them, and there is no download endpoint — the archives are
   reachable only through the platform's own restore path on the host. The
   operator must protect the data mount and any copy taken of it; this is
-  documented in `docs/production.md` and `docs/credentials.md`.
+  documented in `docs/reference/production.md` and `docs/reference/credentials.md`.
 - **Scope of the API.** Three host-scope operations: read settings, history
   and status; patch settings (CSRF required); restore (CSRF required, explicit
   confirmation). App keys cannot read, configure or restore backups. There is
@@ -704,16 +704,16 @@ with the remote snapshot ID and clears the state. Failed or interrupted
 uploads emit a backup failure alert and use the same capture for a verified
 local ZIP (`fallback`). If publication fails, retain the stage and alert.
 Restart recovers unfinished jobs locally. Only published backups rotate.
-See [production](production.md) for the host-loss window and recovery.
+See [production](../reference/production.md) for the host-loss window and recovery.
 
 ### D115 — Product rename and the dev-host cutover (extends D4, D74, D75)
 
 The working title changes (the current name and every value below are in
-`docs/naming.md`). Only product-derived surfaces change; every name fixed by
+`docs/reference/naming.md`). Only product-derived surfaces change; every name fixed by
 the spec stays (`PLATFORM_*`, `platform.db`, `platform.key`, the app and
 backup layout, app hostnames, `/api/v1`).
 
-- **Renamed constants** (`docs/naming.md`, `src/naming.rs`): `PRODUCT_NAME`,
+- **Renamed constants** (`docs/reference/naming.md`, `src/naming.rs`): `PRODUCT_NAME`,
   `ENV_PREFIX`, `IMAGE_NAME`, `KEY_TOKEN_PREFIX`, the four session and
   admin-grant cookie names, and the launcher (`<PROCESS_TITLE>-launcher`).
   `BINARY_NAME` stays the neutral gateway executable (and Compose healthcheck

@@ -6,13 +6,13 @@ info:
   description: |
     Authoritative V1 contract. This document says "the platform" throughout;
     the product name is served as `product` by discovery. Operator variables are
-    written bare, unprefixed (see docs/naming.md).
+    written bare, unprefixed (see docs/reference/naming.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
     `planned`) and `x-phase` (the phase that implements it). `x-scopes` lists
     who may call it (`host`, `app`, `anonymous`); the router enforces it
     centrally (D5).
-    Decision IDs `D…` refer to docs/contract-decisions.md.
+    Decision IDs `D…` refer to docs/internals/contract-decisions.md.
 
     **Host.** Served only on the dedicated management hostname (D19). App
     hostnames never expose these paths.
@@ -153,6 +153,21 @@ paths:
       responses:
         "200":
           description: Markdown agent guide (contract/SKILL.md, rendered).
+          content:
+            text/markdown:
+              schema: {type: string}
+  /SKILL-reference.md:
+    get:
+      tags: [discovery]
+      operationId: getSkillReference
+      summary: The detail behind the agent skill document, to look up by section.
+      x-status: implemented
+      x-phase: 1
+      x-scopes: [anonymous]
+      security: [{}]
+      responses:
+        "200":
+          description: Markdown reference (contract/SKILL-reference.md, rendered).
           content:
             text/markdown:
               schema: {type: string}

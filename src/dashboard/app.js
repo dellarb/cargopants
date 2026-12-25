@@ -707,10 +707,12 @@
   }
 
   /* App URLs, on the name the app answers to, using the scheme this dashboard was
-   * loaded with. Nothing is proxied: these are plain links, opened in a new window. */
+   * loaded with. Nothing is proxied: these are plain links, opened in a new window. A
+   * plain-HTTP trial serves apps on the dashboard's own port, so that port is kept; an
+   * HTTPS proxy answers for apps on the standard one. */
   function appUrl(hostname) {
-    var scheme = location.protocol === "http:" ? "http:" : "https:";
-    return scheme + "//" + hostname + "/";
+    if (location.protocol !== "http:") return "https://" + hostname + "/";
+    return "http://" + hostname + (location.port ? ":" + location.port : "") + "/";
   }
 
   function appHostnameLink(hostname, className) {
@@ -851,15 +853,6 @@
       brandLogo(state.productName)
     );
     card.appendChild(el("h1", null, "Sign in"));
-    if (transport.mode === "session") {
-      card.appendChild(
-        el("p", { class: "muted small" }, "Use your host key. The session lasts up to 8 hours (30 minutes idle) and the key is never stored.")
-      );
-    } else {
-      card.appendChild(
-        el("p", { class: "muted small" }, "Use your host key. It lives only in this tab; closing the tab signs you out.")
-      );
-    }
     var errorSlot = el("div", null);
     if (message) errorSlot.appendChild(alertBox("warning", null, message));
     var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "Paste your host key" });
@@ -890,7 +883,7 @@
         errorSlot.appendChild(errorAlert(err));
         if (err && err.code === "not_bootstrapped") {
           errorSlot.appendChild(
-            el("p", { class: "small" }, "This platform has no host key yet. The operator must start it with MANAGEMENT_KEY set; there is no setup wizard.")
+            el("p", { class: "small" }, "There is no host key yet. Set MANAGEMENT_KEY and restart.")
           );
         }
         keyInput.focus();
@@ -900,22 +893,8 @@
     });
     card.appendChild(errorSlot);
     card.appendChild(form);
-    card.appendChild(el("p", { class: "small muted login-note" }, "App keys work with the API, not here."));
-    var links = el("p", { class: "small footer-links" });
-    links.appendChild(el("a", { href: "/openapi.json" }, "API contract (JSON)"));
-    links.appendChild(document.createTextNode(" · "));
-    links.appendChild(el("a", { href: "/SKILL.md" }, "Agent guide"));
-    links.appendChild(document.createTextNode(" · "));
-    links.appendChild(el("a", { href: "/api/v1/info" }, "Discovery"));
-    card.appendChild(links);
-    // Agents do not sign in here: they get the management URL and a scoped key from an
-    // operator. A quiet footnote, the way the sign-in page already lists its references.
-    var guideLink = window.location.origin + "/SKILL.md";
-    var agentNote = el("div", { class: "agent-link" },
-      el("p", { class: "agent-link-main" }, "Agents: see ", el("a", { href: "/SKILL.md" }, "the agent guide"), " for API access instructions"),
-      el("p", { class: "small muted agent-link-ref" }, el("span", { class: "mono agent-url" }, guideLink), " \u00b7 Management URL ", window.location.origin, "."),
-      el("p", { class: "small muted agent-link-ref" }, "Give an agent that URL and a scoped key: deploy to an existing app, or create an app then deploy. A new app key offers Copy agent instructions."));
-    card.appendChild(agentNote);
+    card.appendChild(el("p", { class: "small muted login-note" }, "First time here? Your key is in the log: ",
+      el("code", null, "docker compose logs")));
     wrap.appendChild(card);
     replaceMain(wrap);
     keyInput.focus();
@@ -941,7 +920,8 @@
     var refreshBtn = el("button", { type: "button", class: "button" }, "Refresh");
     var countEl = el("span", { class: "small muted count" });
     var liveNote = el("span", { class: "small muted live-note", role: "status" });
-    page.appendChild(el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, importBtn, newAppBtn));
+    var toolbar = el("div", { class: "toolbar" }, searchInput, refreshBtn, liveNote, countEl, importBtn, newAppBtn);
+    page.appendChild(toolbar);
 
     var columns = ["App", "Status", "Mode", "Release", "Releases", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
@@ -954,8 +934,11 @@
       el("thead", { role: "rowgroup" }, el("tr", { role: "row" }, heads)), tbody));
     makeSortable(table.firstChild);
     var empty = el("p", { class: "muted app-list-empty" }, "Loading apps…");
+    var welcome = buildWelcome(function () { refreshApps(false); });
+    welcome.hidden = true;
     page.appendChild(table);
     page.appendChild(empty);
+    page.appendChild(welcome);
     newAppBtn.addEventListener("click", function () {
       openCreateAppDialog(function () { refreshApps(false); });
     });
@@ -980,8 +963,11 @@
       });
       updateText(countEl, loaded ? (q ? matches + " of " : "") + rows.size + (rows.size === 1 ? " app" : " apps") : "");
       table.hidden = !matches;
-      empty.hidden = !loaded || matches > 0;
-      updateText(empty, rows.size ? "No apps match the filter." : "No apps yet.");
+      var none = loaded && !rows.size;
+      welcome.hidden = !none;
+      toolbar.hidden = none;
+      empty.hidden = !loaded || none || matches > 0;
+      updateText(empty, "No apps match the filter.");
     }
 
     function updateRows(apps, fresh) {
@@ -1305,6 +1291,180 @@
     return row;
   }
 
+  /* ---------- First run and the New app wizard (D139) ---------- */
+
+  function welcomeCard(title, text, onclick) {
+    var button = el("button", { type: "button", class: "pocket" }, el("strong", null, title), el("span", null, text));
+    button.addEventListener("click", function () { onclick(button); });
+    return button;
+  }
+
+  /* What the Apps page shows while there are no apps: the three ways in. */
+  function buildWelcome(onChanged) {
+    var alertSlot = el("div", null);
+    var importLink = el("button", { type: "button", class: "text-button" }, "Import an app");
+    importLink.addEventListener("click", function () { openImportDialog(); });
+    return el("section", { class: "welcome", "aria-label": "Get started" },
+      el("img", { src: "/assets/brand/mark-light.svg", alt: "", width: "160", height: "136", class: "on-light" }),
+      el("img", { src: "/assets/brand/mark-dark.svg", alt: "", width: "160", height: "136", class: "on-dark" }),
+      el("h2", null, "Your pockets are empty"),
+      el("p", { class: "lede" }, "Let's put something in them."),
+      el("div", { class: "pockets" },
+        welcomeCard("Try the sample", "A tiny app, live in one click.", async function (button) {
+          alertSlot.replaceChildren();
+          button.disabled = true;
+          button.classList.add("is-busy");
+          try {
+            var app = await transport.request("/api/v1/apps", { method: "POST", body: { id: SAMPLE_APP_ID } });
+            await fillWithSample(app);
+          } catch (err) {
+            alertSlot.appendChild(errorAlert(err));
+            onChanged();
+          } finally {
+            button.disabled = false;
+            button.classList.remove("is-busy");
+          }
+        }),
+        welcomeCard("Add my own app", "Name it, then drop in your files.", function () { openCreateAppDialog(onChanged); }),
+        welcomeCard("Connect an agent", "Give it a key and let it build.", function () { openAgentKeyDialog(null); })),
+      alertSlot,
+      el("p", { class: "small muted" }, "Moving house? ", importLink, " from a backup."));
+  }
+
+  var SAMPLE_APP_ID = "pockets";
+
+  /* Uploads the embedded sample release to `app`, deploys it and shows where it lives. */
+  async function fillWithSample(app) {
+    var base = "/api/v1/apps/" + encodeURIComponent(app.id);
+    var response = await fetch("/assets/sample-app.zip");
+    if (!response.ok) throw new Error("Could not load the sample.");
+    var uploaded = await transport.request(base + "/releases", {
+      method: "POST", rawBody: await response.blob(), contentType: "application/zip",
+    });
+    await transport.request(base + "/active", { method: "PUT", body: { version: uploaded.release.version } });
+    var visit = el("a", { class: "button primary", href: appUrl(app.hostname), target: "_blank", rel: "noopener noreferrer" }, "Have a look");
+    var manage = el("button", { type: "button", class: "button" }, "Manage it");
+    openStep("It's live", [
+      el("p", null, "Your app is answering at ", appHostnameLink(app.hostname), "."),
+      el("p", { class: "muted small" }, "It's three small files. ", el("a", { href: "/assets/sample-app.zip" }, "Download them"),
+        ", change something and upload it as the next release."),
+      el("div", { class: "modal-actions" }, manage, visit),
+    ]);
+    manage.addEventListener("click", function () { goToApp(app.id); });
+    visit.focus();
+  }
+
+  function goToApp(id) {
+    closeModal();
+    location.hash = "#/apps/" + encodeURIComponent(id);
+  }
+
+  /* A plain follow-up dialog. `onClose` runs on Escape too, so a step can say where it ends. */
+  function openStep(title, nodes, onClose) {
+    closeModal();
+    var dialog = el("dialog", { class: "modal modal-wide", "aria-label": title }, el("h2", null, title), nodes);
+    dialog.addEventListener("cancel", function (event) {
+      event.preventDefault();
+      if (dialog.dataset.busy) return;
+      closeModal();
+      if (onClose) onClose();
+    });
+    modalRoot.appendChild(dialog);
+    dialog.showModal();
+    return dialog;
+  }
+
+  /* Step 2: the app exists; what goes in it? */
+  function openFillDialog(app) {
+    var alertSlot = el("div", null);
+    var later = el("button", { type: "button", class: "button" }, "Finish later");
+    later.addEventListener("click", function () { goToApp(app.id); });
+    async function run(button, work) {
+      alertSlot.replaceChildren();
+      dialog.dataset.busy = "1";
+      cards.inert = true;
+      later.disabled = true;
+      button.classList.add("is-busy");
+      try {
+        await work();
+      } catch (err) {
+        alertSlot.appendChild(errorAlert(err));
+      } finally {
+        delete dialog.dataset.busy;
+        cards.inert = false;
+        later.disabled = false;
+        button.classList.remove("is-busy");
+      }
+    }
+    var cards = el("div", { class: "pockets" },
+      welcomeCard("Upload my files", "Drop in a project folder or a ZIP.", function () {
+        state.uploadFor = app.id;
+        goToApp(app.id);
+      }),
+      welcomeCard("Hand it to an agent", "Make a key that only opens this app.", function (button) {
+        run(button, function () { return createAgentKey(app); });
+      }),
+      welcomeCard("Use the sample", "Have a look around first.", function (button) {
+        run(button, function () { return fillWithSample(app); });
+      }));
+    var dialog = openStep("What goes in " + app.id + "?", [
+      el("p", { class: "muted" }, "It's ready at ", el("span", { class: "mono" }, app.hostname), "."),
+      cards, alertSlot, el("div", { class: "modal-actions" }, later),
+    ], function () { goToApp(app.id); });
+  }
+
+  /* An agent that may create apps reaches more than one app, so it is asked for first. */
+  function openAgentKeyDialog() {
+    confirmDialog({
+      title: "Connect an agent",
+      body: "This makes a key that can create apps and look after the ones it creates. It can't touch anything else.",
+      confirmLabel: "Create key",
+      action: async function () { created = await requestAgentKey(null); },
+    }).then(function (done) { if (done) showAgentHandoff(created, null); });
+    var created;
+  }
+
+  /* The key an agent needs and no more: Upload and Deploy on one app, or the right to create. */
+  async function requestAgentKey(app) {
+    var scope = app
+      ? { type: "apps", apps: [{ app: app.id, permissions: { upload_releases: true, deploy: true } }] }
+      : { type: "apps", apps: [], app_management: { create_apps: true, unlimited: true } };
+    var key = await transport.request("/api/v1/keys", {
+      method: "POST", body: { name: app ? app.id + " agent" : "agent", scope: scope, expires_at: null },
+    });
+    return { token: key.token, scope: scope };
+  }
+
+  async function createAgentKey(app) {
+    showAgentHandoff(await requestAgentKey(app), app);
+  }
+
+  /* The prompt to paste. The key is part of it only here, and only on the explicit copy. */
+  function showAgentHandoff(key, app) {
+    var prompt = api.agentInstructions(window.location.origin, key.scope);
+    var pre = el("pre", { class: "agent-instructions" }, prompt + "\nKey: " + key.token);
+    var status = el("span", { class: "small muted", role: "status" });
+    var copy = el("button", { type: "button", class: "button primary" }, "Copy prompt and key");
+    var done = el("button", { type: "button", class: "button" }, "Done");
+    copy.addEventListener("click", async function () {
+      status.textContent = await copyToClipboard(pre.textContent, pre) ? "Copied. Paste it to your agent." : "Copy failed. Copy the selected text.";
+    });
+    function finish() {
+      pre.textContent = "";
+      key.token = null;
+      if (app) goToApp(app.id);
+      else closeModal();
+    }
+    done.addEventListener("click", finish);
+    openStep("Paste this to your agent", [
+      el("p", null, app
+        ? "The key only opens " + app.id + ". It's shown once, and you can revoke it under Keys."
+        : "The key only opens apps this agent creates. It's shown once, and you can revoke it under Keys."),
+      pre, el("div", { class: "modal-actions" }, status, done, copy),
+    ], finish);
+    copy.focus();
+  }
+
   function openCreateAppDialog(onCreated) {
     var alertSlot = el("div", null);
     var idInput = textInput({ placeholder: "notes", required: true });
@@ -1324,8 +1484,19 @@
         managedAccess.input.checked = settings.application_defaults.managed_access;
         managedAccessKnown = true;
       }
+      if (settings.base_domain) { appBase = settings.base_domain; preview(); }
       return settings.application_defaults;
     }).catch(function () { return null; });
+    // The address the app gets, as it is typed. Without an app base it hangs off this hostname.
+    var appBase = location.hostname;
+    var address = el("p", { class: "app-address mono", "aria-live": "polite" });
+    function preview() {
+      var id = idInput.value.trim();
+      address.classList.toggle("muted", !id);
+      address.textContent = appUrl((id || "your-app") + "." + appBase);
+    }
+    idInput.addEventListener("input", preview);
+    preview();
     var versions = (state.pocketbaseVersions || []).slice().reverse();
     var pocketbaseSelect = selectInput(versions.map(function (v) {
       return { value: v, label: v === state.pocketbaseDefault ? v + " (latest, default)" : v };
@@ -1334,21 +1505,23 @@
     var pwInput = textInput({ type: "password", autocomplete: "new-password", minlength: 8, maxlength: 71, placeholder: "8–71 characters" });
     var pw2Input = textInput({ type: "password", autocomplete: "new-password", placeholder: "repeat password" });
     var modal = formDialog({
-      title: "Create app",
+      title: "New app",
       confirmDiscard: true,
       saveLabel: "Create app",
       busyLabel: "Creating…",
       nodes: [
         alertSlot,
-        el("div", { class: "form-grid" },
-          field("App ID", idInput, "3–32 chars: lowercase letters, digits, hyphens; starts with a letter."),
-          field("Custom hostnames (optional)", hostInput, "Comma-separated; point their DNS at this server."),
-          el("div", { class: "full" }, choiceField("Mode", modeSelect, "On demand sleeps when idle and wakes on the next request.")),
-          el("div", { class: "full" }, el("div", { class: "field-block" }, managedAccess.label, el("span", { class: "hint" }, "Lets " + productLabel() + " manage users, data and email; off starts stock PocketBase."))),
-          versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
-          el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
-          field("Initial superuser password", pwInput, "Stored encrypted for PocketBase Admin access."),
-          field("Repeat password", pw2Input)),
+        field("App ID", idInput, "Lowercase letters, digits and hyphens. It becomes the address, and it's for keeps."),
+        address,
+        el("details", { class: "advanced" }, el("summary", null, "Advanced"),
+          el("div", { class: "form-grid" },
+            el("div", { class: "full" }, field("Custom hostnames (optional)", hostInput, "Comma-separated; point their DNS at this server.")),
+            el("div", { class: "full" }, choiceField("Mode", modeSelect, "On demand sleeps when idle and wakes on the next request.")),
+            el("div", { class: "full" }, el("div", { class: "field-block" }, managedAccess.label, el("span", { class: "hint" }, "Lets " + productLabel() + " manage users, data and email; off starts stock PocketBase."))),
+            versions.length ? el("div", { class: "full" }, field("PocketBase version", pocketbaseSelect, "The app stays on this version until you upgrade it.")) : null,
+            el("div", { class: "full" }, field("Initial superuser email (optional)", emailInput)),
+            field("Initial superuser password", pwInput, "Stored encrypted for PocketBase Admin access."),
+            field("Repeat password", pw2Input))),
       ],
       action: async function () {
         await hostDefaultsPromise;
@@ -1380,9 +1553,9 @@
         var hostnames = splitHostnames(hostInput.value);
         if (hostnames.length) payload.hostnames = hostnames;
         var app = await transport.request("/api/v1/apps", { method: "POST", body: payload });
-        toast("success", "App " + app.id + " created. Upload a release to bring it online.");
-        location.hash = "#/apps/" + encodeURIComponent(app.id);
         if (onCreated) onCreated();
+        // After formDialog has closed itself, so this step is not swept away with it.
+        setTimeout(function () { openFillDialog(app); }, 0);
       },
     });
     var first = modal.querySelector("input");
@@ -3197,7 +3370,7 @@
       var mode = "folder", chosen = [];
       function picker(label, directory) {
         var input = el("input", { type: "file", webkitdirectory: directory, multiple: true, hidden: true, "aria-label": label });
-        var button = el("button", { type: "button" }, label);
+        var button = el("button", { type: "button", class: "button small" }, label);
         button.addEventListener("click", function () { input.click(); });
         input.addEventListener("change", function () {
           if (input.files.length) choose(Array.from(input.files), false);
@@ -3228,6 +3401,8 @@
       }));
       var builder = el("div", null, folderField, filesField, baseField, preview, clearOptions,
         field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
+      // The first release has nothing to replace, so uploading it is enough to go live.
+      var deployNow = checkbox("Deploy it straight away", !active);
       var archive = el("div", null, "Release archive (max 64 MiB) ",
         el("a", { href: "/SKILL.md" }, "Archive packaging guide"));
       function choose(incoming, fromDrop) {
@@ -3285,6 +3460,7 @@
         busyLabel: "Uploading…",
         nodes: [
           uploadZone, builder, archive,
+          deployNow.label,
           dialogAlert,
           notesField,
         ].filter(Boolean),
@@ -3325,10 +3501,36 @@
           var rel = uploaded && uploaded.release;
           alertSlot.replaceChildren(alertBox("success", null, uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet."));
           await loadReleases();
+          if (deployNow.input.checked && rel && !rel.active) runActivation(app, rel.version, alertSlot, loadReleases);
         },
       });
       uploadZone.querySelector("button").focus();
       return modal;
+    }
+
+    function buildEmptyReleases() {
+      var sampleBtn = el("button", { type: "button", class: "text-button" }, "use the sample");
+      sampleBtn.addEventListener("click", async function () {
+        setBusy(sampleBtn, true, "getting the sample…");
+        alertSlot.replaceChildren();
+        try {
+          await fillWithSample(app);
+        } catch (err) {
+          alertSlot.appendChild(errorAlert(err));
+        }
+        await loadReleases();
+      });
+      return el("div", { class: "release-drop empty-pocket" },
+        el("strong", null, "Nothing in this pocket yet"),
+        el("p", null, "Drop your project folder or a ZIP anywhere on this page."),
+        el("p", { class: "small muted" }, "Just looking? ", el("a", { href: "/assets/sample-app.zip" }, "Download the sample ZIP"),
+          " and drop it here, or ", sampleBtn, "."));
+    }
+
+    /* The wizard's "Upload my files" lands here with the dialog open. */
+    function openRequestedUpload() {
+      if (state.uploadFor === app.id) openUploadDialog();
+      state.uploadFor = null;
     }
 
     var loadedOnce = false;
@@ -3343,7 +3545,8 @@
         uploadBtn.disabled = false;
         updateText(countNote, releases.length ? releases.length + (releases.length === 1 ? " release" : " releases") + ", newest first" : "");
         if (releases.length === 0) {
-          listSlot.appendChild(alertBox("warning", null, "No releases yet."));
+          listSlot.appendChild(buildEmptyReleases());
+          openRequestedUpload();
           return;
         }
         var tableWrap = el("div", { class: "table-wrap releases" });
@@ -3485,7 +3688,10 @@
       confirmLabel: rollback ? "Roll back" : verb,
       danger: rollback,
     });
-    if (!confirmed) return;
+    if (confirmed) await runActivation(app, version, alertSlot, reload);
+  }
+
+  async function runActivation(app, version, alertSlot, reload) {
     while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
     var pending = alertBox("warning", "Activating v" + version + "…", "Activation is running. You can leave this page; check Releases for the result.");
     alertSlot.appendChild(pending);

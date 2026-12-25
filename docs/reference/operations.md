@@ -25,7 +25,7 @@ base controls and reports Landlock `unavailable`, `standard` reports it
 the host does offer ABI ≥ 6 or newer. Without Landlock, workers can see
 each other's process metadata. The shipped Compose file restricts `/dev/shm`
 to root. See [shared memory](#devshm-isolation) and the
-[threat model](threat-model.md#deep-inspection-without-landlock) for details.
+[threat model](../internals/threat-model.md#deep-inspection-without-landlock) for details.
 Only native AMD64 is supported. A successful host probe alone does not
 establish compatibility with all container profiles.
 
@@ -97,7 +97,7 @@ lookups stay visible in every mode. Hiding `/proc` needs `hidepid` or a PID
 namespace per worker, which need `CAP_SYS_ADMIN`; the platform will not ask for
 it. If apps on one instance must not learn of each other, use `isolation:
 strict` on a Landlock-capable kernel and separate instances per trust group
-(D68, [threat model](threat-model.md#residual-exposure)).
+(D68, [threat model](../internals/threat-model.md#residual-exposure)).
 
 <a id="devshm-isolation"></a>
 
@@ -147,7 +147,7 @@ temporary directory. Do not add a `tmpfs:` entry for `/tmp`.
 This is not a general IPC guarantee either way: POSIX and SysV IPC, `/proc`
 metadata, world-readable image files and any host directory you share with
 another container are outside even the Landlock layer. See
-[residual exposure](threat-model.md#residual-exposure). Do not add
+[residual exposure](../internals/threat-model.md#residual-exposure). Do not add
 `CAP_SYS_ADMIN`, a mount namespace, `privileged: true` or a `--shm-size` mount
 to work around it: none of them changes this, and all of them widen the
 container for one mitigation (D49).

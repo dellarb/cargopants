@@ -222,24 +222,10 @@ async function main() {
     info = await page.evaluate(() => fetch("/api/v1/info").then((r) => r.json()));
     assert.ok(info.pocketbase_version, "discovery must carry the PocketBase version");
     assert.equal(info.caller, undefined, "anonymous discovery carries no caller");
-    // First-run agent discovery, a quiet footnote like the sign-in page's own
-    // reference line: it sits after the form, above the links, and reads as one
-    // small paragraph rather than a banner.
-    const note = page.locator(".agent-entry .agent-link");
-    await note.waitFor();
-    const hintBox = await note.boundingBox();
-    const submitBox = await page.locator('.agent-entry button[type="submit"]').boundingBox();
-    assert.ok(hintBox && submitBox && hintBox.y > submitBox.y, "the agent note sits below the sign-in form");
-    // innerText stops at the link text; textContent includes the URL line beside it.
-    const hintText = await note.textContent();
-    const guideHref = await note.getByRole("link").first().getAttribute("href");
-    assert.equal(guideHref, "/SKILL.md", "the note links the served guide");
-    const guideUrl = new URL(baseUrl).origin + "/SKILL.md";
-    assert.ok(hintText.includes(guideUrl), "the guide is named by its full URL: " + hintText);
-    assert.ok(hintText.includes(new URL(baseUrl).origin), "the management URL is shown: " + hintText);
-    assert.match(hintText, /deploy to an existing app/, "the first path is named");
-    assert.match(hintText, /create an app then deploy/, "the creating-key path is named");
-    assert.match(hintText, /Copy agent instructions/, "the key wizard's copy action is named");
+    // D139: the page asks for the key and says where a first one is. Nothing else.
+    const note = page.locator(".login-note");
+    assert.match(await note.innerText(), /Your key is in the log: docker compose logs/);
+    assert.equal(await page.locator(".agent-entry a").count(), 0, "no links on the sign-in page");
     await page.screenshot({ path: path.join(evidenceDir, "login.png") });
   });
 
@@ -356,17 +342,38 @@ async function main() {
     }
   });
 
+  // App links keep the port on plain HTTP; behind HTTPS an app is on the standard one (D139).
+  const appOrigin = (host) => {
+    const { protocol, port } = new URL(baseUrl);
+    return protocol + "//" + host + (protocol === "http:" && port ? ":" + port : "");
+  };
+
   await step("provision an empty app through the UI", async () => {
     assert.equal(await page.locator("#create-app, #import-app").count(), 0);
-    await page.getByRole("button", { name: "New app" }).click();
-    await page.getByText(/Stored encrypted for PocketBase Admin access/).waitFor();
+    // D139: an empty host shows the three ways in, and no filter or table.
+    const welcome = page.getByRole("region", { name: "Get started" });
+    await welcome.waitFor();
+    assert.equal(await welcome.locator(".pocket").count(), 3);
+    assert.equal(await page.getByLabel("Filter apps").isVisible(), false);
+    await page.screenshot({ path: path.join(evidenceDir, "welcome.png") });
+    await welcome.getByRole("button", { name: /Add my own app/ }).click();
     const form = page.getByRole("dialog");
     await form.getByLabel(/App ID/).fill("notes");
+    // The address is shown as it is typed, port included on plain HTTP.
+    assert.equal(await form.locator(".app-address").innerText(), appOrigin("notes." + new URL(baseUrl).hostname) + "/");
+    assert.equal(await form.getByLabel(/Custom hostnames/).isVisible(), false, "only the ID is asked for");
+    await form.getByText("Advanced", { exact: true }).click();
+    await page.getByText(/Stored encrypted for PocketBase Admin access/).waitFor();
     // A fresh install has no app base, so the generated name hangs off the management
     // hostname; add the name the rest of this run uses as a custom hostname.
     await form.getByLabel(/Custom hostnames \(optional\)/).fill("notes.example.test");
     await form.getByRole("button", { name: "Create app" }).click();
-    await page.getByRole("link", { name: "notes", exact: true }).waitFor();
+    // The app exists now, whatever happens to the second step.
+    await page.getByRole("dialog", { name: "What goes in notes?" }).waitFor();
+    await page.screenshot({ path: path.join(evidenceDir, "new-app-fill.png") });
+    await page.getByRole("button", { name: "Finish later" }).click();
+    await page.waitForURL(/#\/apps\/notes$/);
+    await page.locator('.tabs a[href*="tab=settings"]').waitFor();
     assert.match(await page.locator("body").innerText(), /undeployed|no active release/);
     await assertNoPersistentCredentials();
   });
@@ -497,6 +504,10 @@ async function main() {
     await noteField.fill(note);
     assert.match(await uploadDialog.locator(".notes-count").innerText(), /^\d+$/);
     assert.match(await uploadDialog.locator(".notes-count").evaluate((e) => getComputedStyle(e, "::before").content), /characters left/);
+    // D139: a first release goes live from the upload; staging it is one click away.
+    const deployNow = uploadDialog.getByLabel("Deploy it straight away");
+    assert.equal(await deployNow.isChecked(), true, "nothing is live, so it is on by default");
+    await deployNow.uncheck();
     const upload = waitForUpload();
     await uploadDialog.getByRole("button", { name: "Upload", exact: true }).click();
     liveRelease = (await (await upload).json()).release;
@@ -605,6 +616,7 @@ async function main() {
     await page.getByRole("button", { name: "Upload release" }).click();
     await dialog.getByLabel("Choose folder").setInputFiles(root);
     await dialog.getByText("Replace · 2").waitFor();
+    assert.equal(await dialog.getByLabel("Deploy it straight away").isChecked(), false, "a live app stages by default");
     assert.equal(await dialog.getByLabel("Release version").inputValue(), "1.0.1");
     assert.equal(await dialog.getByText(/data.db/).count(), 0);
     const pending = await checkPartialUpload(liveRelease, "1.0.1",
@@ -954,7 +966,7 @@ async function main() {
     await setAdminUi("on");
     await page.locator('.tabs a[href*="tab=releases"]').click();
     await page.getByRole("button", { name: "Open PocketBase Admin", exact: true }).waitFor();
-    const expected = new URL(page.url()).protocol + "//notes.manage.example.test/_/";
+    const expected = appOrigin("notes.manage.example.test") + "/_/";
 
     await page.locator(".topnav").getByRole("link", { name: "Apps", exact: true }).click();
     const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /notes/ }) });
@@ -981,7 +993,7 @@ async function main() {
     const [popup] = await Promise.all([context.waitForEvent("page"), adminOff.click()]);
     await popup.waitForURL(/\/_\/grant\/[A-Za-z0-9_-]{43}$/, { timeout: 30000 });
     assert.equal(redeemed.length, 1);
-    assert.ok(redeemed[0].startsWith(new URL(page.url()).protocol + "//notes.manage.example.test/_/grant/"), redeemed[0]);
+    assert.ok(redeemed[0].startsWith(appOrigin("notes.manage.example.test") + "/_/grant/"), redeemed[0]);
     assert.equal(await popup.evaluate(() => window.opener), null, "the new tab has no opener");
     await popup.close();
     await context.unroute(/\/_\/grant\//);
@@ -1923,6 +1935,40 @@ async function main() {
     await edit.getByRole("button", { name: "Save changes" }).click();
     await page.getByText(/Key settings saved\./).first().waitFor();
     assert.deepEqual(await grants(), full);
+  });
+
+  await step("New app wizard: the sample goes live in one click, an agent gets a key for one app (D139)", async () => {
+    const dialog = page.getByRole("dialog");
+    async function create(id) {
+      await page.locator('[data-nav="apps"]').click();
+      await page.getByRole("button", { name: "New app" }).click();
+      await dialog.getByLabel(/App ID/).fill(id);
+      await dialog.getByRole("button", { name: "Create app" }).click();
+      await dialog.getByText("What goes in " + id + "?").waitFor();
+    }
+    await create("samplepocket");
+    await dialog.getByRole("button", { name: /Use the sample/ }).click();
+    await page.getByRole("dialog", { name: "It's live" }).waitFor({ timeout: 120000 });
+    assert.match(await dialog.getByRole("link", { name: "Have a look" }).getAttribute("href"), /^https?:\/\/samplepocket\./);
+    await page.screenshot({ path: path.join(evidenceDir, "sample-live.png") });
+    await dialog.getByRole("button", { name: "Manage it" }).click();
+    await page.getByText("Pocket Rummage", { exact: true }).waitFor();
+
+    await create("agentpocket");
+    const issued = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/keys");
+    await dialog.getByRole("button", { name: /Hand it to an agent/ }).click();
+    const response = await issued;
+    assert.equal(response.status(), 201);
+    const key = await response.json();
+    assert.deepEqual(key.scope.apps.map((entry) => entry.app), ["agentpocket"], "one app and no other");
+    assert.equal(key.scope.apps[0].permissions.data_access, false);
+    const prompt = await dialog.locator(".agent-instructions").innerText();
+    assert.ok(prompt.includes(new URL(baseUrl).origin + "/SKILL.md") && prompt.endsWith("Key: " + key.token));
+    // Escape finishes the step, and the token leaves the page with it.
+    await page.keyboard.press("Escape");
+    await page.waitForURL(/#\/apps\/agentpocket$/);
+    assert.equal((await page.content()).includes(key.token), false, "the key is shown once");
+    await page.getByText("Nothing in this pocket yet").waitFor();
   });
 
   await step("revoking a host key ends its browser session at once", async () => {

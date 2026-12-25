@@ -92,6 +92,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock pocketbase.lock ./
 COPY src ./src
 COPY contract ./contract
+COPY examples/sample-app ./examples/sample-app
 # Persistent BuildKit caches: the crate registry and the cargo target dir
 # survive across builds on this builder, so a source-only change recompiles
 # this crate instead of every dependency (~150 s cold -> seconds warm).

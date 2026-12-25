@@ -152,14 +152,18 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     assert_eq!(spec["openapi"], "3.1.0");
     let (s, hd, skill) = raw(&h.shared, "GET", MGMT, "/SKILL.md", None, None).await;
     assert_eq!(s, StatusCode::OK);
+    assert!(skill.as_str().unwrap().contains("/SKILL-reference.md"));
+    let path = naming::SKILL_REFERENCE_PATH;
+    let (s, _, reference) = raw(&h.shared, "GET", MGMT, path, None, None).await;
+    assert_eq!(s, StatusCode::OK);
     assert!(
         hd["content-type"]
             .to_str()
             .unwrap()
             .starts_with("text/markdown")
     );
-    let skill = skill.as_str().unwrap();
-    assert!(skill.contains("MANAGEMENT_KEY") && !skill.contains("<ENV>"));
+    let reference = reference.as_str().unwrap();
+    assert!(reference.contains("MANAGEMENT_KEY") && !reference.contains("<ENV>"));
     assert!(spec.to_string().contains(naming::SESSION_COOKIE_INSECURE));
 }
 
@@ -173,6 +177,7 @@ async fn management_paths_exist_only_on_the_management_host() {
         "/api/v1/apps",
         "/openapi.json",
         "/SKILL.md",
+        "/SKILL-reference.md",
         "/api/v1/keys",
     ] {
         let (s, _, b) = raw(

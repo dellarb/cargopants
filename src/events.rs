@@ -86,7 +86,7 @@ mod tests {
     /// The names are a published contract: D34 lists exactly these.
     #[test]
     fn event_names_are_stable_and_documented() {
-        let decisions = include_str!("../docs/contract-decisions.md");
+        let decisions = include_str!("../docs/internals/contract-decisions.md");
         let mut seen = std::collections::HashSet::new();
         for e in Event::ALL {
             assert!(seen.insert(e.as_str()), "duplicate {}", e.as_str());

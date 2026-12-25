@@ -10,8 +10,8 @@
 
 use crate::naming::{
     DASHBOARD_API_SCRIPT_PATH, DASHBOARD_BRAND_PREFIX, DASHBOARD_CONFIG_SCRIPT_PATH,
-    DASHBOARD_FAVICON_PATH, DASHBOARD_PATH, DASHBOARD_SCRIPT_PATH, DASHBOARD_STYLE_PATH,
-    PRODUCT_NAME,
+    DASHBOARD_FAVICON_PATH, DASHBOARD_PATH, DASHBOARD_SAMPLE_PATH, DASHBOARD_SCRIPT_PATH,
+    DASHBOARD_STYLE_PATH, PRODUCT_NAME,
 };
 use axum::{
     Router,
@@ -162,6 +162,20 @@ pub fn attach(router: Router) -> Router {
                     "application/manifest+json",
                     axum::body::Body::from(manifest()),
                 )
+            }),
+        )
+        .route(
+            DASHBOARD_SAMPLE_PATH,
+            get(|| async {
+                let mut r = asset_bytes(
+                    "application/zip",
+                    axum::body::Body::from(crate::sample::archive()),
+                );
+                r.headers_mut().insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment; filename=\"sample-app.zip\""),
+                );
+                r
             }),
         )
         .route(

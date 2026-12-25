@@ -31,7 +31,7 @@ under [AGPL-3.0-only](LICENSE). Upstream components keep their own licences.
 
 Not shipped yet: the runtime image currently contains only the binaries, the
 CA certificate bundle. The intended layout is `/usr/share/doc/<binary>/` (the gateway's
-`BINARY_NAME`, see `docs/naming.md`) holding this
+`BINARY_NAME`, see `docs/reference/naming.md`) holding this
 document, the project's `LICENSE`, PocketBase's `LICENSE.md` and the licence
 texts of the crates linked into the gateway; the Debian base packages already
 keep their own `/usr/share/doc/<package>/copyright` files. `Cargo.lock`
