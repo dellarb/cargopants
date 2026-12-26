@@ -9,6 +9,9 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D143)
 
+- **A smaller gateway.** The binary is built for size and links one TLS library instead of two, which
+  lowers idle memory. Host mail and notifications now use the same TLS library as webhooks. It does
+  not support mail servers whose certificate uses a P-521 key.
 - **Hand an app to a cold agent (D143).** A key with Upload code or Deploy & manage can download
   the current or any earlier release. Releases may include a `source/` folder for the frontend
   source. Upload-only keys issued before this can now read their app's code.

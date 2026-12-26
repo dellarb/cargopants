@@ -54,22 +54,31 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 
 # Managed mail relay (D108): the established `mailin` SMTP protocol state machine for the loopback-only relay
 # apps submit to, and one established SMTP client for its authenticated TLS upstream and for
-# host notifications (D125). TLS roots are the system store, so a private upstream CA is trusted with `SSL_CERT_FILE`.
+# host notifications (D125). It uses reqwest's crypto library (ring), so only one is linked.
+# TLS roots are the system store, so a private upstream CA is trusted with `SSL_CERT_FILE`.
 mailin = "0.6"
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-# Test-only certificate generation for loopback TLS SMTP mocks (D41 tests).
-rcgen = { version = "0.13", features = ["ring"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-tokio-rustls = "0.26"
 # Validates real responses against the OpenAPI schemas (contract tests).
 jsonschema = { version = "0.33", default-features = false }
 tempfile = "3"
 
+# Optimised for size: most of the idle gateway's resident memory is its own code.
 [profile.release]
-opt-level = 2
-lto = "thin"
-codegen-units = 4
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 strip = true
+
+# The CPU-heavy parts of uploads, exports, backups, TLS and the platform DB stay optimised for speed.
+[profile.release.package]
+chacha20 = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+libsqlite3-sys = { opt-level = 2 }
+memchr = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+ring = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+zlib-rs = { opt-level = 3 }
