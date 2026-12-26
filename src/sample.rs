@@ -55,8 +55,9 @@ mod tests {
             .collect();
         names.sort();
         let mut on_disk = Vec::new();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample-app");
-        for entry in std::fs::read_dir(&root).unwrap() {
+        // Relative: the runner builds in a container and runs the binary on the host.
+        let root = std::path::Path::new("examples/sample-app");
+        for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
             let files = if path.is_dir() {
                 std::fs::read_dir(&path)
@@ -67,7 +68,7 @@ mod tests {
                 vec![path]
             };
             for f in files {
-                on_disk.push(f.strip_prefix(&root).unwrap().to_str().unwrap().to_string());
+                on_disk.push(f.strip_prefix(root).unwrap().to_str().unwrap().to_string());
             }
         }
         on_disk.sort();
